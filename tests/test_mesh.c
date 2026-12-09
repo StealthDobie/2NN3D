@@ -52,10 +52,14 @@ static void test_mesh_long_line(const char *dir);
 /* Missing files and NULL arguments. */
 static void test_mesh_errors(void);
 
+/* Missing attributes are generated independently for each corner. */
+static void test_mesh_optional(const char *dir);
+
 void test_mesh_run(const char *dir)
 {
     test_mesh_cases(dir);
     test_mesh_quad(dir);
+    test_mesh_optional(dir);
     test_mesh_long_line(dir);
     test_mesh_errors();
 }
@@ -122,4 +126,21 @@ static void test_mesh_errors(void)
     test_check(mesh_cpu_parse_obj(&cpu, "no-such-file.obj") == MESH_ERR_FILE, "missing obj");
     test_check(mesh_cpu_parse_obj(NULL, "x.obj") == MESH_ERR_ARG, "parse null out");
     test_check(mesh_cpu_parse_obj(&cpu, NULL) == MESH_ERR_ARG, "parse null path");
+}
+
+static void test_mesh_optional(const char *dir)
+{
+    mesh_cpu_t cpu = {0};
+    mesh_status_t status = test_mesh_parse(&cpu, dir, "optional.obj", "f 1 2/2 3//1\n");
+    if (test_check(status == MESH_OK, "mixed optional attributes")) {
+        test_check(test_near(cpu.vertices[0].ny, -1), "flat normal follows winding");
+        test_check(test_near(cpu.vertices[0].u, 0) && test_near(cpu.vertices[0].v, 0),
+                   "default UV is zero");
+        test_check(test_near(cpu.vertices[1].u, 1), "explicit UV kept");
+        test_check(test_near(cpu.vertices[2].ny, 1), "explicit normal kept");
+    }
+    mesh_cpu_deinit(&cpu);
+    test_check(test_mesh_parse(&cpu, dir, "bad.obj", "f 1/ 2 3\n") == MESH_ERR_PARSE,
+               "dangling slash rejected");
+    mesh_cpu_deinit(&cpu);
 }
