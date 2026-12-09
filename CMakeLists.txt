@@ -36,7 +36,6 @@ add_library(nn3d_core STATIC
     src/core/id.c
     src/core/vec.c
     src/core/mat.c
-    src/core/hud.c
     src/core/path.c
     src/core/timestep.c
     src/core/input.c
@@ -46,6 +45,7 @@ add_library(nn3d_core STATIC
     src/core/physics.c
     src/core/camera.c
     src/core/control.c
+    src/core/hud.c
 )
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS})
