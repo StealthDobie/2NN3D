@@ -17,6 +17,9 @@ static const camera_cfg_t CAMERA_TEST_CFG = {
         .look_height_m = 0.0f,
         .boom_min_rad = 0.0f,
         .boom_max_rad = 1.0f,
+        .clearance_m = 0.12f,
+        .min_length_m = 0.65f,
+        .terrain_samples = 128,
         .boom_per_px = 0.01f
     }
 };
@@ -167,4 +170,19 @@ static void test_camera_obstacles(void)
     scene_update(&scene);
     test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
                "full extension ignores target collider");
+    obstacle.shape = PHYSICS_SHAPE_SPHERE;
+    obstacle.radius_m = 0.5f;
+    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add sphere obstacle");
+    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "sphere hit");
+    scene_update(&scene);
+    float sphere_z = mat_translation(scene.nodes[eye].world).z;
+    test_check(sphere_z > shortened && sphere_z < 2, "sphere contact shortens boom");
+    scene_set_position(&scene, prop, vec_zero());
+    scene_update(&scene);
+    camera_status_t inside = camera_update_obstructed(&camera, &scene, NULL, &world);
+    test_check(inside == CAMERA_OK, "inside sphere");
+    scene_update(&scene);
+    vec3_t offset = mat_translation(scene.nodes[eye].world);
+    test_check(test_near(vec_length(offset), CAMERA_TEST_CFG.chase.min_length_m),
+               "overlapping obstacle preserves minimum eye distance");
 }

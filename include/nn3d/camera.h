@@ -28,6 +28,9 @@ typedef struct {
     float boom_min_rad;
     float boom_max_rad;
     float boom_per_px;
+    float clearance_m;  /* Inflates obstacles along the boom. */
+    float min_length_m; /* Minimum eye-to-target distance, even if an obstacle overlaps it. */
+    size_t terrain_samples;
 } camera_chase_t;
 
 typedef struct {
@@ -53,7 +56,8 @@ vec3_t camera_euler_from_forward(vec3_t forward);
 
 /* Stores the configuration with the boom at its minimum. Node and follow
  * are NN_NONE. Fails with CAMERA_ERR_ARG on NULL, a lens whose planes or
- * field of view are not positive and ordered, or reversed boom limits. */
+ * field of view are not positive and ordered, reversed boom limits, negative clearance,
+ * nonpositive minimum length or zero terrain samples. */
 camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg);
 
 /* Parents camera_node to follow and switches it to a manual local matrix.

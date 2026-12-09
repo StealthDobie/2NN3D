@@ -35,6 +35,9 @@ static const camera_cfg_t DEMO_CAMERA = {
         .look_height_m = 0.9f,
         .boom_min_rad = 0.15f,
         .boom_max_rad = 1.15f,
+        .clearance_m = 0.12f,
+        .min_length_m = 0.65f,
+        .terrain_samples = 128,
         .boom_per_px = 0.004f
     }
 };
