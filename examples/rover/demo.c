@@ -91,14 +91,20 @@ typedef struct {
             return demo_try_s_;             \
     } while (0)
 
-/* Preallocates one hidden drawable per dust slot. */
+/* Preallocates the drawables that demo_reset_dust hides before the first frame. */
 static demo_status_t demo_init_dust(demo_t *demo);
 
 /* Emits behind a moving rover. */
 static demo_status_t demo_emit_dust(demo_t *demo, float dt_s);
 
 /* Copies active particles to their scene drawables. */
-static demo_status_t demo_update_dust(demo_t *demo, float dt_s);
+static demo_status_t demo_sync_dust(demo_t *demo);
+
+/* Clears the emitter and hides all pooled drawables at the restored spawn. */
+static demo_status_t demo_reset_dust(demo_t *demo);
+
+/* Maps particle argument and capacity errors into the game status domain. */
+static demo_status_t demo_from_particle(particle_status_t status);
 
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
@@ -247,7 +253,9 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
     DEMO_TRY(demo_from_physics(physics_step(demo->host.physics, &demo->terrain, dt_s)));
-    DEMO_TRY(demo_update_dust(demo, dt_s));
+    DEMO_TRY(demo_emit_dust(demo, dt_s));
+    DEMO_TRY(demo_from_particle(particle_step(&demo->dust, dt_s)));
+    DEMO_TRY(demo_sync_dust(demo));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -280,6 +288,7 @@ demo_status_t demo_reset(demo_t *demo)
     if (demo == NULL)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_to_chase(demo));
+    DEMO_TRY(demo_reset_dust(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
@@ -609,14 +618,12 @@ static demo_status_t demo_from_control(control_status_t status)
 static demo_status_t demo_init_dust(demo_t *demo)
 {
     assert(demo != NULL);
-    if (particle_init(&demo->dust, vec_make(0, DEMO_DUST_GRAVITY, 0)) != PARTICLE_OK)
-        return DEMO_ERR_ARG;
-    scene_t *scene = demo->host.scene;
     demo_look_t look = { .scale = vec_make(DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M),
                          .mesh = demo->crate_mesh, .texture = demo->rock_tex };
     for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
-        DEMO_TRY(demo_add_drawn(demo, &demo->dust_nodes[idx], NN_NONE, look));
-        DEMO_TRY(demo_from_scene(scene_set_visible(scene, demo->dust_nodes[idx], false)));
+        demo_status_t status = demo_add_drawn(demo, &demo->dust_nodes[idx], NN_NONE, look);
+        if (status != DEMO_OK)
+            return status;
     }
     return DEMO_OK;
 }
@@ -638,14 +645,13 @@ static demo_status_t demo_emit_dust(demo_t *demo, float dt_s)
                         .velocity = vec_up(), .remaining_s = DEMO_DUST_LIFE_S };
     demo->dust_delay_s = DEMO_DUST_PERIOD_S;
     particle_status_t status = particle_emit(&demo->dust, dust);
-    return status == PARTICLE_ERR_ARG ? DEMO_ERR_ARG : DEMO_OK;
+    /* A full pool drops this cosmetic puff. */
+    return status == PARTICLE_ERR_FULL ? DEMO_OK : demo_from_particle(status);
 }
 
-static demo_status_t demo_update_dust(demo_t *demo, float dt_s)
+static demo_status_t demo_sync_dust(demo_t *demo)
 {
-    DEMO_TRY(demo_emit_dust(demo, dt_s));
-    if (particle_step(&demo->dust, dt_s) != PARTICLE_OK)
-        return DEMO_ERR_ARG;
+    assert(demo != NULL);
     scene_t *scene = demo->host.scene;
     for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
         particle_t particle = demo->dust.slots[idx];
@@ -656,4 +662,21 @@ static demo_status_t demo_update_dust(demo_t *demo, float dt_s)
             DEMO_TRY(demo_from_scene(scene_set_position(scene, node, particle.position)));
     }
     return DEMO_OK;
+}
+
+static demo_status_t demo_reset_dust(demo_t *demo)
+{
+    assert(demo != NULL);
+    demo->dust_delay_s = 0;
+    particle_status_t status = particle_init(&demo->dust, vec_make(0, DEMO_DUST_GRAVITY, 0));
+    if (status != PARTICLE_OK)
+        return demo_from_particle(status);
+    return demo_sync_dust(demo);
+}
+
+static demo_status_t demo_from_particle(particle_status_t status)
+{
+    if (status == PARTICLE_OK)
+        return DEMO_OK;
+    return status == PARTICLE_ERR_FULL ? DEMO_ERR_LIMIT : DEMO_ERR_ARG;
 }
