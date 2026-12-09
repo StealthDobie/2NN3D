@@ -11,6 +11,8 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build --output-on-failure -LE gpu
 ./build/examples/rover/rover
 ./build/examples/rover/rover --self-test [frame.ppm]
+./build/examples/rover/rover --grayscale
+./build/examples/rover/rover --grayscale --self-test [frame.ppm]
 emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release && cmake --build build-web
 python3 examples/rover/tools/gen_assets.py
 ```
@@ -19,7 +21,7 @@ The build uses `-Wall -Wextra -Werror -Wconversion -Wshadow`. stb_image is the o
 
 ## Done
 
-A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. `rover_self_test` carries the `gpu` label because it opens a window; on a machine with no display, `-LE gpu` is the full run. Linux CI runs both the headless tests and full Release CTest with SDL3, Mesa software GL and Xvfb. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
+A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. `rover_self_test` and `rover_grayscale_test` both open a window and carry the `gpu` label. Use `-LE gpu` on a machine without a display. Linux CI runs both the headless tests and full Release CTest with SDL3, Mesa software GL and Xvfb. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
 
 ## Workflow
 

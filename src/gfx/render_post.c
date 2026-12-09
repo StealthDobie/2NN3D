@@ -47,7 +47,7 @@ void render_post_deinit(render_post_t *post)
 }
 
 render_status_t render_target_begin(render_target_t *target, int32_t *out_destination,
-                                  const render_pass_t *pass)
+                                    const render_pass_t *pass)
 {
     assert(target != NULL && out_destination != NULL && pass != NULL);
     if (!render_post_is_live(pass->post))
