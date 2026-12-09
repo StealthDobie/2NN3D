@@ -1,0 +1,87 @@
+#ifndef NN_RENDER_H
+#define NN_RENDER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "camera.h"
+#include "physics.h"
+#include "shader.h"
+#include "skybox.h"
+
+enum {
+    RENDER_CIRCLE_SEGMENTS = 16,
+    RENDER_RINGS = 3,
+    RENDER_RING_VERTS = RENDER_CIRCLE_SEGMENTS * 2,
+    RENDER_SPHERE_VERTS = RENDER_RINGS * RENDER_RING_VERTS,
+    RENDER_MAX_LINE_VERTS = PHYSICS_MAX_BODIES * RENDER_SPHERE_VERTS
+};
+
+typedef enum {
+    RENDER_OK = 0,
+    RENDER_ERR_ARG = -1,
+    RENDER_ERR_LIMIT = -2,
+    RENDER_ERR_SHADER = -3,
+    RENDER_ERR_GL = -4,
+    RENDER_ERR_CAMERA = -5
+} render_status_t;
+
+/* One presented view. scene, camera, sky, and physics are borrowed.
+ * draw_colliders adds the body wireframe after the meshes. */
+typedef struct {
+    const scene_t *scene;
+    const camera_t *camera;
+    const skybox_t *sky;
+    const physics_world_t *physics;
+    bool draw_colliders;
+    int32_t width_px;
+    int32_t height_px;
+} render_pass_t;
+
+typedef struct {
+    float x;
+    float y;
+    float z;
+} render_vert_t;
+
+/* Shaders and the collider line scratch. line_count is the verts queued this frame. */
+typedef struct {
+    shader_t mesh;
+    shader_t sky;
+    shader_t line;
+    int32_t mesh_mvp;
+    int32_t mesh_model;
+    int32_t mesh_normal;
+    int32_t mesh_light;
+    int32_t mesh_tint;
+    int32_t mesh_albedo;
+    int32_t sky_view_proj;
+    int32_t sky_sampler;
+    int32_t line_mvp;
+    int32_t line_color;
+    uint32_t line_vao;
+    uint32_t line_vbo;
+    render_vert_t line_verts[RENDER_MAX_LINE_VERTS];
+    size_t line_count;
+} renderer_t;
+
+/* Loads the mesh, sky, and line programs. Fails with RENDER_ERR_ARG on NULL.
+ * Fails with RENDER_ERR_LIMIT when a shader path does not fit.
+ * Fails with RENDER_ERR_SHADER when a program fails to build.
+ * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
+render_status_t render_init(renderer_t *renderer);
+
+/* Draws sky, then visible scene meshes, then optional collider lines.
+ * Fails with RENDER_ERR_ARG on a NULL or empty viewport.
+ * Fails with RENDER_ERR_CAMERA when the view cannot be built. */
+render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
+
+/* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
+ * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */
+render_status_t render_read_rgba(uint8_t *out_pixels, int32_t width_px, int32_t height_px);
+
+/* Deletes programs and the line buffer. Safe on NULL or a zeroed renderer. */
+void render_shutdown(renderer_t *renderer);
+
+#endif /* NN_RENDER_H */

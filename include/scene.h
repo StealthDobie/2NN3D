@@ -1,0 +1,99 @@
+#ifndef NN_SCENE_H
+#define NN_SCENE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "id.h"
+#include "mat.h"
+#include "mesh.h"
+#include "texture.h"
+
+enum { SCENE_MAX_NODES = 64 };
+
+typedef enum {
+    SCENE_OK = 0,
+    SCENE_ERR_ARG = -1,
+    SCENE_ERR_FULL = -2,
+    SCENE_ERR_PARENT = -3,
+    SCENE_ERR_BOUNDS = -4
+} scene_status_t;
+
+typedef enum {
+    SCENE_POSE_TRS = 0,
+    SCENE_POSE_MANUAL = 1
+} scene_pose_t;
+
+/* parent is NN_NONE for a root. A non-root parent index is less than this
+ * node's index, so one forward pass builds world matrices. pose selects
+ * whether local is rebuilt from TRS or kept as last written. */
+typedef struct {
+    size_t parent;
+    scene_pose_t pose;
+    vec3_t position;
+    vec3_t euler_rad;
+    vec3_t scale;
+    mat4_t local;
+    mat4_t world;
+    mesh_t mesh;
+    texture_t texture;
+    bool visible;
+} scene_node_t;
+
+typedef struct {
+    scene_node_t nodes[SCENE_MAX_NODES];
+    size_t count;
+} scene_t;
+
+/* Clears the graph. */
+scene_status_t scene_init(scene_t *scene);
+
+/* Appends a node. Parent is NN_NONE or an existing index less than the new
+ * index. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
+ * the graph is full, SCENE_ERR_PARENT when parent is not a legal root link. */
+scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent);
+
+/* Writes the local translation. Fails with SCENE_ERR_ARG on NULL.
+ * Fails with SCENE_ERR_BOUNDS when node is outside the graph. */
+scene_status_t scene_set_position(scene_t *scene, size_t node, vec3_t position);
+
+/* Writes pitch, yaw, roll in radians. Failure modes match scene_set_position. */
+scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad);
+
+/* Writes the local scale. Failure modes match scene_set_position. */
+scene_status_t scene_set_scale(scene_t *scene, size_t node, vec3_t scale);
+
+/* Selects TRS rebuild or a caller-written local matrix. */
+scene_status_t scene_set_pose(scene_t *scene, size_t node, scene_pose_t pose);
+
+/* Stores a local matrix. Sets the pose to manual. */
+scene_status_t scene_set_local(scene_t *scene, size_t node, mat4_t local);
+
+/* Reparents a node. The new parent must be NN_NONE or an index below node. */
+scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
+
+/* Stores a non-owning drawable. Marks the node visible. */
+scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
+
+/* Shows or hides a node. A hidden node is not drawn. */
+scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);
+
+/* Rebuilds every world matrix. Parent links stay below their children. */
+void scene_update(scene_t *scene);
+
+/* Copies the local translation. */
+scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node);
+
+/* Copies the local euler radians. */
+scene_status_t scene_euler(const scene_t *scene, vec3_t *out_euler, size_t node);
+
+/* Copies the world translation. */
+scene_status_t scene_world_position(const scene_t *scene, vec3_t *out_position, size_t node);
+
+/* World forward flattened onto the XZ plane. Zero when the node looks straight up. */
+scene_status_t scene_planar_forward(const scene_t *scene, vec3_t *out_forward, size_t node);
+
+/* Copies the world matrix. */
+scene_status_t scene_world(const scene_t *scene, mat4_t *out_world, size_t node);
+
+#endif /* NN_SCENE_H */
