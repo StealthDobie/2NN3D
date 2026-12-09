@@ -31,6 +31,14 @@ typedef enum {
     SCENE_POSE_MANUAL = 1
 } scene_pose_t;
 
+/* Previous fixed-step local transform. Valid only until a parent or pose mode changes. */
+typedef struct {
+    vec3_t position;
+    vec3_t scale;
+    quat_t rotation;
+    bool valid;
+} scene_history_t;
+
 /* Linear RGB tint and exponential fog density per metre. Zero density disables fog. */
 typedef struct {
     vec3_t tint;
@@ -46,6 +54,7 @@ typedef struct {
     vec3_t position;
     quat_t rotation;
     vec3_t scale;
+    scene_history_t previous;
     mat4_t local;
     mat4_t world;
     mesh_t mesh;
@@ -83,8 +92,18 @@ scene_status_t scene_set_position(scene_t *scene, size_t node, vec3_t position);
 /* Writes pitch, yaw, roll in radians. Failure modes match scene_set_position. */
 scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad);
 
+/* Sets a frame-driven rotation at both interpolation endpoints. Translation and scale keep
+ * their fixed-step history. Failure modes match scene_set_euler. */
+scene_status_t scene_set_euler_immediate(scene_t *scene, size_t node, vec3_t euler_rad);
+
 /* Sets the local rotation. Rejects a zero or non-finite magnitude with SCENE_ERR_ARG. */
 scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation);
+
+/* Applies frame-driven position immediately, preserving other fixed-step history. */
+scene_status_t scene_set_position_immediate(scene_t *scene, size_t node, vec3_t value);
+
+/* Applies frame-driven rotation immediately, preserving other fixed-step history. */
+scene_status_t scene_set_rotation_immediate(scene_t *scene, size_t node, quat_t value);
 
 /* Writes the local scale. Failure modes match scene_set_position. */
 scene_status_t scene_set_scale(scene_t *scene, size_t node, vec3_t scale);
@@ -109,6 +128,13 @@ scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);
 
 /* Rebuilds every world matrix. Parent links stay below their children. */
 void scene_update(scene_t *scene);
+
+/* Saves live local transforms immediately before a fixed step. */
+scene_status_t scene_snapshot(scene_t *scene);
+
+/* Builds a separate presentation graph. TRS nodes interpolate in parent space.
+ * Manual matrices use their current local transform. Fails on aliasing or alpha outside [0,1]. */
+scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha);
 
 /* Copies the local translation. */
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node);

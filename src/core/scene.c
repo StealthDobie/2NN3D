@@ -15,6 +15,9 @@
             return scene_try_s_;              \
     } while (0)
 
+/* Interpolates one borrowed TRS node in place in the presentation graph. */
+static void scene_blend_node(scene_node_t *node, float alpha);
+
 /* Finds the first unused slot at or above first, including the append position. */
 static size_t scene_find_free_slot(const scene_t *scene, size_t first);
 
@@ -76,6 +79,7 @@ static scene_status_t scene_validate_out(const void *out)
 static void scene_clear_node(scene_node_t *node, size_t parent)
 {
     assert(node != NULL);
+    node->previous = (scene_history_t){0};
     node->occupied = true;
     node->parent = parent;
     node->pose = SCENE_POSE_TRS;
@@ -181,6 +185,14 @@ scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad)
     return SCENE_OK;
 }
 
+scene_status_t scene_set_euler_immediate(scene_t *scene, size_t node, vec3_t euler_rad)
+{
+    SCENE_TRY(scene_set_euler(scene, node, euler_rad));
+    scene_node_t *target = &scene->nodes[node];
+    target->previous.rotation = target->rotation;
+    return SCENE_OK;
+}
+
 scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
 {
     SCENE_TRY(scene_validate(scene, node));
@@ -188,6 +200,22 @@ scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
     if (status != QUAT_OK)
         return SCENE_ERR_ARG;
     scene->nodes[node].rotation = rotation;
+    return SCENE_OK;
+}
+
+scene_status_t scene_set_position_immediate(scene_t *scene, size_t node, vec3_t value)
+{
+    SCENE_TRY(scene_set_position(scene, node, value));
+    scene_node_t *target = &scene->nodes[node];
+    target->previous.position = target->position;
+    return SCENE_OK;
+}
+
+scene_status_t scene_set_rotation_immediate(scene_t *scene, size_t node, quat_t value)
+{
+    SCENE_TRY(scene_set_rotation(scene, node, value));
+    scene_node_t *target = &scene->nodes[node];
+    target->previous.rotation = target->rotation;
     return SCENE_OK;
 }
 
@@ -202,6 +230,8 @@ scene_status_t scene_set_pose(scene_t *scene, size_t node, scene_pose_t pose)
 {
     SCENE_TRY(scene_validate(scene, node));
     assert(pose == SCENE_POSE_TRS || pose == SCENE_POSE_MANUAL);
+    if (scene->nodes[node].pose != pose)
+        scene->nodes[node].previous.valid = false;
     scene->nodes[node].pose = pose;
     return SCENE_OK;
 }
@@ -210,6 +240,7 @@ scene_status_t scene_set_local(scene_t *scene, size_t node, mat4_t local)
 {
     SCENE_TRY(scene_validate(scene, node));
     scene->nodes[node].local = local;
+    scene->nodes[node].previous.valid = false;
     scene->nodes[node].pose = SCENE_POSE_MANUAL;
     return SCENE_OK;
 }
@@ -219,6 +250,8 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent)
     SCENE_TRY(scene_validate(scene, node));
     if (!scene_parent_ok(scene, node, parent))
         return SCENE_ERR_PARENT;
+    if (scene->nodes[node].parent != parent)
+        scene->nodes[node].previous.valid = false;
     scene->nodes[node].parent = parent;
     return SCENE_OK;
 }
@@ -228,8 +261,7 @@ scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, text
     SCENE_TRY(scene_validate(scene, node));
     scene->nodes[node].mesh = mesh;
     scene->nodes[node].texture = texture;
-    scene->nodes[node].visible = true;
-    return SCENE_OK;
+    return scene_set_visible(scene, node, true);
 }
 
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material)
@@ -244,7 +276,10 @@ scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t 
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible)
 {
     SCENE_TRY(scene_validate(scene, node));
-    scene->nodes[node].visible = visible;
+    scene_node_t *target = &scene->nodes[node];
+    if (visible && !target->visible)
+        target->previous.valid = false;
+    target->visible = visible;
     return SCENE_OK;
 }
 
@@ -258,6 +293,33 @@ void scene_update(scene_t *scene)
         if (scene->nodes[idx].occupied)
             scene_compose(scene, idx);
     }
+}
+
+scene_status_t scene_snapshot(scene_t *scene)
+{
+    if (scene == NULL)
+        return SCENE_ERR_ARG;
+    for (size_t idx = 0; idx < scene->count; idx++) {
+        scene_node_t *node = &scene->nodes[idx];
+        if (node->occupied)
+            node->previous = (scene_history_t){ .position = node->position, .scale = node->scale,
+                .rotation = node->rotation, .valid = node->pose == SCENE_POSE_TRS };
+    }
+    return SCENE_OK;
+}
+
+scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha)
+{
+    if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
+        return SCENE_ERR_ARG;
+    *out = *scene;
+    for (size_t idx = 0; idx < out->count; idx++) {
+        scene_node_t *node = &out->nodes[idx];
+        if (node->occupied && node->previous.valid)
+            scene_blend_node(node, alpha);
+    }
+    scene_update(out);
+    return SCENE_OK;
 }
 
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node)
@@ -302,6 +364,16 @@ scene_status_t scene_world(const scene_t *scene, mat4_t *out_world, size_t node)
     SCENE_TRY(scene_validate_out(out_world));
     *out_world = scene->nodes[node].world;
     return SCENE_OK;
+}
+
+static void scene_blend_node(scene_node_t *node, float alpha)
+{
+    assert(node != NULL && node->previous.valid);
+    scene_history_t previous = node->previous;
+    node->position = vec_add(previous.position,
+                             vec_scale(vec_sub(node->position, previous.position), alpha));
+    node->scale = vec_add(previous.scale, vec_scale(vec_sub(node->scale, previous.scale), alpha));
+    node->rotation = quat_nlerp(previous.rotation, node->rotation, alpha);
 }
 
 static size_t scene_find_free_slot(const scene_t *scene, size_t first)

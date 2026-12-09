@@ -23,6 +23,9 @@ quat_t quat_identity(void);
 /* Composes unit rotations, applying right first. */
 quat_t quat_mul(quat_t left, quat_t right);
 
+/* Normalized linear blend on the shorter arc. Requires unit rotations and alpha in [0, 1]. */
+quat_t quat_nlerp(quat_t previous, quat_t current, float alpha);
+
 /* Builds a rotation from pitch, yaw, roll, in Ry * Rx * Rz order. */
 quat_t quat_from_euler(vec3_t radians);
 

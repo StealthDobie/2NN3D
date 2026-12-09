@@ -1,5 +1,6 @@
 /* quat.c: composes unit rotations in the engine's right-handed frame. */
 
+#include <assert.h>
 #include <math.h>
 
 #include "nn3d/quat.h"
@@ -42,6 +43,19 @@ quat_t quat_mul(quat_t left, quat_t right)
         .imaginary = vec_add(sum, vec_cross(left.imaginary, right.imaginary)),
         .w = left.w * right.w - vec_dot(left.imaginary, right.imaginary)
     };
+}
+
+quat_t quat_nlerp(quat_t previous, quat_t current, float alpha)
+{
+    assert(alpha >= 0 && alpha <= 1);
+    float dot = vec_dot(previous.imaginary, current.imaginary) + previous.w * current.w;
+    float weight = dot < 0 ? -alpha : alpha;
+    vec3_t axis = vec_add(vec_scale(previous.imaginary, 1 - alpha),
+                          vec_scale(current.imaginary, weight));
+    float w = previous.w * (1 - alpha) + current.w * weight;
+    float length = sqrtf(vec_dot(axis, axis) + w * w);
+    assert(length > 0);
+    return (quat_t){ .imaginary = vec_scale(axis, 1 / length), .w = w / length };
 }
 
 quat_t quat_from_euler(vec3_t radians)

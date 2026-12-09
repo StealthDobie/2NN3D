@@ -50,6 +50,7 @@ static void test_timestep_accumulates(void)
 
     test_check(timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S) == TIMESTEP_OK,
                "advance half");
+    test_check(test_near(timestep_alpha(&timestep), 0.5f), "half-step interpolation");
     test_check(steps == 0, "half a step runs nothing");
     timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S + TIMESTEP_TEST_HALF_STEP_S);
     test_check(steps == 1, "accumulated time runs one step");
@@ -67,6 +68,7 @@ static void test_timestep_caps(void)
     size_t steps = 0;
 
     timestep_advance(&timestep, &steps, TIMESTEP_TEST_HUGE_S);
+    test_check(timestep_alpha(&timestep) == 0, "dropped backlog resets interpolation");
     test_check(steps == (size_t)TIMESTEP_TEST_MAX_STEPS, "long frame is capped");
     test_check(test_near(timestep.accumulator_s, 0.0f), "backlog is dropped at the cap");
     timestep_advance(&timestep, &steps, 0.0f);

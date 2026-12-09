@@ -32,6 +32,7 @@ bool test_write_text(const char *path, const char *text);
 bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position);
 
 void test_frame_run(void);
+void test_interpolation_run(void);
 void test_scene_run(void);
 void test_timestep_run(void);
 void test_input_run(void);

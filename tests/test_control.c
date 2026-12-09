@@ -55,6 +55,9 @@ static void test_control_jump_latch(void);
 /* Mouse right turns the body right, which decreases yaw. */
 static void test_control_look(void);
 
+/* Frame-driven mouse rotation is immediate while fixed-step position still interpolates. */
+static void test_control_between_steps(void);
+
 /* Kinematic flight moves along the view and clamps pitch. */
 static void test_control_free(void);
 
@@ -65,6 +68,7 @@ void test_control_run(void)
 {
     test_control_jump_latch();
     test_control_look();
+    test_control_between_steps();
     test_control_free();
     test_control_errors();
 }
@@ -178,6 +182,49 @@ static void test_control_look(void)
     test_check(test_near(euler.y, -CONTROL_TEST_LOOK_PX * CONTROL_TEST_TUNING.yaw_per_px),
                "mouse right decreases yaw");
     test_check(test_near(euler.x, 0.0f), "a driven body does not pitch");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_between_steps(void)
+{
+    control_rig_t rig = {0};
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    input_axis_bind_t mouse = { .action = CONTROL_TEST_LOOK_X, .source = INPUT_SOURCE_MOUSE_X };
+    input_map_t map = { .axes = &mouse, .axis_count = 1 };
+    input_status_t mapped = input_init(&rig.input, map);
+    if (!test_check(mapped == INPUT_OK, "mouse input map")) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    static const struct {
+        bool step;
+        float position_x;
+        float alpha;
+        float expected_x;
+    } frames[] = {{true, 8, 0.25f, 2}, {false, 8, 0.75f, 6}, {true, 16, 0, 8}};
+    for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
+        if (frames[i].step) {
+            scene_status_t saved = scene_snapshot(&rig.scene);
+            vec3_t next = vec_make(frames[i].position_x, 0, 0);
+            scene_status_t moved = scene_set_position(&rig.scene, rig.node, next);
+            test_check(saved == SCENE_OK && moved == SCENE_OK, "fixed-step endpoints");
+        }
+        input_feed_motion(&rig.input, (input_motion_t){ .delta_x = 10 });
+        control_status_t look = control_look(&rig.control);
+        scene_t view = {0};
+        scene_status_t status = scene_interpolate(&rig.scene, &view, frames[i].alpha);
+        test_check(look == CONTROL_OK && status == SCENE_OK, "mouse frame presentation");
+        float yaw = -(float)(i + 1) * 10 * CONTROL_TEST_TUNING.yaw_per_px;
+        vec3_t expected = mat_forward(mat_rotate_y(yaw));
+        test_check(test_near_vec(mat_forward(view.nodes[rig.node].world), expected),
+                   "each mouse delta is visible in full on this frame");
+        test_check(test_near(view.nodes[rig.node].position.x, frames[i].expected_x),
+                   "look preserves position history");
+        input_end_frame(&rig.input);
+    }
     test_control_rig_deinit(&rig);
 }
 

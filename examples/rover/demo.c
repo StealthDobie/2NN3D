@@ -300,7 +300,7 @@ demo_status_t demo_reset(demo_t *demo)
     scene_update(demo->host.scene);
     DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
     scene_update(demo->host.scene);
-    return DEMO_OK;
+    return demo_from_scene(scene_snapshot(demo->host.scene));
 }
 
 bool demo_is_chasing(const demo_t *demo)
