@@ -36,6 +36,7 @@ add_library(nn3d_core STATIC
     src/core/id.c
     src/core/vec.c
     src/core/mat.c
+    src/core/hud.c
     src/core/path.c
     src/core/timestep.c
     src/core/input.c
@@ -85,7 +86,6 @@ add_library(nn3d STATIC
     src/gfx/mesh_gpu.c
     src/gfx/texture.c
     src/gfx/shader.c
-    src/gfx/hud.c
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render.c

@@ -65,6 +65,7 @@ int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
 
+    test_hud_run();
     test_frame_run();
     test_scene_run();
     test_timestep_run();

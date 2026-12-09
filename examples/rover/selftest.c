@@ -18,6 +18,12 @@ enum {
     SELFTEST_RED = 0,
     SELFTEST_GREEN = 1,
     SELFTEST_BLUE = 2,
+    SELFTEST_PANEL_X = 18,
+    SELFTEST_PANEL_Y = 18,
+    SELFTEST_STROKE_X = 28,
+    SELFTEST_STROKE_Y = 24,
+    SELFTEST_PANEL_RED_MAX = 64,
+    SELFTEST_STROKE_RED_MIN = 200,
     SELFTEST_CENTER_DIV = 2
 };
 
@@ -28,6 +34,7 @@ static const float SELFTEST_BEHIND_M = 2.0f;
 /* One frame read back from the device. pixels is owned, RGBA, with a
  * bottom-left origin. */
 typedef struct {
+    float hud_scale;
     uint8_t *pixels;
     int32_t width_px;
     int32_t height_px;
@@ -82,6 +89,9 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
 
 /* Checks the picture and optionally saves it. Acquires nothing. */
 static selftest_status_t selftest_judge(const selftest_frame_t *frame, const char *frame_path);
+
+/* Samples the dark panel and first white stroke in logical window units. */
+static bool selftest_has_hud(const selftest_frame_t *frame);
 
 /* True when the upper centre pixel is sky blue. */
 static bool selftest_has_sky(const selftest_frame_t *frame);
@@ -254,6 +264,7 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
     out_frame->pixels = calloc((size_t)width_px * (size_t)height_px, (size_t)SELFTEST_RGBA);
     if (out_frame->pixels == NULL)
         return SELFTEST_ERR_RUN;
+    out_frame->hud_scale = window_display_scale(rover->window);
     out_frame->width_px = width_px;
     out_frame->height_px = height_px;
     if (render_read_rgba(out_frame->pixels, width_px, height_px) != RENDER_OK)
@@ -263,16 +274,33 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
 
 static selftest_status_t selftest_judge(const selftest_frame_t *frame, const char *frame_path)
 {
-    /* The HUD's top-left panel and the first white stroke of CAMERA. */
-    const uint8_t *panel = selftest_pixel(frame, 18, frame->height_px - 19);
-    const uint8_t *stroke = selftest_pixel(frame, 28, frame->height_px - 25);
-    if (panel[SELFTEST_RED] >= 64 || stroke[SELFTEST_RED] <= 200)
+    if (!selftest_has_hud(frame))
         return SELFTEST_ERR_PICTURE;
     if (!selftest_has_sky(frame) || !selftest_has_ground(frame))
         return SELFTEST_ERR_PICTURE;
     if (frame_path == NULL)
         return SELFTEST_OK;
     return selftest_write_ppm(frame, frame_path);
+}
+
+static bool selftest_has_hud(const selftest_frame_t *frame)
+{
+    float scale = frame->hud_scale;
+    if (!(scale > 0) || (float)SELFTEST_STROKE_X * scale >= (float)frame->width_px ||
+        (float)SELFTEST_STROKE_Y * scale >= (float)frame->height_px) {
+        fprintf(stderr, "HUD samples outside %d x %d at scale %.2f\n",
+                (int)frame->width_px, (int)frame->height_px, (double)scale);
+        return false;
+    }
+    int32_t top = frame->height_px - 1;
+    const uint8_t *panel = selftest_pixel(frame, (int32_t)((float)SELFTEST_PANEL_X * scale),
+                                          top - (int32_t)((float)SELFTEST_PANEL_Y * scale));
+    const uint8_t *stroke = selftest_pixel(frame, (int32_t)((float)SELFTEST_STROKE_X * scale),
+                                           top - (int32_t)((float)SELFTEST_STROKE_Y * scale));
+    selftest_log_pixel("HUD panel", panel);
+    selftest_log_pixel("HUD label", stroke);
+    return panel[SELFTEST_RED] < SELFTEST_PANEL_RED_MAX &&
+           stroke[SELFTEST_RED] > SELFTEST_STROKE_RED_MIN;
 }
 
 static bool selftest_has_sky(const selftest_frame_t *frame)

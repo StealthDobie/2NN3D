@@ -117,6 +117,13 @@ void window_drawable_size(const window_t *window, int32_t *out_width_px, int32_t
     *out_height_px = (int32_t)height;
 }
 
+float window_display_scale(const window_t *window)
+{
+    if (window == NULL || window->sdl == NULL)
+        return 0;
+    return SDL_GetWindowDisplayScale(window->sdl);
+}
+
 void window_swap(window_t *window)
 {
     if (window == NULL || window->sdl == NULL)

@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/hud.h"
 #include "nn3d/physics.h"
 #include "nn3d/shader.h"
 #include "nn3d/skybox.h"
@@ -50,11 +51,7 @@ typedef struct {
     int32_t height_px;
 } render_pass_t;
 
-typedef struct {
-    float x;
-    float y;
-    float z;
-} render_vert_t;
+typedef vec3_t render_vert_t;
 
 /* Shaders and the collider line scratch. line_count is the verts queued this frame. */
 typedef struct {
@@ -88,6 +85,14 @@ render_status_t render_init(renderer_t *renderer);
  * pass, scene, or camera, or an empty or oversized viewport.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
+
+/* Draws an opaque rectangle over a completed scene pass. view describes its drawable. */
+render_status_t render_draw_hud_rect(renderer_t *renderer, hud_view_t view, hud_rect_t rect,
+                                     vec3_t color);
+
+/* Draws up to HUD_MAX_CHARS letters, digits, spaces or hyphens in logical window units. */
+render_status_t render_draw_hud_text(renderer_t *renderer, hud_view_t view, const char *text,
+                                     hud_text_style_t style);
 
 /* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
  * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */

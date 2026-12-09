@@ -30,7 +30,7 @@ static const char ROVER_ASSET_DIR[] = "assets";
     } while (0)
 
 /* Shows the selected camera mode over the 3D view. */
-static rover_status_t rover_draw_hud(rover_t *rover);
+static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
 
 /* Opens the GL window. Fails with ROVER_ERR_WINDOW. */
 static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse);
@@ -130,18 +130,24 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     render_status_t drawn = render_draw(&rover->renderer, &pass);
     if (drawn != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)drawn);
-    return rover_draw_hud(rover);
+    hud_view_t view = { .width_px = pass.width_px, .height_px = pass.height_px,
+                        .scale = window_display_scale(rover->window) };
+    return rover_draw_hud(rover, view);
 }
 
-static rover_status_t rover_draw_hud(rover_t *rover)
+static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
     static const hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
-    static const hud_text_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
+    static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
     static const vec3_t background = { .x = 0.06f, .y = 0.12f, .z = 0.16f };
-    if (hud_quad(&rover->renderer, panel, background) != RENDER_OK)
-        return ROVER_ERR_DRAW;
+    render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel, background);
+    if (status != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "HUD panel", (int)status);
     const char *mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
-    return hud_text(&rover->renderer, mode, label) == RENDER_OK ? ROVER_OK : ROVER_ERR_DRAW;
+    status = render_draw_hud_text(&rover->renderer, view, mode, label);
+    if (status != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);
+    return ROVER_OK;
 }
 
 static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse)
