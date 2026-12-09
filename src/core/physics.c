@@ -42,6 +42,12 @@ static size_t physics_find_free_slot(const physics_world_t *world);
 /* Excludes trailing vacancies from the iteration range. */
 static void physics_trim_slots(physics_world_t *world);
 
+/* Contact detection only reads body properties and a snapshot of its centre. */
+typedef struct {
+    const physics_body_t *body;
+    vec3_t position;
+} physics_shape_pose_t;
+
 /* A collision participant borrows a body and its mutable position for one solver pass. */
 typedef struct {
     physics_body_t *body;
@@ -90,24 +96,27 @@ static void physics_solve_all(physics_world_t *world, vec3_t *positions);
 /* One Jacobi pass over unique pairs. */
 static void physics_solve_pass(physics_world_t *world, vec3_t *positions);
 
+/* Solves each occupied pair whose first slot is first. */
+static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first);
+
 /* Separates one overlapping pair and applies an impulse. */
 static void physics_solve_pair(physics_participant_t a, physics_participant_t b);
 
 /* True when the shapes overlap. Normal points from A toward B. */
-static bool physics_contact(physics_hit_t *out, physics_participant_t a,
-                            physics_participant_t b);
+static bool physics_contact(physics_hit_t *out, physics_shape_pose_t a,
+                            physics_shape_pose_t b);
 
 /* Sphere versus sphere. */
-static bool physics_sphere_sphere(physics_hit_t *out, physics_participant_t a,
-                                  physics_participant_t b);
+static bool physics_sphere_sphere(physics_hit_t *out, physics_shape_pose_t a,
+                                  physics_shape_pose_t b);
 
 /* AABB versus AABB. */
-static bool physics_aabb_aabb(physics_hit_t *out, physics_participant_t a,
-                              physics_participant_t b);
+static bool physics_aabb_aabb(physics_hit_t *out, physics_shape_pose_t a,
+                              physics_shape_pose_t b);
 
 /* Sphere A versus AABB B. */
-static bool physics_sphere_aabb(physics_hit_t *out, physics_participant_t a,
-                                physics_participant_t b);
+static bool physics_sphere_aabb(physics_hit_t *out, physics_shape_pose_t sphere,
+                                physics_shape_pose_t box);
 
 /* Sphere center inside the box. */
 static bool physics_sphere_inside(vec3_t local, vec3_t half, float radius_m, physics_hit_t *out);
@@ -370,17 +379,22 @@ static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
 
 static void physics_solve_pass(physics_world_t *world, vec3_t *positions)
 {
-    for (size_t i = 0; i < world->count; i++) {
-        if (!world->bodies[i].occupied)
-            continue;
+    assert(world != NULL && positions != NULL);
+    for (size_t first = 0; first < world->count; first++) {
+        if (world->bodies[first].occupied)
+            physics_solve_neighbors(world, positions, first);
+    }
+}
 
-        physics_participant_t a = { .body = &world->bodies[i], .position = &positions[i] };
-        for (size_t j = i + 1; j < world->count; j++) {
-            if (!world->bodies[j].occupied)
-                continue;
-            physics_participant_t b = { .body = &world->bodies[j], .position = &positions[j] };
-            physics_solve_pair(a, b);
-        }
+static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first)
+{
+    assert(world != NULL && positions != NULL && first < world->count);
+    physics_participant_t a = { .body = &world->bodies[first], .position = &positions[first] };
+    for (size_t next = first + 1; next < world->count; next++) {
+        if (!world->bodies[next].occupied)
+            continue;
+        physics_participant_t b = { .body = &world->bodies[next], .position = &positions[next] };
+        physics_solve_pair(a, b);
     }
 }
 
@@ -424,7 +438,9 @@ static void physics_solve_pair(physics_participant_t a, physics_participant_t b)
     assert(a.position != NULL && b.position != NULL);
     physics_hit_t hit = {0};
 
-    if (!physics_contact(&hit, a, b))
+    physics_shape_pose_t first = { .body = a.body, .position = *a.position };
+    physics_shape_pose_t second = { .body = b.body, .position = *b.position };
+    if (!physics_contact(&hit, first, second))
         return;
     physics_separate(a, b, hit);
     float restitution = a.body->restitution < b.body->restitution
@@ -434,8 +450,8 @@ static void physics_solve_pair(physics_participant_t a, physics_participant_t b)
     physics_mark_ground(a.body, b.body, hit.normal);
 }
 
-static bool physics_contact(physics_hit_t *out, physics_participant_t a,
-                            physics_participant_t b)
+static bool physics_contact(physics_hit_t *out, physics_shape_pose_t a,
+                            physics_shape_pose_t b)
 {
     if (a.body->shape == PHYSICS_SHAPE_SPHERE && b.body->shape == PHYSICS_SHAPE_SPHERE)
         return physics_sphere_sphere(out, a, b);
@@ -506,12 +522,11 @@ static void physics_mark_ground(physics_body_t *a, physics_body_t *b, vec3_t nor
         a->on_ground = true;
 }
 
-static bool physics_sphere_sphere(physics_hit_t *out, physics_participant_t a,
-                                  physics_participant_t b)
+static bool physics_sphere_sphere(physics_hit_t *out, physics_shape_pose_t a,
+                                  physics_shape_pose_t b)
 {
     assert(a.body != NULL && b.body != NULL);
-    assert(a.position != NULL && b.position != NULL);
-    vec3_t delta = vec_sub(*b.position, *a.position);
+    vec3_t delta = vec_sub(b.position, a.position);
     float dist = vec_length(delta);
     float need = a.body->radius_m + b.body->radius_m;
 
@@ -527,12 +542,11 @@ static bool physics_sphere_sphere(physics_hit_t *out, physics_participant_t a,
     return true;
 }
 
-static bool physics_aabb_aabb(physics_hit_t *out, physics_participant_t a,
-                              physics_participant_t b)
+static bool physics_aabb_aabb(physics_hit_t *out, physics_shape_pose_t a,
+                              physics_shape_pose_t b)
 {
     assert(a.body != NULL && b.body != NULL);
-    assert(a.position != NULL && b.position != NULL);
-    vec3_t delta = vec_sub(*b.position, *a.position);
+    vec3_t delta = vec_sub(b.position, a.position);
     vec3_t reach = vec_add(a.body->half_m, b.body->half_m);
     physics_axis_t x = physics_overlap_axis(delta.x, reach.x, vec_make(1.0f, 0.0f, 0.0f));
     physics_axis_t y = physics_overlap_axis(delta.y, reach.y, vec_up());
@@ -544,23 +558,22 @@ static bool physics_aabb_aabb(physics_hit_t *out, physics_participant_t a,
     return true;
 }
 
-static bool physics_sphere_aabb(physics_hit_t *out, physics_participant_t a,
-                                physics_participant_t b)
+static bool physics_sphere_aabb(physics_hit_t *out, physics_shape_pose_t sphere,
+                                physics_shape_pose_t box)
 {
-    assert(a.body != NULL && b.body != NULL);
-    assert(a.position != NULL && b.position != NULL);
-    vec3_t local = vec_sub(*a.position, *b.position);
-    vec3_t clamped = vec_clamp(local, vec_scale(b.body->half_m, -1.0f), b.body->half_m);
-    vec3_t closest = vec_add(*b.position, clamped);
-    vec3_t delta = vec_sub(*a.position, closest);
+    assert(sphere.body != NULL && box.body != NULL);
+    vec3_t local = vec_sub(sphere.position, box.position);
+    vec3_t clamped = vec_clamp(local, vec_scale(box.body->half_m, -1.0f), box.body->half_m);
+    vec3_t closest = vec_add(box.position, clamped);
+    vec3_t delta = vec_sub(sphere.position, closest);
     float dist = vec_length(delta);
 
-    if (dist > a.body->radius_m)
+    if (dist > sphere.body->radius_m)
         return false;
     if (dist <= PHYSICS_GAP_MIN)
-        return physics_sphere_inside(local, b.body->half_m, a.body->radius_m, out);
+        return physics_sphere_inside(local, box.body->half_m, sphere.body->radius_m, out);
     out->normal = vec_scale(delta, -1.0f / dist);
-    out->penetration_m = a.body->radius_m - dist;
+    out->penetration_m = sphere.body->radius_m - dist;
     return true;
 }
 
