@@ -42,21 +42,27 @@ typedef struct {
     mat4_t world;
     mesh_t mesh;
     texture_t texture;
+    bool occupied;
     bool visible;
 } scene_node_t;
 
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
-    size_t count;
+    size_t count; /* Slot iteration limit, including holes. */
 } scene_t;
 
 /* Clears the graph. */
 scene_status_t scene_init(scene_t *scene);
 
-/* Appends a node. Parent is NN_NONE or an existing index less than the new
+/* Allocates a slot above parent, reusing holes when possible. Parent is NN_NONE or an existing index less than the new
  * index. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
  * the graph is full, SCENE_ERR_PARENT when parent is not a legal root link. */
 scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent);
+
+/* Removes a leaf, preserving other indices and borrowed GPU handles. Remove bodies
+ * referring to the leaf first. The removed index is invalid until reassigned.
+ * Returns SCENE_ERR_PARENT for a node with children, or SCENE_ERR_BOUNDS for a vacant slot. */
+scene_status_t scene_remove(scene_t *scene, size_t node);
 
 /* Writes the local translation. Fails with SCENE_ERR_ARG on NULL.
  * Fails with SCENE_ERR_BOUNDS when node is outside the graph. */

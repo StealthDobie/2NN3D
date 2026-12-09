@@ -125,7 +125,7 @@ static physics_status_t physics_validate_body(const physics_world_t *world, size
 {
     if (world == NULL || world->scene == NULL)
         return PHYSICS_ERR_ARG;
-    if (body >= world->count)
+    if (body >= world->count || nn_is_none(world->bodies[body].node))
         return PHYSICS_ERR_BOUNDS;
     return PHYSICS_OK;
 }
@@ -149,7 +149,9 @@ static physics_status_t physics_pull(const physics_world_t *world, vec3_t *posit
         const physics_body_t *body = &world->bodies[idx];
         const scene_node_t *node = NULL;
 
-        if (body->node >= scene->count)
+        if (nn_is_none(body->node))
+            continue;
+        if (body->node >= scene->count || !scene->nodes[body->node].occupied)
             return PHYSICS_ERR_SCENE;
         node = &scene->nodes[body->node];
         if (!nn_is_none(node->parent))
@@ -164,6 +166,8 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
     size_t idx = 0;
 
     for (idx = 0; idx < world->count; idx++) {
+        if (nn_is_none(world->bodies[idx].node))
+            continue;
         scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node,
                                                    positions[idx]);
 
@@ -235,8 +239,10 @@ static void physics_integrate_all(physics_world_t *world, vec3_t *positions, flo
 {
     size_t idx = 0;
 
-    for (idx = 0; idx < world->count; idx++)
-        physics_integrate_body(&world->bodies[idx], &positions[idx], world->gravity_mps2, dt_s);
+    for (idx = 0; idx < world->count; idx++) {
+        if (!nn_is_none(world->bodies[idx].node))
+            physics_integrate_body(&world->bodies[idx], &positions[idx], world->gravity_mps2, dt_s);
+    }
 }
 
 static float physics_bottom(vec3_t position, const physics_body_t *body)
@@ -286,8 +292,10 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
 
     if (terrain == NULL)
         return;
-    for (idx = 0; idx < world->count; idx++)
-        physics_resolve_terrain(&world->bodies[idx], &positions[idx], terrain);
+    for (idx = 0; idx < world->count; idx++) {
+        if (!nn_is_none(world->bodies[idx].node))
+            physics_resolve_terrain(&world->bodies[idx], &positions[idx], terrain);
+    }
 }
 
 static physics_axis_t physics_overlap_axis(float delta, float reach, vec3_t positive)
@@ -481,11 +489,15 @@ static void physics_solve_pass(physics_world_t *world, vec3_t *positions)
     size_t i = 0;
 
     for (i = 0; i < world->count; i++) {
-        size_t j = 0;
+        if (nn_is_none(world->bodies[i].node))
+            continue;
 
-        for (j = i + 1; j < world->count; j++)
+        for (size_t j = i + 1; j < world->count; j++) {
+            if (nn_is_none(world->bodies[j].node))
+                continue;
             physics_solve_pair(&world->bodies[i], &positions[i],
                                &world->bodies[j], &positions[j]);
+        }
     }
 }
 
@@ -509,15 +521,16 @@ physics_status_t physics_init(physics_world_t *world, scene_t *scene)
 
 physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_desc_t desc)
 {
-    physics_body_t *body = NULL;
-
     if (world == NULL || out_body == NULL)
         return PHYSICS_ERR_ARG;
-    if (world->count >= (size_t)PHYSICS_MAX_BODIES)
-        return PHYSICS_ERR_FULL;
-    if (desc.inverse_mass < 0.0f)
+    if (nn_is_none(desc.node) || desc.inverse_mass < 0.0f)
         return PHYSICS_ERR_ARG;
-    body = &world->bodies[world->count];
+    size_t slot = 0;
+    while (slot < world->count && !nn_is_none(world->bodies[slot].node))
+        slot++;
+    if (slot == PHYSICS_MAX_BODIES)
+        return PHYSICS_ERR_FULL;
+    physics_body_t *body = &world->bodies[slot];
     body->node = desc.node;
     body->shape = desc.shape;
     body->radius_m = desc.radius_m;
@@ -529,8 +542,18 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
     body->friction = desc.friction;
     body->max_horizontal_mps = desc.max_horizontal_mps;
     body->on_ground = false;
-    *out_body = world->count;
-    world->count += 1;
+    *out_body = slot;
+    if (slot == world->count)
+        world->count++;
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_remove(physics_world_t *world, size_t body)
+{
+    PHYSICS_TRY(physics_validate_body(world, body));
+    world->bodies[body].node = NN_NONE;
+    while (world->count > 0 && nn_is_none(world->bodies[world->count - 1].node))
+        world->count--;
     return PHYSICS_OK;
 }
 
