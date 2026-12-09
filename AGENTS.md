@@ -48,6 +48,8 @@ vec3_t wish = control_wish_dir(forward, forward_axis, strafe);
 
 A parent index is lower than its child, so `scene_update` is one forward pass. Physics bodies are roots. A terrain node stays at the origin with scale 1, because physics samples the heightfield in world space. The game picks the fixed step through `timestep_t`; the rover steps at 60 Hz, runs at most 5 steps per frame, and clamps frame time to 0.25 s. A frame may run zero steps, so one-frame input that must reach the simulation is latched (`control_latch`) rather than read inside a step.
 
+Keep an `nn_ref_t` for a node or body across frames or graph edits and resolve it before use.
+
 The renderer interpolates between fixed-step poses. Use the ordinary setters inside a fixed step.
 For frame-driven position or rotation, use the matching `scene_set_*_immediate` setter to update
 both endpoints without disturbing other motion. A whole-scene reset takes a fresh snapshot.
