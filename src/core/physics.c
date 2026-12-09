@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stddef.h>
 
+#include "generation.h"
 #include "nn3d/id.h"
 #include "nn3d/physics.h"
 
@@ -159,9 +160,16 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
     size_t slot = physics_find_free_slot(world);
     if (slot == PHYSICS_MAX_BODIES)
         return PHYSICS_ERR_FULL;
+    nn_ref_t node = {0};
+    if (scene_capture_ref(world->scene, &node, desc.node) != SCENE_OK)
+        return PHYSICS_ERR_SCENE;
+    uint64_t generation = nn_issue_generation();
+    if (generation == 0)
+        return PHYSICS_ERR_FULL;
     physics_body_t *body = &world->bodies[slot];
+    world->bodies[slot].generation = generation;
     body->occupied = true;
-    body->node = desc.node;
+    body->node = node;
     body->shape = desc.shape;
     body->radius_m = desc.radius_m;
     body->half_m = desc.half_m;
@@ -175,6 +183,26 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
     *out_body = slot;
     if (slot == world->count)
         world->count++;
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_capture_ref(const physics_world_t *world, nn_ref_t *out, size_t body)
+{
+    if (out == NULL)
+        return PHYSICS_ERR_ARG;
+    PHYSICS_TRY(physics_validate_body(world, body));
+    *out = (nn_ref_t){ .slot = body, .generation = world->bodies[body].generation };
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_resolve_ref(const physics_world_t *world, size_t *out, nn_ref_t ref)
+{
+    if (out == NULL)
+        return PHYSICS_ERR_ARG;
+    PHYSICS_TRY(physics_validate_body(world, ref.slot));
+    if (world->bodies[ref.slot].generation != ref.generation)
+        return PHYSICS_ERR_BOUNDS;
+    *out = ref.slot;
     return PHYSICS_OK;
 }
 
@@ -273,9 +301,10 @@ static physics_status_t physics_pull(const physics_world_t *world, vec3_t *posit
 
         if (!body->occupied)
             continue;
-        if (body->node >= scene->count || !scene->nodes[body->node].occupied)
+        size_t slot = NN_NONE;
+        if (scene_resolve_ref(scene, &slot, body->node) != SCENE_OK)
             return PHYSICS_ERR_SCENE;
-        const scene_node_t *node = &scene->nodes[body->node];
+        const scene_node_t *node = &scene->nodes[slot];
         if (!nn_is_none(node->parent))
             return PHYSICS_ERR_SCENE;
         positions[idx] = node->position;
@@ -313,7 +342,7 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
     for (size_t idx = 0; idx < world->count; idx++) {
         if (!world->bodies[idx].occupied)
             continue;
-        scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node,
+        scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node.slot,
                                                    positions[idx]);
 
         if (status != SCENE_OK)

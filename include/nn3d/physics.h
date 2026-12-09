@@ -31,7 +31,7 @@ typedef enum {
  * max_horizontal_mps is 0 when horizontal speed is unlimited.
  * on_ground is set by the last step. */
 typedef struct {
-    size_t node;
+    nn_ref_t node;
     physics_shape_t shape;
     float radius_m;
     vec3_t half_m;
@@ -41,6 +41,7 @@ typedef struct {
     float restitution;
     float friction;
     float max_horizontal_mps;
+    uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
     bool on_ground;
 } physics_body_t;
@@ -82,8 +83,15 @@ physics_status_t physics_init(physics_world_t *world, scene_t *scene);
 /* Appends a dynamic or static body on a root node. */
 physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_desc_t desc);
 
+/* Captures a live body for later use. Both pointers are required. */
+physics_status_t physics_capture_ref(const physics_world_t *world, nn_ref_t *out, size_t body);
+
+/* Resolves a captured reference for immediate use. Both pointers are required.
+ * A removed or replaced body returns PHYSICS_ERR_BOUNDS without writing the output. */
+physics_status_t physics_resolve_ref(const physics_world_t *world, size_t *out, nn_ref_t ref);
+
 /* Releases one body slot. The scene node survives. Returns PHYSICS_ERR_BOUNDS
- * for a vacant or unknown slot. Discard its index before reuse. See #34 for generation checks. */
+ * for a vacant or unknown slot. Use physics_capture_ref for references kept across edits. */
 physics_status_t physics_remove(physics_world_t *world, size_t body);
 
 /* Replaces the acceleration consumed by the next step. */

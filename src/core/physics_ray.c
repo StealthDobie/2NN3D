@@ -23,10 +23,15 @@ physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t
     float fraction = 1;
     for (size_t idx = 0; idx < world->count; idx++) {
         const physics_body_t *body = &world->bodies[idx];
-        if (!body->occupied || body->node == ray.ignore_node)
+        if (!body->occupied)
+            continue;
+        size_t node = NN_NONE;
+        if (scene_resolve_ref(world->scene, &node, body->node) != SCENE_OK)
+            return PHYSICS_ERR_SCENE;
+        if (node == ray.ignore_node)
             continue;
         vec3_t center = vec_zero();
-        scene_status_t status = scene_world_position(world->scene, &center, body->node);
+        scene_status_t status = scene_world_position(world->scene, &center, node);
         if (status != SCENE_OK)
             return PHYSICS_ERR_SCENE;
         fraction = fminf(fraction, physics_find_hit(ray, body, center));
