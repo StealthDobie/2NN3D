@@ -345,7 +345,7 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
     mvp = mat_mul(view_proj, node->world);
-    if (!mat_sphere_visible(mvp, node->mesh.radius_m))
+    if (!mat_is_sphere_visible(mvp, node->mesh.radius_m))
         return;
     render_fill_normal(normal, node->world);
     render_mat4(renderer->mesh_mvp, mvp);
