@@ -54,8 +54,8 @@ typedef struct {
 /* Clears the graph. */
 scene_status_t scene_init(scene_t *scene);
 
-/* Allocates a slot above parent, reusing holes when possible. Parent is NN_NONE or an existing index less than the new
- * index. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
+/* Allocates a slot above parent, reusing holes when possible. Parent must be a live node
+ * or NN_NONE. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
  * the graph is full, SCENE_ERR_PARENT when parent is not a legal root link. */
 scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent);
 
