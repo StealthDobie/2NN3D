@@ -149,6 +149,8 @@ static void test_scene_reference(void)
     scene_t scene = {0};
     size_t slot = NN_NONE;
     nn_ref_t ref = {0};
+    test_check(nn_ref_is_none(NN_REF_NONE), "absent reference has no slot");
+    test_check(!nn_ref_is_none(ref), "slot zero is distinct from an absent reference");
     size_t resolved = NN_NONE;
     test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_BOUNDS,
                "unissued reference is invalid");

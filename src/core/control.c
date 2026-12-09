@@ -72,8 +72,8 @@ control_status_t control_init(control_t *control, control_cfg_t cfg)
 
     *control = (control_t){
         .cfg = cfg,
-        .node = { .slot = NN_NONE },
-        .body = { .slot = NN_NONE },
+        .node = NN_REF_NONE,
+        .body = NN_REF_NONE,
         .drive = CONTROL_DRIVE_PHYSICS,
         .jump_latched = false
     };
@@ -90,7 +90,7 @@ control_status_t control_attach(control_t *control, size_t node, size_t body,
 
     nn_ref_t node_ref = {0};
     CONTROL_TRY(control_from_scene(scene_capture_ref(control->cfg.scene, &node_ref, node)));
-    nn_ref_t body_ref = { .slot = NN_NONE };
+    nn_ref_t body_ref = NN_REF_NONE;
     if (drive == CONTROL_DRIVE_PHYSICS)
         CONTROL_TRY(control_from_physics(
             physics_capture_ref(control->cfg.physics, &body_ref, body)));
@@ -138,7 +138,7 @@ control_status_t control_drive(control_t *control, float dt_s)
 
 static control_status_t control_validate_attached(const control_t *control)
 {
-    if (control == NULL || nn_is_none(control->node.slot))
+    if (control == NULL || nn_ref_is_none(control->node))
         return CONTROL_ERR_ARG;
     size_t slot = NN_NONE;
     CONTROL_TRY(control_from_scene(scene_resolve_ref(control->cfg.scene, &slot, control->node)));
@@ -190,7 +190,7 @@ static control_status_t control_push_body(control_t *control)
     const input_t *input = control->cfg.input;
     vec3_t forward = vec_zero();
 
-    assert(!nn_is_none(control->body.slot));
+    assert(!nn_ref_is_none(control->body));
     CONTROL_TRY(control_from_scene(
         scene_planar_forward(control->cfg.scene, &forward, control->node.slot)));
 

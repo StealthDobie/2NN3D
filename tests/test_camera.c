@@ -108,7 +108,7 @@ static void test_camera_chase(void)
     scene_update(&scene);
     test_check(scene_world_position(&scene, &world, node) == SCENE_OK, "free world");
     test_check(test_near_vec(world, behind), "detach keeps the world position");
-    test_check(nn_is_none(camera.follow.slot), "detached camera follows nothing");
+    test_check(nn_ref_is_none(camera.follow), "detached camera follows nothing");
 }
 
 static void test_camera_boom_limits(void)
