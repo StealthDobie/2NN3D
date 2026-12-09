@@ -1,6 +1,7 @@
 #ifndef ROVER_DEMO_H
 #define ROVER_DEMO_H
 
+#include "nn3d/audio.h"
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
 #include "nn3d/render.h"
@@ -64,6 +65,7 @@ typedef struct {
  * show_colliders is the debug wireframe flag. */
 typedef struct {
     demo_host_t host;
+    audio_sound_t *switch_sound;
     terrain_t terrain;
     skybox_t sky;
     mesh_t rover_mesh;

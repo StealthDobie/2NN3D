@@ -3,6 +3,7 @@
 
 import math
 import struct
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,9 +174,21 @@ def assert_outward(vertices, indices):
             raise SystemExit("inward triangle at %s" % (center,))
 
 
+def write_switch_sound():
+    """Generate a short, gently tapered camera-switch tone."""
+    rate = 22050
+    frames = rate // 8
+    with wave.open(str(ROOT / "assets" / "switch.wav"), "wb") as clip:
+        clip.setparams((1, 2, rate, frames, "NONE", "not compressed"))
+        samples = (int(7000 * math.sin(math.pi * i / frames) ** 2
+                       * math.sin(math.tau * 660 * i / rate)) for i in range(frames))
+        clip.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
+
+
 def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
+    write_switch_sound()
     crate = box_mesh((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))
     rover = rover_mesh()
     assert_outward(*crate)

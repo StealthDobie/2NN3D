@@ -241,6 +241,8 @@ void demo_deinit(demo_t *demo)
 {
     if (demo == NULL)
         return;
+    audio_sound_destroy(demo->switch_sound);
+    demo->switch_sound = NULL;
     mesh_deinit(&demo->rover_mesh);
     mesh_deinit(&demo->crate_mesh);
     mesh_deinit(&demo->terrain_mesh);
@@ -340,6 +342,11 @@ static demo_status_t demo_init_rig(demo_t *demo)
 
 static demo_status_t demo_load(demo_t *demo)
 {
+    char sound_path[PATH_BYTES] = {0};
+    if (demo_path(demo, sound_path, "switch.wav") != DEMO_OK)
+        return DEMO_ERR_LIMIT;
+    if (audio_sound_create(&demo->switch_sound, sound_path) != AUDIO_OK)
+        return DEMO_ERR_IO;
     DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
@@ -536,6 +543,12 @@ static demo_status_t demo_apply_edges(demo_t *demo)
 {
     const input_t *in = demo->host.input;
 
+    if (input_is_pressed(in, DEMO_ACTION_TOGGLE)) {
+        /* A missing playback device must leave camera switching available. */
+        audio_status_t status = audio_play(demo->switch_sound);
+        if (status != AUDIO_OK && status != AUDIO_ERR_DEVICE)
+            return DEMO_ERR_IO;
+    }
     if (input_is_pressed(in, DEMO_ACTION_TOGGLE) && demo->chase)
         DEMO_TRY(demo_to_free(demo));
     else if (input_is_pressed(in, DEMO_ACTION_TOGGLE))
