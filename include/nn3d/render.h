@@ -9,6 +9,7 @@
 #include "nn3d/hud.h"
 #include "nn3d/physics.h"
 #include "nn3d/shader.h"
+#include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
 
 enum {
@@ -37,6 +38,7 @@ typedef struct {
     vec3_t light_dir;
     float ambient;
     vec3_t line_color;
+    shadow_cfg_t shadow;
 } render_env_t;
 
 /* One presented view. scene, camera, sky, and physics are borrowed.
@@ -61,6 +63,13 @@ typedef struct {
     shader_t mesh;
     shader_t sky;
     shader_t line;
+    uint32_t shadow_depth;
+    uint32_t shadow_framebuffer;
+    mat4_t shadow_clip;
+    int32_t mesh_shadow_clip;
+    int32_t mesh_shadow_map;
+    int32_t mesh_shadow_strength;
+    int32_t mesh_shadow_bias;
     int32_t mesh_mvp;
     int32_t mesh_normal;
     int32_t mesh_light;

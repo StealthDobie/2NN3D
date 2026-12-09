@@ -44,6 +44,7 @@ add_library(nn3d_core STATIC
     src/core/timestep.c
     src/core/input.c
     src/core/scene.c
+    src/core/shadow.c
     src/core/mesh.c
     src/core/terrain.c
     src/core/physics_ray.c
@@ -96,6 +97,7 @@ add_library(nn3d STATIC
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render.c
+    src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
