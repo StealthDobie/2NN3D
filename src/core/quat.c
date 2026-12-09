@@ -5,6 +5,7 @@
 
 #include "nn3d/quat.h"
 
+static const float QUAT_REVERSE = -1.0f;
 static const float QUAT_HALF = 0.5f;
 static const float QUAT_DOUBLE = 2.0f;
 static const float QUAT_POLE_EPS = 0.000001f;
@@ -15,6 +16,21 @@ static quat_t quat_axis_angle(vec3_t axis, float radians);
 /* Rotates one basis vector using a unit quaternion. */
 static vec3_t quat_rotate(quat_t rotation, vec3_t v);
 
+quat_status_t quat_normalize(quat_t *out, quat_t rotation)
+{
+    if (out == NULL)
+        return QUAT_ERR_ARG;
+    float length = hypotf(hypotf(rotation.imaginary.x, rotation.imaginary.y),
+                          hypotf(rotation.imaginary.z, rotation.w));
+    if (!(length > 0) || !isfinite(length))
+        return QUAT_ERR_ARG;
+    rotation.imaginary = vec_make(rotation.imaginary.x / length, rotation.imaginary.y / length,
+                             rotation.imaginary.z / length);
+    rotation.w /= length;
+    *out = rotation;
+    return QUAT_OK;
+}
+
 quat_t quat_identity(void)
 {
     return (quat_t){ .w = 1.0f };
@@ -22,23 +38,24 @@ quat_t quat_identity(void)
 
 quat_t quat_mul(quat_t left, quat_t right)
 {
-    vec3_t sum = vec_add(vec_scale(left.axis, right.w), vec_scale(right.axis, left.w));
+    vec3_t sum = vec_add(vec_scale(left.imaginary, right.w), vec_scale(right.imaginary, left.w));
     return (quat_t){
-        .axis = vec_add(sum, vec_cross(left.axis, right.axis)),
-        .w = left.w * right.w - vec_dot(left.axis, right.axis)
+        .imaginary = vec_add(sum, vec_cross(left.imaginary, right.imaginary)),
+        .w = left.w * right.w - vec_dot(left.imaginary, right.imaginary)
     };
 }
 
 quat_t quat_nlerp(quat_t previous, quat_t current, float alpha)
 {
     assert(alpha >= 0 && alpha <= 1);
-    float dot = vec_dot(previous.axis, current.axis) + previous.w * current.w;
+    float dot = vec_dot(previous.imaginary, current.imaginary) + previous.w * current.w;
     float weight = dot < 0 ? -alpha : alpha;
-    vec3_t axis = vec_add(vec_scale(previous.axis, 1 - alpha), vec_scale(current.axis, weight));
+    vec3_t axis = vec_add(vec_scale(previous.imaginary, 1 - alpha),
+                          vec_scale(current.imaginary, weight));
     float w = previous.w * (1 - alpha) + current.w * weight;
     float length = sqrtf(vec_dot(axis, axis) + w * w);
     assert(length > 0);
-    return (quat_t){ .axis = vec_scale(axis, 1 / length), .w = w / length };
+    return (quat_t){ .imaginary = vec_scale(axis, 1 / length), .w = w / length };
 }
 
 quat_t quat_from_euler(vec3_t radians)
@@ -52,7 +69,7 @@ quat_t quat_from_euler(vec3_t radians)
 vec3_t quat_euler(quat_t rotation)
 {
     mat4_t matrix = quat_matrix(rotation);
-    vec3_t back = vec_scale(mat_forward(matrix), -1.0f);
+    vec3_t back = vec_scale(mat_forward(matrix), QUAT_REVERSE);
     vec3_t right = mat_right(matrix);
     float horizontal = hypotf(back.x, back.z);
     float pitch = atan2f(-back.y, horizontal);
@@ -72,11 +89,11 @@ mat4_t quat_matrix(quat_t rotation)
 static quat_t quat_axis_angle(vec3_t axis, float radians)
 {
     float half = radians * QUAT_HALF;
-    return (quat_t){ .axis = vec_scale(axis, sinf(half)), .w = cosf(half) };
+    return (quat_t){ .imaginary = vec_scale(axis, sinf(half)), .w = cosf(half) };
 }
 
 static vec3_t quat_rotate(quat_t rotation, vec3_t v)
 {
-    vec3_t twice = vec_scale(vec_cross(rotation.axis, v), QUAT_DOUBLE);
-    return vec_add(v, vec_add(vec_scale(twice, rotation.w), vec_cross(rotation.axis, twice)));
+    vec3_t twice = vec_scale(vec_cross(rotation.imaginary, v), QUAT_DOUBLE);
+    return vec_add(v, vec_add(vec_scale(twice, rotation.w), vec_cross(rotation.imaginary, twice)));
 }

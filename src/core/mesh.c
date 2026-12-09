@@ -1,5 +1,6 @@
 /* mesh.c: owns OBJ parsing into CPU vertex and index arrays. */
 
+#include <math.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -109,6 +110,18 @@ static mesh_vertex_t mesh_make_vertex(const mesh_parse_t *parse, mesh_key_t key)
 
 /* Copies the used vertices into an owned CPU mesh. */
 static mesh_status_t mesh_parse_publish(const mesh_parse_t *parse, mesh_cpu_t *out_cpu);
+
+float mesh_radius(const mesh_cpu_t *cpu)
+{
+    if (cpu == NULL || cpu->vertices == NULL)
+        return 0;
+    float squared = 0.0f;
+    for (size_t idx = 0; idx < cpu->vertex_count; idx++) {
+        const mesh_vertex_t *v = &cpu->vertices[idx];
+        squared = fmaxf(squared, v->px * v->px + v->py * v->py + v->pz * v->pz);
+    }
+    return sqrtf(squared);
+}
 
 mesh_t mesh_empty(void)
 {

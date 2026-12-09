@@ -36,6 +36,12 @@ typedef struct {
     vec3_t normal;
 } physics_axis_t;
 
+/* Finds the first vacancy or the append position. */
+static size_t physics_find_free_slot(const physics_world_t *world);
+
+/* Excludes trailing vacancies from the iteration range. */
+static void physics_trim_slots(physics_world_t *world);
+
 /* A collision participant borrows a body and its mutable position for one solver pass. */
 typedef struct {
     physics_body_t *body;
@@ -141,12 +147,11 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
         return PHYSICS_ERR_ARG;
     if (nn_is_none(desc.node) || desc.inverse_mass < 0.0f)
         return PHYSICS_ERR_ARG;
-    size_t slot = 0;
-    while (slot < world->count && !nn_is_none(world->bodies[slot].node))
-        slot++;
+    size_t slot = physics_find_free_slot(world);
     if (slot == PHYSICS_MAX_BODIES)
         return PHYSICS_ERR_FULL;
     physics_body_t *body = &world->bodies[slot];
+    body->occupied = true;
     body->node = desc.node;
     body->shape = desc.shape;
     body->radius_m = desc.radius_m;
@@ -167,9 +172,9 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
 physics_status_t physics_remove(physics_world_t *world, size_t body)
 {
     PHYSICS_TRY(physics_validate_body(world, body));
-    world->bodies[body].node = NN_NONE;
-    while (world->count > 0 && nn_is_none(world->bodies[world->count - 1].node))
-        world->count--;
+    assert(world->bodies[body].occupied);
+    world->bodies[body].occupied = false;
+    physics_trim_slots(world);
     return PHYSICS_OK;
 }
 
@@ -216,13 +221,29 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     return physics_push(world, positions);
 }
 
+static size_t physics_find_free_slot(const physics_world_t *world)
+{
+    assert(world != NULL && world->count <= PHYSICS_MAX_BODIES);
+    size_t slot = 0;
+    while (slot < world->count && world->bodies[slot].occupied)
+        slot++;
+    return slot;
+}
+
 static physics_status_t physics_validate_body(const physics_world_t *world, size_t body)
 {
     if (world == NULL || world->scene == NULL)
         return PHYSICS_ERR_ARG;
-    if (body >= world->count || nn_is_none(world->bodies[body].node))
+    if (body >= world->count || !world->bodies[body].occupied)
         return PHYSICS_ERR_BOUNDS;
     return PHYSICS_OK;
+}
+
+static void physics_trim_slots(physics_world_t *world)
+{
+    assert(world != NULL && world->count <= PHYSICS_MAX_BODIES);
+    while (world->count > 0 && !world->bodies[world->count - 1].occupied)
+        world->count--;
 }
 
 static physics_status_t physics_validate_step(const physics_world_t *world, float dt_s)
@@ -241,7 +262,7 @@ static physics_status_t physics_pull(const physics_world_t *world, vec3_t *posit
         const scene_t *scene = world->scene;
         const physics_body_t *body = &world->bodies[idx];
 
-        if (nn_is_none(body->node))
+        if (!body->occupied)
             continue;
         if (body->node >= scene->count || !scene->nodes[body->node].occupied)
             return PHYSICS_ERR_SCENE;
@@ -256,7 +277,7 @@ static physics_status_t physics_pull(const physics_world_t *world, vec3_t *posit
 static void physics_integrate_all(physics_world_t *world, vec3_t *positions, float dt_s)
 {
     for (size_t idx = 0; idx < world->count; idx++) {
-        if (!nn_is_none(world->bodies[idx].node))
+        if (world->bodies[idx].occupied)
             physics_integrate_body(&world->bodies[idx], &positions[idx], world->gravity_mps2, dt_s);
     }
 }
@@ -267,7 +288,7 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
     if (terrain == NULL)
         return;
     for (size_t idx = 0; idx < world->count; idx++) {
-        if (!nn_is_none(world->bodies[idx].node))
+        if (world->bodies[idx].occupied)
             physics_resolve_terrain(&world->bodies[idx], &positions[idx], terrain);
     }
 }
@@ -281,7 +302,7 @@ static void physics_solve_all(physics_world_t *world, vec3_t *positions)
 static physics_status_t physics_push(physics_world_t *world, const vec3_t *positions)
 {
     for (size_t idx = 0; idx < world->count; idx++) {
-        if (nn_is_none(world->bodies[idx].node))
+        if (!world->bodies[idx].occupied)
             continue;
         scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node,
                                                    positions[idx]);
@@ -350,12 +371,12 @@ static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
 static void physics_solve_pass(physics_world_t *world, vec3_t *positions)
 {
     for (size_t i = 0; i < world->count; i++) {
-        if (nn_is_none(world->bodies[i].node))
+        if (!world->bodies[i].occupied)
             continue;
 
         physics_participant_t a = { .body = &world->bodies[i], .position = &positions[i] };
         for (size_t j = i + 1; j < world->count; j++) {
-            if (nn_is_none(world->bodies[j].node))
+            if (!world->bodies[j].occupied)
                 continue;
             physics_participant_t b = { .body = &world->bodies[j], .position = &positions[j] };
             physics_solve_pair(a, b);

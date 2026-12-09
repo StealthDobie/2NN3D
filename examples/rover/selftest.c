@@ -105,6 +105,9 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
 {
     if (rover == NULL)
         return SELFTEST_ERR_ARG;
+    /* Exercise the uploaded mesh and texture handles in a second scene. */
+    if (demo_rebuild(&rover->demo) != DEMO_OK)
+        return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_forward(rover));
     SELFTEST_TRY(selftest_strafe(rover));
     SELFTEST_TRY(selftest_push(rover));
@@ -209,8 +212,14 @@ static void selftest_release_all(rover_t *rover)
 
 static selftest_status_t selftest_reset(rover_t *rover)
 {
-    if (demo_reset(&rover->demo) != DEMO_OK)
+    demo_status_t reset = demo_reset(&rover->demo);
+    if (reset != DEMO_OK)
         return SELFTEST_ERR_RUN;
+    for (size_t i = 0; i < PARTICLE_CAPACITY; i++) {
+        size_t node = rover->demo.dust_nodes[i];
+        if (rover->demo.dust.slots[i].remaining_s != 0 || rover->scene.nodes[node].visible)
+            return SELFTEST_ERR_RUN;
+    }
     return SELFTEST_OK;
 }
 

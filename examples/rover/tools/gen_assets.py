@@ -184,7 +184,7 @@ def write_switch_sound():
                        * math.sin(math.tau * 660 * i / rate)) for i in range(frames))
         clip.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
 
-# First line is player X/Z. Remaining records define collision props or input bindings.
+# Named records describe the player, collision props and input bindings in any order.
 COURSE = """player 0 16 0 0 0 1
 rock -16 -10 1.4 0 0 1 0 1
 rock 16 -6 1.1 0 0 0 0 1
