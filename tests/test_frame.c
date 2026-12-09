@@ -27,9 +27,13 @@ static void test_frame_paths(void);
 /* Tests the clip planes against inside, outside and crossing spheres. */
 static void test_frame_culling(void);
 
+/* Composed rotations preserve the existing Euler convention, including at a pole. */
+static void test_frame_quaternions(void);
+
 void test_frame_run(void)
 {
     test_frame_axes();
+    test_frame_quaternions();
     test_frame_motion();
     test_frame_view();
     test_frame_paths();
@@ -117,4 +121,17 @@ static void test_frame_culling(void)
     }
     clip = mat_mul(mat_translate(vec_make(2, 0, 0)), mat_scale(vec_make(3, 1, 1)));
     test_check(mat_sphere_visible(clip, 0.5f), "nonuniform scale reaches the frustum");
+}
+
+static void test_frame_quaternions(void)
+{
+    const vec3_t angles[] = { {0.4f, -0.8f, 0.3f}, {FRAME_QUARTER_TURN_RAD, 0.8f, 0.3f},
+                              {-FRAME_QUARTER_TURN_RAD, 0.8f, -0.3f} };
+    for (size_t idx = 0; idx < sizeof(angles) / sizeof(angles[0]); idx++) {
+        mat4_t expected = mat_from_trs(vec_zero(), angles[idx], vec_make(1, 1, 1));
+        quat_t rotation = quat_from_euler(angles[idx]);
+        mat4_t actual = quat_matrix(quat_from_euler(quat_euler(rotation)));
+        test_check(test_near_vec(mat_right(expected), mat_right(actual)), "Euler round trip right");
+        test_check(test_near_vec(mat_forward(expected), mat_forward(actual)), "round trip forward");
+    }
 }

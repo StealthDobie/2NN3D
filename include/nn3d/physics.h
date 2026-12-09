@@ -47,7 +47,7 @@ typedef struct {
 typedef struct {
     scene_t *scene;
     physics_body_t bodies[PHYSICS_MAX_BODIES];
-    size_t count;
+    size_t count; /* Slot iteration limit. Vacant bodies have node == NN_NONE. */
     vec3_t gravity_mps2;
 } physics_world_t;
 
@@ -67,6 +67,10 @@ physics_status_t physics_init(physics_world_t *world, scene_t *scene);
 
 /* Appends a dynamic or static body on a root node. */
 physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_desc_t desc);
+
+/* Releases one body slot. The scene node survives. Returns PHYSICS_ERR_BOUNDS
+ * for a vacant or unknown slot. Discard its index before another add reuses it. */
+physics_status_t physics_remove(physics_world_t *world, size_t body);
 
 /* Replaces the acceleration consumed by the next step. */
 physics_status_t physics_set_accel(physics_world_t *world, size_t body, vec3_t accel_mps2);
