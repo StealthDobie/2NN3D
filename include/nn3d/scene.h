@@ -21,7 +21,8 @@ typedef enum {
     SCENE_ERR_ARG = -1,
     SCENE_ERR_FULL = -2,
     SCENE_ERR_PARENT = -3,
-    SCENE_ERR_BOUNDS = -4
+    SCENE_ERR_BOUNDS = -4,
+    SCENE_ERR_CHILDREN = -5
 } scene_status_t;
 
 typedef enum {
@@ -42,21 +43,29 @@ typedef struct {
     mat4_t world;
     mesh_t mesh;
     texture_t texture;
+    bool occupied;
     bool visible;
 } scene_node_t;
 
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
-    size_t count;
+    size_t count; /* Slot iteration limit, including holes. */
 } scene_t;
 
 /* Clears the graph. */
 scene_status_t scene_init(scene_t *scene);
 
-/* Appends a node. Parent is NN_NONE or an existing index less than the new
- * index. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
- * the graph is full, SCENE_ERR_PARENT when parent is not a legal root link. */
+/* Allocates a slot above parent, reusing holes when possible. Parent must be a live node
+ * or NN_NONE. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
+ * no slot above parent is free (even if lower slots are vacant), or SCENE_ERR_PARENT
+ * when parent is not a legal root link. */
 scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent);
+
+/* Removes a leaf, preserving other indices and borrowed GPU handles. Remove bodies
+ * referring to the leaf first. The removed index is invalid until reassigned.
+ * Discard stale indices after removal. Generation-checked references are tracked in #34.
+ * Returns SCENE_ERR_CHILDREN for a node with children or SCENE_ERR_BOUNDS for a vacant slot. */
+scene_status_t scene_remove(scene_t *scene, size_t node);
 
 /* Writes the local translation. Fails with SCENE_ERR_ARG on NULL.
  * Fails with SCENE_ERR_BOUNDS when node is outside the graph. */

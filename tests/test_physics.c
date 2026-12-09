@@ -153,4 +153,9 @@ static void test_physics_errors(void)
     }
     test_check(added == (size_t)PHYSICS_MAX_BODIES, "world fills to capacity");
     test_check(!test_physics_add(&world, &body, root, PHYSICS_SHAPE_SPHERE), "world full");
+    test_check(physics_remove(&world, 0) == PHYSICS_OK, "release first body");
+    test_check(physics_remove(&world, 0) == PHYSICS_ERR_BOUNDS, "vacant body rejected");
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "skip vacant body");
+    test_check(test_physics_add(&world, &body, root, PHYSICS_SHAPE_SPHERE) && body == 0,
+               "reuse first body without moving other bodies");
 }
