@@ -437,7 +437,8 @@ static demo_status_t demo_add_player(demo_t *demo)
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &player->body, desc)));
     player->rotation = demo->course.player_rotation;
-    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z, DEMO_PLAYER_RADIUS_M);
+    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z,
+                              DEMO_PLAYER_RADIUS_M);
     return demo_from_scene(scene_set_position(demo->host.scene, player->node, player->spawn));
 }
 
