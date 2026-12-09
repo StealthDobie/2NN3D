@@ -84,6 +84,7 @@ endif()
 
 # nn3d: the core plus the window, GL resources, and the renderer.
 add_library(nn3d STATIC
+    src/platform/audio.c
     src/platform/window.c
     src/platform/host.c
     src/gfx/mesh_gpu.c

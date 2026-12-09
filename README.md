@@ -31,7 +31,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` runs two tests. `nn3d_core_test` is headless: it links only the SDL-free, GL-free core. `rover_self_test` opens a window, scripts the rover, and checks motion, the chase camera, and the pixels of a drawn frame; it carries the `gpu` label, so `ctest -LE gpu` skips it on a machine with no display. `rover --self-test frame.ppm` also saves the frame it checked.
+The native test suite checks the engine and the rover. Its audio test plays a WAV twice using SDL’s dummy output. `nn3d_core_test` is headless: it links only the SDL-free, GL-free core. `rover_self_test` opens a window, scripts the rover, and checks motion, the chase camera, and the pixels of a drawn frame; it carries the `gpu` label, so `ctest -LE gpu` skips it on a machine with no display. `rover --self-test frame.ppm` also saves the frame it checked.
 
 `cmake -DNN3D_HEADLESS=ON` builds just the core and its tests and needs neither SDL nor OpenGL.
 
@@ -45,7 +45,7 @@ CI uses one workflow file, `.github/workflows/ci.yml`. Its Linux job tests the h
 | Mouse | Look |
 | Space | Jump, or rise in free camera |
 | Left Ctrl | Descend in free camera |
-| C | Switch between chase camera and free flight |
+| C | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
 | R | Reset |
 | Esc | Quit |
