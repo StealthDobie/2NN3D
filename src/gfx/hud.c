@@ -109,7 +109,8 @@ static const uint8_t *hud_glyph(char letter)
 static void hud_draw(const render_vert_t *vertices, size_t count)
 {
     assert(vertices != NULL && count <= HUD_GLYPH_VERTS);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(*vertices)), vertices, GL_STREAM_DRAW);
+    GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(*vertices));
+    glBufferData(GL_ARRAY_BUFFER, bytes, vertices, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)count);
 }
 
