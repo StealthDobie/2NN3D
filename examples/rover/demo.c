@@ -37,6 +37,7 @@ static const camera_cfg_t DEMO_CAMERA = {
         .clearance_m = 0.12f,
         .min_length_m = 0.65f,
         .terrain_samples = 128,
+        .extension_s = 0.4f,
         .boom_per_px = 0.004f
     }
 };
@@ -268,12 +269,13 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
     return DEMO_OK;
 }
 
-demo_status_t demo_finish_frame(demo_t *demo)
+demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
 {
     if (demo == NULL || demo->host.camera == NULL)
         return DEMO_ERR_ARG;
-    DEMO_TRY(demo_from_camera(camera_update_obstructed(demo->host.camera, demo->host.scene,
-                                                      &demo->terrain, demo->host.physics)));
+    camera_obstacles_t obstacles = { .world = demo->host.physics, .terrain = &demo->terrain };
+    DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
+                                                elapsed_s)));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }

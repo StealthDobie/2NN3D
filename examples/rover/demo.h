@@ -92,7 +92,7 @@ demo_status_t demo_begin_frame(demo_t *demo);
 demo_status_t demo_substep(demo_t *demo, float dt_s);
 
 /* Places the chase camera after the last substep. */
-demo_status_t demo_finish_frame(demo_t *demo);
+demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s);
 
 /* Used by the scripted self-test to rebuild the graphs with the uploaded assets still live.
  * Requires an initialized demo. Reports the same spawn failures as demo_init. */

@@ -31,6 +31,7 @@ typedef struct {
     float clearance_m;  /* Inflates obstacles along the boom. */
     float min_length_m; /* Minimum eye-to-target distance, even if an obstacle overlaps it. */
     size_t terrain_samples;
+    float extension_s; /* Seconds to extend a full boom. Zero restores it instantly. */
 } camera_chase_t;
 
 typedef struct {
@@ -45,6 +46,7 @@ typedef struct {
     size_t node;
     size_t follow;
     float boom_rad;
+    float extension; /* Last successful eye distance as a fraction of the full boom. */
 } camera_t;
 
 /* Chase offset in the follow node's local frame. +Z sits behind local -Z.
@@ -78,6 +80,17 @@ camera_status_t camera_update(camera_t *camera, scene_t *scene);
  * world matrices must be current. The followed body is excluded. No-op in free flight. */
 camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
                                          const terrain_t *terrain, const physics_world_t *world);
+
+/* Optional collision sources. World matrices must be current. */
+typedef struct {
+    const terrain_t *terrain;
+    const physics_world_t *world;
+} camera_obstacles_t;
+
+/* Retracts immediately to the safe distance. Extends by elapsed_s / extension_s per frame.
+ * A zero elapsed time still handles a new obstacle. Invalid elapsed time returns CAMERA_ERR_ARG. */
+camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obstacles_t obstacles,
+                                  float elapsed_s);
 
 /* View matrix from the camera node's world pose. */
 camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view);
