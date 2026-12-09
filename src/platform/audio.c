@@ -25,8 +25,8 @@ audio_status_t audio_sound_create(audio_sound_t **out_sound, const char *path)
     audio_sound_t *sound = calloc(1, sizeof(*sound));
     if (sound == NULL)
         return AUDIO_ERR_ALLOC;
-    if (!SDL_LoadWAV(path, &sound->format, &sound->samples, &sound->bytes) ||
-        sound->bytes == 0 || sound->bytes > INT_MAX) {
+    bool loaded = SDL_LoadWAV(path, &sound->format, &sound->samples, &sound->bytes);
+    if (!loaded || sound->bytes == 0 || sound->bytes > INT_MAX) {
         audio_sound_destroy(sound);
         return AUDIO_ERR_FILE;
     }
@@ -34,7 +34,7 @@ audio_status_t audio_sound_create(audio_sound_t **out_sound, const char *path)
     return AUDIO_OK;
 }
 
-audio_status_t audio_play(audio_sound_t *sound)
+audio_status_t audio_sound_play(audio_sound_t *sound)
 {
     if (sound == NULL)
         return AUDIO_ERR_ARG;
@@ -43,11 +43,17 @@ audio_status_t audio_play(audio_sound_t *sound)
         if (status != AUDIO_OK)
             return status;
     }
-    if (!SDL_ClearAudioStream(sound->stream) ||
-        !SDL_PutAudioStreamData(sound->stream, sound->samples, (int)sound->bytes) ||
-        !SDL_FlushAudioStream(sound->stream) || !SDL_ResumeAudioStreamDevice(sound->stream))
-        return AUDIO_ERR_DEVICE;
-    return AUDIO_OK;
+    bool cleared = SDL_ClearAudioStream(sound->stream);
+    if (!cleared)
+        return AUDIO_ERR_STREAM;
+    bool queued = SDL_PutAudioStreamData(sound->stream, sound->samples, (int)sound->bytes);
+    if (!queued)
+        return AUDIO_ERR_STREAM;
+    bool flushed = SDL_FlushAudioStream(sound->stream);
+    if (!flushed)
+        return AUDIO_ERR_STREAM;
+    bool resumed = SDL_ResumeAudioStreamDevice(sound->stream);
+    return resumed ? AUDIO_OK : AUDIO_ERR_DEVICE;
 }
 
 void audio_sound_destroy(audio_sound_t *sound)
@@ -65,7 +71,8 @@ void audio_sound_destroy(audio_sound_t *sound)
 static audio_status_t audio_open_stream(audio_sound_t *sound)
 {
     assert(sound != NULL && sound->stream == NULL);
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+    bool started = SDL_InitSubSystem(SDL_INIT_AUDIO);
+    if (!started)
         return AUDIO_ERR_DEVICE;
     sound->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &sound->format,
                                               NULL, NULL);

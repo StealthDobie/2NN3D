@@ -3,11 +3,19 @@
 
 #include "nn3d/mat.h"
 
-/* Unit quaternion. xyz is the imaginary part, w the real part. */
+/* Unit quaternion. imaginary holds XYZ and w is the real part. */
 typedef struct {
-    vec3_t axis;
+    vec3_t imaginary;
     float w;
 } quat_t;
+
+typedef enum {
+    QUAT_OK = 0,
+    QUAT_ERR_ARG = -1
+} quat_status_t;
+
+/* Writes a unit rotation. Rejects NULL output or a zero or non-finite magnitude. */
+quat_status_t quat_normalize(quat_t *out, quat_t rotation);
 
 /* Rotation that leaves every vector unchanged. */
 quat_t quat_identity(void);

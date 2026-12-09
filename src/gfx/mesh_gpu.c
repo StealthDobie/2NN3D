@@ -1,7 +1,6 @@
 /* mesh_gpu.c: owns the vertex array and buffers of an uploaded mesh. */
 
 #include <assert.h>
-#include <math.h>
 #include <stddef.h>
 
 #include "gl.h"
@@ -14,9 +13,6 @@ enum {
     MESH_POSITION_FLOATS = 3,
     MESH_UV_FLOATS = 2
 };
-
-/* Computes a conservative local bounding radius from the borrowed vertex array. */
-static float mesh_radius(const mesh_cpu_t *cpu);
 
 /* Builds the GPU buffers. Deletes them on failure. */
 static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu);
@@ -121,15 +117,4 @@ static void mesh_delete_names(uint32_t vao, uint32_t vbo, uint32_t ebo)
         name = (GLuint)vao;
         glDeleteVertexArrays(1, &name);
     }
-}
-
-static float mesh_radius(const mesh_cpu_t *cpu)
-{
-    assert(cpu != NULL && cpu->vertices != NULL);
-    float squared = 0.0f;
-    for (size_t idx = 0; idx < cpu->vertex_count; idx++) {
-        const mesh_vertex_t *v = &cpu->vertices[idx];
-        squared = fmaxf(squared, v->px * v->px + v->py * v->py + v->pz * v->pz);
-    }
-    return sqrtf(squared);
 }

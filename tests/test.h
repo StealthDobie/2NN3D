@@ -36,12 +36,15 @@ void test_interpolation_run(void);
 void test_scene_run(void);
 void test_timestep_run(void);
 void test_input_run(void);
+void test_quat_run(void);
 void test_camera_run(void);
 void test_control_run(void);
 void test_physics_run(void);
 
 /* The file suites write their fixtures into dir. */
 void test_terrain_run(const char *dir);
+void test_particle_run(void);
+
 void test_mesh_run(const char *dir);
 
 #endif /* NN_TEST_H */

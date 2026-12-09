@@ -38,7 +38,7 @@ static void test_interpolation_poses(void)
     scene_snapshot(&scene);
     scene_set_position(&scene, root, vec_make(4, 0, 0));
     scene_set_scale(&scene, root, vec_make(1, 3, 1));
-    scene_set_rotation(&scene, root, (quat_t){ .axis = {0, 1, 0} });
+    scene_set_rotation(&scene, root, (quat_t){ .imaginary = {0, 1, 0} });
     const float alphas[] = {0, 0.5f, 1};
     const vec3_t forwards[] = {{0, 0, -1}, {-1, 0, 0}, {0, 0, 1}};
     for (size_t i = 0; i < sizeof(alphas) / sizeof(alphas[0]); i++) {
@@ -102,9 +102,9 @@ static void test_interpolation_errors(void)
 static void test_interpolation_antipodes(void)
 {
     quat_t from = quat_from_euler(vec_make(0, 1, 0));
-    quat_t to = { .axis = vec_scale(from.axis, -1), .w = -from.w };
+    quat_t to = { .imaginary = vec_scale(from.imaginary, -1), .w = -from.w };
     quat_t half = quat_nlerp(from, to, 0.5f);
     test_check(test_near_vec(mat_forward(quat_matrix(half)), mat_forward(quat_matrix(from))),
                "opposite quaternion signs do not cause a full turn");
-    test_check(test_near(vec_dot(half.axis, half.axis) + half.w * half.w, 1), "unit blend");
+    test_check(test_near(vec_dot(half.imaginary, half.imaginary) + half.w * half.w, 1), "unit blend");
 }

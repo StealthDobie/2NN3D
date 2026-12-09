@@ -22,7 +22,8 @@ typedef enum {
     SCENE_ERR_ARG = -1,
     SCENE_ERR_FULL = -2,
     SCENE_ERR_PARENT = -3,
-    SCENE_ERR_BOUNDS = -4
+    SCENE_ERR_BOUNDS = -4,
+    SCENE_ERR_CHILDREN = -5
 } scene_status_t;
 
 typedef enum {
@@ -72,14 +73,16 @@ typedef struct {
 /* Clears the graph. */
 scene_status_t scene_init(scene_t *scene);
 
-/* Allocates a slot above parent, reusing holes when possible. Parent is NN_NONE or an existing index less than the new
- * index. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
- * the graph is full, SCENE_ERR_PARENT when parent is not a legal root link. */
+/* Allocates a slot above parent, reusing holes when possible. Parent must be a live node
+ * or NN_NONE. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
+ * no slot above parent is free (even if lower slots are vacant), or SCENE_ERR_PARENT
+ * when parent is not a legal root link. */
 scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent);
 
 /* Removes a leaf, preserving other indices and borrowed GPU handles. Remove bodies
  * referring to the leaf first. The removed index is invalid until reassigned.
- * Returns SCENE_ERR_PARENT for a node with children, or SCENE_ERR_BOUNDS for a vacant slot. */
+ * Discard stale indices after removal. Generation-checked references are tracked in #34.
+ * Returns SCENE_ERR_CHILDREN for a node with children or SCENE_ERR_BOUNDS for a vacant slot. */
 scene_status_t scene_remove(scene_t *scene, size_t node);
 
 /* Writes the local translation. Fails with SCENE_ERR_ARG on NULL.
@@ -130,7 +133,8 @@ scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha
 /* Copies the local translation. */
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node);
 
-/* Copies the local euler radians. */
+/* Reconstructs local Euler angles from the quaternion. Yaw wraps to [-pi, pi].
+ * At a pitch pole roll is zero and yaw carries the remaining rotation. */
 scene_status_t scene_euler(const scene_t *scene, vec3_t *out_euler, size_t node);
 
 /* Copies the world translation. */
