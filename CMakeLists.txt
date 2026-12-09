@@ -36,6 +36,7 @@ add_library(nn3d_core STATIC
     src/core/id.c
     src/core/vec.c
     src/core/mat.c
+    src/core/particle.c
     src/core/path.c
     src/core/timestep.c
     src/core/input.c

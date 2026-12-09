@@ -13,6 +13,11 @@ enum {
     DEMO_EDGE_BINDS = 5
 };
 
+static const float DEMO_DUST_SIZE_M = 0.13f;
+static const float DEMO_DUST_PERIOD_S = 0.06f;
+static const float DEMO_DUST_LIFE_S = 0.65f;
+static const float DEMO_DUST_GRAVITY = -2.0f;
+static const float DEMO_DUST_SPEED_MIN = 0.6f;
 static const float DEMO_PLAYER_X = 0.0f;
 static const float DEMO_PLAYER_Z = 16.0f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
@@ -130,6 +135,15 @@ static const demo_prop_t DEMO_PROPS[DEMO_PROP_COUNT] = {
         if (demo_try_s_ != DEMO_OK)         \
             return demo_try_s_;             \
     } while (0)
+
+/* Preallocates one hidden drawable per dust slot. */
+static demo_status_t demo_init_dust(demo_t *demo);
+
+/* Emits behind a moving rover. */
+static demo_status_t demo_emit_dust(demo_t *demo, float dt_s);
+
+/* Copies active particles to their scene drawables. */
+static demo_status_t demo_update_dust(demo_t *demo, float dt_s);
 
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
@@ -274,6 +288,7 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
     DEMO_TRY(demo_from_physics(physics_step(demo->host.physics, &demo->terrain, dt_s)));
+    DEMO_TRY(demo_update_dust(demo, dt_s));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -426,6 +441,7 @@ static demo_status_t demo_build(demo_t *demo)
     for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
         DEMO_TRY(demo_add_prop(demo, &demo->props[idx], DEMO_PROPS[idx]));
     DEMO_TRY(demo_add_player(demo));
+    DEMO_TRY(demo_init_dust(demo));
     DEMO_TRY(demo_add_mast(demo));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
     return demo_reset(demo);
@@ -610,5 +626,57 @@ static demo_status_t demo_from_control(control_status_t status)
         return DEMO_ERR_PHYSICS;
     if (status != CONTROL_OK)
         return DEMO_ERR_SCENE;
+    return DEMO_OK;
+}
+
+static demo_status_t demo_init_dust(demo_t *demo)
+{
+    assert(demo != NULL);
+    if (particle_init(&demo->dust, vec_make(0, DEMO_DUST_GRAVITY, 0)) != PARTICLE_OK)
+        return DEMO_ERR_ARG;
+    scene_t *scene = demo->host.scene;
+    demo_look_t look = { .scale = vec_make(DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M),
+                         .mesh = demo->crate_mesh, .texture = demo->rock_tex };
+    for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
+        DEMO_TRY(demo_add_drawn(demo, &demo->dust_nodes[idx], NN_NONE, look));
+        DEMO_TRY(demo_from_scene(scene_set_visible(scene, demo->dust_nodes[idx], false)));
+    }
+    return DEMO_OK;
+}
+
+static demo_status_t demo_emit_dust(demo_t *demo, float dt_s)
+{
+    assert(demo != NULL);
+    demo->dust_delay_s -= dt_s;
+    if (demo->dust_delay_s > 0)
+        return DEMO_OK;
+    vec3_t velocity = vec_zero();
+    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
+    velocity.y = 0;
+    if (vec_length(velocity) < DEMO_DUST_SPEED_MIN)
+        return DEMO_OK;
+    vec3_t position = vec_zero();
+    DEMO_TRY(demo_from_scene(scene_position(demo->host.scene, &position, demo->player.node)));
+    particle_t dust = { .position = vec_sub(position, vec_normalize(velocity)),
+                        .velocity = vec_up(), .remaining_s = DEMO_DUST_LIFE_S };
+    demo->dust_delay_s = DEMO_DUST_PERIOD_S;
+    particle_status_t status = particle_emit(&demo->dust, dust);
+    return status == PARTICLE_ERR_ARG ? DEMO_ERR_ARG : DEMO_OK;
+}
+
+static demo_status_t demo_update_dust(demo_t *demo, float dt_s)
+{
+    DEMO_TRY(demo_emit_dust(demo, dt_s));
+    if (particle_step(&demo->dust, dt_s) != PARTICLE_OK)
+        return DEMO_ERR_ARG;
+    scene_t *scene = demo->host.scene;
+    for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
+        particle_t particle = demo->dust.slots[idx];
+        size_t node = demo->dust_nodes[idx];
+        bool live = particle.remaining_s > 0;
+        DEMO_TRY(demo_from_scene(scene_set_visible(scene, node, live)));
+        if (live)
+            DEMO_TRY(demo_from_scene(scene_set_position(scene, node, particle.position)));
+    }
     return DEMO_OK;
 }

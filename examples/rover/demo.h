@@ -3,6 +3,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
+#include "nn3d/particle.h"
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
@@ -78,6 +79,9 @@ typedef struct {
     size_t camera_node;
     demo_slot_t player;
     demo_slot_t props[DEMO_PROP_COUNT];
+    particle_emitter_t dust;
+    size_t dust_nodes[PARTICLE_CAPACITY];
+    float dust_delay_s;
     bool chase;
     bool show_colliders;
 } demo_t;

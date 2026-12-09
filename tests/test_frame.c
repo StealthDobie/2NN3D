@@ -2,6 +2,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
+#include "nn3d/particle.h"
 #include "nn3d/path.h"
 #include "test.h"
 
@@ -24,12 +25,16 @@ static void test_frame_view(void);
 /* path_join separators and limits. */
 static void test_frame_paths(void);
 
+/* A particle moves, expires, then releases its slot. */
+static void test_frame_emitter(void);
+
 void test_frame_run(void)
 {
     test_frame_axes();
     test_frame_motion();
     test_frame_view();
     test_frame_paths();
+    test_frame_emitter();
 }
 
 static void test_frame_axes(void)
@@ -99,4 +104,18 @@ static void test_frame_paths(void)
                "empty root yields tail");
     test_check(path_join(tiny, sizeof(tiny), "root", "a.txt") == PATH_ERR_LIMIT, "join limit");
     test_check(path_join(NULL, sizeof(buf), "root", "a.txt") == PATH_ERR_ARG, "join null");
+}
+
+static void test_frame_emitter(void)
+{
+    particle_emitter_t emitter = {0};
+    particle_t seed = { .velocity = {1, 0, 0}, .remaining_s = 1 };
+    test_check(particle_init(&emitter, vec_up()) == PARTICLE_OK, "init emitter");
+    for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++)
+        test_check(particle_emit(&emitter, seed) == PARTICLE_OK, "fill emitter");
+    test_check(particle_emit(&emitter, seed) == PARTICLE_ERR_FULL, "emitter full");
+    test_check(particle_step(&emitter, 0.5f) == PARTICLE_OK, "advance emitter");
+    test_check(test_near_vec(emitter.slots[0].position, vec_make(0.5f, 0.25f, 0)), "ballistic");
+    test_check(particle_step(&emitter, 0.5f) == PARTICLE_OK, "expire");
+    test_check(particle_emit(&emitter, seed) == PARTICLE_OK, "reuse expired slot");
 }
