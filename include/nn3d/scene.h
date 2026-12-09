@@ -99,6 +99,12 @@ scene_status_t scene_set_euler_immediate(scene_t *scene, size_t node, vec3_t eul
 /* Sets the local rotation. Rejects a zero or non-finite magnitude with SCENE_ERR_ARG. */
 scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation);
 
+/* Applies frame-driven position immediately, preserving other fixed-step history. */
+scene_status_t scene_set_position_immediate(scene_t *scene, size_t node, vec3_t value);
+
+/* Applies frame-driven rotation immediately, preserving other fixed-step history. */
+scene_status_t scene_set_rotation_immediate(scene_t *scene, size_t node, quat_t value);
+
 /* Writes the local scale. Failure modes match scene_set_position. */
 scene_status_t scene_set_scale(scene_t *scene, size_t node, vec3_t scale);
 

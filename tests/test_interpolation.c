@@ -16,10 +16,14 @@ static void test_interpolation_errors(void);
 /* Equivalent quaternion signs produce the same orientation throughout the blend. */
 static void test_interpolation_antipodes(void);
 
+/* A pooled slot appears at its new position and resumes interpolation on its next step. */
+static void test_interpolation_visibility(void);
+
 void test_interpolation_run(void)
 {
     test_interpolation_poses();
     test_interpolation_history();
+    test_interpolation_visibility();
     test_interpolation_errors();
     test_interpolation_antipodes();
 }
@@ -106,5 +110,31 @@ static void test_interpolation_antipodes(void)
     quat_t half = quat_nlerp(from, to, 0.5f);
     test_check(test_near_vec(mat_forward(quat_matrix(half)), mat_forward(quat_matrix(from))),
                "opposite quaternion signs do not cause a full turn");
-    test_check(test_near(vec_dot(half.imaginary, half.imaginary) + half.w * half.w, 1), "unit blend");
+    float squared = vec_dot(half.imaginary, half.imaginary) + half.w * half.w;
+    test_check(test_near(squared, 1), "unit blend");
+}
+
+static void test_interpolation_visibility(void)
+{
+    scene_t scene = {0};
+    scene_t view = {0};
+    size_t slot = NN_NONE;
+    bool added = test_add_root(&scene, &slot, vec_zero());
+    if (!test_check(added, "pooled node"))
+        return;
+    scene_snapshot(&scene);
+    scene_set_visible(&scene, slot, true);
+    scene_set_position(&scene, slot, vec_make(10, 0, 0));
+    scene_interpolate(&scene, &view, 0.5f);
+    test_check(view.nodes[slot].visible && view.nodes[slot].position.x == 10, "new spawn is whole");
+    scene_snapshot(&scene);
+    scene_set_visible(&scene, slot, true);
+    scene_set_position(&scene, slot, vec_make(12, 0, 0));
+    scene_interpolate(&scene, &view, 0.5f);
+    test_check(view.nodes[slot].position.x == 11, "continuously visible motion interpolates");
+    scene_set_position_immediate(&scene, slot, vec_make(20, 0, 0));
+    scene_set_rotation_immediate(&scene, slot, (quat_t){ .imaginary = {0, 1, 0} });
+    scene_interpolate(&scene, &view, 0);
+    test_check(view.nodes[slot].position.x == 20 && view.nodes[slot].rotation.imaginary.y == 1,
+               "frame-driven position and quaternion are immediate");
 }

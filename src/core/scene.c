@@ -17,7 +17,6 @@
 
 /* Interpolates one borrowed TRS node in place in the presentation graph. */
 static void scene_blend_node(scene_node_t *node, float alpha);
-}
 
 /* Finds the first unused slot at or above first, including the append position. */
 static size_t scene_find_free_slot(const scene_t *scene, size_t first);
@@ -204,6 +203,22 @@ scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
     return SCENE_OK;
 }
 
+scene_status_t scene_set_position_immediate(scene_t *scene, size_t node, vec3_t value)
+{
+    SCENE_TRY(scene_set_position(scene, node, value));
+    scene_node_t *target = &scene->nodes[node];
+    target->previous.position = target->position;
+    return SCENE_OK;
+}
+
+scene_status_t scene_set_rotation_immediate(scene_t *scene, size_t node, quat_t value)
+{
+    SCENE_TRY(scene_set_rotation(scene, node, value));
+    scene_node_t *target = &scene->nodes[node];
+    target->previous.rotation = target->rotation;
+    return SCENE_OK;
+}
+
 scene_status_t scene_set_scale(scene_t *scene, size_t node, vec3_t scale)
 {
     SCENE_TRY(scene_validate(scene, node));
@@ -246,8 +261,7 @@ scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, text
     SCENE_TRY(scene_validate(scene, node));
     scene->nodes[node].mesh = mesh;
     scene->nodes[node].texture = texture;
-    scene->nodes[node].visible = true;
-    return SCENE_OK;
+    return scene_set_visible(scene, node, true);
 }
 
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material)
@@ -262,7 +276,10 @@ scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t 
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible)
 {
     SCENE_TRY(scene_validate(scene, node));
-    scene->nodes[node].visible = visible;
+    scene_node_t *target = &scene->nodes[node];
+    if (visible && !target->visible)
+        target->previous.valid = false;
+    target->visible = visible;
     return SCENE_OK;
 }
 

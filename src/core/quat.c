@@ -50,7 +50,8 @@ quat_t quat_nlerp(quat_t previous, quat_t current, float alpha)
     assert(alpha >= 0 && alpha <= 1);
     float dot = vec_dot(previous.imaginary, current.imaginary) + previous.w * current.w;
     float weight = dot < 0 ? -alpha : alpha;
-    vec3_t axis = vec_add(vec_scale(previous.imaginary, 1 - alpha), vec_scale(current.imaginary, weight));
+    vec3_t axis = vec_add(vec_scale(previous.imaginary, 1 - alpha),
+                          vec_scale(current.imaginary, weight));
     float w = previous.w * (1 - alpha) + current.w * weight;
     float length = sqrtf(vec_dot(axis, axis) + w * w);
     assert(length > 0);
