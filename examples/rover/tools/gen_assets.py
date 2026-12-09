@@ -173,9 +173,35 @@ def assert_outward(vertices, indices):
             raise SystemExit("inward triangle at %s" % (center,))
 
 
+# Named records describe the player, collision props and input bindings in any order.
+COURSE = """player 0 16 0 0 0 1
+rock -16 -10 1.4 0 0 1 0 1
+rock 16 -6 1.1 0 0 0 0 1
+rock -18 28 1.6 0 0 0 0 1
+rock 20 18 0.9 0 0 0 0 1
+push-crate 0 10 1 1 0 0 0 1
+crate -7 6 1 0 0 0 0 1
+crate 7 6 1 0 0 0 0 1
+
+axis forward keys w s
+axis forward keys up down
+axis strafe keys d a
+axis strafe keys right left
+axis rise keys space lctrl
+axis look-x mouse-x
+axis look-y mouse-y
+edge jump space
+edge toggle c
+edge reset r
+edge debug f1
+edge quit escape
+"""
+
+
 def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
+    (ROOT / "assets" / "course.txt").write_text(COURSE, encoding="ascii")
     crate = box_mesh((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))
     rover = rover_mesh()
     assert_outward(*crate)

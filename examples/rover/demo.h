@@ -7,12 +7,8 @@
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
 
-enum {
-    DEMO_ROCK_COUNT = 4,
-    DEMO_SIDE_COUNT = 2,
-    DEMO_PUSH_SLOT = DEMO_ROCK_COUNT + DEMO_SIDE_COUNT,
-    DEMO_PROP_COUNT = DEMO_PUSH_SLOT + 1
-};
+#include "demo_actions.h"
+#include "course.h"
 
 typedef enum {
     DEMO_OK = 0,
@@ -24,30 +20,16 @@ typedef enum {
     DEMO_ERR_CAMERA = -6
 } demo_status_t;
 
-/* The demo's input actions. The engine only sees them as numbers. */
-typedef enum {
-    DEMO_ACTION_FORWARD = 0,
-    DEMO_ACTION_STRAFE = 1,
-    DEMO_ACTION_RISE = 2,
-    DEMO_ACTION_LOOK_X = 3,
-    DEMO_ACTION_LOOK_Y = 4,
-    DEMO_ACTION_JUMP = 5,
-    DEMO_ACTION_TOGGLE = 6,
-    DEMO_ACTION_RESET = 7,
-    DEMO_ACTION_DEBUG = 8,
-    DEMO_ACTION_QUIT = 9,
-    DEMO_ACTION_COUNT = 10
-} demo_action_t;
-
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
     size_t node;
     size_t body;
     vec3_t spawn;
+    quat_t rotation;
 } demo_slot_t;
 
 /* Borrowed contexts. The demo does not own them. scene and physics are
- * initialized and input holds demo_input_map. camera and control are
+ * initialized. The demo configures input from the course. camera and control are
  * storage the demo initializes with its own tuning. asset_root is the
  * directory holding meshes/ and textures/. Every pointer, asset_root
  * included, must stay valid until demo_deinit. */
@@ -64,6 +46,7 @@ typedef struct {
  * show_colliders is the debug wireframe flag. */
 typedef struct {
     demo_host_t host;
+    course_t course;
     terrain_t terrain;
     skybox_t sky;
     mesh_t rover_mesh;
@@ -77,13 +60,10 @@ typedef struct {
     size_t mast;
     size_t camera_node;
     demo_slot_t player;
-    demo_slot_t props[DEMO_PROP_COUNT];
+    demo_slot_t props[COURSE_MAX_PROPS];
     bool chase;
     bool show_colliders;
 } demo_t;
-
-/* Key and mouse bindings for the demo actions. The tables are static. */
-input_map_t demo_input_map(void);
 
 /* Sky colour, sun direction, and collider line colour for the demo. */
 render_env_t demo_env(void);

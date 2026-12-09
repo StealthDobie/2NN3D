@@ -1,6 +1,7 @@
 /* demo.c: loads the drive scene and steps the player, props, and chase camera. */
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "demo.h"
@@ -8,13 +9,6 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
-enum {
-    DEMO_AXIS_BINDS = 7,
-    DEMO_EDGE_BINDS = 5
-};
-
-static const float DEMO_PLAYER_X = 0.0f;
-static const float DEMO_PLAYER_Z = 16.0f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
 static const float DEMO_CRATE_HALF_M = 0.5f;
 static const float DEMO_MAX_SPEED_MPS = 8.0f;
@@ -64,24 +58,6 @@ static const render_env_t DEMO_ENV = {
     .line_color = { 0.15f, 0.95f, 0.30f }
 };
 
-static const input_axis_bind_t DEMO_AXES[DEMO_AXIS_BINDS] = {
-    { DEMO_ACTION_FORWARD, INPUT_SOURCE_KEYS, INPUT_KEY_W, INPUT_KEY_S },
-    { DEMO_ACTION_FORWARD, INPUT_SOURCE_KEYS, INPUT_KEY_UP, INPUT_KEY_DOWN },
-    { DEMO_ACTION_STRAFE, INPUT_SOURCE_KEYS, INPUT_KEY_D, INPUT_KEY_A },
-    { DEMO_ACTION_STRAFE, INPUT_SOURCE_KEYS, INPUT_KEY_RIGHT, INPUT_KEY_LEFT },
-    { DEMO_ACTION_RISE, INPUT_SOURCE_KEYS, INPUT_KEY_SPACE, INPUT_KEY_LCTRL },
-    { DEMO_ACTION_LOOK_X, INPUT_SOURCE_MOUSE_X, INPUT_KEY_NONE, INPUT_KEY_NONE },
-    { DEMO_ACTION_LOOK_Y, INPUT_SOURCE_MOUSE_Y, INPUT_KEY_NONE, INPUT_KEY_NONE }
-};
-
-static const input_edge_bind_t DEMO_EDGES[DEMO_EDGE_BINDS] = {
-    { DEMO_ACTION_JUMP, INPUT_KEY_SPACE },
-    { DEMO_ACTION_TOGGLE, INPUT_KEY_C },
-    { DEMO_ACTION_RESET, INPUT_KEY_R },
-    { DEMO_ACTION_DEBUG, INPUT_KEY_F1 },
-    { DEMO_ACTION_QUIT, INPUT_KEY_ESCAPE }
-};
-
 static const char *const DEMO_SKY_TAILS[TEXTURE_CUBE_FACES] = {
     "textures/sky_pos_x.bmp",
     "textures/sky_neg_x.bmp",
@@ -91,37 +67,12 @@ static const char *const DEMO_SKY_TAILS[TEXTURE_CUBE_FACES] = {
     "textures/sky_neg_z.bmp"
 };
 
-typedef enum {
-    DEMO_SKIN_ROCK = 0,
-    DEMO_SKIN_CRATE = 1
-} demo_skin_t;
-
 /* How one spawned node is drawn. */
 typedef struct {
     vec3_t scale;
     mesh_t mesh;
     texture_t texture;
 } demo_look_t;
-
-/* One crate-mesh prop: where it rests, how large, and whether it moves. */
-typedef struct {
-    demo_skin_t skin;
-    float x_m;
-    float z_m;
-    float scale;
-    bool dynamic;
-} demo_prop_t;
-
-/* Rocks first, then the two side crates, then the crate the rover pushes. */
-static const demo_prop_t DEMO_PROPS[DEMO_PROP_COUNT] = {
-    { DEMO_SKIN_ROCK, -16.0f, -10.0f, 1.4f, false },
-    { DEMO_SKIN_ROCK, 16.0f, -6.0f, 1.1f, false },
-    { DEMO_SKIN_ROCK, -18.0f, 28.0f, 1.6f, false },
-    { DEMO_SKIN_ROCK, 20.0f, 18.0f, 0.9f, false },
-    { DEMO_SKIN_CRATE, -7.0f, 6.0f, 1.0f, false },
-    { DEMO_SKIN_CRATE, 7.0f, 6.0f, 1.0f, false },
-    [DEMO_PUSH_SLOT] = { DEMO_SKIN_CRATE, 0.0f, 10.0f, 1.0f, true }
-};
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define DEMO_TRY(expr)                      \
@@ -162,7 +113,7 @@ static demo_status_t demo_build(demo_t *demo);
 static demo_status_t demo_add_terrain(demo_t *demo);
 
 /* Spawns one crate-mesh body from the prop table. */
-static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t prop);
+static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
 
 /* Spawns the rover sphere. */
 static demo_status_t demo_add_player(demo_t *demo);
@@ -175,7 +126,7 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
                                     demo_look_t look);
 
 /* Texture for a prop skin. */
-static texture_t demo_skin_texture(const demo_t *demo, demo_skin_t skin);
+static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin);
 
 /* World position on the ground at x, z with the bottom lifted by lift_m. */
 static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
@@ -204,16 +155,6 @@ static demo_status_t demo_from_camera(camera_status_t status);
 /* Maps a control status onto a demo status. */
 static demo_status_t demo_from_control(control_status_t status);
 
-input_map_t demo_input_map(void)
-{
-    return (input_map_t){
-        .axes = DEMO_AXES,
-        .axis_count = (size_t)DEMO_AXIS_BINDS,
-        .edges = DEMO_EDGES,
-        .edge_count = (size_t)DEMO_EDGE_BINDS
-    };
-}
-
 render_env_t demo_env(void)
 {
     return DEMO_ENV;
@@ -227,6 +168,20 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
 
+    char path[PATH_BYTES] = {0};
+    path_status_t joined = path_join(path, sizeof(path), host.asset_root, "course.txt");
+    if (joined != PATH_OK)
+        return DEMO_ERR_LIMIT;
+    size_t line = 0;
+    course_status_t course_status = course_load(&demo->course, &line, path);
+    if (course_status != COURSE_OK) {
+        fprintf(stderr, "%s:%zu: %s\n", path, line, course_message(course_status));
+        return DEMO_ERR_IO;
+    }
+    input_map_t map = { .axes = demo->course.axes, .axis_count = demo->course.axis_count,
+                        .edges = demo->course.edges, .edge_count = demo->course.edge_count };
+    if (input_init(host.input, map) != INPUT_OK)
+        return DEMO_ERR_ARG;
     demo_status_t status = demo_init_rig(demo);
     if (status == DEMO_OK)
         status = demo_load(demo);
@@ -307,7 +262,7 @@ demo_status_t demo_reset(demo_t *demo)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_to_chase(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
-    for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
+    for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
     DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
@@ -437,8 +392,8 @@ static demo_status_t demo_build(demo_t *demo)
     scene_t *scene = demo->host.scene;
 
     DEMO_TRY(demo_add_terrain(demo));
-    for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
-        DEMO_TRY(demo_add_prop(demo, &demo->props[idx], DEMO_PROPS[idx]));
+    for (size_t idx = 0; idx < demo->course.prop_count; idx++)
+        DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
     DEMO_TRY(demo_add_mast(demo));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
@@ -456,13 +411,13 @@ static demo_status_t demo_add_terrain(demo_t *demo)
     return demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look);
 }
 
-static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t prop)
+static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)
 {
     float half = DEMO_CRATE_HALF_M * prop.scale;
     demo_look_t look = {
         .scale = vec_make(prop.scale, prop.scale, prop.scale),
         .mesh = demo->crate_mesh,
-        .texture = demo_skin_texture(demo, prop.skin)
+        .texture = course_skin_texture(demo, prop.skin)
     };
 
     assert(slot != NULL);
@@ -478,6 +433,7 @@ static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t 
         .friction = DEMO_FRICTION
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &slot->body, desc)));
+    slot->rotation = prop.rotation;
     slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half);
     return demo_from_scene(scene_set_position(demo->host.scene, slot->node, slot->spawn));
 }
@@ -502,7 +458,9 @@ static demo_status_t demo_add_player(demo_t *demo)
         .max_horizontal_mps = DEMO_MAX_SPEED_MPS
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &player->body, desc)));
-    player->spawn = demo_rest(demo, DEMO_PLAYER_X, DEMO_PLAYER_Z, DEMO_PLAYER_RADIUS_M);
+    player->rotation = demo->course.player_rotation;
+    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z,
+                              DEMO_PLAYER_RADIUS_M);
     return demo_from_scene(scene_set_position(demo->host.scene, player->node, player->spawn));
 }
 
@@ -530,9 +488,9 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
     return demo_from_scene(scene_set_drawable(scene, *out_node, look.mesh, look.texture));
 }
 
-static texture_t demo_skin_texture(const demo_t *demo, demo_skin_t skin)
+static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin)
 {
-    if (skin == DEMO_SKIN_ROCK)
+    if (skin == COURSE_SKIN_ROCK)
         return demo->rock_tex;
     return demo->crate_tex;
 }
@@ -592,7 +550,7 @@ static demo_status_t demo_still(demo_t *demo, const demo_slot_t *slot)
     assert(!nn_is_none(slot->node));
     assert(!nn_is_none(slot->body));
     DEMO_TRY(demo_from_scene(scene_set_position(scene, slot->node, slot->spawn)));
-    DEMO_TRY(demo_from_scene(scene_set_euler(scene, slot->node, vec_zero())));
+    DEMO_TRY(demo_from_scene(scene_set_rotation(scene, slot->node, slot->rotation)));
     DEMO_TRY(demo_from_physics(physics_set_velocity(world, slot->body, vec_zero())));
     return demo_from_physics(physics_set_accel(world, slot->body, vec_zero()));
 }
