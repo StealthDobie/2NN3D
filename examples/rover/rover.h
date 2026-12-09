@@ -27,6 +27,8 @@ typedef struct {
     window_t *window;
     input_t input;
     scene_t scene;
+    scene_t presentation;
+    float render_alpha;
     physics_world_t physics;
     camera_t camera;
     control_t control;

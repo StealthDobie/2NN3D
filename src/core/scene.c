@@ -15,6 +15,12 @@
             return scene_try_s_;              \
     } while (0)
 
+/* Blends two unit quaternions on their shorter arc. */
+static quat_t scene_blend_rotation(quat_t previous, quat_t current, float alpha);
+
+/* Interpolates one borrowed TRS node in place in the presentation graph. */
+static void scene_blend_node(scene_node_t *node, float alpha);
+
 /* True when parent may be linked under node. */
 static bool scene_parent_ok(const scene_t *scene, size_t node, size_t parent);
 
@@ -70,6 +76,7 @@ static scene_status_t scene_validate_out(const void *out)
 static void scene_clear_node(scene_node_t *node, size_t parent)
 {
     assert(node != NULL);
+    node->previous = (scene_history_t){0};
     node->occupied = true;
     node->parent = parent;
     node->pose = SCENE_POSE_TRS;
@@ -202,6 +209,8 @@ scene_status_t scene_set_pose(scene_t *scene, size_t node, scene_pose_t pose)
 {
     SCENE_TRY(scene_validate(scene, node));
     assert(pose == SCENE_POSE_TRS || pose == SCENE_POSE_MANUAL);
+    if (scene->nodes[node].pose != pose)
+        scene->nodes[node].previous.valid = false;
     scene->nodes[node].pose = pose;
     return SCENE_OK;
 }
@@ -210,6 +219,7 @@ scene_status_t scene_set_local(scene_t *scene, size_t node, mat4_t local)
 {
     SCENE_TRY(scene_validate(scene, node));
     scene->nodes[node].local = local;
+    scene->nodes[node].previous.valid = false;
     scene->nodes[node].pose = SCENE_POSE_MANUAL;
     return SCENE_OK;
 }
@@ -219,6 +229,8 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent)
     SCENE_TRY(scene_validate(scene, node));
     if (!scene_parent_ok(scene, node, parent))
         return SCENE_ERR_PARENT;
+    if (scene->nodes[node].parent != parent)
+        scene->nodes[node].previous.valid = false;
     scene->nodes[node].parent = parent;
     return SCENE_OK;
 }
@@ -249,6 +261,33 @@ void scene_update(scene_t *scene)
         if (scene->nodes[idx].occupied)
             scene_compose(scene, idx);
     }
+}
+
+scene_status_t scene_snapshot(scene_t *scene)
+{
+    if (scene == NULL)
+        return SCENE_ERR_ARG;
+    for (size_t idx = 0; idx < scene->count; idx++) {
+        scene_node_t *node = &scene->nodes[idx];
+        if (node->occupied)
+            node->previous = (scene_history_t){ .position = node->position, .scale = node->scale,
+                .rotation = node->rotation, .valid = node->pose == SCENE_POSE_TRS };
+    }
+    return SCENE_OK;
+}
+
+scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha)
+{
+    if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
+        return SCENE_ERR_ARG;
+    *out = *scene;
+    for (size_t idx = 0; idx < out->count; idx++) {
+        scene_node_t *node = &out->nodes[idx];
+        if (node->occupied && node->previous.valid)
+            scene_blend_node(node, alpha);
+    }
+    scene_update(out);
+    return SCENE_OK;
 }
 
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node)
@@ -293,4 +332,25 @@ scene_status_t scene_world(const scene_t *scene, mat4_t *out_world, size_t node)
     SCENE_TRY(scene_validate_out(out_world));
     *out_world = scene->nodes[node].world;
     return SCENE_OK;
+}
+
+static quat_t scene_blend_rotation(quat_t previous, quat_t current, float alpha)
+{
+    float dot = vec_dot(previous.axis, current.axis) + previous.w * current.w;
+    float weight = dot < 0 ? -alpha : alpha;
+    vec3_t axis = vec_add(vec_scale(previous.axis, 1 - alpha), vec_scale(current.axis, weight));
+    float w = previous.w * (1 - alpha) + current.w * weight;
+    float length = sqrtf(vec_dot(axis, axis) + w * w);
+    assert(length > 0);
+    return (quat_t){ .axis = vec_scale(axis, 1 / length), .w = w / length };
+}
+
+static void scene_blend_node(scene_node_t *node, float alpha)
+{
+    assert(node != NULL && node->previous.valid);
+    scene_history_t previous = node->previous;
+    node->position = vec_add(previous.position,
+                             vec_scale(vec_sub(node->position, previous.position), alpha));
+    node->scale = vec_add(previous.scale, vec_scale(vec_sub(node->scale, previous.scale), alpha));
+    node->rotation = scene_blend_rotation(previous.rotation, node->rotation, alpha);
 }

@@ -30,6 +30,14 @@ typedef enum {
     SCENE_POSE_MANUAL = 1
 } scene_pose_t;
 
+/* Previous fixed-step local transform. Valid only until a parent or pose mode changes. */
+typedef struct {
+    vec3_t position;
+    vec3_t scale;
+    quat_t rotation;
+    bool valid;
+} scene_history_t;
+
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
  * whether local is rebuilt from TRS or kept as last written. */
@@ -39,6 +47,7 @@ typedef struct {
     vec3_t position;
     quat_t rotation;
     vec3_t scale;
+    scene_history_t previous;
     mat4_t local;
     mat4_t world;
     mesh_t mesh;
@@ -95,6 +104,13 @@ scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);
 
 /* Rebuilds every world matrix. Parent links stay below their children. */
 void scene_update(scene_t *scene);
+
+/* Saves live local transforms immediately before a fixed step. */
+scene_status_t scene_snapshot(scene_t *scene);
+
+/* Builds a separate presentation graph. TRS nodes interpolate in parent space.
+ * Manual matrices use their current local transform. Fails on aliasing or alpha outside [0,1]. */
+scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha);
 
 /* Copies the local translation. */
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node);

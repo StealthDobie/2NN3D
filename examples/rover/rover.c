@@ -104,6 +104,7 @@ rover_status_t rover_tick(rover_t *rover)
     if (rover == NULL)
         return ROVER_ERR_ARG;
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
+    rover->render_alpha = 1;
     ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
     return rover_from_demo(demo_finish_frame(&rover->demo));
 }
@@ -113,8 +114,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     if (rover == NULL)
         return ROVER_ERR_ARG;
 
+    if (scene_interpolate(&rover->scene, &rover->presentation, rover->render_alpha) != SCENE_OK)
+        return ROVER_ERR_DRAW;
     render_pass_t pass = {
-        .scene = &rover->scene,
+        .scene = &rover->presentation,
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
         .physics = &rover->physics,
@@ -146,6 +149,7 @@ static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse)
 
 static rover_status_t rover_boot(rover_t *rover)
 {
+    rover->render_alpha = 1;
     ROVER_TRY(rover_boot_engine(rover));
     ROVER_TRY(rover_boot_demo(rover));
     rover->prev_ns = host_ticks_ns();
@@ -221,8 +225,15 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
     if (timestep_advance(&rover->timestep, &steps, frame_s) != TIMESTEP_OK)
         return rover_report(ROVER_ERR_STEP, "timestep", 0);
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
-    for (size_t step = 0; step < steps; step++)
+    rover->render_alpha = timestep_alpha(&rover->timestep);
+    if (input_is_pressed(&rover->input, DEMO_ACTION_RESET) &&
+        scene_snapshot(&rover->scene) != SCENE_OK)
+        return ROVER_ERR_STEP;
+    for (size_t step = 0; step < steps; step++) {
+        if (scene_snapshot(&rover->scene) != SCENE_OK)
+            return ROVER_ERR_STEP;
         ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+    }
     return rover_from_demo(demo_finish_frame(&rover->demo));
 }
 

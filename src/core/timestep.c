@@ -34,6 +34,13 @@ timestep_status_t timestep_advance(timestep_t *timestep, size_t *out_steps, floa
     return TIMESTEP_OK;
 }
 
+float timestep_alpha(const timestep_t *timestep)
+{
+    if (timestep == NULL || timestep->cfg.step_s <= 0)
+        return 0;
+    return vec_clampf(timestep->accumulator_s / timestep->cfg.step_s, 0, 1);
+}
+
 static size_t timestep_count(const timestep_t *timestep)
 {
     size_t steps = 0;

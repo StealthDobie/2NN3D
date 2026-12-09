@@ -34,4 +34,8 @@ timestep_status_t timestep_init(timestep_t *timestep, timestep_cfg_t cfg);
  * Fails with TIMESTEP_ERR_ARG on a NULL pointer. */
 timestep_status_t timestep_advance(timestep_t *timestep, size_t *out_steps, float frame_s);
 
+/* Fraction of the interval from the previous to the latest fixed pose.
+ * Returns zero for a missing or uninitialized clock. */
+float timestep_alpha(const timestep_t *timestep);
+
 #endif /* NN_TIMESTEP_H */
