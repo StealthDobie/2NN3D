@@ -10,7 +10,7 @@ enum {
     MESH_TEST_QUAD_VERTICES = 4,
     MESH_TEST_QUAD_INDICES = 6,
     MESH_TEST_LONG_LINE = 400,
-    MESH_TEST_CASES = 4
+    MESH_TEST_CASES = 11
 };
 
 static const char MESH_TEST_HEADER[] =
@@ -33,6 +33,13 @@ static const mesh_case_t MESH_TEST_CASE_TABLE[MESH_TEST_CASES] = {
       "five corners are rejected, not truncated" },
     { "nn3d_test_range.obj", "f 1/1/1 2/2/1 9/3/1\n", MESH_ERR_PARSE,
       "out-of-range index is rejected" },
+    { "positions.obj", "f 1 2 3\n", MESH_OK, "position-only triangle" },
+    { "normals.obj", "f 1//1 2//1 3//1\n", MESH_OK, "normal without UV" },
+    { "flat_quad.obj", "f 1 2 3 4\n", MESH_OK, "triangulate position-only quad" },
+    { "degenerate.obj", "f 1 1 1\n", MESH_ERR_PARSE, "cannot generate degenerate normal" },
+    { "bad_position.obj", "f 1 2 9\n", MESH_ERR_PARSE, "missing position for flat face" },
+    { "bad_normal.obj", "f 1//2 2//1 3//1\n", MESH_ERR_PARSE, "missing explicit normal" },
+    { "bad_uv.obj", "f 1/5 2 3\n", MESH_ERR_PARSE, "missing explicit UV" },
     { "nn3d_test_empty.obj", "", MESH_ERR_PARSE, "a file with no face is rejected" }
 };
 

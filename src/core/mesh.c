@@ -93,7 +93,10 @@ static mesh_status_t mesh_parse_face(mesh_parse_t *parse, const char *line);
 static bool mesh_next_token(const char **cursor, char *token, size_t token_len);
 
 /* Parses a positive decimal index, advancing the cursor to its delimiter. */
-static mesh_status_t mesh_read_index(int32_t *out, const char **cursor);
+static mesh_status_t mesh_read_index(int32_t *out, const char **cursor, int32_t maximum);
+
+/* Rejects a missing or out-of-range position before any vertex table access. */
+static bool mesh_is_position_valid(const mesh_parse_t *parse, int32_t position);
 
 /* Resolves a triangle's flat normal only if at least one corner needs it. */
 static mesh_status_t mesh_face_normal(const mesh_parse_t *parse, vec3_t *out,
@@ -351,23 +354,23 @@ static mesh_status_t mesh_parse_corner(const char *token, mesh_key_t *out_key)
 {
     const char *cursor = token;
     *out_key = (mesh_key_t){0};
-    MESH_TRY(mesh_read_index(&out_key->position, &cursor));
+    MESH_TRY(mesh_read_index(&out_key->position, &cursor, MESH_MAX_POSITIONS));
     if (*cursor == '\0')
         return MESH_OK;
     if (*cursor++ != '/')
         return MESH_ERR_PARSE;
     if (*cursor != '/') {
-        MESH_TRY(mesh_read_index(&out_key->uv, &cursor));
+        MESH_TRY(mesh_read_index(&out_key->uv, &cursor, MESH_MAX_UVS));
         if (*cursor == '\0')
             return MESH_OK;
     }
     if (*cursor++ != '/')
         return MESH_ERR_PARSE;
-    MESH_TRY(mesh_read_index(&out_key->normal, &cursor));
+    MESH_TRY(mesh_read_index(&out_key->normal, &cursor, MESH_MAX_NORMALS));
     return *cursor == '\0' ? MESH_OK : MESH_ERR_PARSE;
 }
 
-static mesh_status_t mesh_read_index(int32_t *out, const char **cursor)
+static mesh_status_t mesh_read_index(int32_t *out, const char **cursor, int32_t maximum)
 {
     assert(out != NULL && cursor != NULL);
     const char *start = *cursor;
@@ -375,11 +378,17 @@ static mesh_status_t mesh_read_index(int32_t *out, const char **cursor)
         return MESH_ERR_PARSE;
     char *end = NULL;
     long value = strtol(start, &end, MESH_DECIMAL_BASE);
-    if (value <= 0 || value > MESH_MAX_POSITIONS)
+    if (value <= 0 || value > maximum)
         return MESH_ERR_PARSE;
     *out = (int32_t)value;
     *cursor = end;
     return MESH_OK;
+}
+
+static bool mesh_is_position_valid(const mesh_parse_t *parse, int32_t position)
+{
+    assert(parse != NULL);
+    return position > 0 && (size_t)position <= parse->position_count;
 }
 
 static mesh_status_t mesh_face_normal(const mesh_parse_t *parse, vec3_t *out,
@@ -389,8 +398,7 @@ static mesh_status_t mesh_face_normal(const mesh_parse_t *parse, vec3_t *out,
     vec3_t points[MESH_TRIANGLE_CORNERS];
     bool needed = false;
     for (size_t idx = 0; idx < MESH_TRIANGLE_CORNERS; idx++) {
-        if ((size_t)keys[idx].position > parse->position_count)
-            return MESH_ERR_PARSE;
+        assert(mesh_is_position_valid(parse, keys[idx].position));
         points[idx] = parse->positions[keys[idx].position - 1];
         needed = needed || keys[idx].normal == 0;
     }
@@ -402,9 +410,12 @@ static mesh_status_t mesh_face_normal(const mesh_parse_t *parse, vec3_t *out,
 
 static mesh_status_t mesh_emit_triangle(mesh_parse_t *parse, const mesh_key_t *keys)
 {
-
     if (parse->index_count + (size_t)MESH_TRIANGLE_CORNERS > (size_t)MESH_MAX_INDICES)
         return MESH_ERR_LIMIT;
+    for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; i++) {
+        if (!mesh_is_position_valid(parse, keys[i].position))
+            return MESH_ERR_PARSE;
+    }
     vec3_t flat = vec_zero();
     MESH_TRY(mesh_face_normal(parse, &flat, keys));
     /* Negative keys keep generated normals distinct across triangle boundaries. */
@@ -424,7 +435,7 @@ static mesh_status_t mesh_emit_triangle(mesh_parse_t *parse, const mesh_key_t *k
 static mesh_status_t mesh_emit_corner(mesh_parse_t *parse, uint32_t *out_index, mesh_key_t key,
                                       vec3_t flat)
 {
-    if ((size_t)key.uv > parse->uv_count ||
+    if (!mesh_is_position_valid(parse, key.position) || (size_t)key.uv > parse->uv_count ||
         (key.normal > 0 && (size_t)key.normal > parse->normal_count))
         return MESH_ERR_PARSE;
     assert(parse->vertex_count <= (size_t)MESH_MAX_VERTICES);
@@ -450,18 +461,22 @@ static bool mesh_key_equals(mesh_key_t a, mesh_key_t b)
 
 static mesh_vertex_t mesh_make_vertex(const mesh_parse_t *parse, mesh_key_t key, vec3_t flat)
 {
-    size_t uv = key.uv > 0 ? ((size_t)key.uv - 1) * MESH_UV_FLOATS : 0;
+    assert(mesh_is_position_valid(parse, key.position));
+    assert(key.normal < 0 || (size_t)key.normal <= parse->normal_count);
+    assert((size_t)key.uv <= parse->uv_count);
     vec3_t position = parse->positions[(size_t)key.position - 1];
     vec3_t normal = key.normal > 0 ? parse->normals[key.normal - 1] : flat;
 
-    assert((size_t)key.position <= parse->position_count);
-    assert(key.normal < 0 || (size_t)key.normal <= parse->normal_count);
-    assert((size_t)key.uv <= parse->uv_count);
-    return (mesh_vertex_t){
+    mesh_vertex_t vertex = {
         .px = position.x, .py = position.y, .pz = position.z,
-        .nx = normal.x, .ny = normal.y, .nz = normal.z,
-        .u = key.uv > 0 ? parse->uvs[uv] : 0, .v = key.uv > 0 ? parse->uvs[uv + 1] : 0
+        .nx = normal.x, .ny = normal.y, .nz = normal.z
     };
+    if (key.uv > 0) {
+        size_t uv = ((size_t)key.uv - 1) * MESH_UV_FLOATS;
+        vertex.u = parse->uvs[uv];
+        vertex.v = parse->uvs[uv + 1];
+    }
+    return vertex;
 }
 
 static mesh_status_t mesh_parse_publish(const mesh_parse_t *parse, mesh_cpu_t *out_cpu)
