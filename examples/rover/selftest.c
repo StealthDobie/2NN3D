@@ -285,6 +285,10 @@ static selftest_status_t selftest_judge(const selftest_frame_t *frame, const cha
 
 static bool selftest_has_hud(const selftest_frame_t *frame)
 {
+    if (window_display_scale(NULL) != 1) {
+        fprintf(stderr, "missing window scale should fall back to one\n");
+        return false;
+    }
     float scale = frame->hud_scale;
     if (!(scale > 0) || (float)SELFTEST_STROKE_X * scale >= (float)frame->width_px ||
         (float)SELFTEST_STROKE_Y * scale >= (float)frame->height_px) {

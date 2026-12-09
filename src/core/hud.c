@@ -24,7 +24,7 @@ static const uint8_t *hud_find_glyph(char letter);
 static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_style_t style);
 
 /* Checks the invariants of borrowed triangle storage. */
-static bool hud_valid_batch(const hud_batch_t *batch);
+static bool hud_is_valid_batch(const hud_batch_t *batch);
 
 hud_status_t hud_make_projection(mat4_t *out, hud_view_t view)
 {
@@ -42,7 +42,7 @@ hud_status_t hud_append_rect(hud_batch_t *batch, hud_rect_t rect)
     static const vec3_t corners[HUD_RECT_VERTICES] = {
         {0,0,0}, {0,1,0}, {1,1,0}, {0,0,0}, {1,1,0}, {1,0,0}
     };
-    if (!hud_valid_batch(batch) || !isfinite(rect.x) || !isfinite(rect.y) ||
+    if (!hud_is_valid_batch(batch) || !isfinite(rect.x) || !isfinite(rect.y) ||
         !isfinite(rect.width) || !isfinite(rect.height) || rect.width <= 0 || rect.height <= 0)
         return HUD_ERR_ARG;
     if (batch->capacity - batch->count < HUD_RECT_VERTICES)
@@ -58,7 +58,7 @@ hud_status_t hud_append_rect(hud_batch_t *batch, hud_rect_t rect)
 hud_status_t hud_append_text(hud_batch_t *batch, const char *text, size_t length,
                              hud_text_style_t style)
 {
-    if (!hud_valid_batch(batch) || text == NULL || length > HUD_MAX_CHARS ||
+    if (!hud_is_valid_batch(batch) || text == NULL || length > HUD_MAX_CHARS ||
         !isfinite(style.x) || !isfinite(style.y) || !isfinite(style.pixel_size) ||
         style.pixel_size <= 0)
         return HUD_ERR_ARG;
@@ -92,7 +92,7 @@ static const uint8_t *hud_find_glyph(char letter)
 
 static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_style_t style)
 {
-    assert(hud_valid_batch(batch));
+    assert(hud_is_valid_batch(batch));
     const uint8_t *rows = hud_find_glyph(letter);
     for (size_t cell = 0; cell < HUD_ROWS * HUD_COLS; cell++) {
         size_t row = cell / HUD_COLS;
@@ -109,7 +109,7 @@ static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_s
     return HUD_OK;
 }
 
-static bool hud_valid_batch(const hud_batch_t *batch)
+static bool hud_is_valid_batch(const hud_batch_t *batch)
 {
     return batch != NULL && batch->vertices != NULL && batch->count <= batch->capacity;
 }

@@ -24,7 +24,8 @@ typedef enum {
     RENDER_ERR_ARG = -1,
     RENDER_ERR_SHADER = -2,
     RENDER_ERR_GL = -3,
-    RENDER_ERR_CAMERA = -4
+    RENDER_ERR_CAMERA = -4,
+    RENDER_ERR_LIMIT = -5
 } render_status_t;
 
 /* The look of one view. clear_color and line_color are linear RGB in
@@ -53,7 +54,8 @@ typedef struct {
 
 typedef vec3_t render_vert_t;
 
-/* Shaders and the collider line scratch. line_count is the verts queued this frame. */
+/* Shaders and streaming scratch shared by collider lines and HUD triangles.
+ * PHYSICS_MAX_BODIES determines its capacity. line_count counts queued collider vertices. */
 typedef struct {
     shader_t mesh;
     shader_t sky;
@@ -90,7 +92,8 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
 render_status_t render_draw_hud_rect(renderer_t *renderer, hud_view_t view, hud_rect_t rect,
                                      vec3_t color);
 
-/* Draws up to HUD_MAX_CHARS letters, digits, spaces or hyphens in logical window units. */
+/* Draws up to HUD_MAX_CHARS letters, digits, spaces or hyphens in logical window units.
+ * Returns RENDER_ERR_LIMIT if the line exceeds the limit. */
 render_status_t render_draw_hud_text(renderer_t *renderer, hud_view_t view, const char *text,
                                      hud_text_style_t style);
 

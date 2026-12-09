@@ -35,7 +35,7 @@ void window_destroy(window_t *window);
 /* Drawable size in pixels. Writes 0 when the platform reports an empty surface. */
 void window_drawable_size(const window_t *window, int32_t *out_width_px, int32_t *out_height_px);
 
-/* Returns drawable pixels per logical UI unit, or zero when no scale is available. */
+/* Returns drawable pixels per logical UI unit, or one when no scale is available. */
 float window_display_scale(const window_t *window);
 
 /* Presents the back buffer. When the platform refused vsync this also
