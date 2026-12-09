@@ -189,7 +189,8 @@ static void test_physics_reference(void)
     test_check(physics_remove(&world, slot) == PHYSICS_OK, "remove captured body");
     test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_BOUNDS,
                "removed body is stale");
-    test_check(physics_add(&world, &slot, desc) == PHYSICS_OK && slot == ref.slot, "reuse body slot");
+    test_check(physics_add(&world, &slot, desc) == PHYSICS_OK && slot == ref.slot,
+               "reuse body slot");
     test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_BOUNDS,
                "replacement rejects previous body");
     test_check(physics_capture_ref(&world, &ref, slot) == PHYSICS_OK, "capture replacement");

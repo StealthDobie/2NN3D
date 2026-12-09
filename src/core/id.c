@@ -1,10 +1,9 @@
-/* id.c: owns the shared invalid-index sentinel. */
+/* id.c: owns index identity across graphs and slot reuse. */
 
 #include <stdatomic.h>
 #include <stddef.h>
 
 #include "generation.h"
-
 #include "nn3d/id.h"
 
 /* Initializing a graph must work even on uninitialized caller storage. Keeping this

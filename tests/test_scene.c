@@ -159,7 +159,8 @@ static void test_scene_reference(void)
     test_check(scene_remove(&scene, slot) == SCENE_OK, "remove captured node");
     test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_BOUNDS,
                "removed node is stale");
-    test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK && slot == ref.slot, "reuse node slot");
+    test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK && slot == ref.slot,
+               "reuse node slot");
     test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_BOUNDS,
                "replacement rejects previous node");
     test_check(scene_capture_ref(&scene, &ref, slot) == SCENE_OK, "capture replacement");

@@ -40,6 +40,10 @@ typedef struct {
 /* Finds the first vacancy or the append position. */
 static size_t physics_find_free_slot(const physics_world_t *world);
 
+/* Installs a new allocation in caller-owned slot storage. A zero generation is reserved. */
+static void physics_fill_body(physics_body_t *body, nn_ref_t node, uint64_t generation,
+                              physics_desc_t desc);
+
 /* Excludes trailing vacancies from the iteration range. */
 static void physics_trim_slots(physics_world_t *world);
 
@@ -166,20 +170,7 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
     uint64_t generation = nn_issue_generation();
     if (generation == 0)
         return PHYSICS_ERR_FULL;
-    physics_body_t *body = &world->bodies[slot];
-    world->bodies[slot].generation = generation;
-    body->occupied = true;
-    body->node = node;
-    body->shape = desc.shape;
-    body->radius_m = desc.radius_m;
-    body->half_m = desc.half_m;
-    body->velocity_mps = vec_zero();
-    body->accel_mps2 = vec_zero();
-    body->inverse_mass = desc.inverse_mass;
-    body->restitution = desc.restitution;
-    body->friction = desc.friction;
-    body->max_horizontal_mps = desc.max_horizontal_mps;
-    body->on_ground = false;
+    physics_fill_body(&world->bodies[slot], node, generation, desc);
     *out_body = slot;
     if (slot == world->count)
         world->count++;
@@ -265,6 +256,18 @@ static size_t physics_find_free_slot(const physics_world_t *world)
     while (slot < world->count && world->bodies[slot].occupied)
         slot++;
     return slot;
+}
+
+static void physics_fill_body(physics_body_t *body, nn_ref_t node, uint64_t generation,
+                              physics_desc_t desc)
+{
+    assert(body != NULL && generation != 0 && node.generation != 0);
+    *body = (physics_body_t){
+        .occupied = true, .generation = generation, .node = node, .shape = desc.shape,
+        .radius_m = desc.radius_m, .half_m = desc.half_m, .inverse_mass = desc.inverse_mass,
+        .restitution = desc.restitution, .friction = desc.friction,
+        .max_horizontal_mps = desc.max_horizontal_mps
+    };
 }
 
 static physics_status_t physics_validate_body(const physics_world_t *world, size_t body)
