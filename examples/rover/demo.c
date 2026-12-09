@@ -54,6 +54,8 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
 static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
 
 static const render_env_t DEMO_ENV = {
+    /* RGB of the generated sky horizon, expressed as normalized texture samples. */
+    .fog_color = { 0.77647f, 0.85882f, 0.95294f },
     .clear_color = { 0.53f, 0.70f, 0.90f },
     .light_dir = { 0.35f, -1.0f, 0.20f },
     .ambient = 0.38f,

@@ -67,6 +67,11 @@ static void test_scene_errors(void)
     scene_material_t material = { .tint = {1, 0, 0}, .fog_per_m = 1 };
     test_check(scene_set_material(&scene, second, material) == SCENE_OK, "set material");
     test_check(scene.nodes[first].material.fog_per_m == 0, "neighbor keeps default material");
+    test_check(test_near_vec(scene.nodes[first].material.tint, vec_make(1, 1, 1)),
+               "default material leaves texture colours unchanged");
+    material.fog_per_m = NAN;
+    scene_status_t status = scene_set_material(&scene, second, material);
+    test_check(status == SCENE_ERR_ARG, "reject non-finite fog density");
     material.fog_per_m = -1;
     test_check(scene_set_material(&scene, second, material) == SCENE_ERR_ARG,
                "reject negative fog");

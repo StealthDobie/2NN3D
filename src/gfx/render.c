@@ -119,6 +119,9 @@ static void render_mat3(int32_t location, const float *matrix);
 /* Writes a vec3 uniform. A negative location is skipped. */
 static void render_vec3(int32_t location, vec3_t value);
 
+/* Sets an active scalar uniform. */
+static void render_scalar(int32_t location, float value);
+
 /* Writes a sampler unit. A negative location is skipped. */
 static void render_sampler(int32_t location, int32_t unit);
 
@@ -308,6 +311,12 @@ static void render_mat3(int32_t location, const float *matrix)
     glUniformMatrix3fv((GLint)location, 1, GL_FALSE, matrix);
 }
 
+static void render_scalar(int32_t location, float value)
+{
+    if (location >= 0)
+        glUniform1f((GLint)location, value);
+}
+
 static void render_vec3(int32_t location, vec3_t value)
 {
     if (location < 0)
@@ -353,7 +362,7 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     render_mat4(renderer->mesh_mvp, mvp);
     render_mat3(renderer->mesh_normal, normal);
     render_vec3(renderer->mesh_tint, node->material.tint);
-    glUniform1f((GLint)renderer->mesh_fog_density, node->material.fog_per_m);
+    render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);
     texture_bind(node->texture, (uint32_t)RENDER_TEXTURE_UNIT);
     mesh_draw(node->mesh);
 }
@@ -365,10 +374,9 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     shader_use(renderer->mesh);
     render_vec3(renderer->mesh_light, pass->env.light_dir);
-    render_vec3(renderer->mesh_fog_color, pass->env.clear_color);
+    render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
     render_sampler(renderer->mesh_albedo, RENDER_TEXTURE_UNIT);
-    if (renderer->mesh_ambient >= 0)
-        glUniform1f((GLint)renderer->mesh_ambient, pass->env.ambient);
+    render_scalar(renderer->mesh_ambient, pass->env.ambient);
     for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied)
             render_node(renderer, view_proj, &scene->nodes[idx]);
