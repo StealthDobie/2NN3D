@@ -242,6 +242,20 @@ demo_status_t demo_finish_frame(demo_t *demo)
     return DEMO_OK;
 }
 
+demo_status_t demo_rebuild(demo_t *demo)
+{
+    if (demo == NULL)
+        return DEMO_ERR_ARG;
+    if (scene_init(demo->host.scene) != SCENE_OK)
+        return DEMO_ERR_SCENE;
+    if (physics_init(demo->host.physics, demo->host.scene) != PHYSICS_OK)
+        return DEMO_ERR_PHYSICS;
+    demo_status_t status = demo_init_rig(demo);
+    if (status != DEMO_OK)
+        return status;
+    return demo_build(demo);
+}
+
 demo_status_t demo_reset(demo_t *demo)
 {
     if (demo == NULL)

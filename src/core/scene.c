@@ -15,6 +15,12 @@
             return scene_try_s_;              \
     } while (0)
 
+/* Finds the first unused slot at or above first, including the append position. */
+static size_t scene_find_free_slot(const scene_t *scene, size_t first);
+
+/* Excludes trailing vacancies from the iteration range. */
+static void scene_trim_slots(scene_t *scene);
+
 /* True when parent may be linked under node. */
 static bool scene_parent_ok(const scene_t *scene, size_t node, size_t parent);
 
@@ -138,9 +144,7 @@ scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent)
         return SCENE_ERR_PARENT;
 
     size_t first = nn_is_none(parent) ? 0 : parent + 1;
-    size_t slot = first;
-    while (slot < scene->count && scene->nodes[slot].occupied)
-        slot++;
+    size_t slot = scene_find_free_slot(scene, first);
     if (slot == SCENE_MAX_NODES)
         return SCENE_ERR_FULL;
     scene_clear_node(&scene->nodes[slot], parent);
@@ -155,11 +159,10 @@ scene_status_t scene_remove(scene_t *scene, size_t node)
     SCENE_TRY(scene_validate(scene, node));
     for (size_t child = node + 1; child < scene->count; child++) {
         if (scene->nodes[child].occupied && scene->nodes[child].parent == node)
-            return SCENE_ERR_PARENT;
+            return SCENE_ERR_CHILDREN;
     }
     scene->nodes[node].occupied = false;
-    while (scene->count > 0 && !scene->nodes[scene->count - 1].occupied)
-        scene->count--;
+    scene_trim_slots(scene);
     return SCENE_OK;
 }
 
@@ -180,13 +183,9 @@ scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad)
 scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
 {
     SCENE_TRY(scene_validate(scene, node));
-    float length = hypotf(hypotf(rotation.axis.x, rotation.axis.y),
-                          hypotf(rotation.axis.z, rotation.w));
-    if (!(length > 0) || !isfinite(length))
+    quat_status_t status = quat_normalize(&rotation, rotation);
+    if (status != QUAT_OK)
         return SCENE_ERR_ARG;
-    rotation.axis = vec_make(rotation.axis.x / length, rotation.axis.y / length,
-                             rotation.axis.z / length);
-    rotation.w /= length;
     scene->nodes[node].rotation = rotation;
     return SCENE_OK;
 }
@@ -293,4 +292,20 @@ scene_status_t scene_world(const scene_t *scene, mat4_t *out_world, size_t node)
     SCENE_TRY(scene_validate_out(out_world));
     *out_world = scene->nodes[node].world;
     return SCENE_OK;
+}
+
+static size_t scene_find_free_slot(const scene_t *scene, size_t first)
+{
+    assert(scene != NULL && first <= scene->count);
+    size_t slot = first;
+    while (slot < scene->count && scene->nodes[slot].occupied)
+        slot++;
+    return slot;
+}
+
+static void scene_trim_slots(scene_t *scene)
+{
+    assert(scene != NULL && scene->count <= SCENE_MAX_NODES);
+    while (scene->count > 0 && !scene->nodes[scene->count - 1].occupied)
+        scene->count--;
 }

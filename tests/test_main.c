@@ -69,6 +69,7 @@ int main(int argc, char **argv)
     test_scene_run();
     test_timestep_run();
     test_input_run();
+    test_quat_run();
     test_camera_run();
     test_control_run();
     test_physics_run();

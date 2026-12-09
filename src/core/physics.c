@@ -36,6 +36,12 @@ typedef struct {
     vec3_t normal;
 } physics_axis_t;
 
+/* Finds the first vacancy or the append position. */
+static size_t physics_find_free_slot(const physics_world_t *world);
+
+/* Excludes trailing vacancies from the iteration range. */
+static void physics_trim_slots(physics_world_t *world);
+
 /* Rejects a NULL world or a body index past the end. */
 static physics_status_t physics_validate_body(const physics_world_t *world, size_t body);
 
@@ -125,7 +131,7 @@ static physics_status_t physics_validate_body(const physics_world_t *world, size
 {
     if (world == NULL || world->scene == NULL)
         return PHYSICS_ERR_ARG;
-    if (body >= world->count || nn_is_none(world->bodies[body].node))
+    if (body >= world->count || !world->bodies[body].occupied)
         return PHYSICS_ERR_BOUNDS;
     return PHYSICS_OK;
 }
@@ -149,7 +155,7 @@ static physics_status_t physics_pull(const physics_world_t *world, vec3_t *posit
         const physics_body_t *body = &world->bodies[idx];
         const scene_node_t *node = NULL;
 
-        if (nn_is_none(body->node))
+        if (!body->occupied)
             continue;
         if (body->node >= scene->count || !scene->nodes[body->node].occupied)
             return PHYSICS_ERR_SCENE;
@@ -166,7 +172,7 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
     size_t idx = 0;
 
     for (idx = 0; idx < world->count; idx++) {
-        if (nn_is_none(world->bodies[idx].node))
+        if (!world->bodies[idx].occupied)
             continue;
         scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node,
                                                    positions[idx]);
@@ -240,7 +246,7 @@ static void physics_integrate_all(physics_world_t *world, vec3_t *positions, flo
     size_t idx = 0;
 
     for (idx = 0; idx < world->count; idx++) {
-        if (!nn_is_none(world->bodies[idx].node))
+        if (world->bodies[idx].occupied)
             physics_integrate_body(&world->bodies[idx], &positions[idx], world->gravity_mps2, dt_s);
     }
 }
@@ -293,7 +299,7 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
     if (terrain == NULL)
         return;
     for (idx = 0; idx < world->count; idx++) {
-        if (!nn_is_none(world->bodies[idx].node))
+        if (world->bodies[idx].occupied)
             physics_resolve_terrain(&world->bodies[idx], &positions[idx], terrain);
     }
 }
@@ -489,11 +495,11 @@ static void physics_solve_pass(physics_world_t *world, vec3_t *positions)
     size_t i = 0;
 
     for (i = 0; i < world->count; i++) {
-        if (nn_is_none(world->bodies[i].node))
+        if (!world->bodies[i].occupied)
             continue;
 
         for (size_t j = i + 1; j < world->count; j++) {
-            if (nn_is_none(world->bodies[j].node))
+            if (!world->bodies[j].occupied)
                 continue;
             physics_solve_pair(&world->bodies[i], &positions[i],
                                &world->bodies[j], &positions[j]);
@@ -525,12 +531,11 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
         return PHYSICS_ERR_ARG;
     if (nn_is_none(desc.node) || desc.inverse_mass < 0.0f)
         return PHYSICS_ERR_ARG;
-    size_t slot = 0;
-    while (slot < world->count && !nn_is_none(world->bodies[slot].node))
-        slot++;
+    size_t slot = physics_find_free_slot(world);
     if (slot == PHYSICS_MAX_BODIES)
         return PHYSICS_ERR_FULL;
     physics_body_t *body = &world->bodies[slot];
+    body->occupied = true;
     body->node = desc.node;
     body->shape = desc.shape;
     body->radius_m = desc.radius_m;
@@ -551,9 +556,9 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
 physics_status_t physics_remove(physics_world_t *world, size_t body)
 {
     PHYSICS_TRY(physics_validate_body(world, body));
-    world->bodies[body].node = NN_NONE;
-    while (world->count > 0 && nn_is_none(world->bodies[world->count - 1].node))
-        world->count--;
+    assert(world->bodies[body].occupied);
+    world->bodies[body].occupied = false;
+    physics_trim_slots(world);
     return PHYSICS_OK;
 }
 
@@ -599,4 +604,20 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     physics_terrain_all(world, positions, terrain);
     physics_solve_all(world, positions);
     return physics_push(world, positions);
+}
+
+static size_t physics_find_free_slot(const physics_world_t *world)
+{
+    assert(world != NULL && world->count <= PHYSICS_MAX_BODIES);
+    size_t slot = 0;
+    while (slot < world->count && world->bodies[slot].occupied)
+        slot++;
+    return slot;
+}
+
+static void physics_trim_slots(physics_world_t *world)
+{
+    assert(world != NULL && world->count <= PHYSICS_MAX_BODIES);
+    while (world->count > 0 && !world->bodies[world->count - 1].occupied)
+        world->count--;
 }
