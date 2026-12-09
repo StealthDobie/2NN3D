@@ -144,4 +144,4 @@ The C in this repository follows the [write-legible-c](https://github.com/7etsuo
 
 ## Licence
 
-No licence file has been added yet, so the code is not currently licensed for reuse.
+nn3d is licensed under the [MIT License](LICENSE). Vendored third-party code retains its own licence notices.
