@@ -21,6 +21,10 @@ The build uses `-Wall -Wextra -Werror -Wconversion -Wshadow`. stb_image is the o
 
 A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. `rover_self_test` carries the `gpu` label because it opens a window; on a machine with no display, `-LE gpu` is the full run. CI makes only the headless build on Linux, so it never compiles `src/platform`, `src/gfx`, or `examples/`; a change there is checked by the full local `ctest`. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
 
+## Workflow
+
+All work goes through GitHub. Planned work is a GitHub issue, so find or open one (`gh issue list`) before starting rather than keeping a roadmap or to-do list in a file. A change lands as a pull request that references its issue (`Closes #N`), and `.github/workflows/ci.yml` runs on it.
+
 ## Boundaries
 
 Each boundary exists so a specific later change stays cheap.

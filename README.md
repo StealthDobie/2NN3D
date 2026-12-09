@@ -127,19 +127,9 @@ What differs in a browser:
 
 `examples/rover/assets` holds generated OBJ meshes and BMP textures. They are checked in so a build needs no Python. To change them, edit `examples/rover/tools/gen_assets.py` and rerun it; its output is deterministic. The engine's three shader programs are compiled into the library. A game can add its own with `shader_build` or `shader_build_files`.
 
-## Roadmap
+## Workflow
 
-Not implemented yet, roughly in dependency order:
-
-1. Node and body removal, with resource handles that outlive a single scene. Everything below that loads or unloads content needs this first.
-2. Quaternion node rotation. Nodes store pitch, yaw, and roll today, which is fine for a level-horizon camera but cannot represent tumbling bodies or a free-roll camera, and it makes yaw look like roll when the free camera points steeply up or down. Store orientation as a quaternion in the scene node and keep the Euler setters as a convenience.
-3. Data-driven scenes: load levels, props, and bindings from files instead of C tables.
-4. Scene graph culling: bounding volumes per node and frustum tests before draw.
-5. Materials and shader effects: per-node material data, fog, shadows, post-processing passes.
-6. Particle systems.
-7. HUD and menu UI: text and 2D quads in screen space.
-8. Audio through SDL3 audio streams.
-9. Smaller items: render interpolation between fixed steps, camera boom collision, OBJ files without normals or texture coordinates.
+All work goes through GitHub. Planned work is a [GitHub issue](https://github.com/StealthDobie/2NN3D/issues), and the roadmap lives there. A change lands as a pull request that names the issue it addresses, and the Actions workflow runs the tests on it.
 
 ## Code style and agent guidance
 
