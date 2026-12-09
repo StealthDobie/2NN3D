@@ -77,6 +77,7 @@ static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
                  cpu->indices, GL_STATIC_DRAW);
     mesh_bind_attribs();
     glBindVertexArray(0);
+    out_mesh->radius_m = mesh_radius(cpu);
     out_mesh->vao = (uint32_t)vao;
     out_mesh->vbo = (uint32_t)vbo;
     out_mesh->ebo = (uint32_t)ebo;

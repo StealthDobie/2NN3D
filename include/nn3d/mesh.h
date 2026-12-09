@@ -22,6 +22,7 @@ typedef struct {
     uint32_t vbo;
     uint32_t ebo;
     int32_t index_count;
+    float radius_m; /* Local bounding sphere centred on the mesh origin. */
 } mesh_t;
 
 typedef struct {
@@ -42,6 +43,9 @@ typedef struct {
     size_t vertex_count;
     size_t index_count;
 } mesh_cpu_t;
+
+/* Local origin-centred radius of all CPU vertices. Returns zero for missing or empty storage. */
+float mesh_radius(const mesh_cpu_t *cpu);
 
 /* Clears a GPU handle. Does not touch the device. */
 mesh_t mesh_empty(void);
