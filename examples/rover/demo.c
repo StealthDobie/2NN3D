@@ -170,6 +170,9 @@ static demo_status_t demo_still(demo_t *demo, const demo_slot_t *slot);
 /* Maps a scene status onto DEMO_ERR_SCENE. */
 static demo_status_t demo_from_scene(scene_status_t status);
 
+/* Maps a clip or playback failure into the game status domain. */
+static demo_status_t demo_from_audio(audio_status_t status);
+
 /* Maps a physics status onto DEMO_ERR_PHYSICS. */
 static demo_status_t demo_from_physics(physics_status_t status);
 
@@ -340,10 +343,12 @@ static demo_status_t demo_init_rig(demo_t *demo)
 static demo_status_t demo_load(demo_t *demo)
 {
     char sound_path[PATH_BYTES] = {0};
-    if (demo_path(demo, sound_path, "switch.wav") != DEMO_OK)
-        return DEMO_ERR_LIMIT;
-    if (audio_sound_create(&demo->switch_sound, sound_path) != AUDIO_OK)
-        return DEMO_ERR_IO;
+    demo_status_t joined = demo_path(demo, sound_path, "switch.wav");
+    if (joined != DEMO_OK)
+        return joined;
+    audio_status_t loaded = audio_sound_create(&demo->switch_sound, sound_path);
+    if (loaded != AUDIO_OK)
+        return demo_from_audio(loaded);
     DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
@@ -545,16 +550,14 @@ static demo_status_t demo_apply_edges(demo_t *demo)
 {
     const input_t *in = demo->host.input;
 
-    if (input_is_pressed(in, DEMO_ACTION_TOGGLE)) {
+    bool toggle = input_is_pressed(in, DEMO_ACTION_TOGGLE);
+    if (toggle) {
         /* A missing playback device must leave camera switching available. */
-        audio_status_t status = audio_play(demo->switch_sound);
-        if (status != AUDIO_OK && status != AUDIO_ERR_DEVICE)
-            return DEMO_ERR_IO;
+        audio_status_t status = audio_sound_play(demo->switch_sound);
+        if (status != AUDIO_ERR_DEVICE)
+            DEMO_TRY(demo_from_audio(status));
+        DEMO_TRY(demo->chase ? demo_to_free(demo) : demo_to_chase(demo));
     }
-    if (input_is_pressed(in, DEMO_ACTION_TOGGLE) && demo->chase)
-        DEMO_TRY(demo_to_free(demo));
-    else if (input_is_pressed(in, DEMO_ACTION_TOGGLE))
-        DEMO_TRY(demo_to_chase(demo));
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
@@ -692,4 +695,11 @@ static demo_status_t demo_from_particle(particle_status_t status)
     if (status == PARTICLE_OK)
         return DEMO_OK;
     return status == PARTICLE_ERR_FULL ? DEMO_ERR_LIMIT : DEMO_ERR_ARG;
+}
+
+static demo_status_t demo_from_audio(audio_status_t status)
+{
+    if (status == AUDIO_OK)
+        return DEMO_OK;
+    return status == AUDIO_ERR_ARG ? DEMO_ERR_ARG : DEMO_ERR_IO;
 }
