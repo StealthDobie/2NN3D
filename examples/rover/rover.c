@@ -225,9 +225,6 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
         return rover_report(ROVER_ERR_STEP, "timestep", 0);
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
     rover->render_alpha = timestep_alpha(&rover->timestep);
-    if (input_is_pressed(&rover->input, DEMO_ACTION_RESET) &&
-        scene_snapshot(&rover->scene) != SCENE_OK)
-        return ROVER_ERR_STEP;
     for (size_t step = 0; step < steps; step++) {
         if (scene_snapshot(&rover->scene) != SCENE_OK)
             return ROVER_ERR_STEP;
