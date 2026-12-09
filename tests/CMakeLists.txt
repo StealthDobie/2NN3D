@@ -16,4 +16,11 @@ add_executable(nn3d_core_test
 target_link_libraries(nn3d_core_test PRIVATE nn3d_core)
 target_compile_options(nn3d_core_test PRIVATE ${NN3D_WARNINGS})
 
+# Under Emscripten ctest runs the test with Node. The suites write fixture
+# files, so the test alone gets Node's real filesystem. This flag must not
+# reach a browser target.
+if(EMSCRIPTEN)
+    target_link_options(nn3d_core_test PRIVATE -sNODERAWFS=1)
+endif()
+
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})

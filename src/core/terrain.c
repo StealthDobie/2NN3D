@@ -171,7 +171,11 @@ terrain_status_t terrain_build_mesh(const terrain_t *terrain, mesh_cpu_t *out_cp
     out_cpu->index_count = index_count;
     terrain_write_vertices(terrain, out_cpu->vertices);
     terrain_write_indices(terrain, out_cpu->indices);
-    assert(terrain_first_normal_y(out_cpu) > TERRAIN_NORMAL_EPS);
+    /* Kept in a variable so the check still compiles when asserts are off. */
+    bool faces_up = terrain_first_normal_y(out_cpu) > TERRAIN_NORMAL_EPS;
+
+    assert(faces_up);
+    (void)faces_up;
     return TERRAIN_OK;
 }
 

@@ -10,7 +10,7 @@ nn3d has an in-tree math library, scene graph, rigid-body physics on a heightfie
 | --- | --- |
 | macOS (Apple silicon, Homebrew SDL3) | Builds, tests pass, rover runs |
 | Linux | Headless core builds and its tests pass (GCC, x86-64 and arm64). Window and renderer written, not yet built |
-| Web (Emscripten, WebGL 2) | Code path written, not yet built |
+| Web (Emscripten 7.0.2, WebGL 2) | Builds, core tests pass under Node, rover runs in a browser. Mouse capture not yet verified |
 
 The renderer uses only the calls shared by OpenGL 3.3 core and OpenGL ES 3.0, and shaders are written once and given a version line at load, so the desktop and web builds share all engine code.
 
@@ -104,14 +104,24 @@ Everything a game tunes is passed in rather than compiled into the engine: key a
 
 ## Web build
 
-The Emscripten path has not been built yet; expect to fix things on the first attempt.
+The same sources build for the browser with Emscripten (`brew install emscripten` on macOS). Built and run with Emscripten 7.0.2.
 
 ```
-emcmake cmake -S . -B build-web
+emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
 cmake --build build-web
+ctest --test-dir build-web --output-on-failure
+python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rover
 ```
 
-This uses Emscripten's SDL3 port (`--use-port=sdl3`), requests WebGL 2, and packs the rover's assets into the page. The output is `build-web/examples/rover/rover.html`.
+Then open `http://localhost:8765/rover.html`. A browser will not load the page from a `file://` path, so it has to be served. `ctest` runs the core tests under Node.
+
+The build uses Emscripten's SDL3 port (`--use-port=sdl3`), requests WebGL 2, and packs the rover's assets into `rover.data`. The page is Emscripten's default shell.
+
+What differs in a browser:
+
+- Click the canvas to capture the mouse; a browser only allows that after a click, and Esc releases it. Mouse look depends on that capture, which has not been tested, so treat it as unverified.
+- Quitting stops the game and leaves the last frame on the page. Reload to play again.
+- `--self-test` is a native check; the page does not run it.
 
 ## Assets
 

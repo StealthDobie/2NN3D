@@ -1,4 +1,5 @@
 build/
+build-web/
 *.ppm
 .DS_Store
 .remember/
