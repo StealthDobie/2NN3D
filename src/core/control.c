@@ -72,8 +72,8 @@ control_status_t control_init(control_t *control, control_cfg_t cfg)
 
     *control = (control_t){
         .cfg = cfg,
-        .node = NN_NONE,
-        .body = NN_NONE,
+        .node = { .slot = NN_NONE },
+        .body = { .slot = NN_NONE },
         .drive = CONTROL_DRIVE_PHYSICS,
         .jump_latched = false
     };
@@ -88,8 +88,14 @@ control_status_t control_attach(control_t *control, size_t node, size_t body,
     if (drive == CONTROL_DRIVE_PHYSICS && nn_is_none(body))
         return CONTROL_ERR_ARG;
 
-    control->node = node;
-    control->body = body;
+    nn_ref_t node_ref = {0};
+    CONTROL_TRY(control_from_scene(scene_capture_ref(control->cfg.scene, &node_ref, node)));
+    nn_ref_t body_ref = { .slot = NN_NONE };
+    if (drive == CONTROL_DRIVE_PHYSICS)
+        CONTROL_TRY(control_from_physics(
+            physics_capture_ref(control->cfg.physics, &body_ref, body)));
+    control->node = node_ref;
+    control->body = body_ref;
     control->drive = drive;
     control->jump_latched = false;
     return CONTROL_OK;
@@ -101,12 +107,12 @@ control_status_t control_look(control_t *control)
 
     scene_t *scene = control->cfg.scene;
     vec3_t euler = vec_zero();
-    CONTROL_TRY(control_from_scene(scene_euler(scene, &euler, control->node)));
+    CONTROL_TRY(control_from_scene(scene_euler(scene, &euler, control->node.slot)));
     vec3_t delta = control_look_delta(control);
     if (delta.x == 0 && delta.y == 0)
         return CONTROL_OK;
     euler = control_apply_look(control, euler, delta);
-    return control_from_scene(scene_set_euler_immediate(scene, control->node, euler));
+    return control_from_scene(scene_set_euler_immediate(scene, control->node.slot, euler));
 }
 
 control_status_t control_latch(control_t *control)
@@ -132,8 +138,13 @@ control_status_t control_drive(control_t *control, float dt_s)
 
 static control_status_t control_validate_attached(const control_t *control)
 {
-    if (control == NULL || nn_is_none(control->node))
+    if (control == NULL || nn_is_none(control->node.slot))
         return CONTROL_ERR_ARG;
+    size_t slot = NN_NONE;
+    CONTROL_TRY(control_from_scene(scene_resolve_ref(control->cfg.scene, &slot, control->node)));
+    if (control->drive == CONTROL_DRIVE_PHYSICS)
+        return control_from_physics(
+            physics_resolve_ref(control->cfg.physics, &slot, control->body));
     return CONTROL_OK;
 }
 
@@ -179,15 +190,15 @@ static control_status_t control_push_body(control_t *control)
     const input_t *input = control->cfg.input;
     vec3_t forward = vec_zero();
 
-    assert(!nn_is_none(control->body));
+    assert(!nn_is_none(control->body.slot));
     CONTROL_TRY(control_from_scene(
-        scene_planar_forward(control->cfg.scene, &forward, control->node)));
+        scene_planar_forward(control->cfg.scene, &forward, control->node.slot)));
 
     vec3_t wish = control_wish_dir(forward,
                                    input_axis(input, control->cfg.actions.forward),
                                    input_axis(input, control->cfg.actions.strafe));
     vec3_t accel = vec_scale(wish, control->cfg.tuning.accel_mps2);
-    return control_from_physics(physics_set_accel(control->cfg.physics, control->body, accel));
+    return control_from_physics(physics_set_accel(control->cfg.physics, control->body.slot, accel));
 }
 
 static control_status_t control_jump_body(control_t *control)
@@ -199,13 +210,13 @@ static control_status_t control_jump_body(control_t *control)
     if (!control->jump_latched)
         return CONTROL_OK;
     control->jump_latched = false;
-    CONTROL_TRY(control_from_physics(physics_grounded(physics, &grounded, control->body)));
+    CONTROL_TRY(control_from_physics(physics_grounded(physics, &grounded, control->body.slot)));
     if (!grounded)
         return CONTROL_OK;
 
-    CONTROL_TRY(control_from_physics(physics_velocity(physics, &velocity, control->body)));
+    CONTROL_TRY(control_from_physics(physics_velocity(physics, &velocity, control->body.slot)));
     velocity.y = control->cfg.tuning.jump_mps;
-    return control_from_physics(physics_set_velocity(physics, control->body, velocity));
+    return control_from_physics(physics_set_velocity(physics, control->body.slot, velocity));
 }
 
 static control_status_t control_drive_free(control_t *control, float dt_s)
@@ -216,8 +227,8 @@ static control_status_t control_drive_free(control_t *control, float dt_s)
     vec3_t position = vec_zero();
 
     assert(dt_s >= 0.0f);
-    CONTROL_TRY(control_from_scene(scene_world(scene, &world, control->node)));
-    CONTROL_TRY(control_from_scene(scene_position(scene, &position, control->node)));
+    CONTROL_TRY(control_from_scene(scene_world(scene, &world, control->node.slot)));
+    CONTROL_TRY(control_from_scene(scene_position(scene, &position, control->node.slot)));
 
     vec3_t wish = control_fly_dir(mat_forward(world),
                                   input_axis(input, control->cfg.actions.forward),
@@ -225,7 +236,7 @@ static control_status_t control_drive_free(control_t *control, float dt_s)
                                   input_axis(input, control->cfg.actions.rise));
     float reach_m = control->cfg.tuning.fly_mps * dt_s;
     position = vec_add(position, vec_scale(wish, reach_m));
-    return control_from_scene(scene_set_position(scene, control->node, position));
+    return control_from_scene(scene_set_position(scene, control->node.slot, position));
 }
 
 static vec3_t control_unit(vec3_t v)

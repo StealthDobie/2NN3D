@@ -145,6 +145,8 @@ static void test_physics_errors(void)
               && scene_add(&scene, &child, root) == SCENE_OK;
     if (!test_check(built, "physics error setup"))
         return;
+    physics_desc_t vacant = { .node = scene.count };
+    test_check(physics_add(&world, &body, vacant) == PHYSICS_ERR_SCENE, "reject vacant node");
     test_check(physics_init(NULL, &scene) == PHYSICS_ERR_ARG, "init null");
     test_check(physics_step(NULL, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_ERR_ARG, "step null");
     test_check(physics_grounded(&world, &grounded, 0) == PHYSICS_ERR_BOUNDS, "unknown body");
@@ -180,23 +182,29 @@ static void test_physics_reference(void)
     size_t slot = NN_NONE;
     nn_ref_t ref = {0};
     size_t resolved = NN_NONE;
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_BOUNDS,
+               "unissued reference is invalid");
     if (!test_check(physics_add(&world, &slot, desc) == PHYSICS_OK &&
                     physics_capture_ref(&world, &ref, slot) == PHYSICS_OK, "capture body"))
         return;
     test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_OK && resolved == slot,
                "resolve live body");
+    nn_ref_t other = {0};
+    test_check(scene_capture_ref(&scene, &other, node) == SCENE_OK, "capture matching node slot");
+    test_check(physics_resolve_ref(&world, &resolved, other) == PHYSICS_ERR_STALE,
+               "a node reference cannot resolve a body at the same index");
     resolved = NN_NONE;
     test_check(physics_remove(&world, slot) == PHYSICS_OK, "remove captured body");
-    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_BOUNDS,
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_STALE,
                "removed body is stale");
     test_check(physics_add(&world, &slot, desc) == PHYSICS_OK && slot == ref.slot,
                "reuse body slot");
-    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_BOUNDS,
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_STALE,
                "replacement rejects previous body");
     test_check(physics_capture_ref(&world, &ref, slot) == PHYSICS_OK, "capture replacement");
     test_check(physics_init(&world, &scene) == PHYSICS_OK, "reset graph");
     test_check(physics_add(&world, &slot, desc) == PHYSICS_OK, "add after reset");
-    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_BOUNDS &&
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_STALE &&
                resolved == NN_NONE, "reset invalidates body without changing output");
 }
 

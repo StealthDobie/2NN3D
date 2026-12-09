@@ -19,7 +19,9 @@ typedef enum {
     PHYSICS_ERR_ARG = -1,
     PHYSICS_ERR_FULL = -2,
     PHYSICS_ERR_BOUNDS = -3,
-    PHYSICS_ERR_SCENE = -4
+    PHYSICS_ERR_SCENE = -4,
+    PHYSICS_ERR_STALE = -5,
+    PHYSICS_ERR_GENERATIONS = -6
 } physics_status_t;
 
 typedef enum {
@@ -80,14 +82,17 @@ physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t
 /* Borrows scene. Sets gravity to the module default. */
 physics_status_t physics_init(physics_world_t *world, scene_t *scene);
 
-/* Appends a dynamic or static body on a root node. */
+/* Captures a live scene node for a new body. A vacant node returns PHYSICS_ERR_SCENE.
+ * Scene nodes must be roots at simulation time. An exhausted generation sequence returns
+ * PHYSICS_ERR_GENERATIONS, distinct from a full body array. */
 physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_desc_t desc);
 
 /* Captures a live body for later use. Both pointers are required. */
 physics_status_t physics_capture_ref(const physics_world_t *world, nn_ref_t *out, size_t body);
 
 /* Resolves a captured reference for immediate use. Both pointers are required.
- * A removed or replaced body returns PHYSICS_ERR_BOUNDS without writing the output. */
+ * A removed or replaced body returns PHYSICS_ERR_STALE. An invalid slot or zero generation returns
+ * PHYSICS_ERR_BOUNDS. Failure leaves the output unchanged. */
 physics_status_t physics_resolve_ref(const physics_world_t *world, size_t *out, nn_ref_t ref);
 
 /* Releases one body slot. The scene node survives. Returns PHYSICS_ERR_BOUNDS

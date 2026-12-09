@@ -150,6 +150,8 @@ static void test_scene_reference(void)
     size_t slot = NN_NONE;
     nn_ref_t ref = {0};
     size_t resolved = NN_NONE;
+    test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_BOUNDS,
+               "unissued reference is invalid");
     if (!test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK &&
                     scene_capture_ref(&scene, &ref, slot) == SCENE_OK, "capture node"))
         return;
@@ -157,15 +159,15 @@ static void test_scene_reference(void)
                "resolve live node");
     resolved = NN_NONE;
     test_check(scene_remove(&scene, slot) == SCENE_OK, "remove captured node");
-    test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_BOUNDS,
+    test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_STALE,
                "removed node is stale");
     test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK && slot == ref.slot,
                "reuse node slot");
-    test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_BOUNDS,
+    test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_STALE,
                "replacement rejects previous node");
     test_check(scene_capture_ref(&scene, &ref, slot) == SCENE_OK, "capture replacement");
     test_check(scene_init(&scene) == SCENE_OK, "reset graph");
     test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK, "add after reset");
-    test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_BOUNDS &&
+    test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_STALE &&
                resolved == NN_NONE, "reset invalidates node without changing output");
 }

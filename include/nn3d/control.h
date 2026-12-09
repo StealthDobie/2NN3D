@@ -48,13 +48,13 @@ typedef struct {
     control_tuning_t tuning;
 } control_cfg_t;
 
-/* body is NN_NONE in kinematic mode. Physics mode drives a root body.
+/* body.slot is NN_NONE in kinematic mode. Physics mode drives a root body.
  * Kinematic mode writes the node directly. jump_latched holds a jump press
  * until the next simulation step consumes it. */
 typedef struct {
     control_cfg_t cfg;
-    size_t node;
-    size_t body;
+    nn_ref_t node;
+    nn_ref_t body;
     control_drive_t drive;
     bool jump_latched;
 } control_t;

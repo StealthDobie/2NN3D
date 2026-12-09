@@ -169,7 +169,7 @@ physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_d
         return PHYSICS_ERR_SCENE;
     uint64_t generation = nn_issue_generation();
     if (generation == 0)
-        return PHYSICS_ERR_FULL;
+        return PHYSICS_ERR_GENERATIONS;
     physics_fill_body(&world->bodies[slot], node, generation, desc);
     *out_body = slot;
     if (slot == world->count)
@@ -190,9 +190,13 @@ physics_status_t physics_resolve_ref(const physics_world_t *world, size_t *out, 
 {
     if (out == NULL)
         return PHYSICS_ERR_ARG;
-    PHYSICS_TRY(physics_validate_body(world, ref.slot));
-    if (world->bodies[ref.slot].generation != ref.generation)
+    if (world == NULL || world->scene == NULL)
+        return PHYSICS_ERR_ARG;
+    if (ref.slot >= PHYSICS_MAX_BODIES || ref.generation == 0)
         return PHYSICS_ERR_BOUNDS;
+    if (ref.slot >= world->count || !world->bodies[ref.slot].occupied ||
+        world->bodies[ref.slot].generation != ref.generation)
+        return PHYSICS_ERR_STALE;
     *out = ref.slot;
     return PHYSICS_OK;
 }
@@ -263,9 +267,15 @@ static void physics_fill_body(physics_body_t *body, nn_ref_t node, uint64_t gene
 {
     assert(body != NULL && generation != 0 && node.generation != 0);
     *body = (physics_body_t){
-        .occupied = true, .generation = generation, .node = node, .shape = desc.shape,
-        .radius_m = desc.radius_m, .half_m = desc.half_m, .inverse_mass = desc.inverse_mass,
-        .restitution = desc.restitution, .friction = desc.friction,
+        .occupied = true,
+        .generation = generation,
+        .node = node,
+        .shape = desc.shape,
+        .radius_m = desc.radius_m,
+        .half_m = desc.half_m,
+        .inverse_mass = desc.inverse_mass,
+        .restitution = desc.restitution,
+        .friction = desc.friction,
         .max_horizontal_mps = desc.max_horizontal_mps
     };
 }
@@ -345,6 +355,7 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
     for (size_t idx = 0; idx < world->count; idx++) {
         if (!world->bodies[idx].occupied)
             continue;
+        /* physics_pull resolved every live reference. No step phase changes membership. */
         scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node.slot,
                                                    positions[idx]);
 

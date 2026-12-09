@@ -44,7 +44,9 @@ typedef struct {
     const char *asset_root;
 } demo_host_t;
 
-/* Loaded assets and the spawned slots. chase selects the follow camera.
+/* The game owns these slots as a group. None is individually removed during play.
+ * demo_rebuild discards every index before repopulating both graphs and reattaching the rig.
+ * chase selects the follow camera.
  * show_colliders is the debug wireframe flag. */
 typedef struct {
     demo_host_t host;

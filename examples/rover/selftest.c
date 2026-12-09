@@ -251,7 +251,7 @@ static void selftest_log(const char *label, vec3_t value)
 static bool selftest_camera_is_behind(const rover_t *rover)
 {
     size_t player_node = rover->demo.player.node;
-    vec3_t camera = selftest_position(rover, rover->camera.node);
+    vec3_t camera = selftest_position(rover, rover->camera.node.slot);
     vec3_t player = selftest_position(rover, player_node);
     vec3_t offset = vec_sub(camera, player);
     vec3_t forward = vec_zero();

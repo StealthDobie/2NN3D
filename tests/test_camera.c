@@ -39,8 +39,12 @@ static void test_camera_ridge(void);
 /* A prop blocks the boom until removed. The target never blocks its own camera. */
 static void test_camera_obstacles(void);
 
+/* Replacing either member of a camera binding leaves the new node untouched. */
+static void test_camera_stale_binding(void);
+
 void test_camera_run(void)
 {
+    test_camera_stale_binding();
     test_camera_chase();
     test_camera_boom_limits();
     test_camera_errors();
@@ -74,7 +78,7 @@ static void test_camera_chase(void)
     scene_update(&scene);
     test_check(scene_world_position(&scene, &world, node) == SCENE_OK, "free world");
     test_check(test_near_vec(world, behind), "detach keeps the world position");
-    test_check(nn_is_none(camera.follow), "detached camera follows nothing");
+    test_check(nn_is_none(camera.follow.slot), "detached camera follows nothing");
 }
 
 static void test_camera_boom_limits(void)
@@ -185,4 +189,29 @@ static void test_camera_obstacles(void)
     vec3_t offset = mat_translation(scene.nodes[eye].world);
     test_check(test_near(vec_length(offset), CAMERA_TEST_CFG.chase.min_length_m),
                "overlapping obstacle preserves minimum eye distance");
+}
+
+static void test_camera_stale_binding(void)
+{
+    scene_t scene = {0};
+    camera_t camera = {0};
+    size_t eye = NN_NONE;
+    size_t target = NN_NONE;
+    if (!test_check(scene_add(&scene, &target, NN_NONE) == SCENE_OK &&
+                    scene_add(&scene, &eye, target) == SCENE_OK &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    camera_attach(&camera, &scene, eye, target) == CAMERA_OK, "bind camera"))
+        return;
+    if (!test_check(scene_set_parent(&scene, eye, NN_NONE) == SCENE_OK &&
+                    scene_remove(&scene, target) == SCENE_OK &&
+                    scene_add(&scene, &target, NN_NONE) == SCENE_OK, "replace target"))
+        return;
+    test_check(camera_update(&camera, &scene) == CAMERA_ERR_SCENE, "reject replacement target");
+    if (!test_check(camera_attach(&camera, &scene, eye, target) == CAMERA_OK &&
+                    scene_remove(&scene, eye) == SCENE_OK &&
+                    scene_add(&scene, &eye, NN_NONE) == SCENE_OK, "replace eye"))
+        return;
+    mat4_t view = mat_identity();
+    test_check(camera_view(&camera, &scene, &view) == CAMERA_ERR_SCENE, "reject replacement eye");
+    test_check(camera_detach(&camera, &scene) == CAMERA_ERR_SCENE, "never move a replacement eye");
 }

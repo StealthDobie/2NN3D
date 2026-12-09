@@ -72,7 +72,7 @@ scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent)
         return SCENE_ERR_FULL;
     uint64_t generation = nn_issue_generation();
     if (generation == 0)
-        return SCENE_ERR_FULL;
+        return SCENE_ERR_GENERATIONS;
     scene_clear_node(&scene->nodes[slot], parent);
     scene->nodes[slot].generation = generation;
     *out_node = slot;
@@ -94,9 +94,13 @@ scene_status_t scene_resolve_ref(const scene_t *scene, size_t *out, nn_ref_t ref
 {
     if (out == NULL)
         return SCENE_ERR_ARG;
-    SCENE_TRY(scene_validate(scene, ref.slot));
-    if (scene->nodes[ref.slot].generation != ref.generation)
+    if (scene == NULL)
+        return SCENE_ERR_ARG;
+    if (ref.slot >= SCENE_MAX_NODES || ref.generation == 0)
         return SCENE_ERR_BOUNDS;
+    if (ref.slot >= scene->count || !scene->nodes[ref.slot].occupied ||
+        scene->nodes[ref.slot].generation != ref.generation)
+        return SCENE_ERR_STALE;
     *out = ref.slot;
     return SCENE_OK;
 }
