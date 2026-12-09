@@ -19,7 +19,7 @@ The build uses `-Wall -Wextra -Werror -Wconversion -Wshadow`. stb_image is the o
 
 ## Done
 
-A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. `rover_self_test` carries the `gpu` label because it opens a window; on a machine with no display, `-LE gpu` is the full run. CI makes only the headless build on Linux, so it never compiles `src/platform`, `src/gfx`, or `examples/`; a change there is checked by the full local `ctest`. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
+A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. `rover_self_test` carries the `gpu` label because it opens a window; on a machine with no display, `-LE gpu` is the full run. Linux CI runs both the headless tests and full Release CTest with SDL3, Mesa software GL and Xvfb. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
 
 ## Workflow
 
@@ -66,4 +66,4 @@ Known gaps against the standard, left for a later change: the pair helpers in `p
 
 ## Not yet verified
 
-The core builds and passes its tests on Linux with GCC. The Linux branch of `src/gfx/gl.h` is written but has not been built; treat the first Linux build of the window and renderer as likely to need fixes. The web build works with Emscripten 7.0.2: the rover renders and takes keyboard input in a browser, but mouse look under pointer capture has not been observed working.
+The web build works with Emscripten 7.0.2: the rover renders and takes keyboard input in a browser, but mouse look under pointer capture has not been observed working.

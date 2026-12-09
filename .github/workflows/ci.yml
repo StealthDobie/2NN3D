@@ -11,11 +11,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The headless build is the core and its tests. It needs neither SDL nor
-      # OpenGL, so a stock Linux runner is enough. The windowed rover self-test
-      # needs a display and runs locally with ctest.
+      # OpenGL, so a stock Linux runner is enough.
       - name: Build
         run: |
           cmake -S . -B build -DNN3D_HEADLESS=ON
           cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  linux-renderer:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      SDL_VIDEO_DRIVER: x11
+    steps:
+      - name: Install build tools, SDL3 and software GL
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git cmake gcc make libc6-dev libsdl3-dev libgl-dev \
+            libgl1-mesa-dri libglx-mesa0 xvfb xauth
+      - uses: actions/checkout@v7
+      - name: Compile the full engine and rover
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+      - name: Test with an X11 display
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
