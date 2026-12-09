@@ -8,6 +8,7 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "render_shadow.h"
 
 enum {
     RENDER_TEXTURE_UNIT = 0,
@@ -132,7 +133,8 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 static void render_identity_normal(float *out_normal);
 
 /* Draws one visible textured node. */
-static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node);
+static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
+                        bool receives_shadow);
 
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
@@ -193,8 +195,9 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
-    render_viewport(pass->width_px, pass->height_px);
     render_mesh_state();
+    RENDER_TRY(render_shadow_map(renderer, pass));
+    render_viewport(pass->width_px, pass->height_px);
     render_clear(pass->env.clear_color);
     if (pass->sky != NULL)
         render_sky(renderer, pass->sky, view, projection);
@@ -223,6 +226,7 @@ void render_deinit(renderer_t *renderer)
 {
     if (renderer == NULL)
         return;
+    render_shadow_deinit(renderer);
     shader_deinit(&renderer->mesh);
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->line);
@@ -247,6 +251,10 @@ static render_status_t render_load(renderer_t *renderer)
 
 static void render_cache(renderer_t *renderer)
 {
+    renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
+    renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
+    renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
+    renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
     renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
@@ -347,13 +355,14 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
 
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     shader_use(renderer->mesh);
+    render_shadow_bind(renderer, pass->env.shadow);
     render_vec3(renderer->mesh_light, pass->env.light_dir);
     render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
     render_sampler(renderer->mesh_albedo, RENDER_TEXTURE_UNIT);
     render_scalar(renderer->mesh_ambient, pass->env.ambient);
     for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied)
-            render_node(renderer, view_proj, &scene->nodes[idx]);
+            render_node(renderer, view_proj, &scene->nodes[idx], pass->env.shadow.strength > 0);
     }
 }
 
@@ -443,7 +452,8 @@ static void render_scalar(int32_t location, float value)
         glUniform1f((GLint)location, value);
 }
 
-static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node)
+static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
+                        bool receives_shadow)
 {
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
@@ -453,6 +463,8 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     float normal[MAT_NORMAL_FLOATS];
     render_fill_normal(normal, node->world);
     render_mat4(renderer->mesh_mvp, mvp);
+    if (receives_shadow)
+        render_mat4(renderer->mesh_shadow_clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(renderer->mesh_normal, normal);
     render_vec3(renderer->mesh_tint, node->material.tint);
     render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);

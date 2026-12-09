@@ -28,6 +28,16 @@ typedef enum {
     RENDER_ERR_LIMIT = -5
 } render_status_t;
 
+/* A directional shadow map covers a cube centred at center in light space.
+ * radius_m is its half-width. bias is in normalized depth units. Strength in [0,1]
+ * attenuates only direct illumination. Zero bypasses the pass and allocates nothing. */
+typedef struct {
+    vec3_t center;
+    float radius_m;
+    float bias;
+    float strength;
+} render_shadow_cfg_t;
+
 /* The look of one view. clear_color and line_color are linear RGB in
  * [0, 1]. light_dir is the direction light travels and need not be unit.
  * ambient in [0, 1] is the light a face turned away still receives. */
@@ -37,6 +47,7 @@ typedef struct {
     vec3_t light_dir;
     float ambient;
     vec3_t line_color;
+    render_shadow_cfg_t shadow;
 } render_env_t;
 
 /* One presented view. scene, camera, sky, and physics are borrowed.
@@ -61,6 +72,13 @@ typedef struct {
     shader_t mesh;
     shader_t sky;
     shader_t line;
+    uint32_t shadow_depth;
+    uint32_t shadow_framebuffer;
+    mat4_t shadow_clip;
+    int32_t mesh_shadow_clip;
+    int32_t mesh_shadow_map;
+    int32_t mesh_shadow_strength;
+    int32_t mesh_shadow_bias;
     int32_t mesh_mvp;
     int32_t mesh_normal;
     int32_t mesh_light;

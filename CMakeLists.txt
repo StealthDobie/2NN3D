@@ -95,6 +95,7 @@ add_library(nn3d STATIC
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render.c
+    src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
