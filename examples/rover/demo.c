@@ -1,6 +1,7 @@
 /* demo.c: loads the drive scene and steps the player, props, and chase camera. */
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "demo.h"
@@ -167,14 +168,21 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
 
-    demo_status_t status = demo_load_course(&demo->course, host.asset_root);
-    if (status != DEMO_OK)
-        return status;
+    char path[PATH_BYTES] = {0};
+    path_status_t joined = path_join(path, sizeof(path), host.asset_root, "course.txt");
+    if (joined != PATH_OK)
+        return DEMO_ERR_LIMIT;
+    size_t line = 0;
+    course_status_t course_status = course_load(&demo->course, &line, path);
+    if (course_status != COURSE_OK) {
+        fprintf(stderr, "%s:%zu: %s\n", path, line, course_message(course_status));
+        return DEMO_ERR_IO;
+    }
     input_map_t map = { .axes = demo->course.axes, .axis_count = demo->course.axis_count,
                         .edges = demo->course.edges, .edge_count = demo->course.edge_count };
     if (input_init(host.input, map) != INPUT_OK)
         return DEMO_ERR_ARG;
-    status = demo_init_rig(demo);
+    demo_status_t status = demo_init_rig(demo);
     if (status == DEMO_OK)
         status = demo_load(demo);
     if (status == DEMO_OK)
@@ -411,6 +419,7 @@ static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t 
         .friction = DEMO_FRICTION
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &slot->body, desc)));
+    slot->rotation = prop.rotation;
     slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half);
     return demo_from_scene(scene_set_position(demo->host.scene, slot->node, slot->spawn));
 }
@@ -435,7 +444,9 @@ static demo_status_t demo_add_player(demo_t *demo)
         .max_horizontal_mps = DEMO_MAX_SPEED_MPS
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &player->body, desc)));
-    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z, DEMO_PLAYER_RADIUS_M);
+    player->rotation = demo->course.player_rotation;
+    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z,
+                              DEMO_PLAYER_RADIUS_M);
     return demo_from_scene(scene_set_position(demo->host.scene, player->node, player->spawn));
 }
 
@@ -525,7 +536,7 @@ static demo_status_t demo_still(demo_t *demo, const demo_slot_t *slot)
     assert(!nn_is_none(slot->node));
     assert(!nn_is_none(slot->body));
     DEMO_TRY(demo_from_scene(scene_set_position(scene, slot->node, slot->spawn)));
-    DEMO_TRY(demo_from_scene(scene_set_euler(scene, slot->node, vec_zero())));
+    DEMO_TRY(demo_from_scene(scene_set_rotation(scene, slot->node, slot->rotation)));
     DEMO_TRY(demo_from_physics(physics_set_velocity(world, slot->body, vec_zero())));
     return demo_from_physics(physics_set_accel(world, slot->body, vec_zero()));
 }
