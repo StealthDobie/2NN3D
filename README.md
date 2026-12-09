@@ -9,7 +9,7 @@ nn3d has an in-tree math library, scene graph, rigid-body physics on a heightfie
 | Platform | State |
 | --- | --- |
 | macOS (Apple silicon, Homebrew SDL3) | Builds, tests pass, rover runs |
-| Linux | Code path written, not yet built |
+| Linux | Headless core builds and its tests pass (GCC, x86-64 and arm64). Window and renderer written, not yet built |
 | Web (Emscripten, WebGL 2) | Code path written, not yet built |
 
 The renderer uses only the calls shared by OpenGL 3.3 core and OpenGL ES 3.0, and shaders are written once and given a version line at load, so the desktop and web builds share all engine code.
@@ -35,7 +35,7 @@ ctest --test-dir build --output-on-failure
 
 `cmake -DNN3D_HEADLESS=ON` builds just the core and its tests and needs neither SDL nor OpenGL.
 
-CI is one GitHub workflow, `.github/workflows/ci.yml`, that builds on macOS and runs the tests.
+CI is one GitHub workflow, `.github/workflows/ci.yml`, that makes the headless build on Linux and runs the core tests. The rover self-test needs a display, so it runs locally.
 
 ## Rover controls
 

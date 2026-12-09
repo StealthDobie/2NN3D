@@ -7,19 +7,15 @@ on:
 
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Install SDL3
-        run: brew install sdl3
+      # The headless build is the core and its tests. It needs neither SDL nor
+      # OpenGL, so a stock Linux runner is enough. The windowed rover self-test
+      # needs a display and runs locally with ctest.
       - name: Build
         run: |
-          cmake -S . -B build
+          cmake -S . -B build -DNN3D_HEADLESS=ON
           cmake --build build
-      - name: Unit tests
-        run: ctest --test-dir build --output-on-failure -LE gpu
-      # The rover self-test opens a window and a GL context. A hosted
-      # runner may not provide one, so its result is reported but not required.
-      - name: Rover self-test
-        continue-on-error: true
-        run: ctest --test-dir build --output-on-failure -L gpu
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

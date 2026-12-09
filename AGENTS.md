@@ -18,7 +18,7 @@ The build uses `-Wall -Wextra -Werror -Wconversion -Wshadow`. stb_image is the o
 
 ## Done
 
-A change is done when the build is warning-free and `ctest` passes. `nn3d_core_test` is headless. `rover_self_test` carries the `gpu` label because it opens a window; on a machine with no display, `-LE gpu` is the full run. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
+A change is done when the build is warning-free and `ctest` passes. `nn3d_core_test` is headless. `rover_self_test` carries the `gpu` label because it opens a window; on a machine with no display, `-LE gpu` is the full run. CI makes only the headless build on Linux, so it never compiles `src/platform`, `src/gfx`, or `examples/`; a change there is checked by the full local `ctest`. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
 
 ## Boundaries
 
@@ -61,4 +61,4 @@ Known gaps against the standard, left for a later change: the pair helpers in `p
 
 ## Not yet verified
 
-The Linux branch of `src/gfx/gl.h` and the Emscripten branches in CMake, `window.c`, and `shader.c` are written but have not been built. Treat the first build on either as likely to need fixes.
+The core builds and passes its tests on Linux with GCC. The Linux branch of `src/gfx/gl.h` and the Emscripten branches in CMake, `window.c`, and `shader.c` are written but have not been built. Treat the first build on either as likely to need fixes.
