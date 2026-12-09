@@ -45,6 +45,7 @@ typedef struct {
     float x_m;
     float z_m;
     float scale;
+    quat_t rotation;
     bool dynamic;
 } demo_prop_t;
 
@@ -56,6 +57,7 @@ typedef struct {
     size_t prop_count;
     size_t axis_count;
     size_t edge_count;
+    quat_t player_rotation;
     float player_x;
     float player_z;
 } demo_course_t;
@@ -68,6 +70,7 @@ typedef struct {
     size_t node;
     size_t body;
     vec3_t spawn;
+    quat_t rotation;
 } demo_slot_t;
 
 /* Borrowed contexts. The demo does not own them. scene and physics are

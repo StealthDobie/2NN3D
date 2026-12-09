@@ -411,6 +411,7 @@ static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t 
         .friction = DEMO_FRICTION
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &slot->body, desc)));
+    slot->rotation = prop.rotation;
     slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half);
     return demo_from_scene(scene_set_position(demo->host.scene, slot->node, slot->spawn));
 }
@@ -435,6 +436,7 @@ static demo_status_t demo_add_player(demo_t *demo)
         .max_horizontal_mps = DEMO_MAX_SPEED_MPS
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &player->body, desc)));
+    player->rotation = demo->course.player_rotation;
     player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z, DEMO_PLAYER_RADIUS_M);
     return demo_from_scene(scene_set_position(demo->host.scene, player->node, player->spawn));
 }
@@ -525,7 +527,7 @@ static demo_status_t demo_still(demo_t *demo, const demo_slot_t *slot)
     assert(!nn_is_none(slot->node));
     assert(!nn_is_none(slot->body));
     DEMO_TRY(demo_from_scene(scene_set_position(scene, slot->node, slot->spawn)));
-    DEMO_TRY(demo_from_scene(scene_set_euler(scene, slot->node, vec_zero())));
+    DEMO_TRY(demo_from_scene(scene_set_rotation(scene, slot->node, slot->rotation)));
     DEMO_TRY(demo_from_physics(physics_set_velocity(world, slot->body, vec_zero())));
     return demo_from_physics(physics_set_accel(world, slot->body, vec_zero()));
 }

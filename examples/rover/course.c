@@ -9,8 +9,11 @@
 #include "nn3d/path.h"
 
 enum { COURSE_LINE_BYTES = 192, COURSE_PROP_FIELDS = 4, COURSE_EDGE_FIELDS = 2,
-       COURSE_AXIS_FIELDS = 4, COURSE_START_FIELDS = 2,
+       COURSE_AXIS_FIELDS = 4, COURSE_START_FIELDS = 2, COURSE_ROTATION_FIELDS = 4,
        COURSE_RECORD_LIMIT = DEMO_PROP_COUNT + DEMO_BIND_LIMIT * 2 };
+
+/* Reads the quaternion suffix of a spawn record. Zero rotations are invalid. */
+static demo_status_t course_rotation(quat_t *out, const char *fields);
 
 /* Reads records from a borrowed stream into empty course storage. */
 static demo_status_t course_read(demo_course_t *course, FILE *file);
@@ -48,10 +51,13 @@ static demo_status_t course_read(demo_course_t *course, FILE *file)
 {
     assert(course != NULL && file != NULL);
     char line[COURSE_LINE_BYTES] = {0};
-    char extra = 0;
-    if (fgets(line, sizeof(line), file) == NULL ||
-        sscanf(line, "%f %f %c", &course->player_x, &course->player_z, &extra) != COURSE_START_FIELDS ||
-        !isfinite(course->player_x) || !isfinite(course->player_z))
+    if (fgets(line, sizeof(line), file) == NULL || strchr(line, '\n') == NULL)
+        return DEMO_ERR_IO;
+    int offset = 0; /* sscanf %n requires int storage. */
+    if (sscanf(line, "%f %f%n", &course->player_x, &course->player_z, &offset)
+        != COURSE_START_FIELDS || !isfinite(course->player_x) || !isfinite(course->player_z))
+        return DEMO_ERR_IO;
+    if (course_rotation(&course->player_rotation, line + offset) != DEMO_OK)
         return DEMO_ERR_IO;
     for (size_t idx = 0; idx <= COURSE_RECORD_LIMIT; idx++) {
         if (fgets(line, sizeof(line), file) == NULL)
@@ -88,12 +94,14 @@ static demo_status_t course_prop(demo_course_t *course, const char *fields, demo
         return DEMO_ERR_LIMIT;
     demo_prop_t prop = { .skin = skin };
     unsigned dynamic = 0;
-    char extra = 0;
-    if (sscanf(fields, "%f %f %f %1u %c", &prop.x_m, &prop.z_m, &prop.scale,
-               &dynamic, &extra) != COURSE_PROP_FIELDS)
+    int offset = 0; /* sscanf %n requires int storage. */
+    if (sscanf(fields, "%f %f %f %1u%n", &prop.x_m, &prop.z_m, &prop.scale,
+               &dynamic, &offset) != COURSE_PROP_FIELDS)
         return DEMO_ERR_IO;
     if (!isfinite(prop.x_m) || !isfinite(prop.z_m) || !isfinite(prop.scale) ||
         prop.scale <= 0 || dynamic > 1)
+        return DEMO_ERR_IO;
+    if (course_rotation(&prop.rotation, fields + offset) != DEMO_OK)
         return DEMO_ERR_IO;
     prop.dynamic = dynamic == 1;
     course->props[course->prop_count++] = prop;
@@ -133,5 +141,21 @@ static demo_status_t course_edge(demo_course_t *course, const char *fields)
         return DEMO_ERR_IO;
     course->edges[course->edge_count++] = (input_edge_bind_t){
         .action = action, .key = (input_key_t)key };
+    return DEMO_OK;
+}
+
+static demo_status_t course_rotation(quat_t *out, const char *fields)
+{
+    assert(out != NULL && fields != NULL);
+    quat_t rotation = {0};
+    char extra = 0;
+    if (sscanf(fields, "%f %f %f %f %c", &rotation.axis.x, &rotation.axis.y,
+               &rotation.axis.z, &rotation.w, &extra) != COURSE_ROTATION_FIELDS)
+        return DEMO_ERR_IO;
+    float length = hypotf(hypotf(rotation.axis.x, rotation.axis.y),
+                          hypotf(rotation.axis.z, rotation.w));
+    if (!(length > 0) || !isfinite(length))
+        return DEMO_ERR_IO;
+    *out = rotation;
     return DEMO_OK;
 }
