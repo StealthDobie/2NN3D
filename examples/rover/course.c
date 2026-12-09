@@ -22,7 +22,10 @@ enum {
 
 static const float COURSE_AXIS_TOLERANCE = 0.00001f;
 
+typedef struct course_record course_record_t;
+
 typedef struct {
+    const course_record_t *record;
     char *items[COURSE_PROP_FIELDS];
     size_t count;
 } course_words_t;
@@ -32,22 +35,16 @@ typedef struct {
     int value;
 } course_name_t;
 
-typedef enum {
-    COURSE_PLAYER,
-    COURSE_ROCK,
-    COURSE_CRATE,
-    COURSE_PUSH_CRATE,
-    COURSE_AXIS,
-    COURSE_EDGE
-} course_record_t;
+struct course_record {
+    const char *name;
+    course_status_t (*apply)(demo_course_t *out, const course_words_t *words);
+    demo_skin_t skin;
+    bool push_target;
+};
 
 #define COURSE_LOOKUP(word, table) course_find_name((word), (table), COURSE_COUNT(table))
 #define COURSE_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
-static const course_name_t COURSE_RECORDS[] = {
-    {"player", COURSE_PLAYER}, {"rock", COURSE_ROCK}, {"crate", COURSE_CRATE},
-    {"push-crate", COURSE_PUSH_CRATE}, {"axis", COURSE_AXIS}, {"edge", COURSE_EDGE}
-};
 static const course_name_t COURSE_AXES[] = {
     {"forward", DEMO_ACTION_FORWARD}, {"strafe", DEMO_ACTION_STRAFE},
     {"rise", DEMO_ACTION_RISE}, {"look-x", DEMO_ACTION_LOOK_X}, {"look-y", DEMO_ACTION_LOOK_Y}
@@ -61,7 +58,7 @@ static const course_name_t COURSE_SOURCES[] = {
     {"mouse-y", INPUT_SOURCE_MOUSE_Y}
 };
 static const course_name_t COURSE_KEYS[] = {
-    {"count", INPUT_KEY_COUNT}, {"none", INPUT_KEY_NONE},
+    {"none", INPUT_KEY_NONE},
     {"a", INPUT_KEY_A}, {"b", INPUT_KEY_B},
     {"c", INPUT_KEY_C}, {"d", INPUT_KEY_D},
     {"e", INPUT_KEY_E}, {"f", INPUT_KEY_F},
@@ -103,11 +100,10 @@ static course_status_t course_read_line(char *text, bool *eof, FILE *file);
 static course_status_t course_split_words(course_words_t *out, char *line);
 
 /* Parses and applies one nonempty record. */
-static course_status_t course_apply_record(demo_course_t *out, const course_words_t *words);
+static course_status_t course_apply_record(demo_course_t *out, course_words_t *words);
 
 /* Appends one box with a rotation that preserves its axis-aligned collider. */
-static course_status_t course_add_prop(demo_course_t *out, const course_words_t *words,
-                                       course_record_t kind);
+static course_status_t course_add_prop(demo_course_t *out, const course_words_t *words);
 
 /* Records the unique player spawn. */
 static course_status_t course_set_player(demo_course_t *out, const course_words_t *words);
@@ -135,6 +131,16 @@ static course_status_t course_finish(const demo_course_t *course);
 
 /* Parses a bounded stream and reports the failing physical line. */
 static course_status_t course_read_stream(demo_course_t *out, size_t *line, FILE *file);
+
+static const course_record_t COURSE_RECORDS[] = {
+    { .name = "player", .apply = course_set_player },
+    { .name = "rock", .apply = course_add_prop, .skin = DEMO_SKIN_ROCK },
+    { .name = "crate", .apply = course_add_prop, .skin = DEMO_SKIN_CRATE },
+    { .name = "push-crate", .apply = course_add_prop, .skin = DEMO_SKIN_CRATE,
+      .push_target = true },
+    { .name = "axis", .apply = course_add_axis },
+    { .name = "edge", .apply = course_add_edge }
+};
 
 course_status_t course_load(demo_course_t *out, size_t *line, const char *path)
 {
@@ -242,19 +248,17 @@ static int course_find_name(const char *word, const course_name_t *table, size_t
     return -1;
 }
 
-static course_status_t course_apply_record(demo_course_t *out, const course_words_t *words)
+static course_status_t course_apply_record(demo_course_t *out, course_words_t *words)
 {
     assert(out != NULL && words != NULL && words->count != 0);
-    int kind = COURSE_LOOKUP(words->items[0], COURSE_RECORDS);
-    switch (kind) {
-    case COURSE_PLAYER: return course_set_player(out, words);
-    case COURSE_ROCK:
-    case COURSE_CRATE:
-    case COURSE_PUSH_CRATE: return course_add_prop(out, words, (course_record_t)kind);
-    case COURSE_AXIS: return course_add_axis(out, words);
-    case COURSE_EDGE: return course_add_edge(out, words);
-    default: return COURSE_ERR_RECORD;
+    for (size_t i = 0; i < COURSE_COUNT(COURSE_RECORDS); i++) {
+        const course_record_t *record = &COURSE_RECORDS[i];
+        if (strcmp(words->items[0], record->name) != 0)
+            continue;
+        words->record = record;
+        return record->apply(out, words);
     }
+    return COURSE_ERR_RECORD;
 }
 
 static bool course_read_numbers(float *out, char *const *items, size_t count)
@@ -318,8 +322,7 @@ static course_status_t course_set_player(demo_course_t *out, const course_words_
     return COURSE_OK;
 }
 
-static course_status_t course_add_prop(demo_course_t *out, const course_words_t *words,
-                                       course_record_t kind)
+static course_status_t course_add_prop(demo_course_t *out, const course_words_t *words)
 {
     enum { COURSE_X, COURSE_Z, COURSE_SCALE, COURSE_DIMENSIONS, COURSE_DYNAMIC, COURSE_ROTATION };
     assert(out != NULL && words != NULL);
@@ -335,13 +338,14 @@ static course_status_t course_add_prop(demo_course_t *out, const course_words_t 
     bool moves = strcmp(flag, "1") == 0;
     if (!moves && strcmp(flag, "0") != 0)
         return COURSE_ERR_FIELDS;
-    demo_prop_t prop = { .skin = kind == COURSE_ROCK ? DEMO_SKIN_ROCK : DEMO_SKIN_CRATE,
+    const course_record_t *record = words->record;
+    demo_prop_t prop = { .skin = record->skin,
                          .x_m = dims[COURSE_X], .z_m = dims[COURSE_Z],
                          .scale = dims[COURSE_SCALE], .dynamic = moves };
     bool rotated = course_read_rotation(&prop.rotation, words->items + COURSE_ROTATION);
     if (!rotated || !course_preserves_box(prop.rotation))
         return COURSE_ERR_FIELDS;
-    if (kind == COURSE_PUSH_CRATE) {
+    if (record->push_target) {
         if (!moves || out->push_prop != COURSE_MAX_PROPS)
             return COURSE_ERR_FIELDS;
         out->push_prop = out->prop_count;

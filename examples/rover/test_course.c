@@ -37,6 +37,8 @@ static const course_case_t TEST_CASES[] = {
     {"axis forward keys w spaceship", COURSE_ERR_FIELDS, 1},
     {"axis jump keys w s", COURSE_ERR_FIELDS, 1},
     {"axis look-x mouse-x a", COURSE_ERR_FIELDS, 1},
+    {"edge quit count", COURSE_ERR_FIELDS, 1},
+    {"axis forward keys count w", COURSE_ERR_FIELDS, 1},
     {"edge quit none", COURSE_ERR_FIELDS, 1},
     {TEST_PUSH TEST_PUSH, COURSE_ERR_FIELDS, 2},
     {"push-crate 0 0 1 0 0 0 0 1", COURSE_ERR_FIELDS, 1},
