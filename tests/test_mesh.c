@@ -10,7 +10,7 @@ enum {
     MESH_TEST_QUAD_VERTICES = 4,
     MESH_TEST_QUAD_INDICES = 6,
     MESH_TEST_LONG_LINE = 400,
-    MESH_TEST_CASES = 4
+    MESH_TEST_CASES = 11
 };
 
 static const char MESH_TEST_HEADER[] =
@@ -33,6 +33,13 @@ static const mesh_case_t MESH_TEST_CASE_TABLE[MESH_TEST_CASES] = {
       "five corners are rejected, not truncated" },
     { "nn3d_test_range.obj", "f 1/1/1 2/2/1 9/3/1\n", MESH_ERR_PARSE,
       "out-of-range index is rejected" },
+    { "positions.obj", "f 1 2 3\n", MESH_OK, "position-only triangle" },
+    { "normals.obj", "f 1//1 2//1 3//1\n", MESH_OK, "normal without UV" },
+    { "flat_quad.obj", "f 1 2 3 4\n", MESH_OK, "triangulate position-only quad" },
+    { "degenerate.obj", "f 1 1 1\n", MESH_ERR_PARSE, "cannot generate degenerate normal" },
+    { "bad_position.obj", "f 1 2 9\n", MESH_ERR_PARSE, "missing position for flat face" },
+    { "bad_normal.obj", "f 1//2 2//1 3//1\n", MESH_ERR_PARSE, "missing explicit normal" },
+    { "bad_uv.obj", "f 1/5 2 3\n", MESH_ERR_PARSE, "missing explicit UV" },
     { "nn3d_test_empty.obj", "", MESH_ERR_PARSE, "a file with no face is rejected" }
 };
 
@@ -52,6 +59,9 @@ static void test_mesh_long_line(const char *dir);
 /* Missing files and NULL arguments. */
 static void test_mesh_errors(void);
 
+/* Missing attributes are generated independently for each corner. */
+static void test_mesh_optional(const char *dir);
+
 void test_mesh_run(const char *dir)
 {
     mesh_vertex_t vertices[] = {{.px = 1}, {.py = -3, .pz = 4}};
@@ -60,6 +70,7 @@ void test_mesh_run(const char *dir)
     test_check(mesh_radius(NULL) == 0, "missing mesh has no extent");
     test_mesh_cases(dir);
     test_mesh_quad(dir);
+    test_mesh_optional(dir);
     test_mesh_long_line(dir);
     test_mesh_errors();
 }
@@ -126,4 +137,21 @@ static void test_mesh_errors(void)
     test_check(mesh_cpu_parse_obj(&cpu, "no-such-file.obj") == MESH_ERR_FILE, "missing obj");
     test_check(mesh_cpu_parse_obj(NULL, "x.obj") == MESH_ERR_ARG, "parse null out");
     test_check(mesh_cpu_parse_obj(&cpu, NULL) == MESH_ERR_ARG, "parse null path");
+}
+
+static void test_mesh_optional(const char *dir)
+{
+    mesh_cpu_t cpu = {0};
+    mesh_status_t status = test_mesh_parse(&cpu, dir, "optional.obj", "f 1 2/2 3//1\n");
+    if (test_check(status == MESH_OK, "mixed optional attributes")) {
+        test_check(test_near(cpu.vertices[0].ny, -1), "flat normal follows winding");
+        test_check(test_near(cpu.vertices[0].u, 0) && test_near(cpu.vertices[0].v, 0),
+                   "default UV is zero");
+        test_check(test_near(cpu.vertices[1].u, 1), "explicit UV kept");
+        test_check(test_near(cpu.vertices[2].ny, 1), "explicit normal kept");
+    }
+    mesh_cpu_deinit(&cpu);
+    test_check(test_mesh_parse(&cpu, dir, "bad.obj", "f 1/ 2 3\n") == MESH_ERR_PARSE,
+               "dangling slash rejected");
+    mesh_cpu_deinit(&cpu);
 }

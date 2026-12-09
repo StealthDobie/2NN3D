@@ -53,8 +53,9 @@ mesh_t mesh_empty(void);
 /* True when the handle names a vertex array. */
 bool mesh_is_live(mesh_t mesh);
 
-/* Parses a triangle/quad OBJ file into owned CPU arrays. Every face
- * corner is a v/vt/vn triple.
+/* Parses a triangle/quad OBJ file into owned CPU arrays. Positive indices support
+ * v, v/vt, v//vn and v/vt/vn. Missing UVs default to (0,0). Missing normals
+ * use the triangle winding. A degenerate face cannot supply a missing normal.
  * Fails with MESH_ERR_ARG on a NULL argument, MESH_ERR_FILE when the file
  * cannot be opened, MESH_ERR_ALLOC on allocation failure, MESH_ERR_LIMIT
  * when a line, the line count, or a table cap is exceeded, MESH_ERR_PARSE
