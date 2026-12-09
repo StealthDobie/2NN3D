@@ -75,7 +75,8 @@ typedef struct {
     size_t ignore_node;
 } physics_ray_t;
 
-/* Writes the earliest hit fraction in [0,1], or one when clear. Scene matrices must be current. */
+/* Writes the earliest hit fraction in [0,1], or one when clear. Returns exactly zero when
+ * the start lies inside an included inflated collider. Scene matrices must be current. */
 physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t *world,
                                       physics_ray_t ray);
 

@@ -110,7 +110,7 @@ rover_status_t rover_tick(rover_t *rover)
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
     rover->render_alpha = 1;
     ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
-    return rover_from_demo(demo_finish_frame(&rover->demo));
+    return rover_from_demo(demo_finish_frame(&rover->demo, ROVER_STEP_S));
 }
 
 rover_status_t rover_draw(rover_t *rover, bool colliders)
@@ -251,7 +251,7 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
             return ROVER_ERR_STEP;
         ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
     }
-    return rover_from_demo(demo_finish_frame(&rover->demo));
+    return rover_from_demo(demo_finish_frame(&rover->demo, frame_s));
 }
 
 static rover_status_t rover_from_demo(demo_status_t status)
