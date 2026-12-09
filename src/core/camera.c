@@ -32,7 +32,8 @@ static camera_status_t camera_from_mat(mat_status_t status);
 static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, float fraction);
 
 /* Fraction before the first sampled terrain obstruction. */
-static camera_status_t camera_ground_limit(float *limit, camera_ray_t ray, const terrain_t *terrain);
+static camera_status_t camera_ground_limit(float *limit, camera_ray_t ray,
+                                           const terrain_t *terrain);
 
 /* Clips to colliders other than the followed root. */
 static void camera_body_limit(float *limit, camera_ray_t ray, const physics_world_t *world,

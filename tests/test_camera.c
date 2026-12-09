@@ -33,12 +33,16 @@ static void test_camera_errors(void);
 /* A rise between the target and the nominal eye shortens the boom. */
 static void test_camera_ridge(void);
 
+/* A prop blocks the boom until removed. The target never blocks its own camera. */
+static void test_camera_obstacles(void);
+
 void test_camera_run(void)
 {
     test_camera_chase();
     test_camera_boom_limits();
     test_camera_errors();
     test_camera_ridge();
+    test_camera_obstacles();
 }
 
 static void test_camera_chase(void)
@@ -131,4 +135,36 @@ static void test_camera_ridge(void)
     test_check(terrain_height(&terrain, &ground, position.x, position.z) == TERRAIN_OK,
                "sample at shortened eye");
     test_check(position.z > 0 && position.z < 2 && position.y > ground, "above near side of rise");
+}
+
+static void test_camera_obstacles(void)
+{
+    scene_t scene = {0};
+    physics_world_t world = {0};
+    camera_t camera = {0};
+    size_t root = 0;
+    size_t eye = 0;
+    size_t prop = 0;
+    if (!test_check(test_add_root(&scene, &root, vec_zero()) &&
+                    scene_add(&scene, &eye, root) == SCENE_OK &&
+                    test_add_root(&scene, &prop, vec_make(0, 1, 2)) &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK &&
+                    physics_init(&world, &scene) == PHYSICS_OK, "prop camera"))
+        return;
+    scene_update(&scene);
+    size_t body = NN_NONE;
+    physics_desc_t target = { .node = root, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 2 };
+    test_check(physics_add(&world, &body, target) == PHYSICS_OK, "attach target collider");
+    physics_desc_t obstacle = { .node = prop, .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1} };
+    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add boom obstacle");
+    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "blocked");
+    scene_update(&scene);
+    float shortened = mat_translation(scene.nodes[eye].world).z;
+    test_check(shortened > 0 && shortened < 1, "eye stays in front of prop");
+    test_check(physics_remove(&world, body) == PHYSICS_OK, "remove boom obstacle");
+    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "clear");
+    scene_update(&scene);
+    test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
+               "full extension ignores target collider");
 }
