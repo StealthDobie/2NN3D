@@ -464,7 +464,10 @@ static void render_body(renderer_t *renderer, const scene_t *scene, const physic
 {
     vec3_t center = vec_zero();
 
-    if (scene_world_position(scene, &center, body->node) != SCENE_OK)
+    size_t node = NN_NONE;
+    if (scene_resolve_ref(scene, &node, body->node) != SCENE_OK)
+        return;
+    if (scene_world_position(scene, &center, node) != SCENE_OK)
         return;
     if (body->shape == PHYSICS_SHAPE_SPHERE)
         render_sphere(renderer, center, body->radius_m);

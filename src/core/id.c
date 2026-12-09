@@ -1,7 +1,5 @@
 /* id.c: owns the shared invalid-index sentinel. */
 
-#include <stddef.h>
-
 #include "nn3d/id.h"
 
 const size_t NN_NONE = (size_t)-1;

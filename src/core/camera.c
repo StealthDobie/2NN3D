@@ -18,6 +18,9 @@
 static camera_status_t camera_find_limit(const camera_t *camera, float *out, const scene_t *scene,
                                          camera_obstacles_t obstacles);
 
+/* Rejects a removed camera or follow node before accessing its slot. */
+static camera_status_t camera_validate_binding(const camera_t *camera, const scene_t *scene);
+
 /* Maps a scene status into CAMERA_ERR_SCENE. */
 static camera_status_t camera_from_scene(scene_status_t status);
 
@@ -58,8 +61,8 @@ camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg)
 
     *camera = (camera_t){
         .cfg = cfg,
-        .node = NN_NONE,
-        .follow = NN_NONE,
+        .node = { .slot = NN_NONE },
+        .follow = { .slot = NN_NONE },
         .boom_rad = cfg.chase.boom_min_rad
     };
     return CAMERA_OK;
@@ -72,10 +75,14 @@ camera_status_t camera_attach(camera_t *camera, scene_t *scene, size_t camera_no
     if (nn_is_none(camera_node) || nn_is_none(follow))
         return CAMERA_ERR_ARG;
 
-    camera->node = camera_node;
-    camera->follow = follow;
+    nn_ref_t node_ref = {0};
+    nn_ref_t follow_ref = {0};
+    CAMERA_TRY(camera_from_scene(scene_capture_ref(scene, &node_ref, camera_node)));
+    CAMERA_TRY(camera_from_scene(scene_capture_ref(scene, &follow_ref, follow)));
     CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera_node, follow)));
     CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera_node, SCENE_POSE_MANUAL)));
+    camera->node = node_ref;
+    camera->follow = follow_ref;
     return camera_write_chase(camera, scene, 1);
 }
 
@@ -85,17 +92,16 @@ camera_status_t camera_detach(camera_t *camera, scene_t *scene)
 
     if (camera == NULL || scene == NULL)
         return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->node))
-        return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, scene));
 
-    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node)));
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node.slot)));
     vec3_t position = mat_translation(world);
     vec3_t euler = camera_euler_from_forward(mat_forward(world));
-    CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera->node, NN_NONE)));
-    CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera->node, SCENE_POSE_TRS)));
-    CAMERA_TRY(camera_from_scene(scene_set_position(scene, camera->node, position)));
-    CAMERA_TRY(camera_from_scene(scene_set_euler(scene, camera->node, euler)));
-    camera->follow = NN_NONE;
+    CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera->node.slot, NN_NONE)));
+    CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera->node.slot, SCENE_POSE_TRS)));
+    CAMERA_TRY(camera_from_scene(scene_set_position(scene, camera->node.slot, position)));
+    CAMERA_TRY(camera_from_scene(scene_set_euler(scene, camera->node.slot, euler)));
+    camera->follow = (nn_ref_t){ .slot = NN_NONE };
     return CAMERA_OK;
 }
 
@@ -114,9 +120,8 @@ camera_status_t camera_update(camera_t *camera, scene_t *scene)
 {
     if (camera == NULL || scene == NULL)
         return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->node))
-        return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->follow))
+    CAMERA_TRY(camera_validate_binding(camera, scene));
+    if (nn_is_none(camera->follow.slot))
         return CAMERA_OK;
     return camera_write_chase(camera, scene, 1);
 }
@@ -127,19 +132,21 @@ camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
     if (camera == NULL)
         return CAMERA_ERR_ARG;
     camera_obstacles_t obstacles = { .world = world, .terrain = terrain };
+    /* One full travel time reaches any safe fraction, including on the first frame after reset. */
     return camera_step_chase(camera, scene, obstacles, camera->cfg.chase.extension_s);
 }
 
 camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obstacles_t obstacles,
                                   float elapsed_s)
 {
-    if (camera == NULL || scene == NULL || nn_is_none(camera->node))
+    if (camera == NULL || scene == NULL)
         return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, scene));
     if (!isfinite(elapsed_s) || elapsed_s < 0)
         return CAMERA_ERR_ARG;
     if (obstacles.world != NULL && obstacles.world->scene != scene)
         return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->follow))
+    if (nn_is_none(camera->follow.slot))
         return CAMERA_OK;
     float safe = 1;
     CAMERA_TRY(camera_find_limit(camera, &safe, scene, obstacles));
@@ -154,7 +161,8 @@ camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t
 
     if (camera == NULL || scene == NULL || out_view == NULL)
         return CAMERA_ERR_ARG;
-    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node)));
+    CAMERA_TRY(camera_validate_binding(camera, scene));
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node.slot)));
     return camera_from_mat(mat_rigid_inverse(out_view, world));
 }
 
@@ -177,11 +185,11 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, con
 {
     assert(camera != NULL && out != NULL && scene != NULL);
     mat4_t parent = mat_identity();
-    CAMERA_TRY(camera_from_scene(scene_world(scene, &parent, camera->follow)));
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &parent, camera->follow.slot)));
     camera_chase_t chase = camera->cfg.chase;
     vec3_t boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
     vec3_t target = vec_make(0, chase.look_height_m, 0);
-    physics_ray_t ray = { .clearance_m = chase.clearance_m, .ignore_node = camera->follow,
+    physics_ray_t ray = { .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot,
                           .start = mat_mul_point(parent, target),
                          .delta = mat_mul_dir(parent, vec_sub(boom, target)) };
     float ground = 1;
@@ -201,6 +209,18 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, con
      * closer than min_length_m must stop the eye on its near side. */
     float body_limit = bodies == 0 ? minimum : bodies;
     *out = fminf(ground, body_limit);
+    return CAMERA_OK;
+}
+
+static camera_status_t camera_validate_binding(const camera_t *camera, const scene_t *scene)
+{
+    assert(camera != NULL && scene != NULL);
+    if (nn_is_none(camera->node.slot))
+        return CAMERA_ERR_ARG;
+    size_t slot = NN_NONE;
+    CAMERA_TRY(camera_from_scene(scene_resolve_ref(scene, &slot, camera->node)));
+    if (!nn_is_none(camera->follow.slot))
+        return camera_from_scene(scene_resolve_ref(scene, &slot, camera->follow));
     return CAMERA_OK;
 }
 
@@ -227,11 +247,11 @@ static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, floa
     vec3_t target = vec_make(0.0f, chase.look_height_m, 0.0f);
     mat4_t local = mat_identity();
 
-    assert(!nn_is_none(camera->node));
+    assert(!nn_is_none(camera->node.slot));
     CAMERA_TRY(camera_from_mat(mat_camera_world(&local, boom, target, vec_up())));
     vec3_t eye = vec_add(target, vec_scale(vec_sub(boom, target), fraction));
     local = mat_mul(mat_translate(vec_sub(eye, boom)), local);
-    CAMERA_TRY(camera_from_scene(scene_set_local(scene, camera->node, local)));
+    CAMERA_TRY(camera_from_scene(scene_set_local(scene, camera->node.slot, local)));
     camera->extension = fraction;
     return CAMERA_OK;
 }
@@ -254,6 +274,14 @@ static camera_status_t camera_probe_ground(float *out_fraction, physics_ray_t ra
                                           const terrain_t *terrain, size_t samples)
 {
     assert(out_fraction != NULL && terrain != NULL && samples > 0);
+    float start_height = 0;
+    terrain_status_t start = terrain_height(terrain, &start_height, ray.start.x, ray.start.z);
+    if (start != TERRAIN_OK)
+        return CAMERA_ERR_ARG;
+    if (ray.start.y <= start_height + ray.clearance_m) {
+        *out_fraction = 0;
+        return CAMERA_OK;
+    }
     *out_fraction = 1;
     for (size_t idx = 0; idx < samples; idx++) {
         float fraction = (float)(idx + 1) / (float)samples;

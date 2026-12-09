@@ -39,12 +39,12 @@ typedef struct {
     camera_chase_t chase;
 } camera_cfg_t;
 
-/* follow is NN_NONE when the camera node is driven on its own.
+/* follow.slot is NN_NONE when the camera node is driven on its own.
  * boom_rad lifts the chase arm and stays inside the chase limits. */
 typedef struct {
     camera_cfg_t cfg;
-    size_t node;
-    size_t follow;
+    nn_ref_t node;
+    nn_ref_t follow;
     float boom_rad;
     float extension; /* Last successful eye distance as a fraction of the full boom. */
 } camera_t;
@@ -62,8 +62,8 @@ vec3_t camera_boom(float boom_rad, float distance_m, float height_m);
 /* Pitch/yaw/roll whose TRS forward matches forward. Positive pitch looks up. */
 vec3_t camera_euler_from_forward(vec3_t forward);
 
-/* Stores the configuration with the boom at its minimum. Node and follow
- * are NN_NONE. Fails with CAMERA_ERR_ARG on NULL, a lens whose planes or
+/* Stores the configuration with the boom at its minimum. Both reference
+ * slots start at NN_NONE. Fails with CAMERA_ERR_ARG on NULL, a lens whose planes or
  * field of view are not positive and ordered, reversed boom limits, negative clearance,
  * nonpositive minimum length or zero terrain samples. */
 camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg);
@@ -88,6 +88,8 @@ camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
                                          const terrain_t *terrain, const physics_world_t *world);
 
 /* Retracts immediately to the safe distance. Extends by elapsed_s / extension_s per frame.
+ * Terrain can shorten the eye distance below min_length_m. A target at or below terrain
+ * clearance has no safe segment: the eye stays on the target with the nominal look direction.
  * A zero elapsed time still handles a new obstacle. Invalid elapsed time returns CAMERA_ERR_ARG. */
 camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obstacles_t obstacles,
                                   float elapsed_s);

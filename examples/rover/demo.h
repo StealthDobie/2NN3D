@@ -44,7 +44,9 @@ typedef struct {
     const char *asset_root;
 } demo_host_t;
 
-/* Loaded assets and the spawned slots. chase selects the follow camera.
+/* The game owns these slots as a group. None is individually removed during play.
+ * demo_rebuild discards every index before repopulating both graphs and reattaching the rig.
+ * chase selects the follow camera.
  * show_colliders is the debug wireframe flag. */
 typedef struct {
     demo_host_t host;
@@ -91,7 +93,7 @@ demo_status_t demo_begin_frame(demo_t *demo);
 /* Advances the simulation by dt_s. */
 demo_status_t demo_substep(demo_t *demo, float dt_s);
 
-/* Places the chase camera after the last substep. */
+/* Places the chase camera after the last substep using elapsed_s seconds of frame time. */
 demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s);
 
 /* Used by the scripted self-test to rebuild the graphs with the uploaded assets still live.

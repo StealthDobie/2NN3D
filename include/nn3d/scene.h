@@ -23,7 +23,9 @@ typedef enum {
     SCENE_ERR_FULL = -2,
     SCENE_ERR_PARENT = -3,
     SCENE_ERR_BOUNDS = -4,
-    SCENE_ERR_CHILDREN = -5
+    SCENE_ERR_CHILDREN = -5,
+    SCENE_ERR_STALE = -6,
+    SCENE_ERR_GENERATIONS = -7
 } scene_status_t;
 
 typedef enum {
@@ -61,6 +63,7 @@ typedef struct {
     texture_t texture;
     scene_material_t material;
 
+    uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
     bool visible;
 } scene_node_t;
@@ -76,12 +79,20 @@ scene_status_t scene_init(scene_t *scene);
 /* Allocates a slot above parent, reusing holes when possible. Parent must be a live node
  * or NN_NONE. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
  * no slot above parent is free (even if lower slots are vacant), or SCENE_ERR_PARENT
- * when parent is not a legal root link. */
+ * when parent is not a legal root link. Exhausted generations return SCENE_ERR_GENERATIONS. */
 scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent);
+
+/* Captures a live node for later use. Both pointers are required. */
+scene_status_t scene_capture_ref(const scene_t *scene, nn_ref_t *out, size_t node);
+
+/* Resolves a captured reference for immediate use. Both pointers are required.
+ * A removed or replaced node returns SCENE_ERR_STALE. An invalid slot or zero generation returns
+ * SCENE_ERR_BOUNDS. Failure leaves the output unchanged. */
+scene_status_t scene_resolve_ref(const scene_t *scene, size_t *out, nn_ref_t ref);
 
 /* Removes a leaf, preserving other indices and borrowed GPU handles. Remove bodies
  * referring to the leaf first. The removed index is invalid until reassigned.
- * Discard stale indices after removal. Generation-checked references are tracked in #34.
+ * Retain a scene_capture_ref reference across removal or graph reinitialization.
  * Returns SCENE_ERR_CHILDREN for a node with children or SCENE_ERR_BOUNDS for a vacant slot. */
 scene_status_t scene_remove(scene_t *scene, size_t node);
 

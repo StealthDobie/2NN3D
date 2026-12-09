@@ -41,8 +41,16 @@ static void test_physics_separate(physics_pair_t pair);
 /* Bad pointers, bad indices, a full world, and a parented body. */
 static void test_physics_errors(void);
 
+/* A retained body cannot resolve to a later occupant of the same slot. */
+static void test_physics_reference(void);
+
+/* A body cannot move or intersect a replacement for its original scene node. */
+static void test_physics_stale_node(void);
+
 void test_physics_run(void)
 {
+    test_physics_stale_node();
+    test_physics_reference();
     test_physics_drop();
     for (size_t idx = 0; idx < (size_t)PHYSICS_TEST_PAIRS; idx++)
         test_physics_separate(PHYSICS_TEST_PAIR_CASES[idx]);
@@ -137,6 +145,8 @@ static void test_physics_errors(void)
               && scene_add(&scene, &child, root) == SCENE_OK;
     if (!test_check(built, "physics error setup"))
         return;
+    physics_desc_t vacant = { .node = scene.count };
+    test_check(physics_add(&world, &body, vacant) == PHYSICS_ERR_SCENE, "reject vacant node");
     test_check(physics_init(NULL, &scene) == PHYSICS_ERR_ARG, "init null");
     test_check(physics_step(NULL, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_ERR_ARG, "step null");
     test_check(physics_grounded(&world, &grounded, 0) == PHYSICS_ERR_BOUNDS, "unknown body");
@@ -158,4 +168,64 @@ static void test_physics_errors(void)
     test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "skip vacant body");
     test_check(test_physics_add(&world, &body, root, PHYSICS_SHAPE_SPHERE) && body == 0,
                "reuse first body without moving other bodies");
+}
+
+static void test_physics_reference(void)
+{
+    physics_world_t world = {0};
+    scene_t scene = {0};
+    size_t node = NN_NONE;
+    if (!test_check(scene_add(&scene, &node, NN_NONE) == SCENE_OK &&
+                    physics_init(&world, &scene) == PHYSICS_OK, "body reference setup"))
+        return;
+    physics_desc_t desc = { .node = node };
+    size_t slot = NN_NONE;
+    nn_ref_t ref = {0};
+    size_t resolved = NN_NONE;
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_BOUNDS,
+               "unissued reference is invalid");
+    if (!test_check(physics_add(&world, &slot, desc) == PHYSICS_OK &&
+                    physics_capture_ref(&world, &ref, slot) == PHYSICS_OK, "capture body"))
+        return;
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_OK && resolved == slot,
+               "resolve live body");
+    nn_ref_t other = {0};
+    test_check(scene_capture_ref(&scene, &other, node) == SCENE_OK, "capture matching node slot");
+    test_check(physics_resolve_ref(&world, &resolved, other) == PHYSICS_ERR_STALE,
+               "a node reference cannot resolve a body at the same index");
+    resolved = NN_NONE;
+    test_check(physics_remove(&world, slot) == PHYSICS_OK, "remove captured body");
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_STALE,
+               "removed body is stale");
+    test_check(physics_add(&world, &slot, desc) == PHYSICS_OK && slot == ref.slot,
+               "reuse body slot");
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_STALE,
+               "replacement rejects previous body");
+    test_check(physics_capture_ref(&world, &ref, slot) == PHYSICS_OK, "capture replacement");
+    test_check(physics_init(&world, &scene) == PHYSICS_OK, "reset graph");
+    test_check(physics_add(&world, &slot, desc) == PHYSICS_OK, "add after reset");
+    test_check(physics_resolve_ref(&world, &resolved, ref) == PHYSICS_ERR_STALE &&
+               resolved == NN_NONE, "reset invalidates body without changing output");
+}
+
+static void test_physics_stale_node(void)
+{
+    scene_t scene = {0};
+    physics_world_t world = {0};
+    size_t node = NN_NONE;
+    size_t body = NN_NONE;
+    if (!test_check(scene_add(&scene, &node, NN_NONE) == SCENE_OK &&
+                    physics_init(&world, &scene) == PHYSICS_OK &&
+                    test_physics_add(&world, &body, node, PHYSICS_SHAPE_SPHERE),
+                    "body retains a node reference"))
+        return;
+    if (!test_check(scene_remove(&scene, node) == SCENE_OK &&
+                    scene_add(&scene, &node, NN_NONE) == SCENE_OK, "replace collider node"))
+        return;
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_ERR_SCENE,
+               "stale body cannot move the new node");
+    float fraction = 1;
+    physics_ray_t ray = { .ignore_node = NN_NONE };
+    test_check(physics_cast_segment(&fraction, &world, ray) == PHYSICS_ERR_SCENE,
+               "stale body cannot intersect the new node");
 }

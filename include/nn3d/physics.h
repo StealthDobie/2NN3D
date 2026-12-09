@@ -19,7 +19,9 @@ typedef enum {
     PHYSICS_ERR_ARG = -1,
     PHYSICS_ERR_FULL = -2,
     PHYSICS_ERR_BOUNDS = -3,
-    PHYSICS_ERR_SCENE = -4
+    PHYSICS_ERR_SCENE = -4,
+    PHYSICS_ERR_STALE = -5,
+    PHYSICS_ERR_GENERATIONS = -6
 } physics_status_t;
 
 typedef enum {
@@ -31,7 +33,7 @@ typedef enum {
  * max_horizontal_mps is 0 when horizontal speed is unlimited.
  * on_ground is set by the last step. */
 typedef struct {
-    size_t node;
+    nn_ref_t node;
     physics_shape_t shape;
     float radius_m;
     vec3_t half_m;
@@ -41,6 +43,7 @@ typedef struct {
     float restitution;
     float friction;
     float max_horizontal_mps;
+    uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
     bool on_ground;
 } physics_body_t;
@@ -72,18 +75,29 @@ typedef struct {
     size_t ignore_node;
 } physics_ray_t;
 
-/* Writes the earliest hit fraction in [0,1], or one when clear. Scene matrices must be current. */
+/* Writes the earliest hit fraction in [0,1], or one when clear. Returns exactly zero when
+ * the start lies inside an included inflated collider. Scene matrices must be current. */
 physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t *world,
                                       physics_ray_t ray);
 
 /* Borrows scene. Sets gravity to the module default. */
 physics_status_t physics_init(physics_world_t *world, scene_t *scene);
 
-/* Appends a dynamic or static body on a root node. */
+/* Captures a live scene node for a new body. A vacant node returns PHYSICS_ERR_SCENE.
+ * Scene nodes must be roots at simulation time. An exhausted generation sequence returns
+ * PHYSICS_ERR_GENERATIONS, distinct from a full body array. */
 physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_desc_t desc);
 
+/* Captures a live body for later use. Both pointers are required. */
+physics_status_t physics_capture_ref(const physics_world_t *world, nn_ref_t *out, size_t body);
+
+/* Resolves a captured reference for immediate use. Both pointers are required.
+ * A removed or replaced body returns PHYSICS_ERR_STALE. An invalid slot or zero generation returns
+ * PHYSICS_ERR_BOUNDS. Failure leaves the output unchanged. */
+physics_status_t physics_resolve_ref(const physics_world_t *world, size_t *out, nn_ref_t ref);
+
 /* Releases one body slot. The scene node survives. Returns PHYSICS_ERR_BOUNDS
- * for a vacant or unknown slot. Discard its index before reuse. See #34 for generation checks. */
+ * for a vacant or unknown slot. Use physics_capture_ref for references kept across edits. */
 physics_status_t physics_remove(physics_world_t *world, size_t body);
 
 /* Replaces the acceleration consumed by the next step. */

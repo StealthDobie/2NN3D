@@ -42,7 +42,7 @@ typedef struct {
 static bool test_camera_build_rig(camera_test_rig_t *rig);
 
 /* Checks that a newly encountered wall can shorten the boom below its overlap fallback. */
-static void test_camera_near_wall(camera_test_rig_t *rig);
+static void test_camera_near_wall(void);
 
 /* A chase camera sits on the boom behind its target and survives detach. */
 static void test_camera_chase(void);
@@ -59,6 +59,12 @@ static void test_camera_ridge(void);
 /* A prop blocks the boom until removed. The target never blocks its own camera. */
 static void test_camera_obstacles(void);
 
+/* Terrain inside the body fallback distance still stops the eye, including a buried target. */
+static void test_camera_near_ground(void);
+
+/* Replacing either member of a camera binding leaves the new node untouched. */
+static void test_camera_stale_binding(void);
+
 /* Measures the actual local pose during recovery after removing a blocking body. */
 static void test_camera_extension(size_t frames);
 
@@ -66,6 +72,9 @@ void test_camera_run(void)
 {
     test_camera_extension(30);
     test_camera_extension(120);
+    test_camera_near_wall();
+    test_camera_near_ground();
+    test_camera_stale_binding();
     test_camera_chase();
     test_camera_boom_limits();
     test_camera_errors();
@@ -99,7 +108,7 @@ static void test_camera_chase(void)
     scene_update(&scene);
     test_check(scene_world_position(&scene, &world, node) == SCENE_OK, "free world");
     test_check(test_near_vec(world, behind), "detach keeps the world position");
-    test_check(nn_is_none(camera.follow), "detached camera follows nothing");
+    test_check(nn_is_none(camera.follow.slot), "detached camera follows nothing");
 }
 
 static void test_camera_boom_limits(void)
@@ -254,19 +263,71 @@ static void test_camera_extension(size_t frames)
     test_check(status == CAMERA_OK, "finish extension");
     test_check(test_near(mat_translation(rig.scene.nodes[rig.eye].local).z, CAMERA_TEST_DISTANCE_M),
                "reaches the exact clear endpoint without overshoot");
-    test_camera_near_wall(&rig);
+
 }
 
-static void test_camera_near_wall(camera_test_rig_t *rig)
+static void test_camera_near_wall(void)
 {
-    if (!test_check(scene_set_position(&rig->scene, rig->prop, vec_make(0, 1, 1.35f)) == SCENE_OK &&
-                    physics_add(&rig->world, &rig->body, rig->box) == PHYSICS_OK, "near wall"))
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "near wall setup"))
         return;
-    scene_update(&rig->scene);
-    camera_obstacles_t obstacles = { .world = &rig->world };
-    camera_status_t status = camera_step_chase(&rig->camera, &rig->scene, obstacles, 0);
+    if (!test_check(scene_set_position(&rig.scene, rig.prop, vec_make(0, 1, 1.35f)) == SCENE_OK,
+                    "move wall near the target"))
+        return;
+    scene_update(&rig.scene);
+    camera_obstacles_t obstacles = { .world = &rig.world };
+    camera_status_t status = camera_step_chase(&rig.camera, &rig.scene, obstacles, 0);
     test_check(status == CAMERA_OK, "new wall retracts instantly");
-    vec3_t eye = mat_translation(rig->scene.nodes[rig->eye].local);
+    vec3_t eye = mat_translation(rig.scene.nodes[rig.eye].local);
     test_check(eye.z > 0 && eye.z <= 0.35f && vec_length(eye) < CAMERA_TEST_CFG.chase.min_length_m,
                "near obstacle takes precedence over the overlap fallback");
+}
+
+static void test_camera_stale_binding(void)
+{
+    scene_t scene = {0};
+    camera_t camera = {0};
+    size_t eye = NN_NONE;
+    size_t target = NN_NONE;
+    if (!test_check(scene_add(&scene, &target, NN_NONE) == SCENE_OK &&
+                    scene_add(&scene, &eye, target) == SCENE_OK &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    camera_attach(&camera, &scene, eye, target) == CAMERA_OK, "bind camera"))
+        return;
+    if (!test_check(scene_set_parent(&scene, eye, NN_NONE) == SCENE_OK &&
+                    scene_remove(&scene, target) == SCENE_OK &&
+                    scene_add(&scene, &target, NN_NONE) == SCENE_OK, "replace target"))
+        return;
+    test_check(camera_update(&camera, &scene) == CAMERA_ERR_SCENE, "reject replacement target");
+    if (!test_check(camera_attach(&camera, &scene, eye, target) == CAMERA_OK &&
+                    scene_remove(&scene, eye) == SCENE_OK &&
+                    scene_add(&scene, &eye, NN_NONE) == SCENE_OK, "replace eye"))
+        return;
+    mat4_t view = mat_identity();
+    test_check(camera_view(&camera, &scene, &view) == CAMERA_ERR_SCENE, "reject replacement eye");
+    test_check(camera_detach(&camera, &scene) == CAMERA_ERR_SCENE, "never move a replacement eye");
+}
+
+static void test_camera_near_ground(void)
+{
+    enum { GRID = 9, CENTER = GRID / 2 };
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "close terrain setup"))
+        return;
+    float heights[GRID * GRID] = {0};
+    heights[CENTER * GRID + CENTER] = -1;
+    heights[(CENTER + 1) * GRID + CENTER] = 4;
+    terrain_t terrain = { .height_m = heights, .grid = GRID, .cell_m = 1 };
+    camera_obstacles_t obstacles = { .terrain = &terrain };
+    camera_status_t status = camera_step_chase(&rig.camera, &rig.scene, obstacles, 0);
+    test_check(status == CAMERA_OK, "close slope");
+    vec3_t eye = mat_translation(rig.scene.nodes[rig.eye].local);
+    float ground = 0;
+    test_check(terrain_height(&terrain, &ground, eye.x, eye.z) == TERRAIN_OK, "ground at eye");
+    test_check(eye.z > 0 && vec_length(eye) < CAMERA_TEST_CFG.chase.min_length_m &&
+               eye.y >= ground + CAMERA_TEST_CFG.chase.clearance_m, "eye stays above near ground");
+    heights[CENTER * GRID + CENTER] = 1;
+    status = camera_step_chase(&rig.camera, &rig.scene, obstacles, 0);
+    test_check(status == CAMERA_OK && test_near_vec(mat_translation(rig.scene.nodes[rig.eye].local),
+                                                    vec_zero()), "buried target holds zero boom");
 }
