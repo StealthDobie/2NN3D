@@ -35,7 +35,7 @@ ctest --test-dir build --output-on-failure
 
 `cmake -DNN3D_HEADLESS=ON` builds just the core and its tests and needs neither SDL nor OpenGL.
 
-Linux CI tests the headless core separately and runs the full Release build under Xvfb with Mesa software rendering. The latter runs the same rover self-test as a desktop build.
+CI uses one workflow file, `.github/workflows/ci.yml`. Its Linux job tests the headless configuration, then runs the full Release build under Xvfb with Mesa software rendering. The latter runs the same rover self-test as a desktop build.
 
 ## Rover controls
 

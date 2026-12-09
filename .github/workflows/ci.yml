@@ -8,19 +8,6 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      # The headless build is the core and its tests. It needs neither SDL nor
-      # OpenGL, so a stock Linux runner is enough.
-      - name: Build
-        run: |
-          cmake -S . -B build -DNN3D_HEADLESS=ON
-          cmake --build build
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-
-  linux-renderer:
-    runs-on: ubuntu-latest
     container: ubuntu:26.04
     env:
       DEBIAN_FRONTEND: noninteractive
@@ -36,6 +23,11 @@ jobs:
             ca-certificates git cmake gcc make libc6-dev libsdl3-dev libgl-dev \
             libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 xvfb xauth
       - uses: actions/checkout@v7
+      - name: Build and test the headless configuration
+        run: |
+          cmake -S . -B build-headless -DNN3D_HEADLESS=ON
+          cmake --build build-headless --parallel
+          ctest --test-dir build-headless --output-on-failure
       - name: Compile the full engine and rover
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
