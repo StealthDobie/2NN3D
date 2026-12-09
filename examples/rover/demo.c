@@ -34,6 +34,9 @@ static const camera_cfg_t DEMO_CAMERA = {
         .look_height_m = 0.9f,
         .boom_min_rad = 0.15f,
         .boom_max_rad = 1.15f,
+        .clearance_m = 0.12f,
+        .min_length_m = 0.65f,
+        .terrain_samples = 128,
         .boom_per_px = 0.004f
     }
 };
@@ -269,7 +272,8 @@ demo_status_t demo_finish_frame(demo_t *demo)
 {
     if (demo == NULL || demo->host.camera == NULL)
         return DEMO_ERR_ARG;
-    DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
+    DEMO_TRY(demo_from_camera(camera_update_obstructed(demo->host.camera, demo->host.scene,
+                                                      &demo->terrain, demo->host.physics)));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -298,7 +302,8 @@ demo_status_t demo_reset(demo_t *demo)
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
-    DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
+    DEMO_TRY(demo_from_camera(camera_update_obstructed(demo->host.camera, demo->host.scene,
+                                                      &demo->terrain, demo->host.physics)));
     scene_update(demo->host.scene);
     return demo_from_scene(scene_snapshot(demo->host.scene));
 }

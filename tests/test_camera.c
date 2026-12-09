@@ -17,6 +17,9 @@ static const camera_cfg_t CAMERA_TEST_CFG = {
         .look_height_m = 0.0f,
         .boom_min_rad = 0.0f,
         .boom_max_rad = 1.0f,
+        .clearance_m = 0.12f,
+        .min_length_m = 0.65f,
+        .terrain_samples = 128,
         .boom_per_px = 0.01f
     }
 };
@@ -30,11 +33,19 @@ static void test_camera_boom_limits(void);
 /* Bad lenses, limits, and pointers are rejected. */
 static void test_camera_errors(void);
 
+/* A rise between the target and the nominal eye shortens the boom. */
+static void test_camera_ridge(void);
+
+/* A prop blocks the boom until removed. The target never blocks its own camera. */
+static void test_camera_obstacles(void);
+
 void test_camera_run(void)
 {
     test_camera_chase();
     test_camera_boom_limits();
     test_camera_errors();
+    test_camera_ridge();
+    test_camera_obstacles();
 }
 
 static void test_camera_chase(void)
@@ -100,4 +111,78 @@ static void test_camera_errors(void)
     test_check(camera_update(&camera, &scene) == CAMERA_ERR_ARG, "update before attach");
     test_check(camera_detach(&camera, &scene) == CAMERA_ERR_ARG, "detach before attach");
     test_check(camera_projection(&camera, &out, 0.0f) != CAMERA_OK, "zero aspect rejected");
+}
+
+static void test_camera_ridge(void)
+{
+    enum { GRID = 9, RIDGE = 6 };
+    scene_t scene = {0};
+    camera_t camera = {0};
+    size_t root = 0;
+    size_t eye = 0;
+    if (!test_check(test_add_root(&scene, &root, vec_up()) &&
+                    scene_add(&scene, &eye, root) == SCENE_OK &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK, "ridge camera"))
+        return;
+    scene_update(&scene);
+    float heights[GRID * GRID] = {0};
+    for (size_t x = 0; x < GRID; x++)
+        heights[RIDGE * GRID + x] = 4;
+    terrain_t terrain = { .height_m = heights, .grid = GRID, .cell_m = 1 };
+    test_check(camera_update_obstructed(&camera, &scene, &terrain, NULL) == CAMERA_OK,
+               "probe ridge");
+    scene_update(&scene);
+    vec3_t position = mat_translation(scene.nodes[eye].world);
+    float ground = 0;
+    test_check(terrain_height(&terrain, &ground, position.x, position.z) == TERRAIN_OK,
+               "sample at shortened eye");
+    test_check(position.z > 0 && position.z < 2 && position.y > ground, "above near side of rise");
+}
+
+static void test_camera_obstacles(void)
+{
+    scene_t scene = {0};
+    physics_world_t world = {0};
+    camera_t camera = {0};
+    size_t root = 0;
+    size_t eye = 0;
+    size_t prop = 0;
+    if (!test_check(test_add_root(&scene, &root, vec_zero()) &&
+                    scene_add(&scene, &eye, root) == SCENE_OK &&
+                    test_add_root(&scene, &prop, vec_make(0, 1, 2)) &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK &&
+                    physics_init(&world, &scene) == PHYSICS_OK, "prop camera"))
+        return;
+    scene_update(&scene);
+    size_t body = NN_NONE;
+    physics_desc_t target = { .node = root, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 2 };
+    test_check(physics_add(&world, &body, target) == PHYSICS_OK, "attach target collider");
+    physics_desc_t obstacle = { .node = prop, .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1} };
+    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add boom obstacle");
+    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "blocked");
+    scene_update(&scene);
+    float shortened = mat_translation(scene.nodes[eye].world).z;
+    test_check(shortened > 0 && shortened < 1, "eye stays in front of prop");
+    test_check(physics_remove(&world, body) == PHYSICS_OK, "remove boom obstacle");
+    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "clear");
+    scene_update(&scene);
+    test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
+               "full extension ignores target collider");
+    obstacle.shape = PHYSICS_SHAPE_SPHERE;
+    obstacle.radius_m = 0.5f;
+    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add sphere obstacle");
+    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "sphere hit");
+    scene_update(&scene);
+    float sphere_z = mat_translation(scene.nodes[eye].world).z;
+    test_check(sphere_z > shortened && sphere_z < 2, "sphere contact shortens boom");
+    scene_set_position(&scene, prop, vec_zero());
+    scene_update(&scene);
+    camera_status_t inside = camera_update_obstructed(&camera, &scene, NULL, &world);
+    test_check(inside == CAMERA_OK, "inside sphere");
+    scene_update(&scene);
+    vec3_t offset = mat_translation(scene.nodes[eye].world);
+    test_check(test_near(vec_length(offset), CAMERA_TEST_CFG.chase.min_length_m),
+               "overlapping obstacle preserves minimum eye distance");
 }

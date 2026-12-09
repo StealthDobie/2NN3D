@@ -1,6 +1,7 @@
 #ifndef NN_CAMERA_H
 #define NN_CAMERA_H
 
+#include "nn3d/physics.h"
 #include "nn3d/scene.h"
 
 typedef enum {
@@ -27,6 +28,9 @@ typedef struct {
     float boom_min_rad;
     float boom_max_rad;
     float boom_per_px;
+    float clearance_m;  /* Inflates obstacles along the boom. */
+    float min_length_m; /* Minimum eye-to-target distance, even if an obstacle overlaps it. */
+    size_t terrain_samples;
 } camera_chase_t;
 
 typedef struct {
@@ -52,7 +56,8 @@ vec3_t camera_euler_from_forward(vec3_t forward);
 
 /* Stores the configuration with the boom at its minimum. Node and follow
  * are NN_NONE. Fails with CAMERA_ERR_ARG on NULL, a lens whose planes or
- * field of view are not positive and ordered, or reversed boom limits. */
+ * field of view are not positive and ordered, reversed boom limits, negative clearance,
+ * nonpositive minimum length or zero terrain samples. */
 camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg);
 
 /* Parents camera_node to follow and switches it to a manual local matrix.
@@ -68,6 +73,11 @@ camera_status_t camera_add_boom(camera_t *camera, float delta_px);
 
 /* Writes the chase local matrix. No-op while detached. */
 camera_status_t camera_update(camera_t *camera, scene_t *scene);
+
+/* Updates a chase camera against optional terrain and root-body obstacles. The scene's
+ * world matrices must be current. The followed body is excluded. No-op in free flight. */
+camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
+                                         const terrain_t *terrain, const physics_world_t *world);
 
 /* View matrix from the camera node's world pose. */
 camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view);

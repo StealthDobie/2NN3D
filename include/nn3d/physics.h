@@ -63,6 +63,19 @@ typedef struct {
     float max_horizontal_mps;
 } physics_desc_t;
 
+/* Finite world-space segment from start to start + delta. Inflates colliders by clearance_m.
+ * Set ignore_node to NN_NONE to include every occupied body. */
+typedef struct {
+    vec3_t start;
+    vec3_t delta;
+    float clearance_m;
+    size_t ignore_node;
+} physics_ray_t;
+
+/* Writes the earliest hit fraction in [0,1], or one when clear. Scene matrices must be current. */
+physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t *world,
+                                      physics_ray_t ray);
+
 /* Borrows scene. Sets gravity to the module default. */
 physics_status_t physics_init(physics_world_t *world, scene_t *scene);
 
