@@ -1,0 +1,146 @@
+/* test_course.c: exercises the same file loader used by the game. */
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "course.h"
+
+typedef struct {
+    const char *text;
+    course_status_t status;
+    size_t line;
+} course_case_t;
+
+#define TEST_PLAYER "player 0 16 0 0 0 1\n"
+#define TEST_CRATE "crate 0 10 1 1 0 0 0 1\n"
+#define TEST_PUSH "push-crate 0 10 1 1 0 0 0 1\n"
+#define TEST_AXIS "axis forward keys w s\n"
+#define TEST_EDGE "edge quit escape\n"
+
+static const course_case_t TEST_CASES[] = {
+    {"", COURSE_ERR_INCOMPLETE, 1},
+    {TEST_PLAYER TEST_CRATE, COURSE_ERR_INCOMPLETE, 3},
+    {TEST_PLAYER TEST_CRATE TEST_AXIS, COURSE_ERR_INCOMPLETE, 4},
+    {TEST_PLAYER TEST_CRATE TEST_EDGE, COURSE_ERR_INCOMPLETE, 4},
+    {"# header\n\nunknown 1\n", COURSE_ERR_RECORD, 3},
+    {"  # comment without newline", COURSE_ERR_INCOMPLETE, 2},
+    {TEST_PLAYER TEST_PLAYER, COURSE_ERR_FIELDS, 2},
+    {"player nan 10 0 0 0 1", COURSE_ERR_FIELDS, 1},
+    {"player 0 10 0 0 0 0", COURSE_ERR_FIELDS, 1},
+    {"player 0 10 0 0 0 1 extra", COURSE_ERR_FIELDS, 1},
+    {"rock 0 0 0 0 0 0 0 1", COURSE_ERR_FIELDS, 1},
+    {"rock 0 0 1 0 0 0.1 0 1", COURSE_ERR_FIELDS, 1},
+    {"rock 0 0 1 01 0 0 0 1", COURSE_ERR_FIELDS, 1},
+    {"edge 9 41", COURSE_ERR_FIELDS, 1},
+    {"axis forward keys w spaceship", COURSE_ERR_FIELDS, 1},
+    {"axis jump keys w s", COURSE_ERR_FIELDS, 1},
+    {"axis look-x mouse-x a", COURSE_ERR_FIELDS, 1},
+    {"edge quit none", COURSE_ERR_FIELDS, 1},
+    {TEST_PUSH TEST_PUSH, COURSE_ERR_FIELDS, 2},
+    {"push-crate 0 0 1 0 0 0 0 1", COURSE_ERR_FIELDS, 1},
+    {TEST_EDGE "\t" TEST_AXIS TEST_CRATE "# a comment\n\nplayer 0 0 0 1 0 1", COURSE_OK, 0}
+};
+
+/* Replaces the scratch file and checks the loader's result and error location. */
+static bool test_case(const char *path, course_case_t item);
+
+/* Writes a repeated record and checks which physical line overflowed. */
+static bool test_limit(const char *path, const char *record, size_t limit);
+
+/* Verifies named bindings, normalized rotation and order-independent push selection. */
+static bool test_mapping(const char *path);
+
+/* Loads the generated asset used by the game. */
+static bool test_shipped(const char *path);
+
+int main(int argc, char **argv)
+{
+    enum { TEST_ARGS = 3, TEST_SCRATCH = 1, TEST_SHIPPED = 2 };
+    if (argc != TEST_ARGS)
+        return EXIT_FAILURE;
+    bool passed = test_shipped(argv[TEST_SHIPPED]);
+    for (size_t i = 0; i < sizeof(TEST_CASES) / sizeof(TEST_CASES[0]); i++) {
+        bool ok = test_case(argv[TEST_SCRATCH], TEST_CASES[i]);
+        passed = passed && ok;
+    }
+    const char *path = argv[TEST_SCRATCH];
+    bool mapped = test_mapping(path);
+    bool props = test_limit(path, TEST_CRATE, COURSE_MAX_PROPS);
+    bool axes = test_limit(path, TEST_AXIS, COURSE_MAX_BINDINGS);
+    bool edges = test_limit(path, TEST_EDGE, COURSE_MAX_BINDINGS);
+    int removed = remove(path);
+    demo_course_t course = {0};
+    size_t line = 1;
+    course_status_t missing = course_load(&course, &line, path);
+    return passed && mapped && props && axes && edges && removed == 0 &&
+           missing == COURSE_ERR_IO && line == 0
+        ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+static bool test_case(const char *path, course_case_t item)
+{
+    assert(path != NULL);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL)
+        return false;
+    int written = fputs(item.text, file);
+    int closed = fclose(file);
+    if (written == EOF || closed != 0)
+        return false;
+    demo_course_t course = {0};
+    size_t line = 0;
+    course_status_t status = course_load(&course, &line, path);
+    if (status == item.status && (status == COURSE_OK || line == item.line))
+        return true;
+    fprintf(stderr, "%s -> %s at line %zu\n", item.text, course_message(status), line);
+    return false;
+}
+
+static bool test_limit(const char *path, const char *record, size_t limit)
+{
+    assert(path != NULL && record != NULL);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL)
+        return false;
+    for (size_t i = 0; i <= limit; i++)
+        fputs(record, file);
+    int closed = fclose(file);
+    demo_course_t course = {0};
+    size_t line = 0;
+    course_status_t status = course_load(&course, &line, path);
+    return closed == 0 && status == COURSE_ERR_LIMIT && line == limit + 1;
+}
+
+static bool test_shipped(const char *path)
+{
+    assert(path != NULL);
+    demo_course_t course = {0};
+    size_t line = 0;
+    course_status_t status = course_load(&course, &line, path);
+    if (status != COURSE_OK || course.push_prop >= course.prop_count)
+        return false;
+    return course.props[course.push_prop].dynamic;
+}
+
+/* Parses a reordered fixture and checks the resulting game data. */
+static bool test_mapping(const char *path)
+{
+    assert(path != NULL);
+    course_case_t item = {TEST_PUSH TEST_AXIS "rock 1 1 1 0 0 1 0 1\n"
+                          TEST_PLAYER "edge jump space", COURSE_OK, 0};
+    bool written = test_case(path, item);
+    demo_course_t course = {0};
+    size_t line = 0;
+    course_status_t status = course_load(&course, &line, path);
+    if (!written || status != COURSE_OK || course.push_prop != 0)
+        return false;
+    const input_axis_bind_t axis = course.axes[0];
+    quat_t rotation = course.props[1].rotation;
+    return course.props[course.push_prop].dynamic && course.props[course.push_prop].z_m == 10 &&
+           course.push_prop + 1 < course.prop_count && axis.action == DEMO_ACTION_FORWARD &&
+           axis.positive == INPUT_KEY_W && axis.negative == INPUT_KEY_S &&
+           course.edges[0].action == DEMO_ACTION_JUMP && course.edges[0].key == INPUT_KEY_SPACE &&
+           fabsf(mat_forward(quat_matrix(rotation)).x + 1.0f) < 0.00001f;
+}

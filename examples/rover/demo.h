@@ -7,7 +7,7 @@
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
 
-enum { DEMO_PROP_COUNT = 24, DEMO_BIND_LIMIT = 32 };
+#include "course.h"
 
 typedef enum {
     DEMO_OK = 0,
@@ -18,52 +18,6 @@ typedef enum {
     DEMO_ERR_PHYSICS = -5,
     DEMO_ERR_CAMERA = -6
 } demo_status_t;
-
-/* The demo's input actions. The engine only sees them as numbers. */
-typedef enum {
-    DEMO_ACTION_FORWARD = 0,
-    DEMO_ACTION_STRAFE = 1,
-    DEMO_ACTION_RISE = 2,
-    DEMO_ACTION_LOOK_X = 3,
-    DEMO_ACTION_LOOK_Y = 4,
-    DEMO_ACTION_JUMP = 5,
-    DEMO_ACTION_TOGGLE = 6,
-    DEMO_ACTION_RESET = 7,
-    DEMO_ACTION_DEBUG = 8,
-    DEMO_ACTION_QUIT = 9,
-    DEMO_ACTION_COUNT = 10
-} demo_action_t;
-
-typedef enum {
-    DEMO_SKIN_ROCK = 0,
-    DEMO_SKIN_CRATE = 1
-} demo_skin_t;
-
-/* One crate-mesh prop: where it rests, how large, and whether it moves. */
-typedef struct {
-    demo_skin_t skin;
-    float x_m;
-    float z_m;
-    float scale;
-    quat_t rotation;
-    bool dynamic;
-} demo_prop_t;
-
-/* Course storage outlives the input map that borrows its bindings. */
-typedef struct {
-    demo_prop_t props[DEMO_PROP_COUNT];
-    input_axis_bind_t axes[DEMO_BIND_LIMIT];
-    input_edge_bind_t edges[DEMO_BIND_LIMIT];
-    size_t prop_count;
-    size_t axis_count;
-    size_t edge_count;
-    quat_t player_rotation;
-    float player_x;
-    float player_z;
-} demo_course_t;
-
-/* Loads the course file under root. Fails on unknown, excessive or malformed records. */
-demo_status_t demo_load_course(demo_course_t *course, const char *root);
 
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
@@ -105,7 +59,7 @@ typedef struct {
     size_t mast;
     size_t camera_node;
     demo_slot_t player;
-    demo_slot_t props[DEMO_PROP_COUNT];
+    demo_slot_t props[COURSE_MAX_PROPS];
     bool chase;
     bool show_colliders;
 } demo_t;

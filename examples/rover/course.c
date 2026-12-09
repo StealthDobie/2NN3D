@@ -1,161 +1,406 @@
-/* course.c: reads the bounded text format used by the rover course. */
+/* course.c: reads the rover's bounded, line-oriented course format. */
 
 #include <assert.h>
+#include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "demo.h"
-#include "nn3d/path.h"
+#include "course.h"
 
-enum { COURSE_LINE_BYTES = 192, COURSE_PROP_FIELDS = 4, COURSE_EDGE_FIELDS = 2,
-       COURSE_AXIS_FIELDS = 4, COURSE_START_FIELDS = 2, COURSE_ROTATION_FIELDS = 4,
-       COURSE_RECORD_LIMIT = DEMO_PROP_COUNT + DEMO_BIND_LIMIT * 2 };
+enum {
+    COURSE_LINE_BYTES = 192,
+    COURSE_MAX_LINES = 4096,
+    COURSE_PROP_FIELDS = 9,
+    COURSE_PLAYER_FIELDS = 7,
+    COURSE_KEY_AXIS_FIELDS = 5,
+    COURSE_MOUSE_AXIS_FIELDS = 3,
+    COURSE_EDGE_FIELDS = 3
+};
 
-/* Reads the quaternion suffix of a spawn record. Zero rotations are invalid. */
-static demo_status_t course_rotation(quat_t *out, const char *fields);
+static const float COURSE_AXIS_TOLERANCE = 0.00001f;
 
-/* Reads records from a borrowed stream into empty course storage. */
-static demo_status_t course_read(demo_course_t *course, FILE *file);
+typedef struct {
+    char *items[COURSE_PROP_FIELDS];
+    size_t count;
+} course_words_t;
 
-/* Dispatches one complete line, rejecting unknown record types. */
-static demo_status_t course_record(demo_course_t *course, const char *line);
+typedef struct {
+    const char *name;
+    int value;
+} course_name_t;
 
-/* Appends a scaled prop to the course, rejecting invalid dimensions. */
-static demo_status_t course_prop(demo_course_t *course, const char *fields, demo_skin_t skin);
+typedef enum {
+    COURSE_PLAYER,
+    COURSE_ROCK,
+    COURSE_CRATE,
+    COURSE_PUSH_CRATE,
+    COURSE_AXIS,
+    COURSE_EDGE
+} course_record_t;
 
-/* Appends one axis binding. Inputs use the action and USB HID codes in input.h. */
-static demo_status_t course_axis(demo_course_t *course, const char *fields);
+#define COURSE_LOOKUP(word, table) course_find_name((word), (table), COURSE_COUNT(table))
+#define COURSE_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
-/* Appends one key press binding. */
-static demo_status_t course_edge(demo_course_t *course, const char *fields);
+static const course_name_t COURSE_RECORDS[] = {
+    {"player", COURSE_PLAYER}, {"rock", COURSE_ROCK}, {"crate", COURSE_CRATE},
+    {"push-crate", COURSE_PUSH_CRATE}, {"axis", COURSE_AXIS}, {"edge", COURSE_EDGE}
+};
+static const course_name_t COURSE_AXES[] = {
+    {"forward", DEMO_ACTION_FORWARD}, {"strafe", DEMO_ACTION_STRAFE},
+    {"rise", DEMO_ACTION_RISE}, {"look-x", DEMO_ACTION_LOOK_X}, {"look-y", DEMO_ACTION_LOOK_Y}
+};
+static const course_name_t COURSE_EDGES[] = {
+    {"jump", DEMO_ACTION_JUMP}, {"toggle", DEMO_ACTION_TOGGLE}, {"reset", DEMO_ACTION_RESET},
+    {"debug", DEMO_ACTION_DEBUG}, {"quit", DEMO_ACTION_QUIT}
+};
+static const course_name_t COURSE_SOURCES[] = {
+    {"keys", INPUT_SOURCE_KEYS}, {"mouse-x", INPUT_SOURCE_MOUSE_X},
+    {"mouse-y", INPUT_SOURCE_MOUSE_Y}
+};
+static const course_name_t COURSE_KEYS[] = {
+    {"count", INPUT_KEY_COUNT}, {"none", INPUT_KEY_NONE},
+    {"a", INPUT_KEY_A}, {"b", INPUT_KEY_B},
+    {"c", INPUT_KEY_C}, {"d", INPUT_KEY_D},
+    {"e", INPUT_KEY_E}, {"f", INPUT_KEY_F},
+    {"g", INPUT_KEY_G}, {"h", INPUT_KEY_H},
+    {"i", INPUT_KEY_I}, {"j", INPUT_KEY_J},
+    {"k", INPUT_KEY_K}, {"l", INPUT_KEY_L},
+    {"m", INPUT_KEY_M}, {"n", INPUT_KEY_N},
+    {"o", INPUT_KEY_O}, {"p", INPUT_KEY_P},
+    {"q", INPUT_KEY_Q}, {"r", INPUT_KEY_R},
+    {"s", INPUT_KEY_S}, {"t", INPUT_KEY_T},
+    {"u", INPUT_KEY_U}, {"v", INPUT_KEY_V},
+    {"w", INPUT_KEY_W}, {"x", INPUT_KEY_X},
+    {"y", INPUT_KEY_Y}, {"z", INPUT_KEY_Z},
+    {"1", INPUT_KEY_1}, {"2", INPUT_KEY_2},
+    {"3", INPUT_KEY_3}, {"4", INPUT_KEY_4},
+    {"5", INPUT_KEY_5}, {"6", INPUT_KEY_6},
+    {"7", INPUT_KEY_7}, {"8", INPUT_KEY_8},
+    {"9", INPUT_KEY_9}, {"0", INPUT_KEY_0},
+    {"enter", INPUT_KEY_ENTER}, {"escape", INPUT_KEY_ESCAPE},
+    {"backspace", INPUT_KEY_BACKSPACE}, {"tab", INPUT_KEY_TAB},
+    {"space", INPUT_KEY_SPACE}, {"f1", INPUT_KEY_F1},
+    {"f2", INPUT_KEY_F2}, {"f3", INPUT_KEY_F3},
+    {"f4", INPUT_KEY_F4}, {"f5", INPUT_KEY_F5},
+    {"f6", INPUT_KEY_F6}, {"f7", INPUT_KEY_F7},
+    {"f8", INPUT_KEY_F8}, {"f9", INPUT_KEY_F9},
+    {"f10", INPUT_KEY_F10}, {"f11", INPUT_KEY_F11},
+    {"f12", INPUT_KEY_F12}, {"right", INPUT_KEY_RIGHT},
+    {"left", INPUT_KEY_LEFT}, {"down", INPUT_KEY_DOWN},
+    {"up", INPUT_KEY_UP}, {"lctrl", INPUT_KEY_LCTRL},
+    {"lshift", INPUT_KEY_LSHIFT}, {"lalt", INPUT_KEY_LALT},
+    {"rctrl", INPUT_KEY_RCTRL}, {"rshift", INPUT_KEY_RSHIFT},
+    {"ralt", INPUT_KEY_RALT},
+};
 
-demo_status_t demo_load_course(demo_course_t *course, const char *root)
+/* Reads one physical line. eof is true when the last byte has been consumed. */
+static course_status_t course_read_line(char *text, bool *eof, FILE *file);
+
+/* Splits on whitespace and ignores everything after a comment marker. */
+static course_status_t course_split_words(course_words_t *out, char *line);
+
+/* Parses and applies one nonempty record. */
+static course_status_t course_apply_record(demo_course_t *out, const course_words_t *words);
+
+/* Appends one box with a rotation that preserves its axis-aligned collider. */
+static course_status_t course_add_prop(demo_course_t *out, const course_words_t *words,
+                                       course_record_t kind);
+
+/* Records the unique player spawn. */
+static course_status_t course_set_player(demo_course_t *out, const course_words_t *words);
+
+/* Appends an axis binding for a key pair or a mouse axis. */
+static course_status_t course_add_axis(demo_course_t *out, const course_words_t *words);
+
+/* Appends a named key-press binding. */
+static course_status_t course_add_edge(demo_course_t *out, const course_words_t *words);
+
+/* Returns the mapped value, or -1 for an unknown word. */
+static int course_find_name(const char *word, const course_name_t *table, size_t count);
+
+/* Reads count complete finite float tokens into out. */
+static bool course_read_numbers(float *out, char *const *items, size_t count);
+
+/* Normalizes four quaternion components. Rejects zero or unrepresentable length. */
+static bool course_read_rotation(quat_t *out, char *const *items);
+
+/* True when each rotated basis axis is parallel to a coordinate axis. */
+static bool course_preserves_box(quat_t rotation);
+
+/* Validates required records at EOF. */
+static course_status_t course_finish(const demo_course_t *course);
+
+/* Parses a bounded stream and reports the failing physical line. */
+static course_status_t course_read_stream(demo_course_t *out, size_t *line, FILE *file);
+
+course_status_t course_load(demo_course_t *out, size_t *line, const char *path)
 {
-    if (course == NULL || root == NULL)
-        return DEMO_ERR_ARG;
-    char path[PATH_BYTES] = {0};
-    if (path_join(path, sizeof(path), root, "course.txt") != PATH_OK)
-        return DEMO_ERR_LIMIT;
-    FILE *file = fopen(path, "r");
+    if (out == NULL || line == NULL || path == NULL)
+        return COURSE_ERR_ARG;
+    *line = 0;
+    FILE *file = fopen(path, "rb");
     if (file == NULL)
-        return DEMO_ERR_IO;
-    *course = (demo_course_t){0};
-    demo_status_t status = course_read(course, file);
-    if (fclose(file) != 0)
-        return DEMO_ERR_IO;
-    return status;
+        return COURSE_ERR_IO;
+    *out = (demo_course_t){ .push_prop = COURSE_MAX_PROPS };
+    course_status_t status = course_read_stream(out, line, file);
+    int closed = fclose(file);
+    return closed == 0 ? status : COURSE_ERR_IO;
 }
 
-static demo_status_t course_read(demo_course_t *course, FILE *file)
+const char *course_message(course_status_t status)
 {
-    assert(course != NULL && file != NULL);
-    char line[COURSE_LINE_BYTES] = {0};
-    if (fgets(line, sizeof(line), file) == NULL || strchr(line, '\n') == NULL)
-        return DEMO_ERR_IO;
-    int offset = 0; /* sscanf %n requires int storage. */
-    if (sscanf(line, "%f %f%n", &course->player_x, &course->player_z, &offset)
-        != COURSE_START_FIELDS || !isfinite(course->player_x) || !isfinite(course->player_z))
-        return DEMO_ERR_IO;
-    if (course_rotation(&course->player_rotation, line + offset) != DEMO_OK)
-        return DEMO_ERR_IO;
-    for (size_t idx = 0; idx <= COURSE_RECORD_LIMIT; idx++) {
-        if (fgets(line, sizeof(line), file) == NULL)
-            return feof(file) && course->prop_count > 0 ? DEMO_OK : DEMO_ERR_IO;
-        if (strchr(line, '\n') == NULL && !feof(file))
-            return DEMO_ERR_LIMIT;
-        demo_status_t status = course_record(course, line);
-        if (status != DEMO_OK)
+    static const char *const messages[] = {
+        [COURSE_OK] = "ok",
+        [COURSE_ERR_ARG] = "invalid course loader argument",
+        [COURSE_ERR_IO] = "cannot read course file",
+        [COURSE_ERR_RECORD] = "unknown record type",
+        [COURSE_ERR_FIELDS] = "invalid record fields",
+        [COURSE_ERR_LIMIT] = "course capacity exceeded",
+        [COURSE_ERR_INCOMPLETE] = "course requires a player, a prop, an axis and an edge"
+    };
+    return (size_t)status < COURSE_COUNT(messages) ? messages[status] : "unknown course error";
+}
+
+static course_status_t course_read_stream(demo_course_t *out, size_t *line, FILE *file)
+{
+    assert(out != NULL && line != NULL && file != NULL);
+    for (*line = 1; *line <= COURSE_MAX_LINES + 1; ++*line) {
+        char text[COURSE_LINE_BYTES] = {0};
+        bool eof = false;
+        course_status_t status = course_read_line(text, &eof, file);
+        if (status != COURSE_OK)
             return status;
+        bool has_bytes = text[0] != '\0';
+        if (*line > COURSE_MAX_LINES && (has_bytes || !eof))
+            return COURSE_ERR_LIMIT;
+        course_words_t words = {0};
+        status = course_split_words(&words, text);
+        if (status == COURSE_OK && words.count != 0)
+            status = course_apply_record(out, &words);
+        if (status != COURSE_OK)
+            return status;
+        if (eof) {
+            *line += has_bytes;
+            return course_finish(out);
+        }
     }
-    return DEMO_ERR_LIMIT;
+    return COURSE_ERR_LIMIT;
 }
 
-static demo_status_t course_record(demo_course_t *course, const char *line)
+static course_status_t course_read_line(char *text, bool *eof, FILE *file)
 {
-    const char *fields = strchr(line, ' ');
-    if (fields == NULL)
-        return DEMO_ERR_IO;
-    if (strncmp(line, "rock ", sizeof("rock ") - 1) == 0)
-        return course_prop(course, fields, DEMO_SKIN_ROCK);
-    if (strncmp(line, "crate ", sizeof("crate ") - 1) == 0)
-        return course_prop(course, fields, DEMO_SKIN_CRATE);
-    if (strncmp(line, "axis ", sizeof("axis ") - 1) == 0)
-        return course_axis(course, fields);
-    if (strncmp(line, "edge ", sizeof("edge ") - 1) == 0)
-        return course_edge(course, fields);
-    return DEMO_ERR_IO;
+    assert(text != NULL && eof != NULL && file != NULL);
+    for (size_t i = 0; i < COURSE_LINE_BYTES; i++) {
+        int byte = fgetc(file);
+        if (byte == '\n' || byte == EOF) {
+            *eof = byte == EOF;
+            return ferror(file) ? COURSE_ERR_IO : COURSE_OK;
+        }
+        if (byte == 0)
+            return COURSE_ERR_FIELDS;
+        if (i == COURSE_LINE_BYTES - 1)
+            return COURSE_ERR_LIMIT;
+        text[i] = (char)byte;
+    }
+    return COURSE_ERR_LIMIT;
 }
 
-static demo_status_t course_prop(demo_course_t *course, const char *fields, demo_skin_t skin)
+static course_status_t course_split_words(course_words_t *out, char *line)
 {
-    assert(fields != NULL);
-    if (course->prop_count == DEMO_PROP_COUNT)
-        return DEMO_ERR_LIMIT;
-    demo_prop_t prop = { .skin = skin };
-    unsigned dynamic = 0;
-    int offset = 0; /* sscanf %n requires int storage. */
-    if (sscanf(fields, "%f %f %f %1u%n", &prop.x_m, &prop.z_m, &prop.scale,
-               &dynamic, &offset) != COURSE_PROP_FIELDS)
-        return DEMO_ERR_IO;
-    if (!isfinite(prop.x_m) || !isfinite(prop.z_m) || !isfinite(prop.scale) ||
-        prop.scale <= 0 || dynamic > 1)
-        return DEMO_ERR_IO;
-    if (course_rotation(&prop.rotation, fields + offset) != DEMO_OK)
-        return DEMO_ERR_IO;
-    prop.dynamic = dynamic == 1;
-    course->props[course->prop_count++] = prop;
-    return DEMO_OK;
+    assert(out != NULL && line != NULL);
+    bool in_word = false;
+    for (size_t i = 0; i < COURSE_LINE_BYTES && line[i] != '\0'; i++) {
+        if (line[i] == '#') {
+            line[i] = '\0';
+            break;
+        }
+        if (isspace((unsigned char)line[i])) {
+            line[i] = '\0';
+            in_word = false;
+            continue;
+        }
+        if (in_word)
+            continue;
+        if (out->count == COURSE_COUNT(out->items))
+            return COURSE_ERR_FIELDS;
+        out->items[out->count++] = line + i;
+        in_word = true;
+    }
+    return COURSE_OK;
 }
 
-static demo_status_t course_axis(demo_course_t *course, const char *fields)
+static int course_find_name(const char *word, const course_name_t *table, size_t count)
 {
-    assert(fields != NULL);
-    if (course->axis_count == DEMO_BIND_LIMIT)
-        return DEMO_ERR_LIMIT;
-    unsigned action = 0;
-    unsigned source = 0;
-    unsigned positive = 0;
-    unsigned negative = 0;
-    char extra = 0;
-    if (sscanf(fields, "%3u %3u %3u %3u %c", &action, &source, &positive, &negative,
-               &extra) != COURSE_AXIS_FIELDS || action >= DEMO_ACTION_COUNT ||
-        source > INPUT_SOURCE_MOUSE_Y || positive >= INPUT_KEY_COUNT || negative >= INPUT_KEY_COUNT)
-        return DEMO_ERR_IO;
-    course->axes[course->axis_count++] = (input_axis_bind_t){
-        .action = action, .source = (input_source_t)source, .positive = (input_key_t)positive,
-        .negative = (input_key_t)negative };
-    return DEMO_OK;
+    assert(word != NULL && table != NULL);
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(word, table[i].name) == 0)
+            return table[i].value;
+    }
+    return -1;
 }
 
-static demo_status_t course_edge(demo_course_t *course, const char *fields)
+static course_status_t course_apply_record(demo_course_t *out, const course_words_t *words)
 {
-    assert(fields != NULL);
-    if (course->edge_count == DEMO_BIND_LIMIT)
-        return DEMO_ERR_LIMIT;
-    unsigned action = 0;
-    unsigned key = 0;
-    char extra = 0;
-    if (sscanf(fields, "%3u %3u %c", &action, &key, &extra) != COURSE_EDGE_FIELDS ||
-        action >= DEMO_ACTION_COUNT || key == INPUT_KEY_NONE || key >= INPUT_KEY_COUNT)
-        return DEMO_ERR_IO;
-    course->edges[course->edge_count++] = (input_edge_bind_t){
-        .action = action, .key = (input_key_t)key };
-    return DEMO_OK;
+    assert(out != NULL && words != NULL && words->count != 0);
+    int kind = COURSE_LOOKUP(words->items[0], COURSE_RECORDS);
+    switch (kind) {
+    case COURSE_PLAYER: return course_set_player(out, words);
+    case COURSE_ROCK:
+    case COURSE_CRATE:
+    case COURSE_PUSH_CRATE: return course_add_prop(out, words, (course_record_t)kind);
+    case COURSE_AXIS: return course_add_axis(out, words);
+    case COURSE_EDGE: return course_add_edge(out, words);
+    default: return COURSE_ERR_RECORD;
+    }
 }
 
-static demo_status_t course_rotation(quat_t *out, const char *fields)
+static bool course_read_numbers(float *out, char *const *items, size_t count)
 {
-    assert(out != NULL && fields != NULL);
-    quat_t rotation = {0};
-    char extra = 0;
-    if (sscanf(fields, "%f %f %f %f %c", &rotation.axis.x, &rotation.axis.y,
-               &rotation.axis.z, &rotation.w, &extra) != COURSE_ROTATION_FIELDS)
-        return DEMO_ERR_IO;
-    float length = hypotf(hypotf(rotation.axis.x, rotation.axis.y),
-                          hypotf(rotation.axis.z, rotation.w));
-    if (!(length > 0) || !isfinite(length))
-        return DEMO_ERR_IO;
-    *out = rotation;
-    return DEMO_OK;
+    assert(out != NULL && items != NULL);
+    for (size_t i = 0; i < count; i++) {
+        char *end = NULL;
+        errno = 0;
+        float value = strtof(items[i], &end);
+        if (end == items[i] || *end != '\0' || errno == ERANGE || !isfinite(value))
+            return false;
+        out[i] = value;
+    }
+    return true;
+}
+
+static bool course_read_rotation(quat_t *out, char *const *items)
+{
+    assert(out != NULL && items != NULL);
+    enum { COURSE_QX, COURSE_QY, COURSE_QZ, COURSE_QW, COURSE_COMPONENTS };
+    float q[COURSE_COMPONENTS] = {0};
+    bool valid = course_read_numbers(q, items, COURSE_COMPONENTS);
+    if (!valid)
+        return false;
+    float length = hypotf(hypotf(q[COURSE_QX], q[COURSE_QY]), hypotf(q[COURSE_QZ], q[COURSE_QW]));
+    if (length == 0 || !isfinite(length))
+        return false;
+    vec3_t axis = vec_make(q[COURSE_QX] / length, q[COURSE_QY] / length, q[COURSE_QZ] / length);
+    *out = (quat_t){ .axis = axis, .w = q[COURSE_QW] / length };
+    return true;
+}
+
+static bool course_preserves_box(quat_t rotation)
+{
+    mat4_t matrix = quat_matrix(rotation);
+    const vec3_t axes[] = {mat_right(matrix), mat_up_axis(matrix), mat_forward(matrix)};
+    for (size_t i = 0; i < COURSE_COUNT(axes); i++) {
+        vec3_t v = axes[i];
+        float sum = fabsf(v.x) + fabsf(v.y) + fabsf(v.z);
+        if (fabsf(sum - 1.0f) > COURSE_AXIS_TOLERANCE)
+            return false;
+    }
+    return true;
+}
+
+static course_status_t course_set_player(demo_course_t *out, const course_words_t *words)
+{
+    enum { COURSE_FIRST_COORD = 1, COURSE_COORDS = 2, COURSE_PLAYER_ROTATION = 3 };
+    assert(out != NULL && words != NULL);
+    if (words->count != COURSE_PLAYER_FIELDS || out->player_rotation.w != 0 ||
+        vec_length(out->player_rotation.axis) != 0)
+        return COURSE_ERR_FIELDS;
+    float coords[COURSE_COORDS] = {0};
+    bool position = course_read_numbers(coords, words->items + COURSE_FIRST_COORD, COURSE_COORDS);
+    char *const *rotation = words->items + COURSE_PLAYER_ROTATION;
+    bool rotated = course_read_rotation(&out->player_rotation, rotation);
+    if (!position || !rotated)
+        return COURSE_ERR_FIELDS;
+    out->player_x = coords[0];
+    out->player_z = coords[1];
+    return COURSE_OK;
+}
+
+static course_status_t course_add_prop(demo_course_t *out, const course_words_t *words,
+                                       course_record_t kind)
+{
+    enum { COURSE_X, COURSE_Z, COURSE_SCALE, COURSE_DIMENSIONS, COURSE_DYNAMIC, COURSE_ROTATION };
+    assert(out != NULL && words != NULL);
+    if (out->prop_count == COURSE_MAX_PROPS)
+        return COURSE_ERR_LIMIT;
+    if (words->count != COURSE_PROP_FIELDS)
+        return COURSE_ERR_FIELDS;
+    float dims[COURSE_DIMENSIONS] = {0};
+    bool valid = course_read_numbers(dims, words->items + 1, COURSE_DIMENSIONS);
+    if (!valid || dims[COURSE_SCALE] <= 0)
+        return COURSE_ERR_FIELDS;
+    const char *flag = words->items[COURSE_DYNAMIC];
+    bool moves = strcmp(flag, "1") == 0;
+    if (!moves && strcmp(flag, "0") != 0)
+        return COURSE_ERR_FIELDS;
+    demo_prop_t prop = { .skin = kind == COURSE_ROCK ? DEMO_SKIN_ROCK : DEMO_SKIN_CRATE,
+                         .x_m = dims[COURSE_X], .z_m = dims[COURSE_Z],
+                         .scale = dims[COURSE_SCALE], .dynamic = moves };
+    bool rotated = course_read_rotation(&prop.rotation, words->items + COURSE_ROTATION);
+    if (!rotated || !course_preserves_box(prop.rotation))
+        return COURSE_ERR_FIELDS;
+    if (kind == COURSE_PUSH_CRATE) {
+        if (!moves || out->push_prop != COURSE_MAX_PROPS)
+            return COURSE_ERR_FIELDS;
+        out->push_prop = out->prop_count;
+    }
+    out->props[out->prop_count++] = prop;
+    return COURSE_OK;
+}
+
+static course_status_t course_add_axis(demo_course_t *out, const course_words_t *words)
+{
+    enum { COURSE_ACTION = 1, COURSE_SOURCE, COURSE_POSITIVE, COURSE_NEGATIVE };
+    assert(out != NULL && words != NULL);
+    if (out->axis_count == COURSE_MAX_BINDINGS)
+        return COURSE_ERR_LIMIT;
+    if (words->count < COURSE_MOUSE_AXIS_FIELDS)
+        return COURSE_ERR_FIELDS;
+    int action = COURSE_LOOKUP(words->items[COURSE_ACTION], COURSE_AXES);
+    int source = COURSE_LOOKUP(words->items[COURSE_SOURCE], COURSE_SOURCES);
+    if (action < 0 || source < 0)
+        return COURSE_ERR_FIELDS;
+    input_axis_bind_t bind = { .action = (size_t)action, .source = (input_source_t)source };
+    if (source == INPUT_SOURCE_KEYS) {
+        if (words->count != COURSE_KEY_AXIS_FIELDS)
+            return COURSE_ERR_FIELDS;
+        int pos = COURSE_LOOKUP(words->items[COURSE_POSITIVE], COURSE_KEYS);
+        int neg = COURSE_LOOKUP(words->items[COURSE_NEGATIVE], COURSE_KEYS);
+        if (pos < 0 || neg < 0 || pos == neg)
+            return COURSE_ERR_FIELDS;
+        bind.positive = (input_key_t)pos;
+        bind.negative = (input_key_t)neg;
+    } else if (words->count != COURSE_MOUSE_AXIS_FIELDS) {
+        return COURSE_ERR_FIELDS;
+    }
+    out->axes[out->axis_count++] = bind;
+    return COURSE_OK;
+}
+
+static course_status_t course_add_edge(demo_course_t *out, const course_words_t *words)
+{
+    enum { COURSE_ACTION = 1, COURSE_KEY };
+    assert(out != NULL && words != NULL);
+    if (out->edge_count == COURSE_MAX_BINDINGS)
+        return COURSE_ERR_LIMIT;
+    if (words->count != COURSE_EDGE_FIELDS)
+        return COURSE_ERR_FIELDS;
+    int action = COURSE_LOOKUP(words->items[COURSE_ACTION], COURSE_EDGES);
+    int key = COURSE_LOOKUP(words->items[COURSE_KEY], COURSE_KEYS);
+    if (action < 0 || key <= INPUT_KEY_NONE)
+        return COURSE_ERR_FIELDS;
+    out->edges[out->edge_count++] = (input_edge_bind_t){ .action = (size_t)action,
+                                                        .key = (input_key_t)key };
+    return COURSE_OK;
+}
+
+static course_status_t course_finish(const demo_course_t *course)
+{
+    assert(course != NULL);
+    bool spawned = course->player_rotation.w != 0 || vec_length(course->player_rotation.axis) != 0;
+    if (!spawned || course->prop_count == 0 || course->axis_count == 0 || course->edge_count == 0)
+        return COURSE_ERR_INCOMPLETE;
+    return COURSE_OK;
 }
