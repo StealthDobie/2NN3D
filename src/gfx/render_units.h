@@ -1,0 +1,7 @@
+#ifndef NN_RENDER_UNITS_H
+#define NN_RENDER_UNITS_H
+
+/* Mesh colour and caster depth are sampled simultaneously by the material shader. */
+enum { RENDER_UNIT_ALBEDO = 0, RENDER_UNIT_SHADOW = 1 };
+
+#endif /* NN_RENDER_UNITS_H */

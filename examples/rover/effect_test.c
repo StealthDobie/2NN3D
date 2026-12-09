@@ -16,6 +16,14 @@ enum {
     EFFECT_TEST_MIN_DARKENING = 4
 };
 
+/* Bottom-left pixel coordinates in the 320 x 180 spawn view. Removing the push crate
+ * leaves the shadow sample lit. The slope patch lies well outside that shadow. */
+enum {
+    EFFECT_TEST_SLOPE_X = 32, EFFECT_TEST_SLOPE_Y = 48,
+    EFFECT_TEST_SLOPE_WIDTH = 10, EFFECT_TEST_SLOPE_HEIGHT = 6,
+    EFFECT_TEST_CRATE_X = 168, EFFECT_TEST_CRATE_Y = 93
+};
+
 /* The two images share an allocation. Each holds bytes of bottom-up RGBA. */
 typedef struct {
     uint8_t *baseline;
@@ -33,6 +41,9 @@ static selftest_status_t effect_test_shadow(renderer_t *renderer, effect_images_
 /* Draws one pass and copies its colour attachment before the next draw. */
 static selftest_status_t effect_test_capture(renderer_t *renderer, uint8_t *out,
                                              const render_pass_t *pass);
+
+/* Separates unobstructed slope lighting from the push crate's cast shadow. */
+static bool effect_test_has_cast_shadow(effect_images_t images, int32_t width_px);
 
 /* Counts pixels whose red channel darkened. A brighter channel invalidates the effect. */
 static size_t effect_test_darkened(effect_images_t images);
@@ -78,7 +89,7 @@ static selftest_status_t effect_test_shadow(renderer_t *renderer, effect_images_
         return SELFTEST_ERR_RUN;
     size_t darker = effect_test_darkened(images);
     printf("Shadow at %d x %d: %zu darker pixels\n", pass.width_px, pass.height_px, darker);
-    if (darker == 0 || darker >= images.bytes / EFFECT_TEST_CHANNELS)
+    if (!effect_test_has_cast_shadow(images, pass.width_px) || darker == 0)
         return SELFTEST_ERR_PICTURE;
     pass.env.shadow.strength = 0;
     if (effect_test_capture(renderer, images.candidate, &pass) != SELFTEST_OK)
@@ -111,4 +122,25 @@ static size_t effect_test_darkened(effect_images_t images)
             darker++;
     }
     return darker;
+}
+
+static bool effect_test_has_cast_shadow(effect_images_t images, int32_t width_px)
+{
+    assert(width_px >= EFFECT_TEST_WIDTH_PX);
+    size_t width = (size_t)width_px;
+    size_t scale = width / EFFECT_TEST_WIDTH_PX;
+    size_t start = (EFFECT_TEST_SLOPE_Y * width + EFFECT_TEST_SLOPE_X) * scale;
+    size_t row_bytes = EFFECT_TEST_SLOPE_WIDTH * scale * EFFECT_TEST_CHANNELS;
+    for (size_t row = 0; row < EFFECT_TEST_SLOPE_HEIGHT * scale; row++) {
+        size_t offset = (start + row * width) * EFFECT_TEST_CHANNELS;
+        if (memcmp(images.baseline + offset, images.candidate + offset, row_bytes) != 0) {
+            fprintf(stderr, "Open slope changed on row %zu at width %d\n", row, width_px);
+            return false;
+        }
+    }
+    size_t pixel = (EFFECT_TEST_CRATE_Y * width + EFFECT_TEST_CRATE_X) * scale;
+    size_t red = pixel * EFFECT_TEST_CHANNELS;
+    int32_t darkening = images.baseline[red] - images.candidate[red];
+    printf("Crate shadow darkened by %d red levels; open slope unchanged\n", darkening);
+    return darkening >= EFFECT_TEST_MIN_DARKENING;
 }

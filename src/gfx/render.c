@@ -9,9 +9,9 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
 #include "render_shadow.h"
+#include "render_units.h"
 
 enum {
-    RENDER_TEXTURE_UNIT = 0,
     RENDER_ATTRIB_POSITION = 0,
     RENDER_POSITION_FLOATS = 3,
     RENDER_NORMAL_STRIDE = 3,
@@ -343,7 +343,7 @@ static void render_sky(renderer_t *renderer, const skybox_t *sky, mat4_t view, m
     glDisable(GL_CULL_FACE);
     shader_use(renderer->sky);
     render_mat4(renderer->sky_view_proj, view_proj);
-    render_sampler(renderer->sky_sampler, RENDER_TEXTURE_UNIT);
+    render_sampler(renderer->sky_sampler, RENDER_UNIT_ALBEDO);
     skybox_draw(sky);
     glDepthMask(GL_TRUE);
     glEnable(GL_CULL_FACE);
@@ -358,7 +358,7 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_shadow_bind(renderer, pass->env.shadow);
     render_vec3(renderer->mesh_light, pass->env.light_dir);
     render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
-    render_sampler(renderer->mesh_albedo, RENDER_TEXTURE_UNIT);
+    render_sampler(renderer->mesh_albedo, RENDER_UNIT_ALBEDO);
     render_scalar(renderer->mesh_ambient, pass->env.ambient);
     for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied)
@@ -468,7 +468,7 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     render_mat3(renderer->mesh_normal, normal);
     render_vec3(renderer->mesh_tint, node->material.tint);
     render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);
-    texture_bind(node->texture, (uint32_t)RENDER_TEXTURE_UNIT);
+    texture_bind(node->texture, (uint32_t)RENDER_UNIT_ALBEDO);
     mesh_draw(node->mesh);
 }
 
