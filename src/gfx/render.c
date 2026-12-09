@@ -206,6 +206,8 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
     renderer->mesh_tint = shader_uniform(renderer->mesh, "u_tint");
     renderer->mesh_albedo = shader_uniform(renderer->mesh, "u_albedo");
+    renderer->mesh_fog_color = shader_uniform(renderer->mesh, "u_fog_color");
+    renderer->mesh_fog_density = shader_uniform(renderer->mesh, "u_fog_density");
     renderer->mesh_ambient = shader_uniform(renderer->mesh, "u_ambient");
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
@@ -345,9 +347,13 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
     mvp = mat_mul(view_proj, node->world);
+    if (!mat_sphere_visible(mvp, node->mesh.radius_m))
+        return;
     render_fill_normal(normal, node->world);
     render_mat4(renderer->mesh_mvp, mvp);
     render_mat3(renderer->mesh_normal, normal);
+    render_vec3(renderer->mesh_tint, node->material.tint);
+    glUniform1f((GLint)renderer->mesh_fog_density, node->material.fog_per_m);
     texture_bind(node->texture, (uint32_t)RENDER_TEXTURE_UNIT);
     mesh_draw(node->mesh);
 }
@@ -359,12 +365,14 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     shader_use(renderer->mesh);
     render_vec3(renderer->mesh_light, pass->env.light_dir);
-    render_vec3(renderer->mesh_tint, vec_make(1.0f, 1.0f, 1.0f));
+    render_vec3(renderer->mesh_fog_color, pass->env.clear_color);
     render_sampler(renderer->mesh_albedo, RENDER_TEXTURE_UNIT);
     if (renderer->mesh_ambient >= 0)
         glUniform1f((GLint)renderer->mesh_ambient, pass->env.ambient);
-    for (size_t idx = 0; idx < scene->count; idx++)
-        render_node(renderer, view_proj, &scene->nodes[idx]);
+    for (size_t idx = 0; idx < scene->count; idx++) {
+        if (scene->nodes[idx].occupied)
+            render_node(renderer, view_proj, &scene->nodes[idx]);
+    }
 }
 
 static void render_sky(renderer_t *renderer, const skybox_t *sky, mat4_t view, mat4_t projection)

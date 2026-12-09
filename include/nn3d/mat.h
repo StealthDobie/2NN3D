@@ -84,6 +84,10 @@ vec3_t mat_up_axis(mat4_t m);
 /* Translation column of m. */
 vec3_t mat_translation(mat4_t m);
 
+/* True if the local origin-centred sphere may intersect the clip volume.
+ * clip transforms local coordinates directly to homogeneous clip coordinates. */
+bool mat_sphere_visible(mat4_t clip, float radius);
+
 /* Inverse-transpose of the upper 3x3, column-major, MAT_NORMAL_FLOATS floats.
  * Fails with MAT_ERR_ARG on a NULL or short buffer. Fails with
  * MAT_ERR_DEGENERATE when the linear part is not invertible. */

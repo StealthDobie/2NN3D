@@ -146,7 +146,7 @@ static selftest_status_t selftest_strafe(rover_t *rover)
 
 static selftest_status_t selftest_push(rover_t *rover)
 {
-    demo_slot_t crate = rover->demo.props[DEMO_PUSH_SLOT];
+    demo_slot_t crate = rover->demo.props[rover->demo.course.prop_count - 1];
 
     SELFTEST_TRY(selftest_reset(rover));
     SELFTEST_TRY(selftest_hold(rover, DEMO_ACTION_FORWARD, (size_t)SELFTEST_PUSH_STEPS));

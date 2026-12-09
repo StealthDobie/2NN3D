@@ -4,16 +4,12 @@
 #include "nn3d/audio.h"
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
+#include "nn3d/particle.h"
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
 
-enum {
-    DEMO_ROCK_COUNT = 4,
-    DEMO_SIDE_COUNT = 2,
-    DEMO_PUSH_SLOT = DEMO_ROCK_COUNT + DEMO_SIDE_COUNT,
-    DEMO_PROP_COUNT = DEMO_PUSH_SLOT + 1
-};
+enum { DEMO_PROP_COUNT = 24, DEMO_BIND_LIMIT = 32 };
 
 typedef enum {
     DEMO_OK = 0,
@@ -40,6 +36,35 @@ typedef enum {
     DEMO_ACTION_COUNT = 10
 } demo_action_t;
 
+typedef enum {
+    DEMO_SKIN_ROCK = 0,
+    DEMO_SKIN_CRATE = 1
+} demo_skin_t;
+
+/* One crate-mesh prop: where it rests, how large, and whether it moves. */
+typedef struct {
+    demo_skin_t skin;
+    float x_m;
+    float z_m;
+    float scale;
+    bool dynamic;
+} demo_prop_t;
+
+/* Course storage outlives the input map that borrows its bindings. */
+typedef struct {
+    demo_prop_t props[DEMO_PROP_COUNT];
+    input_axis_bind_t axes[DEMO_BIND_LIMIT];
+    input_edge_bind_t edges[DEMO_BIND_LIMIT];
+    size_t prop_count;
+    size_t axis_count;
+    size_t edge_count;
+    float player_x;
+    float player_z;
+} demo_course_t;
+
+/* Loads the course file under root. Fails on unknown, excessive or malformed records. */
+demo_status_t demo_load_course(demo_course_t *course, const char *root);
+
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
     size_t node;
@@ -48,7 +73,7 @@ typedef struct {
 } demo_slot_t;
 
 /* Borrowed contexts. The demo does not own them. scene and physics are
- * initialized and input holds demo_input_map. camera and control are
+ * initialized. The demo configures input from the course. camera and control are
  * storage the demo initializes with its own tuning. asset_root is the
  * directory holding meshes/ and textures/. Every pointer, asset_root
  * included, must stay valid until demo_deinit. */
@@ -66,6 +91,8 @@ typedef struct {
 typedef struct {
     demo_host_t host;
     audio_sound_t *switch_sound;
+
+    demo_course_t course;
     terrain_t terrain;
     skybox_t sky;
     mesh_t rover_mesh;
@@ -80,12 +107,12 @@ typedef struct {
     size_t camera_node;
     demo_slot_t player;
     demo_slot_t props[DEMO_PROP_COUNT];
+    particle_emitter_t dust;
+    size_t dust_nodes[PARTICLE_CAPACITY];
+    float dust_delay_s;
     bool chase;
     bool show_colliders;
 } demo_t;
-
-/* Key and mouse bindings for the demo actions. The tables are static. */
-input_map_t demo_input_map(void);
 
 /* Sky colour, sun direction, and collider line colour for the demo. */
 render_env_t demo_env(void);

@@ -7,6 +7,7 @@
 #include "nn3d/id.h"
 #include "nn3d/mat.h"
 #include "nn3d/mesh.h"
+#include "nn3d/quat.h"
 #include "nn3d/texture.h"
 
 /* Node capacity. Define NN3D_SCENE_MAX_NODES for the whole build to resize. */
@@ -29,6 +30,12 @@ typedef enum {
     SCENE_POSE_MANUAL = 1
 } scene_pose_t;
 
+/* Linear RGB tint and exponential fog density per metre. Zero density disables fog. */
+typedef struct {
+    vec3_t tint;
+    float fog_per_m;
+} scene_material_t;
+
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
  * whether local is rebuilt from TRS or kept as last written. */
@@ -36,27 +43,35 @@ typedef struct {
     size_t parent;
     scene_pose_t pose;
     vec3_t position;
-    vec3_t euler_rad;
+    quat_t rotation;
     vec3_t scale;
     mat4_t local;
     mat4_t world;
     mesh_t mesh;
     texture_t texture;
+    scene_material_t material;
+
+    bool occupied;
     bool visible;
 } scene_node_t;
 
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
-    size_t count;
+    size_t count; /* Slot iteration limit, including holes. */
 } scene_t;
 
 /* Clears the graph. */
 scene_status_t scene_init(scene_t *scene);
 
-/* Appends a node. Parent is NN_NONE or an existing index less than the new
+/* Allocates a slot above parent, reusing holes when possible. Parent is NN_NONE or an existing index less than the new
  * index. Fails with SCENE_ERR_ARG on a NULL argument, SCENE_ERR_FULL when
  * the graph is full, SCENE_ERR_PARENT when parent is not a legal root link. */
 scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent);
+
+/* Removes a leaf, preserving other indices and borrowed GPU handles. Remove bodies
+ * referring to the leaf first. The removed index is invalid until reassigned.
+ * Returns SCENE_ERR_PARENT for a node with children, or SCENE_ERR_BOUNDS for a vacant slot. */
+scene_status_t scene_remove(scene_t *scene, size_t node);
 
 /* Writes the local translation. Fails with SCENE_ERR_ARG on NULL.
  * Fails with SCENE_ERR_BOUNDS when node is outside the graph. */
@@ -64,6 +79,9 @@ scene_status_t scene_set_position(scene_t *scene, size_t node, vec3_t position);
 
 /* Writes pitch, yaw, roll in radians. Failure modes match scene_set_position. */
 scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad);
+
+/* Sets the local rotation. Rejects a zero or non-finite magnitude with SCENE_ERR_ARG. */
+scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation);
 
 /* Writes the local scale. Failure modes match scene_set_position. */
 scene_status_t scene_set_scale(scene_t *scene, size_t node, vec3_t scale);
@@ -79,6 +97,9 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
+
+/* Stores a material. Fails with SCENE_ERR_ARG for a negative or nonfinite fog density. */
+scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Shows or hides a node. A hidden node is not drawn. */
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);
