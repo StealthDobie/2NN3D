@@ -10,7 +10,7 @@ nn3d has an in-tree math library, scene graph, rigid-body physics on a heightfie
 | --- | --- |
 | macOS (Apple silicon, Homebrew SDL3) | Builds, tests pass, rover runs |
 | Linux | Core and windowed rover pass CTest with GCC, SDL3, Mesa software GL and an Xvfb display |
-| Web (Emscripten 7.0.2, WebGL 2) | Builds, core tests pass under Node, rover runs in a browser. Mouse capture not yet verified |
+| Web (Emscripten 7.0.2, WebGL 2) | Builds, core tests pass under Node, rover renders and responds to keyboard and pointer-locked mouse input in desktop Chrome |
 
 The renderer uses only the calls shared by OpenGL 3.3 core and OpenGL ES 3.0, and shaders are written once and given a version line at load, so the desktop and web builds share all engine code.
 
@@ -119,7 +119,7 @@ The build uses Emscripten's SDL3 port (`--use-port=sdl3`), requests WebGL 2, and
 
 What differs in a browser:
 
-- Click the canvas to capture the mouse; a browser only allows that after a click, and Esc releases it. Mouse look depends on that capture, which has not been tested, so treat it as unverified.
+- Click the canvas in a normal browser tab to capture the mouse. Moving it turns the view while the pointer is locked. Esc releases capture. Verified with desktop Chrome 158 on macOS.
 - Quitting stops the game and leaves the last frame on the page. Reload to play again.
 - `--self-test` is a native check; the page does not run it.
 
