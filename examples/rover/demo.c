@@ -65,7 +65,7 @@ static const render_env_t DEMO_ENV = {
     /* RGB of the generated sky horizon, expressed as normalized texture samples. */
     .fog_color = { 0.77647f, 0.85882f, 0.95294f },
     .clear_color = { 0.53f, 0.70f, 0.90f },
-    .shadow = { .center = {0, 0, 8}, .radius_m = 32, .bias = 0.001f, .strength = 0.75f },
+    .shadow = { .center = {0, 0, 8}, .radius_m = 32, .bias = 0.002f, .strength = 0.75f },
     .light_dir = { 0.35f, -1.0f, 0.20f }, /* Opposite sun in tools/gen_assets.py. */
     .ambient = 0.38f,
     .line_color = { 0.15f, 0.95f, 0.30f }
