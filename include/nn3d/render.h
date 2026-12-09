@@ -41,6 +41,21 @@ typedef struct {
     shadow_cfg_t shadow;
 } render_env_t;
 
+/* Caller-owned fullscreen program. The input is the scene colour before the HUD. */
+typedef struct {
+    shader_t shader;
+    int32_t scene_sampler;
+} render_post_t;
+
+/* Renderer-owned attachments. Width and height describe the last complete framebuffer. */
+typedef struct {
+    uint32_t framebuffer;
+    uint32_t color;
+    uint32_t depth;
+    int32_t width_px;
+    int32_t height_px;
+} render_target_t;
+
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
  * there is none. draw_colliders adds the body wireframe after the meshes. */
@@ -50,6 +65,7 @@ typedef struct {
     const skybox_t *sky;
     const physics_world_t *physics;
     render_env_t env;
+    const render_post_t *post; /* Borrowed. NULL draws directly to the destination. */
     bool draw_colliders;
     int32_t width_px;
     int32_t height_px;
@@ -60,6 +76,7 @@ typedef vec3_t render_vert_t;
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.
  * PHYSICS_MAX_BODIES determines its capacity. line_count counts queued collider vertices. */
 typedef struct {
+    render_target_t post_target;
     shader_t mesh;
     shader_t sky;
     shader_t line;
@@ -94,10 +111,25 @@ typedef struct {
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
 render_status_t render_init(renderer_t *renderer);
 
+/* Builds a fullscreen effect from a game fragment shader without a version line.
+ * Sample uniform sampler2D u_scene at in vec2 v_uv and write your own out vec4.
+ * The prelude supplies the GLSL version and highp float precision on WebGL. Both
+ * pointers are required.
+ * Start with unused storage. On success release it with render_post_deinit. */
+render_status_t render_post_init(render_post_t *post, const char *fragment);
+
+/* True for a built program. NULL and a released effect return false. */
+bool render_post_is_live(const render_post_t *post);
+
+/* Deletes the effect's program. Safe on NULL or a zeroed effect, with its GL context current. */
+void render_post_deinit(render_post_t *post);
+
 /* Draws the sky when the pass has one, then visible scene meshes, then
  * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, or an empty or oversized viewport.
- * Fails with RENDER_ERR_CAMERA when the view cannot be built. */
+ * Fails with RENDER_ERR_CAMERA when the view cannot be built. Post-processing writes colour
+ * only. The destination depth buffer retains its previous contents. Depth testing and
+ * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
 
 /* Draws an opaque rectangle over a completed scene pass. view describes its drawable. */

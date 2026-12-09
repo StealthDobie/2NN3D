@@ -8,17 +8,16 @@
 #include "rover.h"
 #include "selftest.h"
 
-enum {
-    GAME_ARG_FLAG = 1,
-    GAME_ARG_FRAME = 2
-};
+enum { GAME_FIRST_ARG = 1 };
 
+static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 
 /* The command line: play, or run the scripted check and exit.
  * frame_path is the optional picture the check writes, or NULL. */
 typedef struct {
     bool self_test;
+    bool grayscale;
     const char *frame_path;
 } game_args_t;
 
@@ -27,7 +26,7 @@ struct game {
     game_args_t args;
 };
 
-/* Reads "--self-test [frame.ppm]". Unknown arguments are ignored. */
+/* Selects grayscale play or "--self-test [frame.ppm]". Unknown arguments are ignored. */
 static game_args_t game_parse_args(int argc, char **argv);
 
 /* Runs the scripted check in place of a frame and maps its verdict to
@@ -47,6 +46,14 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     if (rover_init(&game->rover, !args.self_test) != ROVER_OK) {
         free(game);
         return GAME_ERR;
+    }
+    if (args.grayscale) {
+        rover_status_t status = rover_enable_grayscale(&game->rover);
+        if (status != ROVER_OK) {
+            rover_deinit(&game->rover);
+            free(game);
+            return GAME_ERR;
+        }
     }
     game->args = args;
     *out_game = game;
@@ -87,13 +94,19 @@ static game_args_t game_parse_args(int argc, char **argv)
 {
     game_args_t args = { .self_test = false, .frame_path = NULL };
 
-    if (argc <= GAME_ARG_FLAG || argv == NULL || argv[GAME_ARG_FLAG] == NULL)
+    if (argv == NULL)
         return args;
-    if (strcmp(argv[GAME_ARG_FLAG], GAME_SELF_TEST_FLAG) != 0)
-        return args;
-    args.self_test = true;
-    if (argc > GAME_ARG_FRAME)
-        args.frame_path = argv[GAME_ARG_FRAME];
+    for (int idx = GAME_FIRST_ARG; idx < argc; idx++) {
+        const char *arg = argv[idx];
+        if (arg == NULL)
+            continue;
+        if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0)
+            args.self_test = true;
+        else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0)
+            args.grayscale = true;
+        else if (args.self_test && args.frame_path == NULL && arg[0] != '-')
+            args.frame_path = arg;
+    }
     return args;
 }
 

@@ -21,6 +21,16 @@ static const float ROVER_FRAME_MAX_S = 0.25f;
 static const float ROVER_NS_PER_S = 1000000000.0f;
 static const char ROVER_ASSET_DIR[] = "assets";
 
+static const char ROVER_GRAYSCALE[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_scene;\n"
+    "out vec4 f_color;\n"
+    "void main() {\n"
+    "    vec4 scene = texture(u_scene, v_uv);\n"
+    "    float luminance = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));\n"
+    "    f_color = vec4(vec3(luminance), scene.a);\n"
+    "}\n";
+
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define ROVER_TRY(expr)                       \
     do {                                      \
@@ -75,10 +85,23 @@ rover_status_t rover_init(rover_t *rover, bool grab_mouse)
     return status;
 }
 
+rover_status_t rover_enable_grayscale(rover_t *rover)
+{
+    if (rover == NULL || !rover->renderer_ready)
+        return ROVER_ERR_ARG;
+    if (render_post_is_live(&rover->grayscale))
+        return ROVER_OK;
+    render_status_t status = render_post_init(&rover->grayscale, ROVER_GRAYSCALE);
+    if (status != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "grayscale shader", (int)status);
+    return ROVER_OK;
+}
+
 void rover_deinit(rover_t *rover)
 {
     if (rover == NULL || rover->window == NULL)
         return;
+    render_post_deinit(&rover->grayscale);
     demo_deinit(&rover->demo);
     if (rover->renderer_ready)
         render_deinit(&rover->renderer);
@@ -126,6 +149,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .sky = &rover->demo.sky,
         .physics = &rover->physics,
         .env = demo_env(),
+        .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
         .draw_colliders = colliders
     };
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);

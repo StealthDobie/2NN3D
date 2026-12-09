@@ -8,7 +8,9 @@ target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
     set_target_properties(rover PROPERTIES SUFFIX ".html")
-    target_link_options(rover PRIVATE
+    set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")
+    set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_options}")
+    target_link_options(rover PRIVATE "--pre-js=${web_options}"
         "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets")
 else()
     add_custom_command(TARGET rover POST_BUILD
@@ -21,7 +23,8 @@ endif()
 # ctest -LE gpu skips it on a headless machine.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
-    set_tests_properties(rover_self_test PROPERTIES LABELS gpu)
+    add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
+    set_tests_properties(rover_self_test rover_grayscale_test PROPERTIES LABELS gpu)
 endif()
 
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
