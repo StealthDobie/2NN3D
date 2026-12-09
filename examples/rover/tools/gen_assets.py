@@ -174,26 +174,27 @@ def assert_outward(vertices, indices):
 
 
 # First line is player X/Z. Remaining records define collision props or input bindings.
-COURSE = """0 16
-rock -16 -10 1.4 0
-rock 16 -6 1.1 0
-rock -18 28 1.6 0
-rock 20 18 0.9 0
-crate -7 6 1 0
-crate 7 6 1 0
-crate 0 10 1 1
-axis 0 0 26 22
-axis 0 0 82 81
-axis 1 0 7 4
-axis 1 0 79 80
-axis 2 0 44 224
-axis 3 1 0 0
-axis 4 2 0 0
-edge 5 44
-edge 6 6
-edge 7 21
-edge 8 58
-edge 9 41
+COURSE = """player 0 16 0 0 0 1
+rock -16 -10 1.4 0 0 1 0 1
+rock 16 -6 1.1 0 0 0 0 1
+rock -18 28 1.6 0 0 0 0 1
+rock 20 18 0.9 0 0 0 0 1
+push-crate 0 10 1 1 0 0 0 1
+crate -7 6 1 0 0 0 0 1
+crate 7 6 1 0 0 0 0 1
+
+axis forward keys w s
+axis forward keys up down
+axis strafe keys d a
+axis strafe keys right left
+axis rise keys space lctrl
+axis look-x mouse-x
+axis look-y mouse-y
+edge jump space
+edge toggle c
+edge reset r
+edge debug f1
+edge quit escape
 """
 
 
