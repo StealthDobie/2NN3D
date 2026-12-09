@@ -1,6 +1,7 @@
 /* scene.c: owns the bounded node graph and parent-before-child world matrices. */
 
 #include <assert.h>
+#include <math.h>
 #include <stddef.h>
 
 #include "nn3d/id.h"
@@ -73,7 +74,7 @@ static void scene_clear_node(scene_node_t *node, size_t parent)
     node->parent = parent;
     node->pose = SCENE_POSE_TRS;
     node->position = vec_zero();
-    node->euler_rad = vec_zero();
+    node->rotation = quat_identity();
     node->scale = vec_make(1.0f, 1.0f, 1.0f);
     node->local = mat_identity();
     node->world = mat_identity();
@@ -89,8 +90,10 @@ static void scene_compose(scene_t *scene, size_t idx)
     assert(scene != NULL);
     assert(idx < scene->count);
     node = &scene->nodes[idx];
-    if (node->pose == SCENE_POSE_TRS)
-        node->local = mat_from_trs(node->position, node->euler_rad, node->scale);
+    if (node->pose == SCENE_POSE_TRS) {
+        mat4_t linear = mat_mul(quat_matrix(node->rotation), mat_scale(node->scale));
+        node->local = mat_mul(mat_translate(node->position), linear);
+    }
     if (nn_is_none(node->parent)) {
         node->world = node->local;
         return;
@@ -108,7 +111,7 @@ static void scene_write_position(scene_t *scene, size_t node, vec3_t position)
 static void scene_write_euler(scene_t *scene, size_t node, vec3_t euler_rad)
 {
     assert(node < scene->count);
-    scene->nodes[node].euler_rad = euler_rad;
+    scene->nodes[node].rotation = quat_from_euler(euler_rad);
 }
 
 static void scene_write_scale(scene_t *scene, size_t node, vec3_t scale)
@@ -171,6 +174,20 @@ scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad)
 {
     SCENE_TRY(scene_validate(scene, node));
     scene_write_euler(scene, node, euler_rad);
+    return SCENE_OK;
+}
+
+scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
+{
+    SCENE_TRY(scene_validate(scene, node));
+    float length = hypotf(hypotf(rotation.axis.x, rotation.axis.y),
+                          hypotf(rotation.axis.z, rotation.w));
+    if (!(length > 0) || !isfinite(length))
+        return SCENE_ERR_ARG;
+    rotation.axis = vec_make(rotation.axis.x / length, rotation.axis.y / length,
+                             rotation.axis.z / length);
+    rotation.w /= length;
+    scene->nodes[node].rotation = rotation;
     return SCENE_OK;
 }
 
@@ -246,7 +263,7 @@ scene_status_t scene_euler(const scene_t *scene, vec3_t *out_euler, size_t node)
 {
     SCENE_TRY(scene_validate(scene, node));
     SCENE_TRY(scene_validate_out(out_euler));
-    *out_euler = scene->nodes[node].euler_rad;
+    *out_euler = quat_euler(scene->nodes[node].rotation);
     return SCENE_OK;
 }
 
