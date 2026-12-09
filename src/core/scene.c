@@ -86,6 +86,7 @@ static void scene_clear_node(scene_node_t *node, size_t parent)
     node->world = mat_identity();
     node->mesh = mesh_empty();
     node->texture = (texture_t){ .id = 0, .width_px = 0, .height_px = 0 };
+    node->material = (scene_material_t){ .tint = vec_make(1, 1, 1) };
     node->visible = false;
 }
 
@@ -228,6 +229,15 @@ scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, text
     scene->nodes[node].mesh = mesh;
     scene->nodes[node].texture = texture;
     scene->nodes[node].visible = true;
+    return SCENE_OK;
+}
+
+scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material)
+{
+    SCENE_TRY(scene_validate(scene, node));
+    if (!isfinite(material.fog_per_m) || material.fog_per_m < 0)
+        return SCENE_ERR_ARG;
+    scene->nodes[node].material = material;
     return SCENE_OK;
 }
 

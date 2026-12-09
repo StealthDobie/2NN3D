@@ -22,6 +22,8 @@ const char GLSL_MESH_FRAG[] =
     "in vec2 v_uv;\n"
     "uniform sampler2D u_albedo;\n"
     "uniform vec3 u_light_dir;\n"
+    "uniform vec3 u_fog_color;\n"
+    "uniform float u_fog_density;\n"
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
     "out vec4 f_color;\n"
@@ -32,7 +34,8 @@ const char GLSL_MESH_FRAG[] =
     "    float ndotl = max(dot(normal, -travel), 0.0);\n"
     "    float light = u_ambient + (1.0 - u_ambient) * ndotl;\n"
     "    vec3 albedo = texture(u_albedo, v_uv).rgb * u_tint;\n"
-    "    f_color = vec4(albedo * light, 1.0);\n"
+    "    float visibility = exp(-u_fog_density / gl_FragCoord.w);\n"
+    "    f_color = vec4(mix(u_fog_color, albedo * light, visibility), 1.0);\n"
     "}\n";
 
 const char GLSL_SKY_VERT[] =

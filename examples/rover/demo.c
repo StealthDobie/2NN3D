@@ -51,7 +51,11 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
     .pitch_limit_rad = 1.2f
 };
 
+static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
+
 static const render_env_t DEMO_ENV = {
+    /* RGB of the generated sky horizon, expressed as normalized texture samples. */
+    .fog_color = { 0.77647f, 0.85882f, 0.95294f },
     .clear_color = { 0.53f, 0.70f, 0.90f },
     .light_dir = { 0.35f, -1.0f, 0.20f },
     .ambient = 0.38f,
@@ -485,6 +489,7 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
     assert(out_node != NULL);
     DEMO_TRY(demo_from_scene(scene_add(scene, out_node, parent)));
     DEMO_TRY(demo_from_scene(scene_set_scale(scene, *out_node, look.scale)));
+    DEMO_TRY(demo_from_scene(scene_set_material(scene, *out_node, DEMO_OUTDOOR)));
     return demo_from_scene(scene_set_drawable(scene, *out_node, look.mesh, look.texture));
 }
 
