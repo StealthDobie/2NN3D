@@ -197,7 +197,10 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, con
     if (!(length > 0))
         return CAMERA_ERR_DEGENERATE;
     float minimum = fminf(1, chase.min_length_m / length);
-    *out = fmaxf(minimum, fminf(ground, bodies));
+    /* When already inside a body there is no clear segment. Otherwise even a wall
+     * closer than min_length_m must stop the eye on its near side. */
+    float body_limit = bodies == 0 ? minimum : bodies;
+    *out = fminf(ground, body_limit);
     return CAMERA_OK;
 }
 

@@ -1,5 +1,7 @@
 /* test_camera.c: chase attach, free detach, boom limits, and lens checks. */
 
+#include <assert.h>
+
 #include "nn3d/camera.h"
 #include "test.h"
 
@@ -24,6 +26,23 @@ static const camera_cfg_t CAMERA_TEST_CFG = {
         .boom_per_px = 0.01f
     }
 };
+
+/* Owns a scene with one removable box between a target and its nominal eye. */
+typedef struct {
+    scene_t scene;
+    physics_world_t world;
+    camera_t camera;
+    size_t prop;
+    size_t eye;
+    size_t body;
+    physics_desc_t box;
+} camera_test_rig_t;
+
+/* Places the target, eye and box. Returns false if any setup call fails. */
+static bool test_camera_build_rig(camera_test_rig_t *rig);
+
+/* Checks that a newly encountered wall can shorten the boom below its overlap fallback. */
+static void test_camera_near_wall(camera_test_rig_t *rig);
 
 /* A chase camera sits on the boom behind its target and survives detach. */
 static void test_camera_chase(void);
@@ -193,40 +212,61 @@ static void test_camera_obstacles(void)
                "overlapping obstacle preserves minimum eye distance");
 }
 
+static bool test_camera_build_rig(camera_test_rig_t *rig)
+{
+    assert(rig != NULL);
+    size_t root = NN_NONE;
+    if (!test_add_root(&rig->scene, &root, vec_zero()) ||
+        scene_add(&rig->scene, &rig->eye, root) != SCENE_OK ||
+        !test_add_root(&rig->scene, &rig->prop, vec_make(0, 1, 2)) ||
+        camera_init(&rig->camera, CAMERA_TEST_CFG) != CAMERA_OK ||
+        camera_attach(&rig->camera, &rig->scene, rig->eye, root) != CAMERA_OK ||
+        physics_init(&rig->world, &rig->scene) != PHYSICS_OK)
+        return false;
+    rig->box = (physics_desc_t){
+        .node = rig->prop, .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1}
+    };
+    scene_update(&rig->scene);
+    return physics_add(&rig->world, &rig->body, rig->box) == PHYSICS_OK;
+}
+
 static void test_camera_extension(size_t frames)
 {
-    scene_t scene = {0};
-    physics_world_t world = {0};
-    camera_t camera = {0};
-    size_t root = NN_NONE;
-    size_t eye = NN_NONE;
-    size_t prop = NN_NONE;
-    size_t body = NN_NONE;
-    if (!test_check(test_add_root(&scene, &root, vec_zero()) &&
-                    scene_add(&scene, &eye, root) == SCENE_OK &&
-                    test_add_root(&scene, &prop, vec_make(0, 1, 2)) &&
-                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
-                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK &&
-                    physics_init(&world, &scene) == PHYSICS_OK, "extension setup"))
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "extension setup"))
         return;
-    physics_desc_t box = { .node = prop, .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1} };
-    camera_obstacles_t obstacles = { .world = &world };
-    scene_update(&scene);
-    if (!test_check(physics_add(&world, &body, box) == PHYSICS_OK &&
-                    camera_step_chase(&camera, &scene, obstacles, 0) == CAMERA_OK,
-                    "new obstruction pulls the camera in even at zero elapsed time"))
+    camera_obstacles_t obstacles = { .world = &rig.world };
+    camera_status_t status = camera_step_chase(&rig.camera, &rig.scene, obstacles, 0);
+    if (!test_check(status == CAMERA_OK, "new obstruction pulls the camera in at zero time"))
         return;
-    float start = mat_translation(scene.nodes[eye].local).z;
+    float start = mat_translation(rig.scene.nodes[rig.eye].local).z;
     test_check(start > 0 && start < 1, "boom is in front of the obstacle");
-    test_check(physics_remove(&world, body) == PHYSICS_OK, "clear camera path");
+    test_check(physics_remove(&rig.world, rig.body) == PHYSICS_OK, "clear camera path");
     float step_s = 0.5f / (float)frames;
     for (size_t i = 0; i < frames; i++) {
-        camera_status_t status = camera_step_chase(&camera, &scene, obstacles, step_s);
+        status = camera_step_chase(&rig.camera, &rig.scene, obstacles, step_s);
         test_check(status == CAMERA_OK, "extend at frame rate");
     }
     float halfway = start + CAMERA_TEST_DISTANCE_M * 0.5f;
-    test_check(test_near(mat_translation(scene.nodes[eye].local).z, halfway), "timed midpoint");
-    test_check(camera_step_chase(&camera, &scene, obstacles, 1) == CAMERA_OK, "finish extension");
-    test_check(test_near(mat_translation(scene.nodes[eye].local).z, CAMERA_TEST_DISTANCE_M),
+    test_check(test_near(mat_translation(rig.scene.nodes[rig.eye].local).z, halfway),
+               "timed midpoint");
+    status = camera_step_chase(&rig.camera, &rig.scene, obstacles, 1);
+    test_check(status == CAMERA_OK, "finish extension");
+    test_check(test_near(mat_translation(rig.scene.nodes[rig.eye].local).z, CAMERA_TEST_DISTANCE_M),
                "reaches the exact clear endpoint without overshoot");
+    test_camera_near_wall(&rig);
+}
+
+static void test_camera_near_wall(camera_test_rig_t *rig)
+{
+    if (!test_check(scene_set_position(&rig->scene, rig->prop, vec_make(0, 1, 1.35f)) == SCENE_OK &&
+                    physics_add(&rig->world, &rig->body, rig->box) == PHYSICS_OK, "near wall"))
+        return;
+    scene_update(&rig->scene);
+    camera_obstacles_t obstacles = { .world = &rig->world };
+    camera_status_t status = camera_step_chase(&rig->camera, &rig->scene, obstacles, 0);
+    test_check(status == CAMERA_OK, "new wall retracts instantly");
+    vec3_t eye = mat_translation(rig->scene.nodes[rig->eye].local);
+    test_check(eye.z > 0 && eye.z <= 0.35f && vec_length(eye) < CAMERA_TEST_CFG.chase.min_length_m,
+               "near obstacle takes precedence over the overlap fallback");
 }
