@@ -72,6 +72,7 @@ int main(int argc, char **argv)
     test_quat_run();
     test_camera_run();
     test_control_run();
+    test_particle_run();
     test_physics_run();
     test_terrain_run(dir);
     test_mesh_run(dir);

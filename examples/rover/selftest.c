@@ -212,8 +212,14 @@ static void selftest_release_all(rover_t *rover)
 
 static selftest_status_t selftest_reset(rover_t *rover)
 {
-    if (demo_reset(&rover->demo) != DEMO_OK)
+    demo_status_t reset = demo_reset(&rover->demo);
+    if (reset != DEMO_OK)
         return SELFTEST_ERR_RUN;
+    for (size_t i = 0; i < PARTICLE_CAPACITY; i++) {
+        size_t node = rover->demo.dust_nodes[i];
+        if (rover->demo.dust.slots[i].remaining_s != 0 || rover->scene.nodes[node].visible)
+            return SELFTEST_ERR_RUN;
+    }
     return SELFTEST_OK;
 }
 
