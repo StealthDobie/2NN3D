@@ -95,6 +95,7 @@ add_library(nn3d STATIC
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render.c
+    src/gfx/render_post.c
     src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )

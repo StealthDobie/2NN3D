@@ -33,6 +33,7 @@ typedef struct {
     camera_t camera;
     control_t control;
     renderer_t renderer;
+    render_post_t grayscale; /* Built on demand by the game. */
     timestep_t timestep;
     demo_t demo;
     char asset_root[PATH_BYTES];
@@ -48,6 +49,9 @@ typedef struct {
  * not open, ROVER_ERR_BOOT when the engine or the demo fails to start.
  * A failure releases everything it acquired. Pair with rover_deinit. */
 rover_status_t rover_init(rover_t *rover, bool grab_mouse);
+
+/* Enables the optional grayscale scene pass. Requires an initialized rover. */
+rover_status_t rover_enable_grayscale(rover_t *rover);
 
 /* Releases everything rover_init acquired. Safe on NULL, a zeroed rover,
  * or after a failed init. */

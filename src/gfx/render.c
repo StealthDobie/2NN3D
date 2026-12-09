@@ -8,6 +8,7 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "render_post.h"
 #include "render_shadow.h"
 
 enum {
@@ -197,6 +198,9 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
+    int32_t destination = 0;
+    if (pass->post != NULL)
+        RENDER_TRY(render_post_begin(&renderer->post_target, &destination, pass));
     render_viewport(pass->width_px, pass->height_px);
     render_clear(pass->env.clear_color);
     if (pass->sky != NULL)
@@ -206,6 +210,8 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         render_colliders(renderer, pass);
         render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
     }
+    if (pass->post != NULL)
+        render_post_present(renderer, pass->post, destination);
     return RENDER_OK;
 }
 
@@ -226,6 +232,7 @@ void render_deinit(renderer_t *renderer)
 {
     if (renderer == NULL)
         return;
+    render_post_release(&renderer->post_target);
     render_shadow_deinit(renderer);
     shader_deinit(&renderer->mesh);
     shader_deinit(&renderer->sky);

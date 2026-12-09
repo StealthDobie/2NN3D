@@ -16,3 +16,6 @@ The optional `push-crate` designates one dynamic crate for the scripted push tes
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. Edit `tools/gen_assets.py` and regenerate
 the checked-in asset to change the default course.
+
+Launch `rover --grayscale` to apply the example's luminance shader to the world before
+drawing the HUD. With no flag the rover draws directly to the window.
