@@ -8,12 +8,7 @@ static const float VEC_LENGTH_MIN = 0.000001f;
 
 vec3_t vec_make(float x, float y, float z)
 {
-    vec3_t v;
-
-    v.x = x;
-    v.y = y;
-    v.z = z;
-    return v;
+    return (vec3_t){ .x = x, .y = y, .z = z };
 }
 
 vec3_t vec_zero(void)

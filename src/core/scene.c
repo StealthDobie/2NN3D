@@ -48,89 +48,6 @@ static void scene_write_euler(scene_t *scene, size_t node, vec3_t euler_rad);
 /* Writes the local scale. */
 static void scene_write_scale(scene_t *scene, size_t node, vec3_t scale);
 
-static bool scene_parent_ok(const scene_t *scene, size_t node, size_t parent)
-{
-    assert(scene != NULL);
-    if (nn_is_none(parent))
-        return true;
-    if (parent >= scene->count || !scene->nodes[parent].occupied)
-        return false;
-    if (parent >= node)
-        return false;
-    return true;
-}
-
-static scene_status_t scene_validate(const scene_t *scene, size_t node)
-{
-    if (scene == NULL)
-        return SCENE_ERR_ARG;
-    if (node >= scene->count || !scene->nodes[node].occupied)
-        return SCENE_ERR_BOUNDS;
-    return SCENE_OK;
-}
-
-static scene_status_t scene_validate_out(const void *out)
-{
-    if (out == NULL)
-        return SCENE_ERR_ARG;
-    return SCENE_OK;
-}
-
-static void scene_clear_node(scene_node_t *node, size_t parent)
-{
-    assert(node != NULL);
-    node->previous = (scene_history_t){0};
-    node->occupied = true;
-    node->parent = parent;
-    node->pose = SCENE_POSE_TRS;
-    node->position = vec_zero();
-    node->rotation = quat_identity();
-    node->scale = vec_make(1.0f, 1.0f, 1.0f);
-    node->local = mat_identity();
-    node->world = mat_identity();
-    node->mesh = mesh_empty();
-    node->texture = (texture_t){ .id = 0, .width_px = 0, .height_px = 0 };
-    node->material = (scene_material_t){ .tint = vec_make(1, 1, 1) };
-    node->visible = false;
-}
-
-static void scene_compose(scene_t *scene, size_t idx)
-{
-    scene_node_t *node = NULL;
-
-    assert(scene != NULL);
-    assert(idx < scene->count);
-    node = &scene->nodes[idx];
-    if (node->pose == SCENE_POSE_TRS) {
-        mat4_t linear = mat_mul(quat_matrix(node->rotation), mat_scale(node->scale));
-        node->local = mat_mul(mat_translate(node->position), linear);
-    }
-    if (nn_is_none(node->parent)) {
-        node->world = node->local;
-        return;
-    }
-    assert(node->parent < idx);
-    node->world = mat_mul(scene->nodes[node->parent].world, node->local);
-}
-
-static void scene_write_position(scene_t *scene, size_t node, vec3_t position)
-{
-    assert(node < scene->count);
-    scene->nodes[node].position = position;
-}
-
-static void scene_write_euler(scene_t *scene, size_t node, vec3_t euler_rad)
-{
-    assert(node < scene->count);
-    scene->nodes[node].rotation = quat_from_euler(euler_rad);
-}
-
-static void scene_write_scale(scene_t *scene, size_t node, vec3_t scale)
-{
-    assert(node < scene->count);
-    scene->nodes[node].scale = scale;
-}
-
 scene_status_t scene_init(scene_t *scene)
 {
     if (scene == NULL)
@@ -285,11 +202,9 @@ scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible)
 
 void scene_update(scene_t *scene)
 {
-    size_t idx = 0;
-
     assert(scene != NULL);
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
-    for (idx = 0; idx < scene->count; idx++) {
+    for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied)
             scene_compose(scene, idx);
     }
@@ -348,11 +263,9 @@ scene_status_t scene_world_position(const scene_t *scene, vec3_t *out_position, 
 
 scene_status_t scene_planar_forward(const scene_t *scene, vec3_t *out_forward, size_t node)
 {
-    vec3_t forward = vec_zero();
-
     SCENE_TRY(scene_validate(scene, node));
     SCENE_TRY(scene_validate_out(out_forward));
-    forward = mat_forward(scene->nodes[node].world);
+    vec3_t forward = mat_forward(scene->nodes[node].world);
     forward.y = 0.0f;
     *out_forward = vec_normalize(forward);
     return SCENE_OK;
@@ -366,14 +279,16 @@ scene_status_t scene_world(const scene_t *scene, mat4_t *out_world, size_t node)
     return SCENE_OK;
 }
 
-static void scene_blend_node(scene_node_t *node, float alpha)
+static bool scene_parent_ok(const scene_t *scene, size_t node, size_t parent)
 {
-    assert(node != NULL && node->previous.valid);
-    scene_history_t previous = node->previous;
-    node->position = vec_add(previous.position,
-                             vec_scale(vec_sub(node->position, previous.position), alpha));
-    node->scale = vec_add(previous.scale, vec_scale(vec_sub(node->scale, previous.scale), alpha));
-    node->rotation = quat_nlerp(previous.rotation, node->rotation, alpha);
+    assert(scene != NULL);
+    if (nn_is_none(parent))
+        return true;
+    if (parent >= scene->count || !scene->nodes[parent].occupied)
+        return false;
+    if (parent >= node)
+        return false;
+    return true;
 }
 
 static size_t scene_find_free_slot(const scene_t *scene, size_t first)
@@ -385,9 +300,88 @@ static size_t scene_find_free_slot(const scene_t *scene, size_t first)
     return slot;
 }
 
+static void scene_clear_node(scene_node_t *node, size_t parent)
+{
+    assert(node != NULL);
+    node->previous = (scene_history_t){0};
+    node->occupied = true;
+    node->parent = parent;
+    node->pose = SCENE_POSE_TRS;
+    node->position = vec_zero();
+    node->rotation = quat_identity();
+    node->scale = vec_make(1.0f, 1.0f, 1.0f);
+    node->local = mat_identity();
+    node->world = mat_identity();
+    node->mesh = mesh_empty();
+    node->texture = (texture_t){ .id = 0, .width_px = 0, .height_px = 0 };
+    node->material = (scene_material_t){ .tint = vec_make(1, 1, 1) };
+    node->visible = false;
+}
+
+static scene_status_t scene_validate(const scene_t *scene, size_t node)
+{
+    if (scene == NULL)
+        return SCENE_ERR_ARG;
+    if (node >= scene->count || !scene->nodes[node].occupied)
+        return SCENE_ERR_BOUNDS;
+    return SCENE_OK;
+}
+
 static void scene_trim_slots(scene_t *scene)
 {
     assert(scene != NULL && scene->count <= SCENE_MAX_NODES);
     while (scene->count > 0 && !scene->nodes[scene->count - 1].occupied)
         scene->count--;
+}
+
+static void scene_write_position(scene_t *scene, size_t node, vec3_t position)
+{
+    assert(node < scene->count);
+    scene->nodes[node].position = position;
+}
+
+static void scene_write_euler(scene_t *scene, size_t node, vec3_t euler_rad)
+{
+    assert(node < scene->count);
+    scene->nodes[node].rotation = quat_from_euler(euler_rad);
+}
+
+static void scene_write_scale(scene_t *scene, size_t node, vec3_t scale)
+{
+    assert(node < scene->count);
+    scene->nodes[node].scale = scale;
+}
+
+static void scene_compose(scene_t *scene, size_t idx)
+{
+    assert(scene != NULL);
+    assert(idx < scene->count);
+    scene_node_t *node = &scene->nodes[idx];
+    if (node->pose == SCENE_POSE_TRS) {
+        mat4_t linear = mat_mul(quat_matrix(node->rotation), mat_scale(node->scale));
+        node->local = mat_mul(mat_translate(node->position), linear);
+    }
+    if (nn_is_none(node->parent)) {
+        node->world = node->local;
+        return;
+    }
+    assert(node->parent < idx);
+    node->world = mat_mul(scene->nodes[node->parent].world, node->local);
+}
+
+static void scene_blend_node(scene_node_t *node, float alpha)
+{
+    assert(node != NULL && node->previous.valid);
+    scene_history_t previous = node->previous;
+    node->position = vec_add(previous.position,
+                             vec_scale(vec_sub(node->position, previous.position), alpha));
+    node->scale = vec_add(previous.scale, vec_scale(vec_sub(node->scale, previous.scale), alpha));
+    node->rotation = quat_nlerp(previous.rotation, node->rotation, alpha);
+}
+
+static scene_status_t scene_validate_out(const void *out)
+{
+    if (out == NULL)
+        return SCENE_ERR_ARG;
+    return SCENE_OK;
 }

@@ -1,7 +1,6 @@
 /* texture.c: owns image-file decoding and GPU texture objects. */
 
 #include <stdlib.h>
-#include <string.h>
 
 #include "gl.h"
 #include "stb_image.h"
@@ -47,15 +46,89 @@ static void texture_set_clamp(uint32_t target);
 /* Decodes one file into a face of the bound cubemap. face counts from +X. */
 static texture_status_t texture_load_face(uint32_t face, const char *path);
 
+texture_t texture_empty(void)
+{
+    return (texture_t){0};
+}
+
+bool texture_is_live(texture_t texture)
+{
+    return texture.id != 0;
+}
+
+texture_status_t texture_load_2d(texture_t *out_texture, const char *path)
+{
+    if (out_texture == NULL || path == NULL)
+        return TEXTURE_ERR_ARG;
+    *out_texture = texture_empty();
+    texture_image_t image = {0};
+    TEXTURE_TRY(texture_decode(path, &image));
+    texture_status_t status = texture_validate_image(&image);
+    if (status != TEXTURE_OK) {
+        stbi_image_free(image.pixels);
+        return status;
+    }
+    status = texture_alloc(out_texture, image.width_px, image.height_px);
+    if (status != TEXTURE_OK) {
+        stbi_image_free(image.pixels);
+        return status;
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)out_texture->id);
+    texture_upload_2d(&image);
+    texture_set_repeat(GL_TEXTURE_2D);
+    stbi_image_free(image.pixels);
+    return TEXTURE_OK;
+}
+
+texture_status_t texture_load_cube(texture_t *out_texture, const char *const *paths)
+{
+    if (out_texture == NULL || paths == NULL)
+        return TEXTURE_ERR_ARG;
+    *out_texture = texture_empty();
+    texture_status_t status = texture_alloc(out_texture, 0, 0);
+    if (status != TEXTURE_OK)
+        return status;
+    glBindTexture(GL_TEXTURE_CUBE_MAP, (GLuint)out_texture->id);
+    for (uint32_t face = 0; face < (uint32_t)TEXTURE_CUBE_FACES; face++) {
+        if (paths[face] == NULL) {
+            texture_deinit(out_texture);
+            return TEXTURE_ERR_ARG;
+        }
+        status = texture_load_face(face, paths[face]);
+        if (status != TEXTURE_OK) {
+            texture_deinit(out_texture);
+            return status;
+        }
+    }
+    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+    texture_set_clamp(GL_TEXTURE_CUBE_MAP);
+    return TEXTURE_OK;
+}
+
+void texture_bind(texture_t texture, uint32_t unit)
+{
+    glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)texture.id);
+}
+
+void texture_deinit(texture_t *texture)
+{
+    if (texture == NULL)
+        return;
+    if (texture->id != 0) {
+        GLuint name = (GLuint)texture->id;
+        glDeleteTextures(1, &name);
+    }
+    *texture = texture_empty();
+}
+
 static texture_status_t texture_decode(const char *path, texture_image_t *out_image)
 {
+    stbi_set_flip_vertically_on_load(1);
     int width = 0;
     int height = 0;
     int channels = 0;
-    unsigned char *pixels = NULL;
-
-    stbi_set_flip_vertically_on_load(1);
-    pixels = stbi_load(path, &width, &height, &channels, TEXTURE_CHANNELS);
+    unsigned char *pixels = stbi_load(path, &width, &height, &channels, TEXTURE_CHANNELS);
     if (pixels == NULL)
         return TEXTURE_ERR_DECODE;
     out_image->pixels = pixels;
@@ -102,64 +175,10 @@ static void texture_set_repeat(uint32_t target)
     glTexParameteri((GLenum)target, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }
 
-static void texture_set_clamp(uint32_t target)
-{
-    glTexParameteri((GLenum)target, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri((GLenum)target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri((GLenum)target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri((GLenum)target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri((GLenum)target, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-}
-
-texture_t texture_empty(void)
-{
-    texture_t texture;
-
-    texture.id = 0;
-    texture.width_px = 0;
-    texture.height_px = 0;
-    return texture;
-}
-
-bool texture_is_live(texture_t texture)
-{
-    return texture.id != 0;
-}
-
-texture_status_t texture_load_2d(texture_t *out_texture, const char *path)
-{
-    texture_image_t image;
-    texture_status_t status = TEXTURE_OK;
-
-    memset(&image, 0, sizeof(image));
-    if (out_texture == NULL || path == NULL)
-        return TEXTURE_ERR_ARG;
-    *out_texture = texture_empty();
-    TEXTURE_TRY(texture_decode(path, &image));
-    status = texture_validate_image(&image);
-    if (status != TEXTURE_OK) {
-        stbi_image_free(image.pixels);
-        return status;
-    }
-    status = texture_alloc(out_texture, image.width_px, image.height_px);
-    if (status != TEXTURE_OK) {
-        stbi_image_free(image.pixels);
-        return status;
-    }
-    glBindTexture(GL_TEXTURE_2D, (GLuint)out_texture->id);
-    texture_upload_2d(&image);
-    texture_set_repeat(GL_TEXTURE_2D);
-    stbi_image_free(image.pixels);
-    return TEXTURE_OK;
-}
-
 static texture_status_t texture_load_face(uint32_t face, const char *path)
 {
-    texture_image_t image;
-    texture_status_t status = TEXTURE_OK;
-
-    memset(&image, 0, sizeof(image));
-    status = texture_decode(path, &image);
+    texture_image_t image = {0};
+    texture_status_t status = texture_decode(path, &image);
     if (status != TEXTURE_OK)
         return status;
     status = texture_validate_image(&image);
@@ -174,49 +193,11 @@ static texture_status_t texture_load_face(uint32_t face, const char *path)
     return TEXTURE_OK;
 }
 
-texture_status_t texture_load_cube(texture_t *out_texture, const char *const *paths)
+static void texture_set_clamp(uint32_t target)
 {
-    texture_status_t status = TEXTURE_OK;
-    uint32_t face = 0;
-
-    if (out_texture == NULL || paths == NULL)
-        return TEXTURE_ERR_ARG;
-    *out_texture = texture_empty();
-    status = texture_alloc(out_texture, 0, 0);
-    if (status != TEXTURE_OK)
-        return status;
-    glBindTexture(GL_TEXTURE_CUBE_MAP, (GLuint)out_texture->id);
-    for (face = 0; face < (uint32_t)TEXTURE_CUBE_FACES; face++) {
-        if (paths[face] == NULL) {
-            texture_deinit(out_texture);
-            return TEXTURE_ERR_ARG;
-        }
-        status = texture_load_face(face, paths[face]);
-        if (status != TEXTURE_OK) {
-            texture_deinit(out_texture);
-            return status;
-        }
-    }
-    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
-    texture_set_clamp(GL_TEXTURE_CUBE_MAP);
-    return TEXTURE_OK;
-}
-
-void texture_bind(texture_t texture, uint32_t unit)
-{
-    glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)texture.id);
-}
-
-void texture_deinit(texture_t *texture)
-{
-    GLuint name = 0;
-
-    if (texture == NULL)
-        return;
-    if (texture->id != 0) {
-        name = (GLuint)texture->id;
-        glDeleteTextures(1, &name);
-    }
-    *texture = texture_empty();
+    glTexParameteri((GLenum)target, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri((GLenum)target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri((GLenum)target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri((GLenum)target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri((GLenum)target, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
 }
