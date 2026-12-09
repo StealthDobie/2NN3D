@@ -85,6 +85,7 @@ add_library(nn3d STATIC
     src/gfx/mesh_gpu.c
     src/gfx/texture.c
     src/gfx/shader.c
+    src/gfx/hud.c
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render.c

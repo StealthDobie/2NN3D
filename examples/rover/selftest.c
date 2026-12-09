@@ -263,6 +263,11 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
 
 static selftest_status_t selftest_judge(const selftest_frame_t *frame, const char *frame_path)
 {
+    /* The HUD's top-left panel and the first white stroke of CAMERA. */
+    const uint8_t *panel = selftest_pixel(frame, 18, frame->height_px - 19);
+    const uint8_t *stroke = selftest_pixel(frame, 28, frame->height_px - 25);
+    if (panel[SELFTEST_RED] >= 64 || stroke[SELFTEST_RED] <= 200)
+        return SELFTEST_ERR_PICTURE;
     if (!selftest_has_sky(frame) || !selftest_has_ground(frame))
         return SELFTEST_ERR_PICTURE;
     if (frame_path == NULL)
