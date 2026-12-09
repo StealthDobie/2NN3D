@@ -1,0 +1,1 @@
+The example game. `game.c` defines the four `nn3d/game.h` functions, `rover.c` owns the window, engine objects, and fixed-step frame, `demo.c` holds everything specific to this game as data (bindings, tuning, props, colours, asset names), and `selftest.c` is the scripted check behind `--self-test`. The build copies `assets/` beside the executable.

@@ -1,1 +1,1 @@
-`nn3d_test` checks math, the scene graph, physics contacts, OBJ parsing, and the heightfield without opening a window. `nn3d --self-test` drives the demo and reads a frame.
+`nn3d_core_test` links only `nn3d_core`. One file per engine module, each with a `test_<module>_run` entry called from `test_main.c`. Suites that need files write their own small fixtures into the directory passed as the first argument, so no test depends on an example's assets. The windowed check lives with the example: `rover --self-test`, registered in ctest with the `gpu` label.

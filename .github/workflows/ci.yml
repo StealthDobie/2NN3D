@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install SDL3
+        run: brew install sdl3
+      - name: Build
+        run: |
+          cmake -S . -B build
+          cmake --build build
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure -LE gpu
+      # The rover self-test opens a window and a GL context. A hosted
+      # runner may not provide one, so its result is reported but not required.
+      - name: Rover self-test
+        continue-on-error: true
+        run: ctest --test-dir build --output-on-failure -L gpu

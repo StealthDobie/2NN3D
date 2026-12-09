@@ -1,0 +1,63 @@
+#ifndef NN_MESH_H
+#define NN_MESH_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum {
+    MESH_OK = 0,
+    MESH_ERR_ARG = -1,
+    MESH_ERR_FILE = -2,
+    MESH_ERR_ALLOC = -3,
+    MESH_ERR_LIMIT = -4,
+    MESH_ERR_PARSE = -5,
+    MESH_ERR_GL = -6
+} mesh_status_t;
+
+/* Non-owning GPU handle. This header only names it, so headless code can
+ * carry one. mesh_gpu.h creates, draws, and destroys the buffers. */
+typedef struct {
+    uint32_t vao;
+    uint32_t vbo;
+    uint32_t ebo;
+    int32_t index_count;
+} mesh_t;
+
+typedef struct {
+    float px;
+    float py;
+    float pz;
+    float nx;
+    float ny;
+    float nz;
+    float u;
+    float v;
+} mesh_vertex_t;
+
+/* CPU mesh. vertices and indices are owned. */
+typedef struct {
+    mesh_vertex_t *vertices;
+    uint32_t *indices;
+    size_t vertex_count;
+    size_t index_count;
+} mesh_cpu_t;
+
+/* Clears a GPU handle. Does not touch the device. */
+mesh_t mesh_empty(void);
+
+/* True when the handle names a vertex array. */
+bool mesh_is_live(mesh_t mesh);
+
+/* Parses a triangle/quad OBJ file into owned CPU arrays. Every face
+ * corner is a v/vt/vn triple.
+ * Fails with MESH_ERR_ARG on a NULL argument, MESH_ERR_FILE when the file
+ * cannot be opened, MESH_ERR_ALLOC on allocation failure, MESH_ERR_LIMIT
+ * when a line, the line count, or a table cap is exceeded, MESH_ERR_PARSE
+ * on a bad record, a face with more than four corners, or no face. */
+mesh_status_t mesh_cpu_parse_obj(mesh_cpu_t *out_cpu, const char *path);
+
+/* Releases CPU arrays. Safe on a zeroed mesh. */
+void mesh_cpu_deinit(mesh_cpu_t *cpu);
+
+#endif /* NN_MESH_H */

@@ -1,65 +1,103 @@
 cmake_minimum_required(VERSION 3.16)
-project(nn3d C)
+project(nn3d VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(NOT APPLE)
-    message(FATAL_ERROR "nn3d targets Apple OpenGL 3.2 core.")
+# Examples, tests, and -Werror default on only when nn3d is the top-level
+# project, so a game that pulls the engine in with add_subdirectory or
+# FetchContent gets just the libraries.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    set(NN3D_TOP_LEVEL ON)
+else()
+    set(NN3D_TOP_LEVEL OFF)
 endif()
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
+option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
+option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
+set(NN3D_SCENE_MAX_NODES 64 CACHE STRING "Scene node capacity")
+set(NN3D_PHYSICS_MAX_BODIES 32 CACHE STRING "Physics body capacity")
 
-add_library(nn_stb third_party/stb_image.c)
-target_include_directories(nn_stb PUBLIC third_party)
-target_compile_options(nn_stb PRIVATE -w)
+set(NN3D_WARNINGS -Wall -Wextra -Wconversion -Wshadow)
+if(NN3D_WERROR)
+    list(APPEND NN3D_WARNINGS -Werror)
+endif()
 
-set(NN_WARNINGS -Wall -Wextra -Werror -Wconversion -Wshadow)
+add_library(nn3d_stb STATIC third_party/stb_image.c)
+target_include_directories(nn3d_stb PUBLIC third_party)
+target_compile_options(nn3d_stb PRIVATE -w)
 
-set(NN_SOURCES
-    src/id.c
-    src/vec.c
-    src/mat.c
-    src/path.c
-    src/mesh.c
-    src/texture.c
-    src/shader.c
-    src/scene.c
-    src/input.c
-    src/camera.c
-    src/control.c
-    src/terrain.c
-    src/physics.c
-    src/skybox.c
-    src/render.c
-    src/window.c
-    src/demo.c
-    src/app.c
+# nn3d_core: math, scene, physics, terrain, input state, OBJ parsing.
+# No SDL and no OpenGL, so it builds and tests headless.
+add_library(nn3d_core STATIC
+    src/core/id.c
+    src/core/vec.c
+    src/core/mat.c
+    src/core/path.c
+    src/core/timestep.c
+    src/core/input.c
+    src/core/scene.c
+    src/core/mesh.c
+    src/core/terrain.c
+    src/core/physics.c
+    src/core/camera.c
+    src/core/control.c
 )
+target_include_directories(nn3d_core PUBLIC include)
+target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS})
+target_compile_definitions(nn3d_core PUBLIC
+    NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
+    NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
+target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
 
-add_library(nn3d_engine ${NN_SOURCES})
-target_include_directories(nn3d_engine PUBLIC include)
-target_compile_options(nn3d_engine PRIVATE ${NN_WARNINGS})
-target_compile_definitions(nn3d_engine PUBLIC "NN_ASSET_ROOT=\"${CMAKE_SOURCE_DIR}/assets\"")
-target_link_libraries(nn3d_engine PUBLIC nn_stb PkgConfig::SDL2 m "-framework OpenGL")
+if(NN3D_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
-add_custom_target(gen_assets
-    COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_assets.py
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+# Everything below needs a window and a GL context. NN3D_HEADLESS builds
+# only the core library and its tests.
+option(NN3D_HEADLESS "Build only the SDL-free, GL-free core" OFF)
+if(NN3D_HEADLESS)
+    return()
+endif()
+
+if(EMSCRIPTEN)
+    # Emscripten ships SDL3 as a port and WebGL 2 as OpenGL ES 3.0.
+    add_library(nn3d_platform_deps INTERFACE)
+    target_compile_options(nn3d_platform_deps INTERFACE --use-port=sdl3)
+    target_link_options(nn3d_platform_deps INTERFACE
+        --use-port=sdl3 -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sALLOW_MEMORY_GROWTH=1)
+else()
+    find_package(SDL3 REQUIRED CONFIG)
+    find_package(OpenGL REQUIRED)
+    add_library(nn3d_platform_deps INTERFACE)
+    target_link_libraries(nn3d_platform_deps INTERFACE SDL3::SDL3 OpenGL::GL)
+endif()
+
+# nn3d: the core plus the window, GL resources, and the renderer.
+add_library(nn3d STATIC
+    src/platform/window.c
+    src/platform/host.c
+    src/gfx/mesh_gpu.c
+    src/gfx/texture.c
+    src/gfx/shader.c
+    src/gfx/glsl.c
+    src/gfx/skybox.c
+    src/gfx/render.c
 )
+target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
+target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
 
-add_executable(nn3d src/main.c)
-target_link_libraries(nn3d PRIVATE nn3d_engine)
-target_compile_options(nn3d PRIVATE ${NN_WARNINGS})
-add_dependencies(nn3d gen_assets)
+# nn3d_main: the process entry point. A game links it and defines the four
+# functions in nn3d/game.h. Kept apart so tools and tests keep their own main.
+add_library(nn3d_main STATIC src/platform/entry.c)
+target_compile_options(nn3d_main PRIVATE ${NN3D_WARNINGS})
+target_link_libraries(nn3d_main PUBLIC nn3d)
 
-add_executable(nn3d_test tests/test_main.c)
-target_link_libraries(nn3d_test PRIVATE nn3d_engine)
-target_compile_options(nn3d_test PRIVATE ${NN_WARNINGS})
-add_dependencies(nn3d_test gen_assets)
-
-enable_testing()
-add_test(NAME nn3d_test COMMAND nn3d_test)
+if(NN3D_BUILD_EXAMPLES)
+    add_subdirectory(examples/rover)
+endif()

@@ -1,0 +1,95 @@
+#ifndef NN_CONTROL_H
+#define NN_CONTROL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "nn3d/input.h"
+#include "nn3d/physics.h"
+
+typedef enum {
+    CONTROL_OK = 0,
+    CONTROL_ERR_ARG = -1,
+    CONTROL_ERR_SCENE = -2,
+    CONTROL_ERR_PHYSICS = -3
+} control_status_t;
+
+typedef enum {
+    CONTROL_DRIVE_PHYSICS = 0,
+    CONTROL_DRIVE_KINEMATIC = 1
+} control_drive_t;
+
+/* The game's action ids for each thing the controller reads. */
+typedef struct {
+    size_t forward;
+    size_t strafe;
+    size_t rise;
+    size_t look_x;
+    size_t look_y;
+    size_t jump;
+} control_actions_t;
+
+/* How strongly input moves the node. Look rates are radians per pixel. */
+typedef struct {
+    float accel_mps2;
+    float jump_mps;
+    float fly_mps;
+    float yaw_per_px;
+    float pitch_per_px;
+    float pitch_limit_rad;
+} control_tuning_t;
+
+/* scene, physics, and input are borrowed and outlive the controller. */
+typedef struct {
+    scene_t *scene;
+    physics_world_t *physics;
+    input_t *input;
+    control_actions_t actions;
+    control_tuning_t tuning;
+} control_cfg_t;
+
+/* body is NN_NONE in kinematic mode. Physics mode drives a root body.
+ * Kinematic mode writes the node directly. jump_latched holds a jump press
+ * until the next simulation step consumes it. */
+typedef struct {
+    control_cfg_t cfg;
+    size_t node;
+    size_t body;
+    control_drive_t drive;
+    bool jump_latched;
+} control_t;
+
+/* Planar wish direction. +forward moves along planar_forward.
+ * +strafe moves along planar_forward × up. Length is at most 1. */
+vec3_t control_wish_dir(vec3_t planar_forward, float forward, float strafe);
+
+/* Free-camera wish direction. Rise is world up, not camera up. */
+vec3_t control_fly_dir(vec3_t forward, float forward_axis, float strafe, float rise);
+
+/* Stores the configuration. Starts unattached.
+ * Fails with CONTROL_ERR_ARG on NULL or a NULL borrowed pointer. */
+control_status_t control_init(control_t *control, control_cfg_t cfg);
+
+/* Binds the controller to a node. Physics mode also binds a body.
+ * Drops any latched jump. Fails with CONTROL_ERR_ARG on NULL, a missing
+ * node, or physics mode without a body. */
+control_status_t control_attach(control_t *control, size_t node, size_t body,
+                                control_drive_t drive);
+
+/* Applies mouse look to the bound node. Call once per frame, before
+ * scene_update. Fails with CONTROL_ERR_ARG when unattached and
+ * CONTROL_ERR_SCENE when the node is gone. */
+control_status_t control_look(control_t *control);
+
+/* Latches this frame's jump press for the next simulation step, so a
+ * frame that runs no step cannot lose it. Call once per frame.
+ * Fails with CONTROL_ERR_ARG on NULL. */
+control_status_t control_latch(control_t *control);
+
+/* Applies movement for one simulation step of dt_s seconds. Call after
+ * scene_update so the forward matches the look. Consumes a latched jump.
+ * Fails with CONTROL_ERR_ARG when unattached or dt_s is negative,
+ * CONTROL_ERR_SCENE or CONTROL_ERR_PHYSICS when the target is gone. */
+control_status_t control_drive(control_t *control, float dt_s);
+
+#endif /* NN_CONTROL_H */
