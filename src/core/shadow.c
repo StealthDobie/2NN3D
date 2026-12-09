@@ -6,10 +6,13 @@
 
 bool shadow_is_valid(shadow_cfg_t cfg, vec3_t light_dir)
 {
-    if (!isfinite(cfg.strength) || cfg.strength < 0 || cfg.strength > 1 ||
-        !isfinite(cfg.bias) || cfg.bias < 0 || cfg.bias > 1 ||
-        !isfinite(cfg.radius_m) || cfg.radius_m <= 0 || !isfinite(1 / cfg.radius_m) ||
-        !isfinite(cfg.center.x) || !isfinite(cfg.center.y) || !isfinite(cfg.center.z))
+    if (!isfinite(cfg.strength) || cfg.strength < 0 || cfg.strength > 1)
+        return false;
+    if (!isfinite(cfg.bias) || cfg.bias < 0 || cfg.bias > 1)
+        return false;
+    if (!isfinite(cfg.radius_m) || cfg.radius_m <= 0 || !isfinite(1 / cfg.radius_m))
+        return false;
+    if (!isfinite(cfg.center.x) || !isfinite(cfg.center.y) || !isfinite(cfg.center.z))
         return false;
     float length = vec_length(light_dir);
     return isfinite(length) && vec_length(vec_normalize(light_dir)) > 0;
