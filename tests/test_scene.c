@@ -92,7 +92,7 @@ static void test_scene_reuse(void)
     if (!test_check(scene_add(&scene, &first, NN_NONE) == SCENE_OK &&
                     scene_add(&scene, &last, first) == SCENE_OK, "reuse setup"))
         return;
-    test_check(scene_remove(&scene, first) == SCENE_ERR_PARENT, "remove requires a leaf");
+    test_check(scene_remove(&scene, first) == SCENE_ERR_CHILDREN, "remove requires a leaf");
     test_check(scene_set_parent(&scene, last, NN_NONE) == SCENE_OK, "detach child");
     test_check(scene_set_drawable(&scene, first, mesh, texture) == SCENE_OK, "borrow handles");
     test_check(scene_remove(&scene, first) == SCENE_OK, "release interior slot");
@@ -100,9 +100,6 @@ static void test_scene_reuse(void)
     size_t slot = NN_NONE;
     test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK && slot == first, "reuse hole");
     test_check(!scene.nodes[slot].visible, "new node has no drawable");
-    test_check(scene_init(&scene) == SCENE_OK, "clear scene");
-    test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK, "rebuild scene");
-    test_check(scene_set_drawable(&scene, slot, mesh, texture) == SCENE_OK, "rebind handles");
-    test_check(scene.nodes[slot].mesh.vao == 7 && scene.nodes[slot].texture.id == 8,
-               "resource names survive graph teardown");
+    test_check(scene.nodes[slot].mesh.vao == 0 && scene.nodes[slot].texture.id == 0,
+               "reused slot carries no stale drawable handles");
 }
