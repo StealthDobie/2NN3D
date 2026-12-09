@@ -59,7 +59,7 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
 
 static const render_env_t DEMO_ENV = {
     .clear_color = { 0.53f, 0.70f, 0.90f },
-    .light_dir = { 0.35f, -1.0f, 0.20f },
+    .light_dir = { 0.35f, -1.0f, 0.20f }, /* Opposite sun in tools/gen_assets.py. */
     .ambient = 0.38f,
     .line_color = { 0.15f, 0.95f, 0.30f }
 };

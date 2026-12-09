@@ -153,7 +153,7 @@ def sky_direction(face, x, y, width, height):
 
 
 def sky_color(face):
-    # The scene light travels from the sun towards the terrain.
+    # Keep sun opposite DEMO_ENV.light_dir in demo.c (light travels towards the terrain).
     sun = (-0.35, 1.0, -0.20)
     sun = tuple(v / math.hypot(*sun) for v in sun)
     horizon = (198, 219, 243)
