@@ -7,6 +7,7 @@
 #include "nn3d/id.h"
 #include "nn3d/mat.h"
 #include "nn3d/mesh.h"
+#include "nn3d/quat.h"
 #include "nn3d/texture.h"
 
 /* Node capacity. Define NN3D_SCENE_MAX_NODES for the whole build to resize. */
@@ -37,7 +38,7 @@ typedef struct {
     size_t parent;
     scene_pose_t pose;
     vec3_t position;
-    vec3_t euler_rad;
+    quat_t rotation;
     vec3_t scale;
     mat4_t local;
     mat4_t world;
@@ -74,6 +75,9 @@ scene_status_t scene_set_position(scene_t *scene, size_t node, vec3_t position);
 /* Writes pitch, yaw, roll in radians. Failure modes match scene_set_position. */
 scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad);
 
+/* Sets the local rotation. Rejects a zero or non-finite magnitude with SCENE_ERR_ARG. */
+scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation);
+
 /* Writes the local scale. Failure modes match scene_set_position. */
 scene_status_t scene_set_scale(scene_t *scene, size_t node, vec3_t scale);
 
@@ -98,7 +102,8 @@ void scene_update(scene_t *scene);
 /* Copies the local translation. */
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node);
 
-/* Copies the local euler radians. */
+/* Reconstructs local Euler angles from the quaternion. Yaw wraps to [-pi, pi].
+ * At a pitch pole roll is zero and yaw carries the remaining rotation. */
 scene_status_t scene_euler(const scene_t *scene, vec3_t *out_euler, size_t node);
 
 /* Copies the world translation. */

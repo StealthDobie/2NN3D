@@ -1,5 +1,7 @@
 /* test_scene.c: parent-before-child world matrices and scene error paths. */
 
+#include <math.h>
+
 #include "test.h"
 
 /* A child's world position is its parent's plus its own offset. */
@@ -14,10 +16,14 @@ static void test_scene_capacity(void);
 /* Rebuilds a graph using the same borrowed drawable handles. */
 static void test_scene_reuse(void);
 
+/* Checks unit conversion and that rejected rotations preserve the old orientation. */
+static void test_scene_rotation(void);
+
 void test_scene_run(void)
 {
     test_scene_parenting();
     test_scene_errors();
+    test_scene_rotation();
     test_scene_capacity();
     test_scene_reuse();
 }
@@ -102,4 +108,23 @@ static void test_scene_reuse(void)
     test_check(!scene.nodes[slot].visible, "new node has no drawable");
     test_check(scene.nodes[slot].mesh.vao == 0 && scene.nodes[slot].texture.id == 0,
                "reused slot carries no stale drawable handles");
+}
+
+static void test_scene_rotation(void)
+{
+    scene_t scene = {0};
+    size_t root = NN_NONE;
+    scene_status_t status = scene_add(&scene, &root, NN_NONE);
+    if (!test_check(status == SCENE_OK, "rotation node"))
+        return;
+    quat_t turn = { .imaginary = {0, 3, 0} };
+    status = scene_set_rotation(&scene, root, turn);
+    test_check(status == SCENE_OK && test_near(scene.nodes[root].rotation.imaginary.y, 1),
+               "non-unit rotation normalized");
+    const quat_t invalid[] = {{.w = 0}, {.w = NAN}, {.w = INFINITY}};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        status = scene_set_rotation(&scene, root, invalid[i]);
+        test_check(status == SCENE_ERR_ARG && scene.nodes[root].rotation.imaginary.y == 1,
+                   "invalid magnitude preserves rotation");
+    }
 }

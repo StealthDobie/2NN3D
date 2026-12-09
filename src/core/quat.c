@@ -1,0 +1,85 @@
+/* quat.c: composes unit rotations in the engine's right-handed frame. */
+
+#include <math.h>
+
+#include "nn3d/quat.h"
+
+static const float QUAT_REVERSE = -1.0f;
+static const float QUAT_HALF = 0.5f;
+static const float QUAT_DOUBLE = 2.0f;
+static const float QUAT_POLE_EPS = 0.000001f;
+
+/* Forms a quaternion about a unit axis. */
+static quat_t quat_axis_angle(vec3_t axis, float radians);
+
+/* Rotates one basis vector using a unit quaternion. */
+static vec3_t quat_rotate(quat_t rotation, vec3_t v);
+
+quat_status_t quat_normalize(quat_t *out, quat_t rotation)
+{
+    if (out == NULL)
+        return QUAT_ERR_ARG;
+    float length = hypotf(hypotf(rotation.imaginary.x, rotation.imaginary.y),
+                          hypotf(rotation.imaginary.z, rotation.w));
+    if (!(length > 0) || !isfinite(length))
+        return QUAT_ERR_ARG;
+    rotation.imaginary = vec_make(rotation.imaginary.x / length, rotation.imaginary.y / length,
+                             rotation.imaginary.z / length);
+    rotation.w /= length;
+    *out = rotation;
+    return QUAT_OK;
+}
+
+quat_t quat_identity(void)
+{
+    return (quat_t){ .w = 1.0f };
+}
+
+quat_t quat_mul(quat_t left, quat_t right)
+{
+    vec3_t sum = vec_add(vec_scale(left.imaginary, right.w), vec_scale(right.imaginary, left.w));
+    return (quat_t){
+        .imaginary = vec_add(sum, vec_cross(left.imaginary, right.imaginary)),
+        .w = left.w * right.w - vec_dot(left.imaginary, right.imaginary)
+    };
+}
+
+quat_t quat_from_euler(vec3_t radians)
+{
+    quat_t yaw = quat_axis_angle(vec_up(), radians.y);
+    quat_t pitch = quat_axis_angle(vec_make(1, 0, 0), radians.x);
+    quat_t roll = quat_axis_angle(vec_make(0, 0, 1), radians.z);
+    return quat_mul(yaw, quat_mul(pitch, roll));
+}
+
+vec3_t quat_euler(quat_t rotation)
+{
+    mat4_t matrix = quat_matrix(rotation);
+    vec3_t back = vec_scale(mat_forward(matrix), QUAT_REVERSE);
+    vec3_t right = mat_right(matrix);
+    float horizontal = hypotf(back.x, back.z);
+    float pitch = atan2f(-back.y, horizontal);
+    if (horizontal < QUAT_POLE_EPS)
+        return vec_make(pitch, atan2f(-right.z, right.x), 0);
+    return vec_make(pitch, atan2f(back.x, back.z), atan2f(right.y, mat_up_axis(matrix).y));
+}
+
+mat4_t quat_matrix(quat_t rotation)
+{
+    vec3_t x = quat_rotate(rotation, vec_make(1, 0, 0));
+    vec3_t y = quat_rotate(rotation, vec_up());
+    vec3_t z = quat_rotate(rotation, vec_make(0, 0, 1));
+    return (mat4_t){ .m = { x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, 0, 0, 0, 1 } };
+}
+
+static quat_t quat_axis_angle(vec3_t axis, float radians)
+{
+    float half = radians * QUAT_HALF;
+    return (quat_t){ .imaginary = vec_scale(axis, sinf(half)), .w = cosf(half) };
+}
+
+static vec3_t quat_rotate(quat_t rotation, vec3_t v)
+{
+    vec3_t twice = vec_scale(vec_cross(rotation.imaginary, v), QUAT_DOUBLE);
+    return vec_add(v, vec_add(vec_scale(twice, rotation.w), vec_cross(rotation.imaginary, twice)));
+}
