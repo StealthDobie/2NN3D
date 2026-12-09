@@ -8,18 +8,11 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
-enum {
-    DEMO_AXIS_BINDS = 7,
-    DEMO_EDGE_BINDS = 5
-};
-
 static const float DEMO_DUST_SIZE_M = 0.13f;
 static const float DEMO_DUST_PERIOD_S = 0.06f;
 static const float DEMO_DUST_LIFE_S = 0.65f;
 static const float DEMO_DUST_GRAVITY = -2.0f;
 static const float DEMO_DUST_SPEED_MIN = 0.6f;
-static const float DEMO_PLAYER_X = 0.0f;
-static const float DEMO_PLAYER_Z = 16.0f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
 static const float DEMO_CRATE_HALF_M = 0.5f;
 static const float DEMO_MAX_SPEED_MPS = 8.0f;
@@ -62,29 +55,13 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
     .pitch_limit_rad = 1.2f
 };
 
+static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
+
 static const render_env_t DEMO_ENV = {
     .clear_color = { 0.53f, 0.70f, 0.90f },
     .light_dir = { 0.35f, -1.0f, 0.20f },
     .ambient = 0.38f,
     .line_color = { 0.15f, 0.95f, 0.30f }
-};
-
-static const input_axis_bind_t DEMO_AXES[DEMO_AXIS_BINDS] = {
-    { DEMO_ACTION_FORWARD, INPUT_SOURCE_KEYS, INPUT_KEY_W, INPUT_KEY_S },
-    { DEMO_ACTION_FORWARD, INPUT_SOURCE_KEYS, INPUT_KEY_UP, INPUT_KEY_DOWN },
-    { DEMO_ACTION_STRAFE, INPUT_SOURCE_KEYS, INPUT_KEY_D, INPUT_KEY_A },
-    { DEMO_ACTION_STRAFE, INPUT_SOURCE_KEYS, INPUT_KEY_RIGHT, INPUT_KEY_LEFT },
-    { DEMO_ACTION_RISE, INPUT_SOURCE_KEYS, INPUT_KEY_SPACE, INPUT_KEY_LCTRL },
-    { DEMO_ACTION_LOOK_X, INPUT_SOURCE_MOUSE_X, INPUT_KEY_NONE, INPUT_KEY_NONE },
-    { DEMO_ACTION_LOOK_Y, INPUT_SOURCE_MOUSE_Y, INPUT_KEY_NONE, INPUT_KEY_NONE }
-};
-
-static const input_edge_bind_t DEMO_EDGES[DEMO_EDGE_BINDS] = {
-    { DEMO_ACTION_JUMP, INPUT_KEY_SPACE },
-    { DEMO_ACTION_TOGGLE, INPUT_KEY_C },
-    { DEMO_ACTION_RESET, INPUT_KEY_R },
-    { DEMO_ACTION_DEBUG, INPUT_KEY_F1 },
-    { DEMO_ACTION_QUIT, INPUT_KEY_ESCAPE }
 };
 
 static const char *const DEMO_SKY_TAILS[TEXTURE_CUBE_FACES] = {
@@ -96,37 +73,12 @@ static const char *const DEMO_SKY_TAILS[TEXTURE_CUBE_FACES] = {
     "textures/sky_neg_z.bmp"
 };
 
-typedef enum {
-    DEMO_SKIN_ROCK = 0,
-    DEMO_SKIN_CRATE = 1
-} demo_skin_t;
-
 /* How one spawned node is drawn. */
 typedef struct {
     vec3_t scale;
     mesh_t mesh;
     texture_t texture;
 } demo_look_t;
-
-/* One crate-mesh prop: where it rests, how large, and whether it moves. */
-typedef struct {
-    demo_skin_t skin;
-    float x_m;
-    float z_m;
-    float scale;
-    bool dynamic;
-} demo_prop_t;
-
-/* Rocks first, then the two side crates, then the crate the rover pushes. */
-static const demo_prop_t DEMO_PROPS[DEMO_PROP_COUNT] = {
-    { DEMO_SKIN_ROCK, -16.0f, -10.0f, 1.4f, false },
-    { DEMO_SKIN_ROCK, 16.0f, -6.0f, 1.1f, false },
-    { DEMO_SKIN_ROCK, -18.0f, 28.0f, 1.6f, false },
-    { DEMO_SKIN_ROCK, 20.0f, 18.0f, 0.9f, false },
-    { DEMO_SKIN_CRATE, -7.0f, 6.0f, 1.0f, false },
-    { DEMO_SKIN_CRATE, 7.0f, 6.0f, 1.0f, false },
-    [DEMO_PUSH_SLOT] = { DEMO_SKIN_CRATE, 0.0f, 10.0f, 1.0f, true }
-};
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define DEMO_TRY(expr)                      \
@@ -218,16 +170,6 @@ static demo_status_t demo_from_camera(camera_status_t status);
 /* Maps a control status onto a demo status. */
 static demo_status_t demo_from_control(control_status_t status);
 
-input_map_t demo_input_map(void)
-{
-    return (input_map_t){
-        .axes = DEMO_AXES,
-        .axis_count = (size_t)DEMO_AXIS_BINDS,
-        .edges = DEMO_EDGES,
-        .edge_count = (size_t)DEMO_EDGE_BINDS
-    };
-}
-
 render_env_t demo_env(void)
 {
     return DEMO_ENV;
@@ -241,7 +183,14 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
 
-    demo_status_t status = demo_init_rig(demo);
+    demo_status_t status = demo_load_course(&demo->course, host.asset_root);
+    if (status != DEMO_OK)
+        return status;
+    input_map_t map = { .axes = demo->course.axes, .axis_count = demo->course.axis_count,
+                        .edges = demo->course.edges, .edge_count = demo->course.edge_count };
+    if (input_init(host.input, map) != INPUT_OK)
+        return DEMO_ERR_ARG;
+    status = demo_init_rig(demo);
     if (status == DEMO_OK)
         status = demo_load(demo);
     if (status == DEMO_OK)
@@ -308,7 +257,7 @@ demo_status_t demo_reset(demo_t *demo)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_to_chase(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
-    for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
+    for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
     DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
@@ -438,8 +387,8 @@ static demo_status_t demo_build(demo_t *demo)
     scene_t *scene = demo->host.scene;
 
     DEMO_TRY(demo_add_terrain(demo));
-    for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
-        DEMO_TRY(demo_add_prop(demo, &demo->props[idx], DEMO_PROPS[idx]));
+    for (size_t idx = 0; idx < demo->course.prop_count; idx++)
+        DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
     DEMO_TRY(demo_init_dust(demo));
     DEMO_TRY(demo_add_mast(demo));
@@ -504,7 +453,7 @@ static demo_status_t demo_add_player(demo_t *demo)
         .max_horizontal_mps = DEMO_MAX_SPEED_MPS
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &player->body, desc)));
-    player->spawn = demo_rest(demo, DEMO_PLAYER_X, DEMO_PLAYER_Z, DEMO_PLAYER_RADIUS_M);
+    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z, DEMO_PLAYER_RADIUS_M);
     return demo_from_scene(scene_set_position(demo->host.scene, player->node, player->spawn));
 }
 
@@ -529,6 +478,7 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
     assert(out_node != NULL);
     DEMO_TRY(demo_from_scene(scene_add(scene, out_node, parent)));
     DEMO_TRY(demo_from_scene(scene_set_scale(scene, *out_node, look.scale)));
+    DEMO_TRY(demo_from_scene(scene_set_material(scene, *out_node, DEMO_OUTDOOR)));
     return demo_from_scene(scene_set_drawable(scene, *out_node, look.mesh, look.texture));
 }
 

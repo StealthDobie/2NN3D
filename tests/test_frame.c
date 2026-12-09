@@ -28,13 +28,22 @@ static void test_frame_paths(void);
 /* A particle moves, expires, then releases its slot. */
 static void test_frame_emitter(void);
 
+/* Tests the clip planes against inside, outside and crossing spheres. */
+static void test_frame_culling(void);
+
+/* Composed rotations preserve the existing Euler convention, including at a pole. */
+static void test_frame_quaternions(void);
+
 void test_frame_run(void)
 {
     test_frame_axes();
+    test_frame_quaternions();
     test_frame_motion();
     test_frame_view();
     test_frame_paths();
     test_frame_emitter();
+
+    test_frame_culling();
 }
 
 static void test_frame_axes(void)
@@ -118,4 +127,31 @@ static void test_frame_emitter(void)
     test_check(test_near_vec(emitter.slots[0].position, vec_make(0.5f, 0.25f, 0)), "ballistic");
     test_check(particle_step(&emitter, 0.5f) == PARTICLE_OK, "expire");
     test_check(particle_emit(&emitter, seed) == PARTICLE_OK, "reuse expired slot");
+}
+
+static void test_frame_culling(void)
+{
+    mat4_t clip = mat_identity();
+    test_check(mat_sphere_visible(clip, 0.5f), "inside clip volume");
+    const vec3_t outside[] = {{2,0,0}, {-2,0,0}, {0,2,0}, {0,-2,0}, {0,0,2}, {0,0,-2}};
+    for (size_t idx = 0; idx < sizeof(outside) / sizeof(outside[0]); idx++) {
+        clip = mat_translate(outside[idx]);
+        test_check(!mat_sphere_visible(clip, 0.5f), "sphere beyond clip plane");
+        test_check(mat_sphere_visible(clip, 1.5f), "sphere straddles clip plane");
+    }
+    clip = mat_mul(mat_translate(vec_make(2, 0, 0)), mat_scale(vec_make(3, 1, 1)));
+    test_check(mat_sphere_visible(clip, 0.5f), "nonuniform scale reaches the frustum");
+}
+
+static void test_frame_quaternions(void)
+{
+    const vec3_t angles[] = { {0.4f, -0.8f, 0.3f}, {FRAME_QUARTER_TURN_RAD, 0.8f, 0.3f},
+                              {-FRAME_QUARTER_TURN_RAD, 0.8f, -0.3f} };
+    for (size_t idx = 0; idx < sizeof(angles) / sizeof(angles[0]); idx++) {
+        mat4_t expected = mat_from_trs(vec_zero(), angles[idx], vec_make(1, 1, 1));
+        quat_t rotation = quat_from_euler(angles[idx]);
+        mat4_t actual = quat_matrix(quat_from_euler(quat_euler(rotation)));
+        test_check(test_near_vec(mat_right(expected), mat_right(actual)), "Euler round trip right");
+        test_check(test_near_vec(mat_forward(expected), mat_forward(actual)), "round trip forward");
+    }
 }

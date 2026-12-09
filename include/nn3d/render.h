@@ -67,6 +67,8 @@ typedef struct {
     int32_t mesh_tint;
     int32_t mesh_albedo;
     int32_t mesh_ambient;
+    int32_t mesh_fog_color;
+    int32_t mesh_fog_density;
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;

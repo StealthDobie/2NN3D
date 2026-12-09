@@ -58,6 +58,11 @@ static void test_scene_errors(void)
         return;
     if (!test_check(scene_add(&scene, &second, NN_NONE) == SCENE_OK, "add second"))
         return;
+    scene_material_t material = { .tint = {1, 0, 0}, .fog_per_m = 1 };
+    test_check(scene_set_material(&scene, second, material) == SCENE_OK, "set material");
+    test_check(scene.nodes[first].material.fog_per_m == 0, "neighbor keeps default material");
+    material.fog_per_m = -1;
+    test_check(scene_set_material(&scene, second, material) == SCENE_ERR_ARG, "reject negative fog");
     test_check(scene_set_parent(&scene, first, second) == SCENE_ERR_PARENT,
                "parent index must be lower");
     test_check(scene_set_position(&scene, scene.count, vec_zero()) == SCENE_ERR_BOUNDS,

@@ -7,6 +7,7 @@
 #include "nn3d/id.h"
 #include "nn3d/mat.h"
 #include "nn3d/mesh.h"
+#include "nn3d/quat.h"
 #include "nn3d/texture.h"
 
 /* Node capacity. Define NN3D_SCENE_MAX_NODES for the whole build to resize. */
@@ -29,6 +30,12 @@ typedef enum {
     SCENE_POSE_MANUAL = 1
 } scene_pose_t;
 
+/* Linear RGB tint and exponential fog density per metre. Zero density disables fog. */
+typedef struct {
+    vec3_t tint;
+    float fog_per_m;
+} scene_material_t;
+
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
  * whether local is rebuilt from TRS or kept as last written. */
@@ -36,12 +43,14 @@ typedef struct {
     size_t parent;
     scene_pose_t pose;
     vec3_t position;
-    vec3_t euler_rad;
+    quat_t rotation;
     vec3_t scale;
     mat4_t local;
     mat4_t world;
     mesh_t mesh;
     texture_t texture;
+    scene_material_t material;
+
     bool occupied;
     bool visible;
 } scene_node_t;
@@ -71,6 +80,9 @@ scene_status_t scene_set_position(scene_t *scene, size_t node, vec3_t position);
 /* Writes pitch, yaw, roll in radians. Failure modes match scene_set_position. */
 scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad);
 
+/* Sets the local rotation. Rejects a zero or non-finite magnitude with SCENE_ERR_ARG. */
+scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation);
+
 /* Writes the local scale. Failure modes match scene_set_position. */
 scene_status_t scene_set_scale(scene_t *scene, size_t node, vec3_t scale);
 
@@ -85,6 +97,9 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
+
+/* Stores a material. Fails with SCENE_ERR_ARG for a negative or nonfinite fog density. */
+scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Shows or hides a node. A hidden node is not drawn. */
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);
