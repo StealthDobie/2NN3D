@@ -8,13 +8,11 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
-enum {
-    DEMO_AXIS_BINDS = 7,
-    DEMO_EDGE_BINDS = 5
-};
-
-static const float DEMO_PLAYER_X = 0.0f;
-static const float DEMO_PLAYER_Z = 16.0f;
+static const float DEMO_DUST_SIZE_M = 0.13f;
+static const float DEMO_DUST_PERIOD_S = 0.06f;
+static const float DEMO_DUST_LIFE_S = 0.65f;
+static const float DEMO_DUST_GRAVITY = -2.0f;
+static const float DEMO_DUST_SPEED_MIN = 0.6f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
 static const float DEMO_CRATE_HALF_M = 0.5f;
 static const float DEMO_MAX_SPEED_MPS = 8.0f;
@@ -57,29 +55,13 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
     .pitch_limit_rad = 1.2f
 };
 
+static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
+
 static const render_env_t DEMO_ENV = {
     .clear_color = { 0.53f, 0.70f, 0.90f },
     .light_dir = { 0.35f, -1.0f, 0.20f },
     .ambient = 0.38f,
     .line_color = { 0.15f, 0.95f, 0.30f }
-};
-
-static const input_axis_bind_t DEMO_AXES[DEMO_AXIS_BINDS] = {
-    { DEMO_ACTION_FORWARD, INPUT_SOURCE_KEYS, INPUT_KEY_W, INPUT_KEY_S },
-    { DEMO_ACTION_FORWARD, INPUT_SOURCE_KEYS, INPUT_KEY_UP, INPUT_KEY_DOWN },
-    { DEMO_ACTION_STRAFE, INPUT_SOURCE_KEYS, INPUT_KEY_D, INPUT_KEY_A },
-    { DEMO_ACTION_STRAFE, INPUT_SOURCE_KEYS, INPUT_KEY_RIGHT, INPUT_KEY_LEFT },
-    { DEMO_ACTION_RISE, INPUT_SOURCE_KEYS, INPUT_KEY_SPACE, INPUT_KEY_LCTRL },
-    { DEMO_ACTION_LOOK_X, INPUT_SOURCE_MOUSE_X, INPUT_KEY_NONE, INPUT_KEY_NONE },
-    { DEMO_ACTION_LOOK_Y, INPUT_SOURCE_MOUSE_Y, INPUT_KEY_NONE, INPUT_KEY_NONE }
-};
-
-static const input_edge_bind_t DEMO_EDGES[DEMO_EDGE_BINDS] = {
-    { DEMO_ACTION_JUMP, INPUT_KEY_SPACE },
-    { DEMO_ACTION_TOGGLE, INPUT_KEY_C },
-    { DEMO_ACTION_RESET, INPUT_KEY_R },
-    { DEMO_ACTION_DEBUG, INPUT_KEY_F1 },
-    { DEMO_ACTION_QUIT, INPUT_KEY_ESCAPE }
 };
 
 static const char *const DEMO_SKY_TAILS[TEXTURE_CUBE_FACES] = {
@@ -91,37 +73,12 @@ static const char *const DEMO_SKY_TAILS[TEXTURE_CUBE_FACES] = {
     "textures/sky_neg_z.bmp"
 };
 
-typedef enum {
-    DEMO_SKIN_ROCK = 0,
-    DEMO_SKIN_CRATE = 1
-} demo_skin_t;
-
 /* How one spawned node is drawn. */
 typedef struct {
     vec3_t scale;
     mesh_t mesh;
     texture_t texture;
 } demo_look_t;
-
-/* One crate-mesh prop: where it rests, how large, and whether it moves. */
-typedef struct {
-    demo_skin_t skin;
-    float x_m;
-    float z_m;
-    float scale;
-    bool dynamic;
-} demo_prop_t;
-
-/* Rocks first, then the two side crates, then the crate the rover pushes. */
-static const demo_prop_t DEMO_PROPS[DEMO_PROP_COUNT] = {
-    { DEMO_SKIN_ROCK, -16.0f, -10.0f, 1.4f, false },
-    { DEMO_SKIN_ROCK, 16.0f, -6.0f, 1.1f, false },
-    { DEMO_SKIN_ROCK, -18.0f, 28.0f, 1.6f, false },
-    { DEMO_SKIN_ROCK, 20.0f, 18.0f, 0.9f, false },
-    { DEMO_SKIN_CRATE, -7.0f, 6.0f, 1.0f, false },
-    { DEMO_SKIN_CRATE, 7.0f, 6.0f, 1.0f, false },
-    [DEMO_PUSH_SLOT] = { DEMO_SKIN_CRATE, 0.0f, 10.0f, 1.0f, true }
-};
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define DEMO_TRY(expr)                      \
@@ -130,6 +87,15 @@ static const demo_prop_t DEMO_PROPS[DEMO_PROP_COUNT] = {
         if (demo_try_s_ != DEMO_OK)         \
             return demo_try_s_;             \
     } while (0)
+
+/* Preallocates one hidden drawable per dust slot. */
+static demo_status_t demo_init_dust(demo_t *demo);
+
+/* Emits behind a moving rover. */
+static demo_status_t demo_emit_dust(demo_t *demo, float dt_s);
+
+/* Copies active particles to their scene drawables. */
+static demo_status_t demo_update_dust(demo_t *demo, float dt_s);
 
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
@@ -204,16 +170,6 @@ static demo_status_t demo_from_camera(camera_status_t status);
 /* Maps a control status onto a demo status. */
 static demo_status_t demo_from_control(control_status_t status);
 
-input_map_t demo_input_map(void)
-{
-    return (input_map_t){
-        .axes = DEMO_AXES,
-        .axis_count = (size_t)DEMO_AXIS_BINDS,
-        .edges = DEMO_EDGES,
-        .edge_count = (size_t)DEMO_EDGE_BINDS
-    };
-}
-
 render_env_t demo_env(void)
 {
     return DEMO_ENV;
@@ -227,7 +183,14 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
 
-    demo_status_t status = demo_init_rig(demo);
+    demo_status_t status = demo_load_course(&demo->course, host.asset_root);
+    if (status != DEMO_OK)
+        return status;
+    input_map_t map = { .axes = demo->course.axes, .axis_count = demo->course.axis_count,
+                        .edges = demo->course.edges, .edge_count = demo->course.edge_count };
+    if (input_init(host.input, map) != INPUT_OK)
+        return DEMO_ERR_ARG;
+    status = demo_init_rig(demo);
     if (status == DEMO_OK)
         status = demo_load(demo);
     if (status == DEMO_OK)
@@ -241,6 +204,8 @@ void demo_deinit(demo_t *demo)
 {
     if (demo == NULL)
         return;
+    audio_sound_destroy(demo->switch_sound);
+    demo->switch_sound = NULL;
     mesh_deinit(&demo->rover_mesh);
     mesh_deinit(&demo->crate_mesh);
     mesh_deinit(&demo->terrain_mesh);
@@ -274,6 +239,7 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
     DEMO_TRY(demo_from_physics(physics_step(demo->host.physics, &demo->terrain, dt_s)));
+    DEMO_TRY(demo_update_dust(demo, dt_s));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -293,7 +259,7 @@ demo_status_t demo_reset(demo_t *demo)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_to_chase(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
-    for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
+    for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
     DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
@@ -340,6 +306,11 @@ static demo_status_t demo_init_rig(demo_t *demo)
 
 static demo_status_t demo_load(demo_t *demo)
 {
+    char sound_path[PATH_BYTES] = {0};
+    if (demo_path(demo, sound_path, "switch.wav") != DEMO_OK)
+        return DEMO_ERR_LIMIT;
+    if (audio_sound_create(&demo->switch_sound, sound_path) != AUDIO_OK)
+        return DEMO_ERR_IO;
     DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
@@ -423,9 +394,10 @@ static demo_status_t demo_build(demo_t *demo)
     scene_t *scene = demo->host.scene;
 
     DEMO_TRY(demo_add_terrain(demo));
-    for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
-        DEMO_TRY(demo_add_prop(demo, &demo->props[idx], DEMO_PROPS[idx]));
+    for (size_t idx = 0; idx < demo->course.prop_count; idx++)
+        DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
+    DEMO_TRY(demo_init_dust(demo));
     DEMO_TRY(demo_add_mast(demo));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
     return demo_reset(demo);
@@ -488,7 +460,7 @@ static demo_status_t demo_add_player(demo_t *demo)
         .max_horizontal_mps = DEMO_MAX_SPEED_MPS
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &player->body, desc)));
-    player->spawn = demo_rest(demo, DEMO_PLAYER_X, DEMO_PLAYER_Z, DEMO_PLAYER_RADIUS_M);
+    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z, DEMO_PLAYER_RADIUS_M);
     return demo_from_scene(scene_set_position(demo->host.scene, player->node, player->spawn));
 }
 
@@ -513,6 +485,7 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
     assert(out_node != NULL);
     DEMO_TRY(demo_from_scene(scene_add(scene, out_node, parent)));
     DEMO_TRY(demo_from_scene(scene_set_scale(scene, *out_node, look.scale)));
+    DEMO_TRY(demo_from_scene(scene_set_material(scene, *out_node, DEMO_OUTDOOR)));
     return demo_from_scene(scene_set_drawable(scene, *out_node, look.mesh, look.texture));
 }
 
@@ -536,6 +509,12 @@ static demo_status_t demo_apply_edges(demo_t *demo)
 {
     const input_t *in = demo->host.input;
 
+    if (input_is_pressed(in, DEMO_ACTION_TOGGLE)) {
+        /* A missing playback device must leave camera switching available. */
+        audio_status_t status = audio_play(demo->switch_sound);
+        if (status != AUDIO_OK && status != AUDIO_ERR_DEVICE)
+            return DEMO_ERR_IO;
+    }
     if (input_is_pressed(in, DEMO_ACTION_TOGGLE) && demo->chase)
         DEMO_TRY(demo_to_free(demo));
     else if (input_is_pressed(in, DEMO_ACTION_TOGGLE))
@@ -610,5 +589,57 @@ static demo_status_t demo_from_control(control_status_t status)
         return DEMO_ERR_PHYSICS;
     if (status != CONTROL_OK)
         return DEMO_ERR_SCENE;
+    return DEMO_OK;
+}
+
+static demo_status_t demo_init_dust(demo_t *demo)
+{
+    assert(demo != NULL);
+    if (particle_init(&demo->dust, vec_make(0, DEMO_DUST_GRAVITY, 0)) != PARTICLE_OK)
+        return DEMO_ERR_ARG;
+    scene_t *scene = demo->host.scene;
+    demo_look_t look = { .scale = vec_make(DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M),
+                         .mesh = demo->crate_mesh, .texture = demo->rock_tex };
+    for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
+        DEMO_TRY(demo_add_drawn(demo, &demo->dust_nodes[idx], NN_NONE, look));
+        DEMO_TRY(demo_from_scene(scene_set_visible(scene, demo->dust_nodes[idx], false)));
+    }
+    return DEMO_OK;
+}
+
+static demo_status_t demo_emit_dust(demo_t *demo, float dt_s)
+{
+    assert(demo != NULL);
+    demo->dust_delay_s -= dt_s;
+    if (demo->dust_delay_s > 0)
+        return DEMO_OK;
+    vec3_t velocity = vec_zero();
+    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
+    velocity.y = 0;
+    if (vec_length(velocity) < DEMO_DUST_SPEED_MIN)
+        return DEMO_OK;
+    vec3_t position = vec_zero();
+    DEMO_TRY(demo_from_scene(scene_position(demo->host.scene, &position, demo->player.node)));
+    particle_t dust = { .position = vec_sub(position, vec_normalize(velocity)),
+                        .velocity = vec_up(), .remaining_s = DEMO_DUST_LIFE_S };
+    demo->dust_delay_s = DEMO_DUST_PERIOD_S;
+    particle_status_t status = particle_emit(&demo->dust, dust);
+    return status == PARTICLE_ERR_ARG ? DEMO_ERR_ARG : DEMO_OK;
+}
+
+static demo_status_t demo_update_dust(demo_t *demo, float dt_s)
+{
+    DEMO_TRY(demo_emit_dust(demo, dt_s));
+    if (particle_step(&demo->dust, dt_s) != PARTICLE_OK)
+        return DEMO_ERR_ARG;
+    scene_t *scene = demo->host.scene;
+    for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
+        particle_t particle = demo->dust.slots[idx];
+        size_t node = demo->dust_nodes[idx];
+        bool live = particle.remaining_s > 0;
+        DEMO_TRY(demo_from_scene(scene_set_visible(scene, node, live)));
+        if (live)
+            DEMO_TRY(demo_from_scene(scene_set_position(scene, node, particle.position)));
+    }
     return DEMO_OK;
 }

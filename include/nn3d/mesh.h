@@ -22,6 +22,7 @@ typedef struct {
     uint32_t vbo;
     uint32_t ebo;
     int32_t index_count;
+    float radius_m; /* Local bounding sphere centred on the mesh origin. */
 } mesh_t;
 
 typedef struct {

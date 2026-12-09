@@ -1,7 +1,7 @@
 # The rover example. Outside this repository the same file works after
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
-add_executable(rover game.c rover.c demo.c selftest.c)
+add_executable(rover game.c rover.c demo.c course.c selftest.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 
@@ -22,4 +22,13 @@ endif()
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     set_tests_properties(rover_self_test PROPERTIES LABELS gpu)
+endif()
+
+if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
+    add_executable(rover_audio_test audio_test.c)
+    target_link_libraries(rover_audio_test PRIVATE nn3d)
+    target_compile_options(rover_audio_test PRIVATE ${NN3D_WARNINGS})
+    add_test(NAME rover_audio_test COMMAND rover_audio_test
+             ${CMAKE_CURRENT_SOURCE_DIR}/assets/switch.wav)
+    set_tests_properties(rover_audio_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 endif()

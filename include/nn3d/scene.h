@@ -38,6 +38,12 @@ typedef struct {
     bool valid;
 } scene_history_t;
 
+/* Linear RGB tint and exponential fog density per metre. Zero density disables fog. */
+typedef struct {
+    vec3_t tint;
+    float fog_per_m;
+} scene_material_t;
+
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
  * whether local is rebuilt from TRS or kept as last written. */
@@ -52,6 +58,8 @@ typedef struct {
     mat4_t world;
     mesh_t mesh;
     texture_t texture;
+    scene_material_t material;
+
     bool occupied;
     bool visible;
 } scene_node_t;
@@ -98,6 +106,9 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
+
+/* Stores a material. Fails with SCENE_ERR_ARG for a negative or nonfinite fog density. */
+scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Shows or hides a node. A hidden node is not drawn. */
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);

@@ -37,6 +37,7 @@ add_library(nn3d_core STATIC
     src/core/quat.c
     src/core/vec.c
     src/core/mat.c
+    src/core/particle.c
     src/core/path.c
     src/core/timestep.c
     src/core/input.c
@@ -81,6 +82,7 @@ endif()
 
 # nn3d: the core plus the window, GL resources, and the renderer.
 add_library(nn3d STATIC
+    src/platform/audio.c
     src/platform/window.c
     src/platform/host.c
     src/gfx/mesh_gpu.c
