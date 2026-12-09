@@ -347,6 +347,8 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
     mvp = mat_mul(view_proj, node->world);
+    if (!mat_sphere_visible(mvp, node->mesh.radius_m))
+        return;
     render_fill_normal(normal, node->world);
     render_mat4(renderer->mesh_mvp, mvp);
     render_mat3(renderer->mesh_normal, normal);
@@ -367,8 +369,10 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_sampler(renderer->mesh_albedo, RENDER_TEXTURE_UNIT);
     if (renderer->mesh_ambient >= 0)
         glUniform1f((GLint)renderer->mesh_ambient, pass->env.ambient);
-    for (size_t idx = 0; idx < scene->count; idx++)
-        render_node(renderer, view_proj, &scene->nodes[idx]);
+    for (size_t idx = 0; idx < scene->count; idx++) {
+        if (scene->nodes[idx].occupied)
+            render_node(renderer, view_proj, &scene->nodes[idx]);
+    }
 }
 
 static void render_sky(renderer_t *renderer, const skybox_t *sky, mat4_t view, mat4_t projection)

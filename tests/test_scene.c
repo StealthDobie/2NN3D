@@ -11,11 +11,15 @@ static void test_scene_errors(void);
 /* The graph refuses a node past its capacity. */
 static void test_scene_capacity(void);
 
+/* Rebuilds a graph using the same borrowed drawable handles. */
+static void test_scene_reuse(void);
+
 void test_scene_run(void)
 {
     test_scene_parenting();
     test_scene_errors();
     test_scene_capacity();
+    test_scene_reuse();
 }
 
 static void test_scene_parenting(void)
@@ -81,4 +85,29 @@ static void test_scene_capacity(void)
     }
     test_check(added == (size_t)SCENE_MAX_NODES, "scene fills to capacity");
     test_check(scene_add(&scene, &node, NN_NONE) == SCENE_ERR_FULL, "scene full");
+}
+
+static void test_scene_reuse(void)
+{
+    scene_t scene = {0};
+    size_t first = NN_NONE;
+    size_t last = NN_NONE;
+    mesh_t mesh = { .vao = 7 };
+    texture_t texture = { .id = 8 };
+    if (!test_check(scene_add(&scene, &first, NN_NONE) == SCENE_OK &&
+                    scene_add(&scene, &last, first) == SCENE_OK, "reuse setup"))
+        return;
+    test_check(scene_remove(&scene, first) == SCENE_ERR_PARENT, "remove requires a leaf");
+    test_check(scene_set_parent(&scene, last, NN_NONE) == SCENE_OK, "detach child");
+    test_check(scene_set_drawable(&scene, first, mesh, texture) == SCENE_OK, "borrow handles");
+    test_check(scene_remove(&scene, first) == SCENE_OK, "release interior slot");
+    test_check(scene_remove(&scene, first) == SCENE_ERR_BOUNDS, "vacant slot rejected");
+    size_t slot = NN_NONE;
+    test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK && slot == first, "reuse hole");
+    test_check(!scene.nodes[slot].visible, "new node has no drawable");
+    test_check(scene_init(&scene) == SCENE_OK, "clear scene");
+    test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK, "rebuild scene");
+    test_check(scene_set_drawable(&scene, slot, mesh, texture) == SCENE_OK, "rebind handles");
+    test_check(scene.nodes[slot].mesh.vao == 7 && scene.nodes[slot].texture.id == 8,
+               "resource names survive graph teardown");
 }

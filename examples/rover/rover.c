@@ -162,8 +162,7 @@ static rover_status_t rover_boot_engine(rover_t *rover)
         .max_steps = (size_t)ROVER_MAX_STEPS
     };
 
-    bool started = input_init(&rover->input, demo_input_map()) == INPUT_OK
-                && scene_init(&rover->scene) == SCENE_OK
+    bool started = scene_init(&rover->scene) == SCENE_OK
                 && physics_init(&rover->physics, &rover->scene) == PHYSICS_OK
                 && timestep_init(&rover->timestep, pace) == TIMESTEP_OK;
     if (!started)
