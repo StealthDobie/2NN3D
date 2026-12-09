@@ -30,11 +30,15 @@ static void test_camera_boom_limits(void);
 /* Bad lenses, limits, and pointers are rejected. */
 static void test_camera_errors(void);
 
+/* A rise between the target and the nominal eye shortens the boom. */
+static void test_camera_ridge(void);
+
 void test_camera_run(void)
 {
     test_camera_chase();
     test_camera_boom_limits();
     test_camera_errors();
+    test_camera_ridge();
 }
 
 static void test_camera_chase(void)
@@ -100,4 +104,31 @@ static void test_camera_errors(void)
     test_check(camera_update(&camera, &scene) == CAMERA_ERR_ARG, "update before attach");
     test_check(camera_detach(&camera, &scene) == CAMERA_ERR_ARG, "detach before attach");
     test_check(camera_projection(&camera, &out, 0.0f) != CAMERA_OK, "zero aspect rejected");
+}
+
+static void test_camera_ridge(void)
+{
+    enum { GRID = 9, RIDGE = 6 };
+    scene_t scene = {0};
+    camera_t camera = {0};
+    size_t root = 0;
+    size_t eye = 0;
+    if (!test_check(test_add_root(&scene, &root, vec_up()) &&
+                    scene_add(&scene, &eye, root) == SCENE_OK &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK, "ridge camera"))
+        return;
+    scene_update(&scene);
+    float heights[GRID * GRID] = {0};
+    for (size_t x = 0; x < GRID; x++)
+        heights[RIDGE * GRID + x] = 4;
+    terrain_t terrain = { .height_m = heights, .grid = GRID, .cell_m = 1 };
+    test_check(camera_update_obstructed(&camera, &scene, &terrain, NULL) == CAMERA_OK,
+               "probe ridge");
+    scene_update(&scene);
+    vec3_t position = mat_translation(scene.nodes[eye].world);
+    float ground = 0;
+    test_check(terrain_height(&terrain, &ground, position.x, position.z) == TERRAIN_OK,
+               "sample at shortened eye");
+    test_check(position.z > 0 && position.z < 2 && position.y > ground, "above near side of rise");
 }

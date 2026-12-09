@@ -282,7 +282,8 @@ demo_status_t demo_finish_frame(demo_t *demo)
 {
     if (demo == NULL || demo->host.camera == NULL)
         return DEMO_ERR_ARG;
-    DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
+    DEMO_TRY(demo_from_camera(camera_update_obstructed(demo->host.camera, demo->host.scene,
+                                                      &demo->terrain, demo->host.physics)));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -296,7 +297,8 @@ demo_status_t demo_reset(demo_t *demo)
     for (size_t idx = 0; idx < (size_t)DEMO_PROP_COUNT; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
-    DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
+    DEMO_TRY(demo_from_camera(camera_update_obstructed(demo->host.camera, demo->host.scene,
+                                                      &demo->terrain, demo->host.physics)));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }

@@ -1,6 +1,7 @@
 #ifndef NN_CAMERA_H
 #define NN_CAMERA_H
 
+#include "nn3d/physics.h"
 #include "nn3d/scene.h"
 
 typedef enum {
@@ -68,6 +69,11 @@ camera_status_t camera_add_boom(camera_t *camera, float delta_px);
 
 /* Writes the chase local matrix. No-op while detached. */
 camera_status_t camera_update(camera_t *camera, scene_t *scene);
+
+/* Updates a chase camera against optional terrain and root-body obstacles. The scene's
+ * world matrices must be current. The followed body is excluded. No-op in free flight. */
+camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
+                                         const terrain_t *terrain, const physics_world_t *world);
 
 /* View matrix from the camera node's world pose. */
 camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view);
