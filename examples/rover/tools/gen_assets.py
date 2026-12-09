@@ -141,18 +141,38 @@ def rock_color(x, y, width, height):
     return base, base - 8, base - 16
 
 
+def sky_direction(face, x, y, width, height):
+    """Invert OpenGL cubemap selection. The loader flips the BMP rows."""
+    s = 2 * x / (width - 1) - 1
+    t = 1 - 2 * y / (height - 1)
+    rays = {"pos_x": (1, -t, -s), "neg_x": (-1, -t, s),
+            "pos_y": (s, 1, t), "neg_y": (s, -1, -t),
+            "pos_z": (s, -t, 1), "neg_z": (-s, -t, -1)}
+    ray = rays[face]
+    length = math.hypot(*ray)
+    return tuple(value / length for value in ray)
+
+
 def sky_color(face):
+    # Keep sun opposite DEMO_ENV.light_dir in demo.c (light travels towards the terrain).
+    sun = (-0.35, 1.0, -0.20)
+    sun = tuple(v / math.hypot(*sun) for v in sun)
+    horizon = (198, 219, 243)
+    zenith = (52, 110, 211)
+    ground = (112, 132, 155)
+    sunlight = (255, 246, 202)
+
     def paint(x, y, width, height):
-        t = y / float(height - 1)
-        colors = {
-            "pos_x": (176, 64, 54),
-            "neg_x": (54, 150, 96),
-            "pos_y": (int(70 + 40 * (1.0 - t)), int(120 + 40 * (1.0 - t)), int(210 + 30 * (1.0 - t))),
-            "neg_y": (92, 64, 40),
-            "pos_z": (214, 132, 64),
-            "neg_z": (int(150 + 40 * (1.0 - t)), int(186 + 30 * (1.0 - t)), int(230 + 20 * (1.0 - t))),
-        }
-        return colors[face]
+        ray = sky_direction(face, x, y, width, height)
+        altitude = ray[1]
+        pole = zenith if altitude >= 0 else ground
+        mix = abs(altitude) ** 0.65
+        dot = min(1.0, sum(a * b for a, b in zip(ray, sun)))
+        glow = 0.40 * math.exp((dot - 1) * 55)
+        disc = max(0.0, min(1.0, (dot - 0.9988) / 0.0007))
+        light = glow + disc * (1 - glow)
+        return tuple(round((h + (p - h) * mix) * (1 - light) + c * light)
+                     for h, p, c in zip(horizon, pole, sunlight))
 
     return paint
 
@@ -227,7 +247,7 @@ def main():
     write_bmp(TEXTURES / "rover.bmp", 64, 64, rover_color)
     write_bmp(TEXTURES / "rock.bmp", 64, 64, rock_color)
     for face in ("pos_x", "neg_x", "pos_y", "neg_y", "pos_z", "neg_z"):
-        write_bmp(TEXTURES / ("sky_" + face + ".bmp"), 64, 64, sky_color(face))
+        write_bmp(TEXTURES / ("sky_" + face + ".bmp"), 128, 128, sky_color(face))
     print("wrote assets under", ROOT / "assets")
 
 
