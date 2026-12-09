@@ -39,13 +39,6 @@ static void test_scene_parenting(void)
                "child position");
     scene_update(&scene);
     test_check(scene_world_position(&scene, &world, child) == SCENE_OK, "child world");
-    scene_t rendered = {0};
-    test_check(scene_snapshot(&scene) == SCENE_OK, "save fixed pose");
-    test_check(scene_set_position(&scene, root, vec_make(3, 2, 3)) == SCENE_OK, "move root");
-    test_check(scene_interpolate(&scene, &rendered, 0.5f) == SCENE_OK, "build mid-frame graph");
-    test_check(test_near_vec(mat_translation(rendered.nodes[child].world), vec_make(6, 2, 3)),
-               "child inherits interpolated parent");
-    test_check(scene.nodes[root].position.x == 3, "drawing preserves simulation pose");
     test_check(test_near_vec(world, vec_make(5.0f, 2.0f, 3.0f)), "child inherits parent");
 }
 

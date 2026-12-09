@@ -102,8 +102,11 @@ control_status_t control_look(control_t *control)
     scene_t *scene = control->cfg.scene;
     vec3_t euler = vec_zero();
     CONTROL_TRY(control_from_scene(scene_euler(scene, &euler, control->node)));
-    euler = control_apply_look(control, euler, control_look_delta(control));
-    return control_from_scene(scene_set_euler(scene, control->node, euler));
+    vec3_t delta = control_look_delta(control);
+    if (delta.x == 0 && delta.y == 0)
+        return CONTROL_OK;
+    euler = control_apply_look(control, euler, delta);
+    return control_from_scene(scene_set_euler_immediate(scene, control->node, euler));
 }
 
 control_status_t control_latch(control_t *control)

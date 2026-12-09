@@ -4,6 +4,7 @@
 add_executable(nn3d_core_test
     test_main.c
     test_frame.c
+    test_interpolation.c
     test_scene.c
     test_timestep.c
     test_input.c

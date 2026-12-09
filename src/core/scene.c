@@ -15,9 +15,6 @@
             return scene_try_s_;              \
     } while (0)
 
-/* Blends two unit quaternions on their shorter arc. */
-static quat_t scene_blend_rotation(quat_t previous, quat_t current, float alpha);
-
 /* Interpolates one borrowed TRS node in place in the presentation graph. */
 static void scene_blend_node(scene_node_t *node, float alpha);
 
@@ -185,6 +182,14 @@ scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad)
     return SCENE_OK;
 }
 
+scene_status_t scene_set_euler_immediate(scene_t *scene, size_t node, vec3_t euler_rad)
+{
+    SCENE_TRY(scene_set_euler(scene, node, euler_rad));
+    scene_node_t *target = &scene->nodes[node];
+    target->previous.rotation = target->rotation;
+    return SCENE_OK;
+}
+
 scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
 {
     SCENE_TRY(scene_validate(scene, node));
@@ -344,17 +349,6 @@ scene_status_t scene_world(const scene_t *scene, mat4_t *out_world, size_t node)
     return SCENE_OK;
 }
 
-static quat_t scene_blend_rotation(quat_t previous, quat_t current, float alpha)
-{
-    float dot = vec_dot(previous.axis, current.axis) + previous.w * current.w;
-    float weight = dot < 0 ? -alpha : alpha;
-    vec3_t axis = vec_add(vec_scale(previous.axis, 1 - alpha), vec_scale(current.axis, weight));
-    float w = previous.w * (1 - alpha) + current.w * weight;
-    float length = sqrtf(vec_dot(axis, axis) + w * w);
-    assert(length > 0);
-    return (quat_t){ .axis = vec_scale(axis, 1 / length), .w = w / length };
-}
-
 static void scene_blend_node(scene_node_t *node, float alpha)
 {
     assert(node != NULL && node->previous.valid);
@@ -362,5 +356,5 @@ static void scene_blend_node(scene_node_t *node, float alpha)
     node->position = vec_add(previous.position,
                              vec_scale(vec_sub(node->position, previous.position), alpha));
     node->scale = vec_add(previous.scale, vec_scale(vec_sub(node->scale, previous.scale), alpha));
-    node->rotation = scene_blend_rotation(previous.rotation, node->rotation, alpha);
+    node->rotation = quat_nlerp(previous.rotation, node->rotation, alpha);
 }

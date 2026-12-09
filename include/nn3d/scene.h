@@ -89,6 +89,10 @@ scene_status_t scene_set_position(scene_t *scene, size_t node, vec3_t position);
 /* Writes pitch, yaw, roll in radians. Failure modes match scene_set_position. */
 scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad);
 
+/* Sets a frame-driven rotation at both interpolation endpoints. Translation and scale keep
+ * their fixed-step history. Failure modes match scene_set_euler. */
+scene_status_t scene_set_euler_immediate(scene_t *scene, size_t node, vec3_t euler_rad);
+
 /* Sets the local rotation. Rejects a zero or non-finite magnitude with SCENE_ERR_ARG. */
 scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation);
 
