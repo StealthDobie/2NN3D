@@ -7,10 +7,12 @@ add_executable(nn3d_core_test
     test_scene.c
     test_timestep.c
     test_input.c
+    test_quat.c
     test_camera.c
     test_control.c
     test_physics.c
     test_terrain.c
+    test_particle.c
     test_mesh.c
 )
 target_link_libraries(nn3d_core_test PRIVATE nn3d_core)

@@ -3,7 +3,11 @@
 
 #include "nn3d/vec.h"
 
-enum { PARTICLE_CAPACITY = 16 };
+#ifndef NN3D_PARTICLE_CAPACITY
+#define NN3D_PARTICLE_CAPACITY 16
+#endif
+
+enum { PARTICLE_CAPACITY = NN3D_PARTICLE_CAPACITY };
 
 typedef struct {
     vec3_t position;

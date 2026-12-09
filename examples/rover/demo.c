@@ -59,6 +59,8 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
 static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
 
 static const render_env_t DEMO_ENV = {
+    /* RGB of the generated sky horizon, expressed as normalized texture samples. */
+    .fog_color = { 0.77647f, 0.85882f, 0.95294f },
     .clear_color = { 0.53f, 0.70f, 0.90f },
     .light_dir = { 0.35f, -1.0f, 0.20f },
     .ambient = 0.38f,
@@ -89,14 +91,20 @@ typedef struct {
             return demo_try_s_;             \
     } while (0)
 
-/* Preallocates one hidden drawable per dust slot. */
+/* Preallocates the drawables that demo_reset_dust hides before the first frame. */
 static demo_status_t demo_init_dust(demo_t *demo);
 
 /* Emits behind a moving rover. */
 static demo_status_t demo_emit_dust(demo_t *demo, float dt_s);
 
 /* Copies active particles to their scene drawables. */
-static demo_status_t demo_update_dust(demo_t *demo, float dt_s);
+static demo_status_t demo_sync_dust(demo_t *demo);
+
+/* Clears the emitter and hides all pooled drawables at the restored spawn. */
+static demo_status_t demo_reset_dust(demo_t *demo);
+
+/* Maps particle argument and capacity errors into the game status domain. */
+static demo_status_t demo_from_particle(particle_status_t status);
 
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
@@ -129,7 +137,7 @@ static demo_status_t demo_build(demo_t *demo);
 static demo_status_t demo_add_terrain(demo_t *demo);
 
 /* Spawns one crate-mesh body from the prop table. */
-static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t prop);
+static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
 
 /* Spawns the rover sphere. */
 static demo_status_t demo_add_player(demo_t *demo);
@@ -142,7 +150,7 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
                                     demo_look_t look);
 
 /* Texture for a prop skin. */
-static texture_t demo_skin_texture(const demo_t *demo, demo_skin_t skin);
+static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin);
 
 /* World position on the ground at x, z with the bottom lifted by lift_m. */
 static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
@@ -247,7 +255,9 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
     DEMO_TRY(demo_from_physics(physics_step(demo->host.physics, &demo->terrain, dt_s)));
-    DEMO_TRY(demo_update_dust(demo, dt_s));
+    DEMO_TRY(demo_emit_dust(demo, dt_s));
+    DEMO_TRY(demo_from_particle(particle_step(&demo->dust, dt_s)));
+    DEMO_TRY(demo_sync_dust(demo));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -261,11 +271,26 @@ demo_status_t demo_finish_frame(demo_t *demo)
     return DEMO_OK;
 }
 
+demo_status_t demo_rebuild(demo_t *demo)
+{
+    if (demo == NULL)
+        return DEMO_ERR_ARG;
+    if (scene_init(demo->host.scene) != SCENE_OK)
+        return DEMO_ERR_SCENE;
+    if (physics_init(demo->host.physics, demo->host.scene) != PHYSICS_OK)
+        return DEMO_ERR_PHYSICS;
+    demo_status_t status = demo_init_rig(demo);
+    if (status != DEMO_OK)
+        return status;
+    return demo_build(demo);
+}
+
 demo_status_t demo_reset(demo_t *demo)
 {
     if (demo == NULL)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_to_chase(demo));
+    DEMO_TRY(demo_reset_dust(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
@@ -422,13 +447,13 @@ static demo_status_t demo_add_terrain(demo_t *demo)
     return demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look);
 }
 
-static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t prop)
+static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)
 {
     float half = DEMO_CRATE_HALF_M * prop.scale;
     demo_look_t look = {
         .scale = vec_make(prop.scale, prop.scale, prop.scale),
         .mesh = demo->crate_mesh,
-        .texture = demo_skin_texture(demo, prop.skin)
+        .texture = course_skin_texture(demo, prop.skin)
     };
 
     assert(slot != NULL);
@@ -500,9 +525,9 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
     return demo_from_scene(scene_set_drawable(scene, *out_node, look.mesh, look.texture));
 }
 
-static texture_t demo_skin_texture(const demo_t *demo, demo_skin_t skin)
+static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin)
 {
-    if (skin == DEMO_SKIN_ROCK)
+    if (skin == COURSE_SKIN_ROCK)
         return demo->rock_tex;
     return demo->crate_tex;
 }
@@ -606,14 +631,12 @@ static demo_status_t demo_from_control(control_status_t status)
 static demo_status_t demo_init_dust(demo_t *demo)
 {
     assert(demo != NULL);
-    if (particle_init(&demo->dust, vec_make(0, DEMO_DUST_GRAVITY, 0)) != PARTICLE_OK)
-        return DEMO_ERR_ARG;
-    scene_t *scene = demo->host.scene;
     demo_look_t look = { .scale = vec_make(DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M),
                          .mesh = demo->crate_mesh, .texture = demo->rock_tex };
     for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
-        DEMO_TRY(demo_add_drawn(demo, &demo->dust_nodes[idx], NN_NONE, look));
-        DEMO_TRY(demo_from_scene(scene_set_visible(scene, demo->dust_nodes[idx], false)));
+        demo_status_t status = demo_add_drawn(demo, &demo->dust_nodes[idx], NN_NONE, look);
+        if (status != DEMO_OK)
+            return status;
     }
     return DEMO_OK;
 }
@@ -635,14 +658,13 @@ static demo_status_t demo_emit_dust(demo_t *demo, float dt_s)
                         .velocity = vec_up(), .remaining_s = DEMO_DUST_LIFE_S };
     demo->dust_delay_s = DEMO_DUST_PERIOD_S;
     particle_status_t status = particle_emit(&demo->dust, dust);
-    return status == PARTICLE_ERR_ARG ? DEMO_ERR_ARG : DEMO_OK;
+    /* A full pool drops this cosmetic puff. */
+    return status == PARTICLE_ERR_FULL ? DEMO_OK : demo_from_particle(status);
 }
 
-static demo_status_t demo_update_dust(demo_t *demo, float dt_s)
+static demo_status_t demo_sync_dust(demo_t *demo)
 {
-    DEMO_TRY(demo_emit_dust(demo, dt_s));
-    if (particle_step(&demo->dust, dt_s) != PARTICLE_OK)
-        return DEMO_ERR_ARG;
+    assert(demo != NULL);
     scene_t *scene = demo->host.scene;
     for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
         particle_t particle = demo->dust.slots[idx];
@@ -653,4 +675,21 @@ static demo_status_t demo_update_dust(demo_t *demo, float dt_s)
             DEMO_TRY(demo_from_scene(scene_set_position(scene, node, particle.position)));
     }
     return DEMO_OK;
+}
+
+static demo_status_t demo_reset_dust(demo_t *demo)
+{
+    assert(demo != NULL);
+    demo->dust_delay_s = 0;
+    particle_status_t status = particle_init(&demo->dust, vec_make(0, DEMO_DUST_GRAVITY, 0));
+    if (status != PARTICLE_OK)
+        return demo_from_particle(status);
+    return demo_sync_dust(demo);
+}
+
+static demo_status_t demo_from_particle(particle_status_t status)
+{
+    if (status == PARTICLE_OK)
+        return DEMO_OK;
+    return status == PARTICLE_ERR_FULL ? DEMO_ERR_LIMIT : DEMO_ERR_ARG;
 }

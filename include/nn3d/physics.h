@@ -41,13 +41,14 @@ typedef struct {
     float restitution;
     float friction;
     float max_horizontal_mps;
+    bool occupied;
     bool on_ground;
 } physics_body_t;
 
 typedef struct {
     scene_t *scene;
     physics_body_t bodies[PHYSICS_MAX_BODIES];
-    size_t count; /* Slot iteration limit. Vacant bodies have node == NN_NONE. */
+    size_t count; /* Slot iteration limit. Includes vacant slots. */
     vec3_t gravity_mps2;
 } physics_world_t;
 
@@ -69,7 +70,7 @@ physics_status_t physics_init(physics_world_t *world, scene_t *scene);
 physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_desc_t desc);
 
 /* Releases one body slot. The scene node survives. Returns PHYSICS_ERR_BOUNDS
- * for a vacant or unknown slot. Discard its index before another add reuses it. */
+ * for a vacant or unknown slot. Discard its index before reuse. See #34 for generation checks. */
 physics_status_t physics_remove(physics_world_t *world, size_t body);
 
 /* Replaces the acceleration consumed by the next step. */

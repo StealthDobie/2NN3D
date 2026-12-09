@@ -19,6 +19,7 @@ option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
 set(NN3D_SCENE_MAX_NODES 64 CACHE STRING "Scene node capacity")
+set(NN3D_PARTICLE_CAPACITY 16 CACHE STRING "Maximum particles per emitter")
 set(NN3D_PHYSICS_MAX_BODIES 32 CACHE STRING "Physics body capacity")
 
 set(NN3D_WARNINGS -Wall -Wextra -Wconversion -Wshadow)
@@ -51,6 +52,7 @@ add_library(nn3d_core STATIC
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS})
 target_compile_definitions(nn3d_core PUBLIC
+    NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
