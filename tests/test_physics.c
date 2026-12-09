@@ -1,0 +1,156 @@
+/* test_physics.c: terrain contact, pair separation, and physics error paths. */
+
+#include "test.h"
+
+enum {
+    PHYSICS_TEST_DROP_STEPS = 180,
+    PHYSICS_TEST_PAIRS = 3
+};
+
+static const float PHYSICS_TEST_STEP_S = 1.0f / 60.0f;
+static const float PHYSICS_TEST_RADIUS_M = 0.5f;
+static const float PHYSICS_TEST_DROP_Y = 3.0f;
+static const float PHYSICS_TEST_PAIR_X = 0.6f;
+static const float PHYSICS_TEST_SEPARATION_M = 0.99f;
+static const float PHYSICS_TEST_FRICTION = 0.2f;
+static const float PHYSICS_TEST_GROUND_CELL_M = 8.0f;
+
+/* Two overlapping shapes that one step must push apart. */
+typedef struct {
+    physics_shape_t shape_a;
+    physics_shape_t shape_b;
+    const char *name;
+} physics_pair_t;
+
+static const physics_pair_t PHYSICS_TEST_PAIR_CASES[PHYSICS_TEST_PAIRS] = {
+    { PHYSICS_SHAPE_SPHERE, PHYSICS_SHAPE_SPHERE, "sphere pair separates" },
+    { PHYSICS_SHAPE_AABB, PHYSICS_SHAPE_AABB, "aabb pair separates" },
+    { PHYSICS_SHAPE_SPHERE, PHYSICS_SHAPE_AABB, "sphere and aabb separate" }
+};
+
+/* Adds a unit-mass body of one shape with the test radius or half extent. */
+static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t node,
+                             physics_shape_t shape);
+
+/* A sphere dropped on flat ground comes to rest on it. */
+static void test_physics_drop(void);
+
+/* One overlapping pair ends a step apart. */
+static void test_physics_separate(physics_pair_t pair);
+
+/* Bad pointers, bad indices, a full world, and a parented body. */
+static void test_physics_errors(void);
+
+void test_physics_run(void)
+{
+    test_physics_drop();
+    for (size_t idx = 0; idx < (size_t)PHYSICS_TEST_PAIRS; idx++)
+        test_physics_separate(PHYSICS_TEST_PAIR_CASES[idx]);
+    test_physics_errors();
+}
+
+static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t node,
+                             physics_shape_t shape)
+{
+    float half = PHYSICS_TEST_RADIUS_M;
+    physics_desc_t desc = {
+        .node = node,
+        .shape = shape,
+        .radius_m = shape == PHYSICS_SHAPE_SPHERE ? PHYSICS_TEST_RADIUS_M : 0.0f,
+        .half_m = vec_make(half, half, half),
+        .inverse_mass = 1.0f,
+        .friction = PHYSICS_TEST_FRICTION
+    };
+
+    return physics_add(world, out_body, desc) == PHYSICS_OK;
+}
+
+static void test_physics_drop(void)
+{
+    scene_t scene;
+    physics_world_t world;
+    terrain_t terrain = { .height_m = NULL };
+    size_t node = 0;
+    size_t body = 0;
+    vec3_t position = vec_zero();
+    bool grounded = false;
+    bool stepped = true;
+
+    bool built = scene_init(&scene) == SCENE_OK
+              && physics_init(&world, &scene) == PHYSICS_OK
+              && terrain_init_flat(&terrain, TERRAIN_MIN_GRID, PHYSICS_TEST_GROUND_CELL_M, 0.0f)
+                 == TERRAIN_OK
+              && test_add_root(&scene, &node, vec_make(0.0f, PHYSICS_TEST_DROP_Y, 0.0f))
+              && test_physics_add(&world, &body, node, PHYSICS_SHAPE_SPHERE);
+    if (!test_check(built, "drop setup")) {
+        terrain_deinit(&terrain);
+        return;
+    }
+    for (size_t step = 0; step < (size_t)PHYSICS_TEST_DROP_STEPS; step++)
+        stepped = stepped && physics_step(&world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK;
+    test_check(stepped, "drop steps");
+    test_check(scene_position(&scene, &position, node) == SCENE_OK, "drop position");
+    test_check(physics_grounded(&world, &grounded, body) == PHYSICS_OK && grounded,
+               "dropped sphere is grounded");
+    test_check(test_near(position.y, PHYSICS_TEST_RADIUS_M), "sphere rests on the surface");
+    terrain_deinit(&terrain);
+}
+
+static void test_physics_separate(physics_pair_t pair)
+{
+    scene_t scene;
+    physics_world_t world;
+    size_t node_a = 0;
+    size_t node_b = 0;
+    size_t body = 0;
+    vec3_t pos_a = vec_zero();
+    vec3_t pos_b = vec_zero();
+
+    bool built = scene_init(&scene) == SCENE_OK
+              && physics_init(&world, &scene) == PHYSICS_OK
+              && test_add_root(&scene, &node_a, vec_zero())
+              && test_add_root(&scene, &node_b, vec_make(PHYSICS_TEST_PAIR_X, 0.0f, 0.0f))
+              && test_physics_add(&world, &body, node_a, pair.shape_a)
+              && test_physics_add(&world, &body, node_b, pair.shape_b);
+    if (!test_check(built, pair.name))
+        return;
+    world.gravity_mps2 = vec_zero();
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, pair.name);
+    scene_position(&scene, &pos_a, node_a);
+    scene_position(&scene, &pos_b, node_b);
+    test_check(pos_b.x - pos_a.x >= PHYSICS_TEST_SEPARATION_M, pair.name);
+}
+
+static void test_physics_errors(void)
+{
+    scene_t scene;
+    physics_world_t world;
+    size_t root = 0;
+    size_t child = 0;
+    size_t body = 0;
+    size_t added = 0;
+    bool grounded = false;
+
+    bool built = scene_init(&scene) == SCENE_OK
+              && physics_init(&world, &scene) == PHYSICS_OK
+              && test_add_root(&scene, &root, vec_zero())
+              && scene_add(&scene, &child, root) == SCENE_OK;
+    if (!test_check(built, "physics error setup"))
+        return;
+    test_check(physics_init(NULL, &scene) == PHYSICS_ERR_ARG, "init null");
+    test_check(physics_step(NULL, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_ERR_ARG, "step null");
+    test_check(physics_grounded(&world, &grounded, 0) == PHYSICS_ERR_BOUNDS, "unknown body");
+    test_check(physics_set_velocity(&world, 0, vec_zero()) == PHYSICS_ERR_BOUNDS,
+               "velocity of unknown body");
+    if (test_check(test_physics_add(&world, &body, child, PHYSICS_SHAPE_SPHERE), "child body"))
+        test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_ERR_SCENE,
+                   "a parented body cannot step");
+    if (!test_check(physics_init(&world, &scene) == PHYSICS_OK, "physics reinit"))
+        return;
+    for (size_t idx = 0; idx < (size_t)PHYSICS_MAX_BODIES; idx++) {
+        if (test_physics_add(&world, &body, root, PHYSICS_SHAPE_SPHERE))
+            added += 1;
+    }
+    test_check(added == (size_t)PHYSICS_MAX_BODIES, "world fills to capacity");
+    test_check(!test_physics_add(&world, &body, root, PHYSICS_SHAPE_SPHERE), "world full");
+}

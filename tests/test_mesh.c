@@ -1,0 +1,125 @@
+/* test_mesh.c: OBJ parsing, corner deduplication, and its failure statuses. */
+
+#include <string.h>
+
+#include "nn3d/mesh.h"
+#include "nn3d/path.h"
+#include "test.h"
+
+enum {
+    MESH_TEST_QUAD_VERTICES = 4,
+    MESH_TEST_QUAD_INDICES = 6,
+    MESH_TEST_LONG_LINE = 400,
+    MESH_TEST_CASES = 4
+};
+
+static const char MESH_TEST_HEADER[] =
+    "# unit quad in the XZ plane\n"
+    "v 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nv 0.5 0 2\n"
+    "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+    "vn 0 1 0\n";
+
+/* One OBJ body appended to the shared header and the status it must give. */
+typedef struct {
+    const char *file;
+    const char *faces;
+    mesh_status_t expect;
+    const char *name;
+} mesh_case_t;
+
+static const mesh_case_t MESH_TEST_CASE_TABLE[MESH_TEST_CASES] = {
+    { "nn3d_test_quad.obj", "f 1/1/1 2/2/1 3/3/1 4/4/1\n", MESH_OK, "quad parses" },
+    { "nn3d_test_ngon.obj", "f 1/1/1 2/2/1 3/3/1 4/4/1 5/1/1\n", MESH_ERR_PARSE,
+      "five corners are rejected, not truncated" },
+    { "nn3d_test_range.obj", "f 1/1/1 2/2/1 9/3/1\n", MESH_ERR_PARSE,
+      "out-of-range index is rejected" },
+    { "nn3d_test_empty.obj", "", MESH_ERR_PARSE, "a file with no face is rejected" }
+};
+
+/* Writes the header plus faces under dir and parses it into out_cpu. */
+static mesh_status_t test_mesh_parse(mesh_cpu_t *out_cpu, const char *dir, const char *file,
+                                     const char *faces);
+
+/* Each table case yields its expected status. */
+static void test_mesh_cases(const char *dir);
+
+/* A quad becomes two triangles sharing four vertices. */
+static void test_mesh_quad(const char *dir);
+
+/* A line longer than the parser's buffer is a limit error. */
+static void test_mesh_long_line(const char *dir);
+
+/* Missing files and NULL arguments. */
+static void test_mesh_errors(void);
+
+void test_mesh_run(const char *dir)
+{
+    test_mesh_cases(dir);
+    test_mesh_quad(dir);
+    test_mesh_long_line(dir);
+    test_mesh_errors();
+}
+
+static mesh_status_t test_mesh_parse(mesh_cpu_t *out_cpu, const char *dir, const char *file,
+                                     const char *faces)
+{
+    char path[PATH_BYTES];
+    char text[sizeof(MESH_TEST_HEADER) + MESH_TEST_LONG_LINE + PATH_BYTES];
+
+    if (strlen(faces) >= (size_t)MESH_TEST_LONG_LINE + (size_t)PATH_BYTES)
+        return MESH_ERR_ARG;
+    strcpy(text, MESH_TEST_HEADER);
+    strcat(text, faces);
+    if (!test_path(path, dir, file) || !test_write_text(path, text))
+        return MESH_ERR_FILE;
+    return mesh_cpu_parse_obj(out_cpu, path);
+}
+
+static void test_mesh_cases(const char *dir)
+{
+    for (size_t idx = 0; idx < (size_t)MESH_TEST_CASES; idx++) {
+        mesh_case_t item = MESH_TEST_CASE_TABLE[idx];
+        mesh_cpu_t cpu = { .vertices = NULL, .indices = NULL };
+
+        test_check(test_mesh_parse(&cpu, dir, item.file, item.faces) == item.expect, item.name);
+        mesh_cpu_deinit(&cpu);
+    }
+}
+
+static void test_mesh_quad(const char *dir)
+{
+    mesh_cpu_t cpu = { .vertices = NULL, .indices = NULL };
+    mesh_case_t quad = MESH_TEST_CASE_TABLE[0];
+
+    if (test_check(test_mesh_parse(&cpu, dir, quad.file, quad.faces) == MESH_OK, "quad again")) {
+        test_check(cpu.vertex_count == (size_t)MESH_TEST_QUAD_VERTICES, "quad corners are shared");
+        test_check(cpu.index_count == (size_t)MESH_TEST_QUAD_INDICES, "quad is two triangles");
+        test_check(test_near(cpu.vertices[0].ny, 1.0f), "normal is carried");
+        test_check(test_near(cpu.vertices[2].u, 1.0f), "uv is carried");
+    }
+    mesh_cpu_deinit(&cpu);
+    test_check(cpu.vertices == NULL && cpu.vertex_count == 0, "destroy empties the mesh");
+    test_check(!mesh_is_live(mesh_empty()), "empty handle is not live");
+}
+
+static void test_mesh_long_line(const char *dir)
+{
+    char faces[MESH_TEST_LONG_LINE + PATH_BYTES];
+    mesh_cpu_t cpu = { .vertices = NULL, .indices = NULL };
+
+    memset(faces, ' ', (size_t)MESH_TEST_LONG_LINE);
+    strcpy(faces + MESH_TEST_LONG_LINE, "\nf 1/1/1 2/2/1 3/3/1\n");
+    faces[0] = '#';
+    test_check(test_mesh_parse(&cpu, dir, "nn3d_test_long.obj", faces) == MESH_ERR_LIMIT,
+               "an over-long line is a limit error");
+    mesh_cpu_deinit(&cpu);
+}
+
+static void test_mesh_errors(void)
+{
+    mesh_cpu_t cpu = { .vertices = NULL, .indices = NULL };
+
+    test_check(mesh_cpu_parse_obj(&cpu, "no-such-file.obj") == MESH_ERR_FILE, "missing obj");
+    test_check(mesh_cpu_parse_obj(NULL, "x.obj") == MESH_ERR_ARG, "parse null out");
+    test_check(mesh_cpu_parse_obj(&cpu, NULL) == MESH_ERR_ARG, "parse null path");
+}

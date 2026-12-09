@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The headless build is the core and its tests. It needs neither SDL nor
+      # OpenGL, so a stock Linux runner is enough. The windowed rover self-test
+      # needs a display and runs locally with ctest.
+      - name: Build
+        run: |
+          cmake -S . -B build -DNN3D_HEADLESS=ON
+          cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

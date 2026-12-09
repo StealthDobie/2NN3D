@@ -1,0 +1,88 @@
+#ifndef NN_PHYSICS_H
+#define NN_PHYSICS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "nn3d/scene.h"
+#include "nn3d/terrain.h"
+
+/* Body capacity. Define NN3D_PHYSICS_MAX_BODIES for the whole build to resize. */
+#ifndef NN3D_PHYSICS_MAX_BODIES
+#define NN3D_PHYSICS_MAX_BODIES 32
+#endif
+
+enum { PHYSICS_MAX_BODIES = NN3D_PHYSICS_MAX_BODIES };
+
+typedef enum {
+    PHYSICS_OK = 0,
+    PHYSICS_ERR_ARG = -1,
+    PHYSICS_ERR_FULL = -2,
+    PHYSICS_ERR_BOUNDS = -3,
+    PHYSICS_ERR_SCENE = -4
+} physics_status_t;
+
+typedef enum {
+    PHYSICS_SHAPE_SPHERE = 0,
+    PHYSICS_SHAPE_AABB = 1
+} physics_shape_t;
+
+/* node is a scene root. inverse_mass is 0 for a static body.
+ * max_horizontal_mps is 0 when horizontal speed is unlimited.
+ * on_ground is set by the last step. */
+typedef struct {
+    size_t node;
+    physics_shape_t shape;
+    float radius_m;
+    vec3_t half_m;
+    vec3_t velocity_mps;
+    vec3_t accel_mps2;
+    float inverse_mass;
+    float restitution;
+    float friction;
+    float max_horizontal_mps;
+    bool on_ground;
+} physics_body_t;
+
+typedef struct {
+    scene_t *scene;
+    physics_body_t bodies[PHYSICS_MAX_BODIES];
+    size_t count;
+    vec3_t gravity_mps2;
+} physics_world_t;
+
+typedef struct {
+    size_t node;
+    physics_shape_t shape;
+    float radius_m;
+    vec3_t half_m;
+    float inverse_mass;
+    float restitution;
+    float friction;
+    float max_horizontal_mps;
+} physics_desc_t;
+
+/* Borrows scene. Sets gravity to the module default. */
+physics_status_t physics_init(physics_world_t *world, scene_t *scene);
+
+/* Appends a dynamic or static body on a root node. */
+physics_status_t physics_add(physics_world_t *world, size_t *out_body, physics_desc_t desc);
+
+/* Replaces the acceleration consumed by the next step. */
+physics_status_t physics_set_accel(physics_world_t *world, size_t body, vec3_t accel_mps2);
+
+/* Replaces the velocity. */
+physics_status_t physics_set_velocity(physics_world_t *world, size_t body, vec3_t velocity_mps);
+
+/* Copies the velocity. */
+physics_status_t physics_velocity(const physics_world_t *world, vec3_t *out_velocity, size_t body);
+
+/* Copies the ground flag from the last step. */
+physics_status_t physics_grounded(const physics_world_t *world, bool *out_grounded, size_t body);
+
+/* Integrates, solves terrain, then solves body pairs.
+ * terrain NULL skips the heightfield. Bodies must be scene roots.
+ * Writes local positions back to those roots. */
+physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, float dt_s);
+
+#endif /* NN_PHYSICS_H */

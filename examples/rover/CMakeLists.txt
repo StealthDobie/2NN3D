@@ -1,0 +1,25 @@
+# The rover example. Outside this repository the same file works after
+# add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
+
+add_executable(rover game.c rover.c demo.c selftest.c)
+target_link_libraries(rover PRIVATE nn3d_main nn3d)
+target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
+
+# The rover loads assets/ from the directory it runs in.
+if(EMSCRIPTEN)
+    set_target_properties(rover PROPERTIES SUFFIX ".html")
+    target_link_options(rover PRIVATE
+        "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets")
+else()
+    add_custom_command(TARGET rover POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:rover>/assets
+        COMMENT "Copying rover assets beside the executable")
+endif()
+
+# Needs a display and a GL context, so it carries the gpu label:
+# ctest -LE gpu skips it on a headless machine.
+if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
+    add_test(NAME rover_self_test COMMAND rover --self-test)
+    set_tests_properties(rover_self_test PROPERTIES LABELS gpu)
+endif()

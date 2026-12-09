@@ -1,0 +1,103 @@
+/* test_camera.c: chase attach, free detach, boom limits, and lens checks. */
+
+#include "nn3d/camera.h"
+#include "test.h"
+
+static const float CAMERA_TEST_DISTANCE_M = 5.0f;
+static const float CAMERA_TEST_HEIGHT_M = 2.0f;
+static const float CAMERA_TEST_BOOM_MAX_RAD = 1.0f;
+static const float CAMERA_TEST_BOOM_PER_PX = 0.01f;
+static const float CAMERA_TEST_BIG_PX = 10000.0f;
+
+static const camera_cfg_t CAMERA_TEST_CFG = {
+    .lens = { .fov_y_rad = 1.0f, .near_m = 0.1f, .far_m = 100.0f },
+    .chase = {
+        .distance_m = 5.0f,
+        .height_m = 2.0f,
+        .look_height_m = 0.0f,
+        .boom_min_rad = 0.0f,
+        .boom_max_rad = 1.0f,
+        .boom_per_px = 0.01f
+    }
+};
+
+/* A chase camera sits on the boom behind its target and survives detach. */
+static void test_camera_chase(void);
+
+/* The boom stays inside the configured limits. */
+static void test_camera_boom_limits(void);
+
+/* Bad lenses, limits, and pointers are rejected. */
+static void test_camera_errors(void);
+
+void test_camera_run(void)
+{
+    test_camera_chase();
+    test_camera_boom_limits();
+    test_camera_errors();
+}
+
+static void test_camera_chase(void)
+{
+    scene_t scene;
+    camera_t camera;
+    size_t target = 0;
+    size_t node = 0;
+    vec3_t at = vec_make(1.0f, 0.0f, 1.0f);
+    vec3_t behind = vec_make(1.0f, CAMERA_TEST_HEIGHT_M, 1.0f + CAMERA_TEST_DISTANCE_M);
+    vec3_t world = vec_zero();
+
+    if (!test_check(scene_init(&scene) == SCENE_OK, "camera scene"))
+        return;
+    if (!test_check(camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK, "camera init"))
+        return;
+    if (!test_check(test_add_root(&scene, &target, at), "camera target"))
+        return;
+    if (!test_check(scene_add(&scene, &node, NN_NONE) == SCENE_OK, "camera node"))
+        return;
+    test_check(camera_attach(&camera, &scene, node, target) == CAMERA_OK, "camera attach");
+    scene_update(&scene);
+    test_check(scene_world_position(&scene, &world, node) == SCENE_OK, "chase world");
+    test_check(test_near_vec(world, behind), "chase camera sits on the boom");
+    test_check(camera_detach(&camera, &scene) == CAMERA_OK, "camera detach");
+    scene_update(&scene);
+    test_check(scene_world_position(&scene, &world, node) == SCENE_OK, "free world");
+    test_check(test_near_vec(world, behind), "detach keeps the world position");
+    test_check(nn_is_none(camera.follow), "detached camera follows nothing");
+}
+
+static void test_camera_boom_limits(void)
+{
+    camera_t camera;
+
+    if (!test_check(camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK, "camera init"))
+        return;
+    test_check(camera_add_boom(&camera, 1.0f) == CAMERA_OK, "add boom");
+    test_check(test_near(camera.boom_rad, CAMERA_TEST_BOOM_PER_PX), "boom follows pixels");
+    camera_add_boom(&camera, CAMERA_TEST_BIG_PX);
+    test_check(test_near(camera.boom_rad, CAMERA_TEST_BOOM_MAX_RAD), "boom stops at max");
+    camera_add_boom(&camera, -CAMERA_TEST_BIG_PX);
+    test_check(test_near(camera.boom_rad, 0.0f), "boom stops at min");
+}
+
+static void test_camera_errors(void)
+{
+    scene_t scene;
+    camera_t camera;
+    camera_cfg_t bad = CAMERA_TEST_CFG;
+    mat4_t out = mat_identity();
+
+    bad.lens.far_m = bad.lens.near_m;
+    test_check(camera_init(&camera, bad) == CAMERA_ERR_ARG, "far must exceed near");
+    bad = CAMERA_TEST_CFG;
+    bad.chase.boom_min_rad = bad.chase.boom_max_rad + 1.0f;
+    test_check(camera_init(&camera, bad) == CAMERA_ERR_ARG, "boom limits must be ordered");
+    test_check(camera_init(NULL, CAMERA_TEST_CFG) == CAMERA_ERR_ARG, "init null");
+    if (!test_check(camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK, "camera init"))
+        return;
+    if (!test_check(scene_init(&scene) == SCENE_OK, "camera scene"))
+        return;
+    test_check(camera_update(&camera, &scene) == CAMERA_ERR_ARG, "update before attach");
+    test_check(camera_detach(&camera, &scene) == CAMERA_ERR_ARG, "detach before attach");
+    test_check(camera_projection(&camera, &out, 0.0f) != CAMERA_OK, "zero aspect rejected");
+}

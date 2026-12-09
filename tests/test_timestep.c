@@ -1,0 +1,89 @@
+/* test_timestep.c: the fixed-step accumulator that paces the simulation. */
+
+#include "nn3d/timestep.h"
+#include "test.h"
+
+enum { TIMESTEP_TEST_MAX_STEPS = 5 };
+
+static const float TIMESTEP_TEST_STEP_S = 0.01f;
+static const float TIMESTEP_TEST_CLAMP_S = 0.25f;
+static const float TIMESTEP_TEST_HALF_STEP_S = 0.005f;
+static const float TIMESTEP_TEST_TWO_STEPS_S = 0.025f;
+static const float TIMESTEP_TEST_HUGE_S = 10.0f;
+
+/* A started timestep with the test configuration. */
+static timestep_t test_timestep_make(void);
+
+/* Partial frames accumulate into whole steps. */
+static void test_timestep_accumulates(void);
+
+/* A long frame is clamped and its backlog dropped. */
+static void test_timestep_caps(void);
+
+/* Bad configurations and pointers are rejected. */
+static void test_timestep_errors(void);
+
+void test_timestep_run(void)
+{
+    test_timestep_accumulates();
+    test_timestep_caps();
+    test_timestep_errors();
+}
+
+static timestep_t test_timestep_make(void)
+{
+    timestep_t timestep;
+    timestep_cfg_t cfg = {
+        .step_s = TIMESTEP_TEST_STEP_S,
+        .max_frame_s = TIMESTEP_TEST_CLAMP_S,
+        .max_steps = (size_t)TIMESTEP_TEST_MAX_STEPS
+    };
+
+    test_check(timestep_init(&timestep, cfg) == TIMESTEP_OK, "timestep init");
+    return timestep;
+}
+
+static void test_timestep_accumulates(void)
+{
+    timestep_t timestep = test_timestep_make();
+    size_t steps = 1;
+
+    test_check(timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S) == TIMESTEP_OK,
+               "advance half");
+    test_check(steps == 0, "half a step runs nothing");
+    timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S + TIMESTEP_TEST_HALF_STEP_S);
+    test_check(steps == 1, "accumulated time runs one step");
+    test_check(test_near(timestep.accumulator_s, TIMESTEP_TEST_HALF_STEP_S),
+               "remainder is carried");
+    timestep_advance(&timestep, &steps, TIMESTEP_TEST_TWO_STEPS_S);
+    test_check(steps == 3, "carried remainder completes a third step");
+    timestep_advance(&timestep, &steps, -1.0f);
+    test_check(steps == 0, "negative frame counts as zero");
+}
+
+static void test_timestep_caps(void)
+{
+    timestep_t timestep = test_timestep_make();
+    size_t steps = 0;
+
+    timestep_advance(&timestep, &steps, TIMESTEP_TEST_HUGE_S);
+    test_check(steps == (size_t)TIMESTEP_TEST_MAX_STEPS, "long frame is capped");
+    test_check(test_near(timestep.accumulator_s, 0.0f), "backlog is dropped at the cap");
+    timestep_advance(&timestep, &steps, 0.0f);
+    test_check(steps == 0, "no steps owed after the cap");
+}
+
+static void test_timestep_errors(void)
+{
+    timestep_t timestep = test_timestep_make();
+    timestep_cfg_t bad = { .step_s = 0.0f, .max_frame_s = 1.0f, .max_steps = 1 };
+    size_t steps = 0;
+
+    test_check(timestep_init(&timestep, bad) == TIMESTEP_ERR_ARG, "zero step rejected");
+    bad.step_s = 1.0f;
+    bad.max_steps = 0;
+    test_check(timestep_init(&timestep, bad) == TIMESTEP_ERR_ARG, "zero max steps rejected");
+    test_check(timestep_init(NULL, bad) == TIMESTEP_ERR_ARG, "init null");
+    test_check(timestep_advance(NULL, &steps, 0.0f) == TIMESTEP_ERR_ARG, "advance null");
+    test_check(timestep_advance(&timestep, NULL, 0.0f) == TIMESTEP_ERR_ARG, "advance null out");
+}

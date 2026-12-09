@@ -1,0 +1,175 @@
+/* camera.c: owns chase-boom and free-camera poses. Forward is local -Z. */
+
+#include <assert.h>
+#include <math.h>
+
+#include "nn3d/camera.h"
+#include "nn3d/id.h"
+
+/* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
+#define CAMERA_TRY(expr)                        \
+    do {                                        \
+        camera_status_t camera_try_s_ = (expr); \
+        if (camera_try_s_ != CAMERA_OK)         \
+            return camera_try_s_;               \
+    } while (0)
+
+/* Maps a scene status into CAMERA_ERR_SCENE. */
+static camera_status_t camera_from_scene(scene_status_t status);
+
+/* Maps a mat status into a camera status. */
+static camera_status_t camera_from_mat(mat_status_t status);
+
+/* Writes the chase local matrix from the boom. */
+static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene);
+
+/* True when the lens and the boom limits describe a usable camera. */
+static bool camera_cfg_is_valid(camera_cfg_t cfg);
+
+vec3_t camera_boom(float boom_rad, float distance_m, float height_m)
+{
+    float lift = sinf(boom_rad) * distance_m + height_m;
+    float back = cosf(boom_rad) * distance_m;
+
+    return vec_make(0.0f, lift, back);
+}
+
+vec3_t camera_euler_from_forward(vec3_t forward)
+{
+    vec3_t unit = vec_normalize(forward);
+    float pitch = asinf(vec_clampf(unit.y, -1.0f, 1.0f));
+    float yaw = atan2f(-unit.x, -unit.z);
+
+    return vec_make(pitch, yaw, 0.0f);
+}
+
+camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg)
+{
+    if (camera == NULL || !camera_cfg_is_valid(cfg))
+        return CAMERA_ERR_ARG;
+
+    *camera = (camera_t){
+        .cfg = cfg,
+        .node = NN_NONE,
+        .follow = NN_NONE,
+        .boom_rad = cfg.chase.boom_min_rad
+    };
+    return CAMERA_OK;
+}
+
+camera_status_t camera_attach(camera_t *camera, scene_t *scene, size_t camera_node, size_t follow)
+{
+    if (camera == NULL || scene == NULL)
+        return CAMERA_ERR_ARG;
+    if (nn_is_none(camera_node) || nn_is_none(follow))
+        return CAMERA_ERR_ARG;
+
+    camera->node = camera_node;
+    camera->follow = follow;
+    CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera_node, follow)));
+    CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera_node, SCENE_POSE_MANUAL)));
+    return camera_write_chase(camera, scene);
+}
+
+camera_status_t camera_detach(camera_t *camera, scene_t *scene)
+{
+    mat4_t world = mat_identity();
+
+    if (camera == NULL || scene == NULL)
+        return CAMERA_ERR_ARG;
+    if (nn_is_none(camera->node))
+        return CAMERA_ERR_ARG;
+
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node)));
+    vec3_t position = mat_translation(world);
+    vec3_t euler = camera_euler_from_forward(mat_forward(world));
+    CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera->node, NN_NONE)));
+    CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera->node, SCENE_POSE_TRS)));
+    CAMERA_TRY(camera_from_scene(scene_set_position(scene, camera->node, position)));
+    CAMERA_TRY(camera_from_scene(scene_set_euler(scene, camera->node, euler)));
+    camera->follow = NN_NONE;
+    return CAMERA_OK;
+}
+
+camera_status_t camera_add_boom(camera_t *camera, float delta_px)
+{
+    if (camera == NULL)
+        return CAMERA_ERR_ARG;
+
+    camera_chase_t chase = camera->cfg.chase;
+    camera->boom_rad = vec_clampf(camera->boom_rad + delta_px * chase.boom_per_px,
+                                  chase.boom_min_rad, chase.boom_max_rad);
+    return CAMERA_OK;
+}
+
+camera_status_t camera_update(camera_t *camera, scene_t *scene)
+{
+    if (camera == NULL || scene == NULL)
+        return CAMERA_ERR_ARG;
+    if (nn_is_none(camera->node))
+        return CAMERA_ERR_ARG;
+    if (nn_is_none(camera->follow))
+        return CAMERA_OK;
+    return camera_write_chase(camera, scene);
+}
+
+camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view)
+{
+    mat4_t world = mat_identity();
+
+    if (camera == NULL || scene == NULL || out_view == NULL)
+        return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node)));
+    return camera_from_mat(mat_rigid_inverse(out_view, world));
+}
+
+camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection, float aspect)
+{
+    if (camera == NULL || out_projection == NULL)
+        return CAMERA_ERR_ARG;
+
+    mat_perspective_t frustum = {
+        .fov_y_rad = camera->cfg.lens.fov_y_rad,
+        .aspect = aspect,
+        .near_m = camera->cfg.lens.near_m,
+        .far_m = camera->cfg.lens.far_m
+    };
+    return camera_from_mat(mat_perspective(out_projection, frustum));
+}
+
+static camera_status_t camera_from_scene(scene_status_t status)
+{
+    if (status != SCENE_OK)
+        return CAMERA_ERR_SCENE;
+    return CAMERA_OK;
+}
+
+static camera_status_t camera_from_mat(mat_status_t status)
+{
+    if (status == MAT_ERR_ARG)
+        return CAMERA_ERR_ARG;
+    if (status != MAT_OK)
+        return CAMERA_ERR_DEGENERATE;
+    return CAMERA_OK;
+}
+
+static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene)
+{
+    camera_chase_t chase = camera->cfg.chase;
+    vec3_t boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
+    vec3_t target = vec_make(0.0f, chase.look_height_m, 0.0f);
+    mat4_t local = mat_identity();
+
+    assert(!nn_is_none(camera->node));
+    CAMERA_TRY(camera_from_mat(mat_camera_world(&local, boom, target, vec_up())));
+    return camera_from_scene(scene_set_local(scene, camera->node, local));
+}
+
+static bool camera_cfg_is_valid(camera_cfg_t cfg)
+{
+    if (cfg.lens.fov_y_rad <= 0.0f || cfg.lens.near_m <= 0.0f)
+        return false;
+    if (cfg.lens.far_m <= cfg.lens.near_m)
+        return false;
+    return cfg.chase.boom_min_rad <= cfg.chase.boom_max_rad;
+}

@@ -1,0 +1,249 @@
+/* rover.c: owns the window, the engine objects, and the fixed-step frame. */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "nn3d/host.h"
+#include "nn3d/path.h"
+#include "rover.h"
+
+enum {
+    ROVER_WINDOW_W = 1280,
+    ROVER_WINDOW_H = 720,
+    ROVER_SIM_HZ = 60,
+    ROVER_MAX_STEPS = 5,
+    ROVER_TITLE_BYTES = 128
+};
+
+static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
+static const float ROVER_FRAME_MAX_S = 0.25f;
+static const float ROVER_NS_PER_S = 1000000000.0f;
+static const char ROVER_ASSET_DIR[] = "assets";
+
+/* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
+#define ROVER_TRY(expr)                       \
+    do {                                      \
+        rover_status_t rover_try_s_ = (expr); \
+        if (rover_try_s_ != ROVER_OK)         \
+            return rover_try_s_;              \
+    } while (0)
+
+/* Opens the GL window. Fails with ROVER_ERR_WINDOW. */
+static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse);
+
+/* Starts the engine objects and the demo. Fails with ROVER_ERR_BOOT. */
+static rover_status_t rover_boot(rover_t *rover);
+
+/* Initializes input, scene, physics, timestep, and the renderer. */
+static rover_status_t rover_boot_engine(rover_t *rover);
+
+/* Loads the demo from the assets directory beside the program. The path
+ * is kept in the rover because the demo borrows it. */
+static rover_status_t rover_boot_demo(rover_t *rover);
+
+/* Prints what failed and its status code, then returns status. */
+static rover_status_t rover_report(rover_status_t status, const char *what, int code);
+
+/* Seconds since the previous frame. Updates the clock sample. */
+static float rover_elapsed_s(rover_t *rover);
+
+/* Runs the frame's input pass, the fixed steps that are due, and the
+ * camera pass. Fails with ROVER_ERR_STEP. */
+static rover_status_t rover_simulate(rover_t *rover, float frame_s);
+
+/* Maps a demo failure onto ROVER_ERR_STEP. */
+static rover_status_t rover_from_demo(demo_status_t status);
+
+/* Rewrites the window title when chase or collider state changed. */
+static void rover_retitle(rover_t *rover);
+
+rover_status_t rover_init(rover_t *rover, bool grab_mouse)
+{
+    if (rover == NULL)
+        return ROVER_ERR_ARG;
+    memset(rover, 0, sizeof(*rover));
+
+    rover_status_t status = rover_open_window(rover, grab_mouse);
+    if (status == ROVER_OK)
+        status = rover_boot(rover);
+    if (status != ROVER_OK)
+        rover_deinit(rover);
+    return status;
+}
+
+void rover_deinit(rover_t *rover)
+{
+    if (rover == NULL || rover->window == NULL)
+        return;
+    demo_deinit(&rover->demo);
+    if (rover->renderer_ready)
+        render_deinit(&rover->renderer);
+    window_destroy(rover->window);
+    rover->window = NULL;
+    rover->renderer_ready = false;
+}
+
+rover_status_t rover_frame(rover_t *rover, bool *out_quit)
+{
+    if (rover == NULL || out_quit == NULL)
+        return ROVER_ERR_ARG;
+
+    const input_t *in = &rover->input;
+    *out_quit = input_has_quit(in) || input_is_pressed(in, DEMO_ACTION_QUIT);
+    if (*out_quit)
+        return ROVER_OK;
+    ROVER_TRY(rover_simulate(rover, rover_elapsed_s(rover)));
+    ROVER_TRY(rover_draw(rover, demo_shows_colliders(&rover->demo)));
+    window_swap(rover->window);
+    rover_retitle(rover);
+    return ROVER_OK;
+}
+
+rover_status_t rover_tick(rover_t *rover)
+{
+    if (rover == NULL)
+        return ROVER_ERR_ARG;
+    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
+    ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+    return rover_from_demo(demo_finish_frame(&rover->demo));
+}
+
+rover_status_t rover_draw(rover_t *rover, bool colliders)
+{
+    if (rover == NULL)
+        return ROVER_ERR_ARG;
+
+    render_pass_t pass = {
+        .scene = &rover->scene,
+        .camera = &rover->camera,
+        .sky = &rover->demo.sky,
+        .physics = &rover->physics,
+        .env = demo_env(),
+        .draw_colliders = colliders
+    };
+    window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
+
+    render_status_t drawn = render_draw(&rover->renderer, &pass);
+    if (drawn != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "draw", (int)drawn);
+    return ROVER_OK;
+}
+
+static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse)
+{
+    window_cfg_t cfg = {
+        .title = "nn3d rover",
+        .width_px = ROVER_WINDOW_W,
+        .height_px = ROVER_WINDOW_H,
+        .grab_mouse = grab_mouse
+    };
+
+    window_status_t opened = window_create(&rover->window, cfg);
+    if (opened != WINDOW_OK)
+        return rover_report(ROVER_ERR_WINDOW, window_last_error(), (int)opened);
+    return ROVER_OK;
+}
+
+static rover_status_t rover_boot(rover_t *rover)
+{
+    ROVER_TRY(rover_boot_engine(rover));
+    ROVER_TRY(rover_boot_demo(rover));
+    rover->prev_ns = host_ticks_ns();
+    rover->titled_chase = !demo_is_chasing(&rover->demo);
+    rover_retitle(rover);
+    return ROVER_OK;
+}
+
+static rover_status_t rover_boot_engine(rover_t *rover)
+{
+    timestep_cfg_t pace = {
+        .step_s = ROVER_STEP_S,
+        .max_frame_s = ROVER_FRAME_MAX_S,
+        .max_steps = (size_t)ROVER_MAX_STEPS
+    };
+
+    bool started = input_init(&rover->input, demo_input_map()) == INPUT_OK
+                && scene_init(&rover->scene) == SCENE_OK
+                && physics_init(&rover->physics, &rover->scene) == PHYSICS_OK
+                && timestep_init(&rover->timestep, pace) == TIMESTEP_OK;
+    if (!started)
+        return rover_report(ROVER_ERR_BOOT, "engine start", 0);
+
+    render_status_t rendered = render_init(&rover->renderer);
+    if (rendered != RENDER_OK)
+        return rover_report(ROVER_ERR_BOOT, "renderer", (int)rendered);
+    rover->renderer_ready = true;
+    return ROVER_OK;
+}
+
+static rover_status_t rover_boot_demo(rover_t *rover)
+{
+    char *assets = rover->asset_root;
+
+    if (path_join(assets, (size_t)PATH_BYTES, host_base_path(), ROVER_ASSET_DIR) != PATH_OK)
+        return rover_report(ROVER_ERR_BOOT, "asset path", 0);
+
+    demo_host_t host = {
+        .scene = &rover->scene,
+        .physics = &rover->physics,
+        .camera = &rover->camera,
+        .control = &rover->control,
+        .input = &rover->input,
+        .asset_root = assets
+    };
+    demo_status_t loaded = demo_init(&rover->demo, host);
+    if (loaded != DEMO_OK) {
+        fprintf(stderr, "rover: assets expected under %s\n", assets);
+        return rover_report(ROVER_ERR_BOOT, "demo", (int)loaded);
+    }
+    return ROVER_OK;
+}
+
+static rover_status_t rover_report(rover_status_t status, const char *what, int code)
+{
+    fprintf(stderr, "rover: %s failed (status %d)\n", what, code);
+    return status;
+}
+
+static float rover_elapsed_s(rover_t *rover)
+{
+    uint64_t now_ns = host_ticks_ns();
+    float elapsed_s = (float)(now_ns - rover->prev_ns) / ROVER_NS_PER_S;
+
+    rover->prev_ns = now_ns;
+    return elapsed_s;
+}
+
+static rover_status_t rover_simulate(rover_t *rover, float frame_s)
+{
+    size_t steps = 0;
+
+    if (timestep_advance(&rover->timestep, &steps, frame_s) != TIMESTEP_OK)
+        return rover_report(ROVER_ERR_STEP, "timestep", 0);
+    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
+    for (size_t step = 0; step < steps; step++)
+        ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+    return rover_from_demo(demo_finish_frame(&rover->demo));
+}
+
+static rover_status_t rover_from_demo(demo_status_t status)
+{
+    if (status != DEMO_OK)
+        return rover_report(ROVER_ERR_STEP, "simulation", (int)status);
+    return ROVER_OK;
+}
+
+static void rover_retitle(rover_t *rover)
+{
+    char title[ROVER_TITLE_BYTES];
+    bool chase = demo_is_chasing(&rover->demo);
+    bool colliders = demo_shows_colliders(&rover->demo);
+
+    if (chase == rover->titled_chase && colliders == rover->titled_colliders)
+        return;
+    snprintf(title, sizeof(title), "nn3d rover  %s  colliders %s", chase ? "chase" : "free",
+             colliders ? "on" : "off");
+    window_set_title(rover->window, title);
+    rover->titled_chase = chase;
+    rover->titled_colliders = colliders;
+}

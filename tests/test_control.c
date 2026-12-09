@@ -1,0 +1,231 @@
+/* test_control.c: mouse look, the jump latch, and free flight. */
+
+#include "nn3d/control.h"
+#include "test.h"
+
+enum {
+    CONTROL_TEST_FORWARD = 0,
+    CONTROL_TEST_STRAFE = 1,
+    CONTROL_TEST_RISE = 2,
+    CONTROL_TEST_LOOK_X = 3,
+    CONTROL_TEST_LOOK_Y = 4,
+    CONTROL_TEST_JUMP = 5,
+    CONTROL_TEST_SETTLE_STEPS = 120
+};
+
+static const float CONTROL_TEST_STEP_S = 1.0f / 60.0f;
+static const float CONTROL_TEST_RADIUS_M = 0.5f;
+static const float CONTROL_TEST_GROUND_CELL_M = 8.0f;
+static const float CONTROL_TEST_LOOK_PX = 100.0f;
+static const float CONTROL_TEST_HUGE_PX = 100000.0f;
+
+static const control_tuning_t CONTROL_TEST_TUNING = {
+    .accel_mps2 = 20.0f,
+    .jump_mps = 5.0f,
+    .fly_mps = 6.0f,
+    .yaw_per_px = 0.01f,
+    .pitch_per_px = 0.01f,
+    .pitch_limit_rad = 1.0f
+};
+
+/* One sphere body resting on flat ground with a controller bound to it. */
+typedef struct {
+    scene_t scene;
+    physics_world_t physics;
+    terrain_t terrain;
+    input_t input;
+    control_t control;
+    size_t node;
+    size_t body;
+} control_rig_t;
+
+/* Builds the rig with scripted input and lets the sphere settle.
+ * False when setup fails; the caller still calls test_control_rig_deinit. */
+static bool test_control_rig_init(control_rig_t *rig);
+
+/* Releases the rig's terrain. */
+static void test_control_rig_deinit(control_rig_t *rig);
+
+/* Runs fixed physics steps with the controller driving. */
+static bool test_control_step(control_rig_t *rig, size_t steps);
+
+/* A jump pressed on a frame that runs no step still happens on the next. */
+static void test_control_jump_latch(void);
+
+/* Mouse right turns the body right, which decreases yaw. */
+static void test_control_look(void);
+
+/* Kinematic flight moves along the view and clamps pitch. */
+static void test_control_free(void);
+
+/* Unattached and NULL controllers are rejected. */
+static void test_control_errors(void);
+
+void test_control_run(void)
+{
+    test_control_jump_latch();
+    test_control_look();
+    test_control_free();
+    test_control_errors();
+}
+
+static bool test_control_rig_init(control_rig_t *rig)
+{
+    input_map_t no_binds = { .axes = NULL, .axis_count = 0, .edges = NULL, .edge_count = 0 };
+    vec3_t start = vec_make(0.0f, CONTROL_TEST_RADIUS_M, 0.0f);
+
+    rig->terrain = (terrain_t){ .height_m = NULL };
+    bool built = input_init(&rig->input, no_binds) == INPUT_OK
+              && scene_init(&rig->scene) == SCENE_OK
+              && physics_init(&rig->physics, &rig->scene) == PHYSICS_OK
+              && terrain_init_flat(&rig->terrain, TERRAIN_MIN_GRID, CONTROL_TEST_GROUND_CELL_M,
+                                   0.0f) == TERRAIN_OK
+              && test_add_root(&rig->scene, &rig->node, start);
+    if (!test_check(built, "control rig"))
+        return false;
+
+    physics_desc_t desc = {
+        .node = rig->node,
+        .shape = PHYSICS_SHAPE_SPHERE,
+        .radius_m = CONTROL_TEST_RADIUS_M,
+        .inverse_mass = 1.0f
+    };
+    control_cfg_t cfg = {
+        .scene = &rig->scene,
+        .physics = &rig->physics,
+        .input = &rig->input,
+        .actions = {
+            .forward = CONTROL_TEST_FORWARD, .strafe = CONTROL_TEST_STRAFE,
+            .rise = CONTROL_TEST_RISE, .look_x = CONTROL_TEST_LOOK_X,
+            .look_y = CONTROL_TEST_LOOK_Y, .jump = CONTROL_TEST_JUMP
+        },
+        .tuning = CONTROL_TEST_TUNING
+    };
+    input_script_enable(&rig->input, true);
+    built = physics_add(&rig->physics, &rig->body, desc) == PHYSICS_OK
+         && control_init(&rig->control, cfg) == CONTROL_OK
+         && control_attach(&rig->control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS)
+            == CONTROL_OK;
+    if (!test_check(built, "control rig body"))
+        return false;
+    return test_check(test_control_step(rig, (size_t)CONTROL_TEST_SETTLE_STEPS), "rig settles");
+}
+
+static void test_control_rig_deinit(control_rig_t *rig)
+{
+    terrain_deinit(&rig->terrain);
+}
+
+static bool test_control_step(control_rig_t *rig, size_t steps)
+{
+    for (size_t step = 0; step < steps; step++) {
+        scene_update(&rig->scene);
+        if (control_drive(&rig->control, CONTROL_TEST_STEP_S) != CONTROL_OK)
+            return false;
+        if (physics_step(&rig->physics, &rig->terrain, CONTROL_TEST_STEP_S) != PHYSICS_OK)
+            return false;
+    }
+    return true;
+}
+
+static void test_control_jump_latch(void)
+{
+    control_rig_t rig;
+    vec3_t velocity = vec_zero();
+    bool grounded = false;
+
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    physics_grounded(&rig.physics, &grounded, rig.body);
+    test_check(grounded, "sphere rests before the jump");
+
+    /* Frame one: the press arrives but the frame is too short to step. */
+    input_script_press(&rig.input, CONTROL_TEST_JUMP, true);
+    test_check(control_latch(&rig.control) == CONTROL_OK, "latch");
+    input_script_press(&rig.input, CONTROL_TEST_JUMP, false);
+
+    /* Frame two: no press this frame, one step runs. */
+    test_check(control_latch(&rig.control) == CONTROL_OK, "latch again");
+    test_check(test_control_step(&rig, 1), "step after latch");
+    physics_velocity(&rig.physics, &velocity, rig.body);
+    test_check(velocity.y > 0.0f, "jump survives a frame with no step");
+    test_check(!rig.control.jump_latched, "latch is spent by the step");
+
+    /* In the air a second press is spent without a second lift. */
+    input_script_press(&rig.input, CONTROL_TEST_JUMP, true);
+    control_latch(&rig.control);
+    input_script_press(&rig.input, CONTROL_TEST_JUMP, false);
+    test_check(test_control_step(&rig, 1), "step in the air");
+    test_check(!rig.control.jump_latched, "airborne press does not queue a jump");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_look(void)
+{
+    control_rig_t rig;
+    vec3_t euler = vec_zero();
+
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    input_script_axis(&rig.input, CONTROL_TEST_LOOK_X, CONTROL_TEST_LOOK_PX);
+    input_script_axis(&rig.input, CONTROL_TEST_LOOK_Y, CONTROL_TEST_LOOK_PX);
+    test_check(control_look(&rig.control) == CONTROL_OK, "look");
+    scene_euler(&rig.scene, &euler, rig.node);
+    test_check(test_near(euler.y, -CONTROL_TEST_LOOK_PX * CONTROL_TEST_TUNING.yaw_per_px),
+               "mouse right decreases yaw");
+    test_check(test_near(euler.x, 0.0f), "a driven body does not pitch");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_free(void)
+{
+    control_rig_t rig;
+    size_t free_node = 0;
+    vec3_t euler = vec_zero();
+    vec3_t position = vec_zero();
+
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    if (test_check(test_add_root(&rig.scene, &free_node, vec_zero()), "free node")) {
+        control_attach(&rig.control, free_node, NN_NONE, CONTROL_DRIVE_KINEMATIC);
+        input_script_axis(&rig.input, CONTROL_TEST_LOOK_Y, -CONTROL_TEST_HUGE_PX);
+        control_look(&rig.control);
+        scene_euler(&rig.scene, &euler, free_node);
+        test_check(test_near(euler.x, CONTROL_TEST_TUNING.pitch_limit_rad), "pitch is clamped");
+        scene_set_euler(&rig.scene, free_node, vec_zero());
+        scene_update(&rig.scene);
+        input_script_axis(&rig.input, CONTROL_TEST_FORWARD, 1.0f);
+        test_check(control_drive(&rig.control, 1.0f) == CONTROL_OK, "free drive");
+        scene_position(&rig.scene, &position, free_node);
+        test_check(test_near_vec(position, vec_make(0.0f, 0.0f, -CONTROL_TEST_TUNING.fly_mps)),
+                   "free flight follows -Z at fly speed");
+    }
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_errors(void)
+{
+    control_rig_t rig;
+    control_t fresh;
+    control_cfg_t no_scene = { .scene = NULL };
+
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    test_check(control_init(&fresh, no_scene) == CONTROL_ERR_ARG, "init without scene");
+    test_check(control_init(&fresh, rig.control.cfg) == CONTROL_OK, "fresh init");
+    test_check(control_look(&fresh) == CONTROL_ERR_ARG, "look unattached");
+    test_check(control_drive(&fresh, CONTROL_TEST_STEP_S) == CONTROL_ERR_ARG, "drive unattached");
+    test_check(control_attach(&fresh, rig.node, NN_NONE, CONTROL_DRIVE_PHYSICS)
+               == CONTROL_ERR_ARG, "physics drive needs a body");
+    test_check(control_drive(&rig.control, -1.0f) == CONTROL_ERR_ARG, "negative dt");
+    test_check(control_latch(NULL) == CONTROL_ERR_ARG, "latch null");
+    test_control_rig_deinit(&rig);
+}

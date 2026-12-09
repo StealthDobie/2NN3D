@@ -1,0 +1,1 @@
+The only code that includes SDL. `window.c` owns the window and GL context, `host.c` the base path and clock, and `entry.c` the process entry point: it implements SDL3's main callbacks, feeds events into the game's `input_t`, and calls the four `game_*` functions. `entry.c` is its own library, `nn3d_main`, so tests and tools keep their own `main`.
