@@ -34,6 +34,7 @@ target_compile_options(nn3d_stb PRIVATE -w)
 # nn3d_core: math, scene, physics, terrain, input state, OBJ parsing.
 # No SDL and no OpenGL, so it builds and tests headless.
 add_library(nn3d_core STATIC
+    src/core/generation.c
     src/core/id.c
     src/core/quat.c
     src/core/vec.c

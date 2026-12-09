@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stddef.h>
 
+#include "generation.h"
 #include "nn3d/id.h"
 #include "nn3d/scene.h"
 
@@ -69,10 +70,38 @@ scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent)
     size_t slot = scene_find_free_slot(scene, first);
     if (slot == SCENE_MAX_NODES)
         return SCENE_ERR_FULL;
+    uint64_t generation = nn_issue_generation();
+    if (generation == 0)
+        return SCENE_ERR_GENERATIONS;
     scene_clear_node(&scene->nodes[slot], parent);
+    scene->nodes[slot].generation = generation;
     *out_node = slot;
     if (slot == scene->count)
         scene->count++;
+    return SCENE_OK;
+}
+
+scene_status_t scene_capture_ref(const scene_t *scene, nn_ref_t *out, size_t node)
+{
+    if (out == NULL)
+        return SCENE_ERR_ARG;
+    SCENE_TRY(scene_validate(scene, node));
+    *out = (nn_ref_t){ .slot = node, .generation = scene->nodes[node].generation };
+    return SCENE_OK;
+}
+
+scene_status_t scene_resolve_ref(const scene_t *scene, size_t *out, nn_ref_t ref)
+{
+    if (out == NULL)
+        return SCENE_ERR_ARG;
+    if (scene == NULL)
+        return SCENE_ERR_ARG;
+    if (ref.slot >= SCENE_MAX_NODES || ref.generation == 0)
+        return SCENE_ERR_BOUNDS;
+    if (ref.slot >= scene->count || !scene->nodes[ref.slot].occupied ||
+        scene->nodes[ref.slot].generation != ref.generation)
+        return SCENE_ERR_STALE;
+    *out = ref.slot;
     return SCENE_OK;
 }
 

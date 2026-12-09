@@ -64,8 +64,12 @@ static void test_control_free(void);
 /* Unattached and NULL controllers are rejected. */
 static void test_control_errors(void);
 
+/* Reuse of the controller's bound slots must not steer their replacement occupants. */
+static void test_control_replaced(void);
+
 void test_control_run(void)
 {
+    test_control_replaced();
     test_control_jump_latch();
     test_control_look();
     test_control_between_steps();
@@ -274,5 +278,22 @@ static void test_control_errors(void)
                == CONTROL_ERR_ARG, "physics drive needs a body");
     test_check(control_drive(&rig.control, -1.0f) == CONTROL_ERR_ARG, "negative dt");
     test_check(control_latch(NULL) == CONTROL_ERR_ARG, "latch null");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_replaced(void)
+{
+    control_rig_t rig = {0};
+    if (test_control_rig_init(&rig)) {
+        physics_desc_t desc = { .node = rig.node };
+        test_check(physics_remove(&rig.physics, rig.body) == PHYSICS_OK &&
+                   physics_add(&rig.physics, &rig.body, desc) == PHYSICS_OK, "replace driven body");
+        test_check(control_drive(&rig.control, CONTROL_TEST_STEP_S) == CONTROL_ERR_PHYSICS,
+                   "controller rejects replacement body");
+        test_check(scene_remove(&rig.scene, rig.node) == SCENE_OK &&
+                   scene_add(&rig.scene, &rig.node, NN_NONE) == SCENE_OK, "replace driven node");
+        test_check(control_look(&rig.control) == CONTROL_ERR_SCENE,
+                   "controller rejects replacement node");
+    }
     test_control_rig_deinit(&rig);
 }

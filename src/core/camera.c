@@ -14,6 +14,9 @@
             return camera_try_s_;               \
     } while (0)
 
+/* Rejects a removed camera or follow node before accessing its slot. */
+static camera_status_t camera_validate_binding(const camera_t *camera, const scene_t *scene);
+
 /* Maps a scene status into CAMERA_ERR_SCENE. */
 static camera_status_t camera_from_scene(scene_status_t status);
 
@@ -54,8 +57,8 @@ camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg)
 
     *camera = (camera_t){
         .cfg = cfg,
-        .node = NN_NONE,
-        .follow = NN_NONE,
+        .node = NN_REF_NONE,
+        .follow = NN_REF_NONE,
         .boom_rad = cfg.chase.boom_min_rad
     };
     return CAMERA_OK;
@@ -68,10 +71,14 @@ camera_status_t camera_attach(camera_t *camera, scene_t *scene, size_t camera_no
     if (nn_is_none(camera_node) || nn_is_none(follow))
         return CAMERA_ERR_ARG;
 
-    camera->node = camera_node;
-    camera->follow = follow;
+    nn_ref_t node_ref = {0};
+    nn_ref_t follow_ref = {0};
+    CAMERA_TRY(camera_from_scene(scene_capture_ref(scene, &node_ref, camera_node)));
+    CAMERA_TRY(camera_from_scene(scene_capture_ref(scene, &follow_ref, follow)));
     CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera_node, follow)));
     CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera_node, SCENE_POSE_MANUAL)));
+    camera->node = node_ref;
+    camera->follow = follow_ref;
     return camera_write_chase(camera, scene, 1);
 }
 
@@ -81,17 +88,16 @@ camera_status_t camera_detach(camera_t *camera, scene_t *scene)
 
     if (camera == NULL || scene == NULL)
         return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->node))
-        return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, scene));
 
-    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node)));
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node.slot)));
     vec3_t position = mat_translation(world);
     vec3_t euler = camera_euler_from_forward(mat_forward(world));
-    CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera->node, NN_NONE)));
-    CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera->node, SCENE_POSE_TRS)));
-    CAMERA_TRY(camera_from_scene(scene_set_position(scene, camera->node, position)));
-    CAMERA_TRY(camera_from_scene(scene_set_euler(scene, camera->node, euler)));
-    camera->follow = NN_NONE;
+    CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera->node.slot, NN_NONE)));
+    CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera->node.slot, SCENE_POSE_TRS)));
+    CAMERA_TRY(camera_from_scene(scene_set_position(scene, camera->node.slot, position)));
+    CAMERA_TRY(camera_from_scene(scene_set_euler(scene, camera->node.slot, euler)));
+    camera->follow = NN_REF_NONE;
     return CAMERA_OK;
 }
 
@@ -110,9 +116,8 @@ camera_status_t camera_update(camera_t *camera, scene_t *scene)
 {
     if (camera == NULL || scene == NULL)
         return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->node))
-        return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->follow))
+    CAMERA_TRY(camera_validate_binding(camera, scene));
+    if (nn_ref_is_none(camera->follow))
         return CAMERA_OK;
     return camera_write_chase(camera, scene, 1);
 }
@@ -120,18 +125,19 @@ camera_status_t camera_update(camera_t *camera, scene_t *scene)
 camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
                                          const terrain_t *terrain, const physics_world_t *world)
 {
-    if (camera == NULL || scene == NULL || nn_is_none(camera->node))
+    if (camera == NULL || scene == NULL || nn_ref_is_none(camera->node))
         return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, scene));
     if (world != NULL && world->scene != scene)
         return CAMERA_ERR_ARG;
-    if (nn_is_none(camera->follow))
+    if (nn_ref_is_none(camera->follow))
         return CAMERA_OK;
     mat4_t parent = mat_identity();
-    CAMERA_TRY(camera_from_scene(scene_world(scene, &parent, camera->follow)));
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &parent, camera->follow.slot)));
     camera_chase_t chase = camera->cfg.chase;
     vec3_t boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
     vec3_t target = vec_make(0, chase.look_height_m, 0);
-    physics_ray_t ray = { .clearance_m = chase.clearance_m, .ignore_node = camera->follow,
+    physics_ray_t ray = { .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot,
                           .start = mat_mul_point(parent, target),
                          .delta = mat_mul_dir(parent, vec_sub(boom, target)) };
     float ground = 1;
@@ -156,7 +162,8 @@ camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t
 
     if (camera == NULL || scene == NULL || out_view == NULL)
         return CAMERA_ERR_ARG;
-    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node)));
+    CAMERA_TRY(camera_validate_binding(camera, scene));
+    CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node.slot)));
     return camera_from_mat(mat_rigid_inverse(out_view, world));
 }
 
@@ -172,6 +179,18 @@ camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection
         .far_m = camera->cfg.lens.far_m
     };
     return camera_from_mat(mat_perspective(out_projection, frustum));
+}
+
+static camera_status_t camera_validate_binding(const camera_t *camera, const scene_t *scene)
+{
+    assert(camera != NULL && scene != NULL);
+    if (nn_ref_is_none(camera->node))
+        return CAMERA_ERR_ARG;
+    size_t slot = NN_NONE;
+    CAMERA_TRY(camera_from_scene(scene_resolve_ref(scene, &slot, camera->node)));
+    if (!nn_ref_is_none(camera->follow))
+        return camera_from_scene(scene_resolve_ref(scene, &slot, camera->follow));
+    return CAMERA_OK;
 }
 
 static camera_status_t camera_from_scene(scene_status_t status)
@@ -197,11 +216,11 @@ static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, floa
     vec3_t target = vec_make(0.0f, chase.look_height_m, 0.0f);
     mat4_t local = mat_identity();
 
-    assert(!nn_is_none(camera->node));
+    assert(!nn_ref_is_none(camera->node));
     CAMERA_TRY(camera_from_mat(mat_camera_world(&local, boom, target, vec_up())));
     vec3_t eye = vec_add(target, vec_scale(vec_sub(boom, target), fraction));
     local = mat_mul(mat_translate(vec_sub(eye, boom)), local);
-    return camera_from_scene(scene_set_local(scene, camera->node, local));
+    return camera_from_scene(scene_set_local(scene, camera->node.slot, local));
 }
 
 static bool camera_cfg_is_valid(camera_cfg_t cfg)
