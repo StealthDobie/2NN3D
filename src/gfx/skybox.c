@@ -57,6 +57,54 @@ static skybox_status_t sky_from_mesh(mesh_status_t status);
 /* Maps a texture failure onto a skybox status. */
 static skybox_status_t sky_from_texture(texture_status_t status);
 
+skybox_t skybox_empty(void)
+{
+    return (skybox_t){ .mesh = mesh_empty(), .texture = texture_empty() };
+}
+
+skybox_status_t skybox_load(skybox_t *out, const char *const *paths)
+{
+    if (out == NULL || paths == NULL)
+        return SKYBOX_ERR_ARG;
+    *out = skybox_empty();
+    mesh_cpu_t cpu = {0};
+    mesh_status_t mesh_status = sky_build_cpu(&cpu);
+    if (mesh_status != MESH_OK) {
+        mesh_cpu_deinit(&cpu);
+        return sky_from_mesh(mesh_status);
+    }
+    mesh_status = mesh_upload(&out->mesh, &cpu);
+    mesh_cpu_deinit(&cpu);
+    if (mesh_status != MESH_OK)
+        return sky_from_mesh(mesh_status);
+    texture_status_t texture_status = texture_load_cube(&out->texture, paths);
+    if (texture_status != TEXTURE_OK) {
+        skybox_deinit(out);
+        return sky_from_texture(texture_status);
+    }
+    assert(mesh_is_live(out->mesh));
+    assert(texture_is_live(out->texture));
+    return SKYBOX_OK;
+}
+
+void skybox_draw(const skybox_t *sky)
+{
+    assert(sky != NULL);
+    assert(mesh_is_live(sky->mesh));
+    assert(texture_is_live(sky->texture));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, (GLuint)sky->texture.id);
+    mesh_draw(sky->mesh);
+}
+
+void skybox_deinit(skybox_t *sky)
+{
+    if (sky == NULL)
+        return;
+    mesh_deinit(&sky->mesh);
+    texture_deinit(&sky->texture);
+}
+
 static mesh_status_t sky_build_cpu(mesh_cpu_t *out_cpu)
 {
     out_cpu->vertices = calloc((size_t)SKY_CORNERS, sizeof(mesh_vertex_t));
@@ -84,60 +132,4 @@ static skybox_status_t sky_from_texture(texture_status_t status)
     if (status != TEXTURE_OK)
         return SKYBOX_ERR_TEXTURE;
     return SKYBOX_OK;
-}
-
-skybox_t skybox_empty(void)
-{
-    skybox_t sky;
-
-    sky.mesh = mesh_empty();
-    sky.texture = texture_empty();
-    return sky;
-}
-
-skybox_status_t skybox_load(skybox_t *out, const char *const *paths)
-{
-    mesh_cpu_t cpu;
-    mesh_status_t mesh_status = MESH_OK;
-    texture_status_t texture_status = TEXTURE_OK;
-
-    memset(&cpu, 0, sizeof(cpu));
-    if (out == NULL || paths == NULL)
-        return SKYBOX_ERR_ARG;
-    *out = skybox_empty();
-    mesh_status = sky_build_cpu(&cpu);
-    if (mesh_status != MESH_OK) {
-        mesh_cpu_deinit(&cpu);
-        return sky_from_mesh(mesh_status);
-    }
-    mesh_status = mesh_upload(&out->mesh, &cpu);
-    mesh_cpu_deinit(&cpu);
-    if (mesh_status != MESH_OK)
-        return sky_from_mesh(mesh_status);
-    texture_status = texture_load_cube(&out->texture, paths);
-    if (texture_status != TEXTURE_OK) {
-        skybox_deinit(out);
-        return sky_from_texture(texture_status);
-    }
-    assert(mesh_is_live(out->mesh));
-    assert(texture_is_live(out->texture));
-    return SKYBOX_OK;
-}
-
-void skybox_draw(const skybox_t *sky)
-{
-    assert(sky != NULL);
-    assert(mesh_is_live(sky->mesh));
-    assert(texture_is_live(sky->texture));
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, (GLuint)sky->texture.id);
-    mesh_draw(sky->mesh);
-}
-
-void skybox_deinit(skybox_t *sky)
-{
-    if (sky == NULL)
-        return;
-    mesh_deinit(&sky->mesh);
-    texture_deinit(&sky->texture);
 }

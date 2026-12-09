@@ -165,344 +165,12 @@ static void render_colliders(renderer_t *renderer, const render_pass_t *pass);
 /* Uploads queued lines and draws them in one colour. */
 static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t color);
 
-static render_status_t render_validate(const renderer_t *renderer, const render_pass_t *pass)
-{
-    if (renderer == NULL || pass == NULL)
-        return RENDER_ERR_ARG;
-    if (pass->scene == NULL || pass->camera == NULL)
-        return RENDER_ERR_ARG;
-    if (pass->width_px <= 0 || pass->height_px <= 0)
-        return RENDER_ERR_ARG;
-    if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
-        return RENDER_ERR_ARG;
-    return RENDER_OK;
-}
-
-static render_status_t render_from_camera(camera_status_t status)
-{
-    if (status != CAMERA_OK)
-        return RENDER_ERR_CAMERA;
-    return RENDER_OK;
-}
-
-static render_status_t render_load(renderer_t *renderer)
-{
-    bool built = shader_build(&renderer->mesh, GLSL_MESH_VERT, GLSL_MESH_FRAG) == SHADER_OK
-              && shader_build(&renderer->sky, GLSL_SKY_VERT, GLSL_SKY_FRAG) == SHADER_OK
-              && shader_build(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG) == SHADER_OK;
-
-    if (built)
-        return RENDER_OK;
-    shader_deinit(&renderer->mesh);
-    shader_deinit(&renderer->sky);
-    shader_deinit(&renderer->line);
-    return RENDER_ERR_SHADER;
-}
-
-static void render_cache(renderer_t *renderer)
-{
-    renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
-    renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
-    renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
-    renderer->mesh_tint = shader_uniform(renderer->mesh, "u_tint");
-    renderer->mesh_albedo = shader_uniform(renderer->mesh, "u_albedo");
-    renderer->mesh_fog_color = shader_uniform(renderer->mesh, "u_fog_color");
-    renderer->mesh_fog_density = shader_uniform(renderer->mesh, "u_fog_density");
-    renderer->mesh_ambient = shader_uniform(renderer->mesh, "u_ambient");
-    renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
-    renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
-    renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
-    renderer->line_color = shader_uniform(renderer->line, "u_color");
-}
-
-static void render_delete_buffer(uint32_t *name)
-{
-    GLuint gl_name = 0;
-
-    if (name == NULL || *name == 0)
-        return;
-    gl_name = (GLuint)*name;
-    glDeleteBuffers(1, &gl_name);
-    *name = 0;
-}
-
-static void render_delete_array(uint32_t *name)
-{
-    GLuint gl_name = 0;
-
-    if (name == NULL || *name == 0)
-        return;
-    gl_name = (GLuint)*name;
-    glDeleteVertexArrays(1, &gl_name);
-    *name = 0;
-}
-
-static render_status_t render_make_lines(renderer_t *renderer)
-{
-    GLuint vao = 0;
-    GLuint vbo = 0;
-
-    glGenVertexArrays(1, &vao);
-    glGenBuffers(1, &vbo);
-    if (vao == 0 || vbo == 0) {
-        if (vbo != 0)
-            glDeleteBuffers(1, &vbo);
-        if (vao != 0)
-            glDeleteVertexArrays(1, &vao);
-        return RENDER_ERR_GL;
-    }
-    glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glEnableVertexAttribArray(RENDER_ATTRIB_POSITION);
-    glVertexAttribPointer(RENDER_ATTRIB_POSITION, RENDER_POSITION_FLOATS, GL_FLOAT, GL_FALSE,
-                          (GLsizei)sizeof(render_vert_t), 0);
-    glBindVertexArray(0);
-    renderer->line_vao = (uint32_t)vao;
-    renderer->line_vbo = (uint32_t)vbo;
-    assert(renderer->line_vao != 0);
-    return RENDER_OK;
-}
-
-static void render_viewport(int32_t width_px, int32_t height_px)
-{
-    glViewport(0, 0, (GLsizei)width_px, (GLsizei)height_px);
-}
-
-static void render_clear(vec3_t color)
-{
-    glClearColor(color.x, color.y, color.z, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-}
-
-static void render_mesh_state(void)
-{
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glEnable(GL_CULL_FACE);
-    glCullFace(GL_BACK);
-    glFrontFace(GL_CCW);
-}
-
-static mat4_t render_view_rotation(mat4_t view)
-{
-    mat4_t spin = view;
-    size_t column = (size_t)RENDER_TRANSLATION_COL * (size_t)MAT_ORDER;
-
-    spin.m[column + (size_t)RENDER_ROW_X] = 0.0f;
-    spin.m[column + (size_t)RENDER_ROW_Y] = 0.0f;
-    spin.m[column + (size_t)RENDER_ROW_Z] = 0.0f;
-    return spin;
-}
-
-static void render_mat4(int32_t location, mat4_t matrix)
-{
-    if (location < 0)
-        return;
-    glUniformMatrix4fv((GLint)location, 1, GL_FALSE, matrix.m);
-}
-
-static void render_mat3(int32_t location, const float *matrix)
-{
-    if (location < 0)
-        return;
-    glUniformMatrix3fv((GLint)location, 1, GL_FALSE, matrix);
-}
-
-static void render_vec3(int32_t location, vec3_t value)
-{
-    if (location < 0)
-        return;
-    glUniform3f((GLint)location, value.x, value.y, value.z);
-}
-
-static void render_sampler(int32_t location, int32_t unit)
-{
-    if (location < 0)
-        return;
-    glUniform1i((GLint)location, (GLint)unit);
-}
-
-static void render_identity_normal(float *out_normal)
-{
-    size_t idx = 0;
-
-    for (idx = 0; idx < (size_t)MAT_NORMAL_FLOATS; idx++)
-        out_normal[idx] = 0.0f;
-    out_normal[(size_t)RENDER_AXIS_X * (size_t)RENDER_NORMAL_STRIDE + (size_t)RENDER_AXIS_X] = 1.0f;
-    out_normal[(size_t)RENDER_AXIS_Y * (size_t)RENDER_NORMAL_STRIDE + (size_t)RENDER_AXIS_Y] = 1.0f;
-    out_normal[(size_t)RENDER_AXIS_Z * (size_t)RENDER_NORMAL_STRIDE + (size_t)RENDER_AXIS_Z] = 1.0f;
-}
-
-static void render_fill_normal(float *out_normal, mat4_t model)
-{
-    if (mat_normal(out_normal, (size_t)MAT_NORMAL_FLOATS, model) != MAT_OK)
-        render_identity_normal(out_normal);
-}
-
-static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node)
-{
-    mat4_t mvp = mat_identity();
-    float normal[MAT_NORMAL_FLOATS];
-
-    if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
-        return;
-    mvp = mat_mul(view_proj, node->world);
-    if (!mat_sphere_visible(mvp, node->mesh.radius_m))
-        return;
-    render_fill_normal(normal, node->world);
-    render_mat4(renderer->mesh_mvp, mvp);
-    render_mat3(renderer->mesh_normal, normal);
-    render_vec3(renderer->mesh_tint, node->material.tint);
-    glUniform1f((GLint)renderer->mesh_fog_density, node->material.fog_per_m);
-    texture_bind(node->texture, (uint32_t)RENDER_TEXTURE_UNIT);
-    mesh_draw(node->mesh);
-}
-
-static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj)
-{
-    const scene_t *scene = pass->scene;
-
-    assert(scene->count <= (size_t)SCENE_MAX_NODES);
-    shader_use(renderer->mesh);
-    render_vec3(renderer->mesh_light, pass->env.light_dir);
-    render_vec3(renderer->mesh_fog_color, pass->env.clear_color);
-    render_sampler(renderer->mesh_albedo, RENDER_TEXTURE_UNIT);
-    if (renderer->mesh_ambient >= 0)
-        glUniform1f((GLint)renderer->mesh_ambient, pass->env.ambient);
-    for (size_t idx = 0; idx < scene->count; idx++) {
-        if (scene->nodes[idx].occupied)
-            render_node(renderer, view_proj, &scene->nodes[idx]);
-    }
-}
-
-static void render_sky(renderer_t *renderer, const skybox_t *sky, mat4_t view, mat4_t projection)
-{
-    mat4_t view_proj = mat_mul(projection, render_view_rotation(view));
-
-    glDepthMask(GL_FALSE);
-    glDisable(GL_CULL_FACE);
-    shader_use(renderer->sky);
-    render_mat4(renderer->sky_view_proj, view_proj);
-    render_sampler(renderer->sky_sampler, RENDER_TEXTURE_UNIT);
-    skybox_draw(sky);
-    glDepthMask(GL_TRUE);
-    glEnable(GL_CULL_FACE);
-}
-
-static void render_push(renderer_t *renderer, vec3_t point)
-{
-    render_vert_t *vert = NULL;
-
-    assert(renderer->line_count < (size_t)RENDER_MAX_LINE_VERTS);
-    vert = &renderer->line_verts[renderer->line_count];
-    vert->x = point.x;
-    vert->y = point.y;
-    vert->z = point.z;
-    renderer->line_count += 1;
-}
-
-static vec3_t render_ring_offset(float radius, float angle, render_axis_t axis)
-{
-    float along = cosf(angle) * radius;
-    float across = sinf(angle) * radius;
-
-    if (axis == RENDER_AXIS_X)
-        return vec_make(0.0f, along, across);
-    if (axis == RENDER_AXIS_Y)
-        return vec_make(along, 0.0f, across);
-    return vec_make(along, across, 0.0f);
-}
-
-static void render_ring(renderer_t *renderer, vec3_t center, float radius, render_axis_t axis)
-{
-    size_t seg = 0;
-
-    for (seg = 0; seg < (size_t)RENDER_CIRCLE_SEGMENTS; seg++) {
-        float a0 = RENDER_TAU * (float)seg / (float)RENDER_CIRCLE_SEGMENTS;
-        float a1 = RENDER_TAU * (float)(seg + 1) / (float)RENDER_CIRCLE_SEGMENTS;
-
-        render_push(renderer, vec_add(center, render_ring_offset(radius, a0, axis)));
-        render_push(renderer, vec_add(center, render_ring_offset(radius, a1, axis)));
-    }
-}
-
-static void render_sphere(renderer_t *renderer, vec3_t center, float radius)
-{
-    assert(radius > 0.0f);
-    render_ring(renderer, center, radius, RENDER_AXIS_X);
-    render_ring(renderer, center, radius, RENDER_AXIS_Y);
-    render_ring(renderer, center, radius, RENDER_AXIS_Z);
-}
-
-static vec3_t render_box_corner(vec3_t center, vec3_t half, size_t corner)
-{
-    vec3_t sign = RENDER_CORNER_SIGNS[corner];
-
-    assert(corner < (size_t)RENDER_BOX_CORNERS);
-    return vec_add(center, vec_make(sign.x * half.x, sign.y * half.y, sign.z * half.z));
-}
-
-static void render_box(renderer_t *renderer, vec3_t center, vec3_t half)
-{
-    size_t edge = 0;
-
-    for (edge = 0; edge < (size_t)RENDER_BOX_EDGES; edge++) {
-        size_t a = (size_t)RENDER_EDGES[edge][0];
-        size_t b = (size_t)RENDER_EDGES[edge][1];
-
-        render_push(renderer, render_box_corner(center, half, a));
-        render_push(renderer, render_box_corner(center, half, b));
-    }
-}
-
-static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)
-{
-    vec3_t center = vec_zero();
-
-    if (scene_world_position(scene, &center, body->node) != SCENE_OK)
-        return;
-    if (body->shape == PHYSICS_SHAPE_SPHERE)
-        render_sphere(renderer, center, body->radius_m);
-    else
-        render_box(renderer, center, body->half_m);
-}
-
-static void render_colliders(renderer_t *renderer, const render_pass_t *pass)
-{
-    const physics_world_t *physics = pass->physics;
-
-    renderer->line_count = 0;
-    if (physics == NULL)
-        return;
-    assert(physics->count <= (size_t)PHYSICS_MAX_BODIES);
-    for (size_t idx = 0; idx < physics->count; idx++)
-        render_body(renderer, pass->scene, &physics->bodies[idx]);
-}
-
-static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t color)
-{
-    if (renderer->line_count == 0)
-        return;
-    glDisable(GL_DEPTH_TEST);
-    shader_use(renderer->line);
-    render_mat4(renderer->line_mvp, view_proj);
-    render_vec3(renderer->line_color, color);
-    glBindVertexArray((GLuint)renderer->line_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)renderer->line_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(renderer->line_count * sizeof(render_vert_t)),
-                 renderer->line_verts, GL_DYNAMIC_DRAW);
-    glDrawArrays(GL_LINES, 0, (GLsizei)renderer->line_count);
-    glEnable(GL_DEPTH_TEST);
-}
-
 render_status_t render_init(renderer_t *renderer)
 {
-    render_status_t status = RENDER_OK;
-
     if (renderer == NULL)
         return RENDER_ERR_ARG;
     memset(renderer, 0, sizeof(*renderer));
-    status = render_load(renderer);
+    render_status_t status = render_load(renderer);
     if (status != RENDER_OK)
         return status;
     render_cache(renderer);
@@ -516,13 +184,11 @@ render_status_t render_init(renderer_t *renderer)
 
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
 {
-    mat4_t view = mat_identity();
-    mat4_t projection = mat_identity();
-    float aspect = 0.0f;
-
     RENDER_TRY(render_validate(renderer, pass));
-    aspect = (float)pass->width_px / (float)pass->height_px;
+    float aspect = (float)pass->width_px / (float)pass->height_px;
+    mat4_t view = mat_identity();
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
+    mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     render_viewport(pass->width_px, pass->height_px);
     render_mesh_state();
@@ -560,4 +226,319 @@ void render_deinit(renderer_t *renderer)
     render_delete_buffer(&renderer->line_vbo);
     render_delete_array(&renderer->line_vao);
     renderer->line_count = 0;
+}
+
+static render_status_t render_load(renderer_t *renderer)
+{
+    bool built = shader_build(&renderer->mesh, GLSL_MESH_VERT, GLSL_MESH_FRAG) == SHADER_OK
+              && shader_build(&renderer->sky, GLSL_SKY_VERT, GLSL_SKY_FRAG) == SHADER_OK
+              && shader_build(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG) == SHADER_OK;
+
+    if (built)
+        return RENDER_OK;
+    shader_deinit(&renderer->mesh);
+    shader_deinit(&renderer->sky);
+    shader_deinit(&renderer->line);
+    return RENDER_ERR_SHADER;
+}
+
+static void render_cache(renderer_t *renderer)
+{
+    renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
+    renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
+    renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
+    renderer->mesh_tint = shader_uniform(renderer->mesh, "u_tint");
+    renderer->mesh_albedo = shader_uniform(renderer->mesh, "u_albedo");
+    renderer->mesh_fog_color = shader_uniform(renderer->mesh, "u_fog_color");
+    renderer->mesh_fog_density = shader_uniform(renderer->mesh, "u_fog_density");
+    renderer->mesh_ambient = shader_uniform(renderer->mesh, "u_ambient");
+    renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
+    renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
+    renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
+    renderer->line_color = shader_uniform(renderer->line, "u_color");
+}
+
+static render_status_t render_make_lines(renderer_t *renderer)
+{
+    GLuint vao = 0;
+
+    glGenVertexArrays(1, &vao);
+    GLuint vbo = 0;
+    glGenBuffers(1, &vbo);
+    if (vao == 0 || vbo == 0) {
+        if (vbo != 0)
+            glDeleteBuffers(1, &vbo);
+        if (vao != 0)
+            glDeleteVertexArrays(1, &vao);
+        return RENDER_ERR_GL;
+    }
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glEnableVertexAttribArray(RENDER_ATTRIB_POSITION);
+    glVertexAttribPointer(RENDER_ATTRIB_POSITION, RENDER_POSITION_FLOATS, GL_FLOAT, GL_FALSE,
+                          (GLsizei)sizeof(render_vert_t), 0);
+    glBindVertexArray(0);
+    renderer->line_vao = (uint32_t)vao;
+    renderer->line_vbo = (uint32_t)vbo;
+    assert(renderer->line_vao != 0);
+    return RENDER_OK;
+}
+
+static render_status_t render_validate(const renderer_t *renderer, const render_pass_t *pass)
+{
+    if (renderer == NULL || pass == NULL)
+        return RENDER_ERR_ARG;
+    if (pass->scene == NULL || pass->camera == NULL)
+        return RENDER_ERR_ARG;
+    if (pass->width_px <= 0 || pass->height_px <= 0)
+        return RENDER_ERR_ARG;
+    if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
+        return RENDER_ERR_ARG;
+    return RENDER_OK;
+}
+
+static render_status_t render_from_camera(camera_status_t status)
+{
+    if (status != CAMERA_OK)
+        return RENDER_ERR_CAMERA;
+    return RENDER_OK;
+}
+
+static void render_viewport(int32_t width_px, int32_t height_px)
+{
+    glViewport(0, 0, (GLsizei)width_px, (GLsizei)height_px);
+}
+
+static void render_mesh_state(void)
+{
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glFrontFace(GL_CCW);
+}
+
+static void render_clear(vec3_t color)
+{
+    glClearColor(color.x, color.y, color.z, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+static void render_sky(renderer_t *renderer, const skybox_t *sky, mat4_t view, mat4_t projection)
+{
+    mat4_t view_proj = mat_mul(projection, render_view_rotation(view));
+
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    shader_use(renderer->sky);
+    render_mat4(renderer->sky_view_proj, view_proj);
+    render_sampler(renderer->sky_sampler, RENDER_TEXTURE_UNIT);
+    skybox_draw(sky);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE);
+}
+
+static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj)
+{
+    const scene_t *scene = pass->scene;
+
+    assert(scene->count <= (size_t)SCENE_MAX_NODES);
+    shader_use(renderer->mesh);
+    render_vec3(renderer->mesh_light, pass->env.light_dir);
+    render_vec3(renderer->mesh_fog_color, pass->env.clear_color);
+    render_sampler(renderer->mesh_albedo, RENDER_TEXTURE_UNIT);
+    if (renderer->mesh_ambient >= 0)
+        glUniform1f((GLint)renderer->mesh_ambient, pass->env.ambient);
+    for (size_t idx = 0; idx < scene->count; idx++) {
+        if (scene->nodes[idx].occupied)
+            render_node(renderer, view_proj, &scene->nodes[idx]);
+    }
+}
+
+static void render_colliders(renderer_t *renderer, const render_pass_t *pass)
+{
+    const physics_world_t *physics = pass->physics;
+
+    renderer->line_count = 0;
+    if (physics == NULL)
+        return;
+    assert(physics->count <= (size_t)PHYSICS_MAX_BODIES);
+    for (size_t idx = 0; idx < physics->count; idx++)
+        render_body(renderer, pass->scene, &physics->bodies[idx]);
+}
+
+static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t color)
+{
+    if (renderer->line_count == 0)
+        return;
+    glDisable(GL_DEPTH_TEST);
+    shader_use(renderer->line);
+    render_mat4(renderer->line_mvp, view_proj);
+    render_vec3(renderer->line_color, color);
+    glBindVertexArray((GLuint)renderer->line_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)renderer->line_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(renderer->line_count * sizeof(render_vert_t)),
+                 renderer->line_verts, GL_DYNAMIC_DRAW);
+    glDrawArrays(GL_LINES, 0, (GLsizei)renderer->line_count);
+    glEnable(GL_DEPTH_TEST);
+}
+
+static void render_delete_buffer(uint32_t *name)
+{
+    if (name == NULL || *name == 0)
+        return;
+    GLuint gl_name = (GLuint)*name;
+    glDeleteBuffers(1, &gl_name);
+    *name = 0;
+}
+
+static void render_delete_array(uint32_t *name)
+{
+    if (name == NULL || *name == 0)
+        return;
+    GLuint gl_name = (GLuint)*name;
+    glDeleteVertexArrays(1, &gl_name);
+    *name = 0;
+}
+
+static mat4_t render_view_rotation(mat4_t view)
+{
+    mat4_t spin = view;
+    size_t column = (size_t)RENDER_TRANSLATION_COL * (size_t)MAT_ORDER;
+
+    spin.m[column + (size_t)RENDER_ROW_X] = 0.0f;
+    spin.m[column + (size_t)RENDER_ROW_Y] = 0.0f;
+    spin.m[column + (size_t)RENDER_ROW_Z] = 0.0f;
+    return spin;
+}
+
+static void render_mat4(int32_t location, mat4_t matrix)
+{
+    if (location < 0)
+        return;
+    glUniformMatrix4fv((GLint)location, 1, GL_FALSE, matrix.m);
+}
+
+static void render_sampler(int32_t location, int32_t unit)
+{
+    if (location < 0)
+        return;
+    glUniform1i((GLint)location, (GLint)unit);
+}
+
+static void render_vec3(int32_t location, vec3_t value)
+{
+    if (location < 0)
+        return;
+    glUniform3f((GLint)location, value.x, value.y, value.z);
+}
+
+static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node)
+{
+    if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
+        return;
+    mat4_t mvp = mat_mul(view_proj, node->world);
+    if (!mat_sphere_visible(mvp, node->mesh.radius_m))
+        return;
+    float normal[MAT_NORMAL_FLOATS];
+    render_fill_normal(normal, node->world);
+    render_mat4(renderer->mesh_mvp, mvp);
+    render_mat3(renderer->mesh_normal, normal);
+    render_vec3(renderer->mesh_tint, node->material.tint);
+    glUniform1f((GLint)renderer->mesh_fog_density, node->material.fog_per_m);
+    texture_bind(node->texture, (uint32_t)RENDER_TEXTURE_UNIT);
+    mesh_draw(node->mesh);
+}
+
+static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)
+{
+    vec3_t center = vec_zero();
+
+    if (scene_world_position(scene, &center, body->node) != SCENE_OK)
+        return;
+    if (body->shape == PHYSICS_SHAPE_SPHERE)
+        render_sphere(renderer, center, body->radius_m);
+    else
+        render_box(renderer, center, body->half_m);
+}
+
+static void render_fill_normal(float *out_normal, mat4_t model)
+{
+    if (mat_normal(out_normal, (size_t)MAT_NORMAL_FLOATS, model) != MAT_OK)
+        render_identity_normal(out_normal);
+}
+
+static void render_mat3(int32_t location, const float *matrix)
+{
+    if (location < 0)
+        return;
+    glUniformMatrix3fv((GLint)location, 1, GL_FALSE, matrix);
+}
+
+static void render_sphere(renderer_t *renderer, vec3_t center, float radius)
+{
+    assert(radius > 0.0f);
+    render_ring(renderer, center, radius, RENDER_AXIS_X);
+    render_ring(renderer, center, radius, RENDER_AXIS_Y);
+    render_ring(renderer, center, radius, RENDER_AXIS_Z);
+}
+
+static void render_box(renderer_t *renderer, vec3_t center, vec3_t half)
+{
+    for (size_t edge = 0; edge < (size_t)RENDER_BOX_EDGES; edge++) {
+        size_t a = (size_t)RENDER_EDGES[edge][0];
+        size_t b = (size_t)RENDER_EDGES[edge][1];
+
+        render_push(renderer, render_box_corner(center, half, a));
+        render_push(renderer, render_box_corner(center, half, b));
+    }
+}
+
+static void render_identity_normal(float *out_normal)
+{
+    for (size_t idx = 0; idx < (size_t)MAT_NORMAL_FLOATS; idx++)
+        out_normal[idx] = 0.0f;
+    out_normal[(size_t)RENDER_AXIS_X * (size_t)RENDER_NORMAL_STRIDE + (size_t)RENDER_AXIS_X] = 1.0f;
+    out_normal[(size_t)RENDER_AXIS_Y * (size_t)RENDER_NORMAL_STRIDE + (size_t)RENDER_AXIS_Y] = 1.0f;
+    out_normal[(size_t)RENDER_AXIS_Z * (size_t)RENDER_NORMAL_STRIDE + (size_t)RENDER_AXIS_Z] = 1.0f;
+}
+
+static void render_ring(renderer_t *renderer, vec3_t center, float radius, render_axis_t axis)
+{
+    for (size_t seg = 0; seg < (size_t)RENDER_CIRCLE_SEGMENTS; seg++) {
+        float a0 = RENDER_TAU * (float)seg / (float)RENDER_CIRCLE_SEGMENTS;
+        float a1 = RENDER_TAU * (float)(seg + 1) / (float)RENDER_CIRCLE_SEGMENTS;
+
+        render_push(renderer, vec_add(center, render_ring_offset(radius, a0, axis)));
+        render_push(renderer, vec_add(center, render_ring_offset(radius, a1, axis)));
+    }
+}
+
+static void render_push(renderer_t *renderer, vec3_t point)
+{
+    assert(renderer->line_count < (size_t)RENDER_MAX_LINE_VERTS);
+    render_vert_t *vert = &renderer->line_verts[renderer->line_count];
+    vert->x = point.x;
+    vert->y = point.y;
+    vert->z = point.z;
+    renderer->line_count += 1;
+}
+
+static vec3_t render_box_corner(vec3_t center, vec3_t half, size_t corner)
+{
+    assert(corner < (size_t)RENDER_BOX_CORNERS);
+    vec3_t sign = RENDER_CORNER_SIGNS[corner];
+    return vec_add(center, vec_make(sign.x * half.x, sign.y * half.y, sign.z * half.z));
+}
+
+static vec3_t render_ring_offset(float radius, float angle, render_axis_t axis)
+{
+    float along = cosf(angle) * radius;
+    float across = sinf(angle) * radius;
+
+    if (axis == RENDER_AXIS_X)
+        return vec_make(0.0f, along, across);
+    if (axis == RENDER_AXIS_Y)
+        return vec_make(along, 0.0f, across);
+    return vec_make(along, across, 0.0f);
 }
