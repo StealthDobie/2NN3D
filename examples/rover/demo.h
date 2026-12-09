@@ -8,6 +8,7 @@
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
 
+#include "demo_actions.h"
 #include "course.h"
 
 typedef enum {
@@ -46,7 +47,7 @@ typedef struct {
  * show_colliders is the debug wireframe flag. */
 typedef struct {
     demo_host_t host;
-    demo_course_t course;
+    course_t course;
     terrain_t terrain;
     skybox_t sky;
     mesh_t rover_mesh;
@@ -90,6 +91,10 @@ demo_status_t demo_substep(demo_t *demo, float dt_s);
 
 /* Places the chase camera after the last substep. */
 demo_status_t demo_finish_frame(demo_t *demo);
+
+/* Used by the scripted self-test to rebuild the graphs with the uploaded assets still live.
+ * Requires an initialized demo. Reports the same spawn failures as demo_init. */
+demo_status_t demo_rebuild(demo_t *demo);
 
 /* Restores the chase-camera spawn. */
 demo_status_t demo_reset(demo_t *demo);

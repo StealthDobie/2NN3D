@@ -1,0 +1,19 @@
+#ifndef ROVER_DEMO_ACTIONS_H
+#define ROVER_DEMO_ACTIONS_H
+
+/* The demo's input actions. The engine only sees them as numbers. */
+typedef enum {
+    DEMO_ACTION_FORWARD = 0,
+    DEMO_ACTION_STRAFE = 1,
+    DEMO_ACTION_RISE = 2,
+    DEMO_ACTION_LOOK_X = 3,
+    DEMO_ACTION_LOOK_Y = 4,
+    DEMO_ACTION_JUMP = 5,
+    DEMO_ACTION_TOGGLE = 6,
+    DEMO_ACTION_RESET = 7,
+    DEMO_ACTION_DEBUG = 8,
+    DEMO_ACTION_QUIT = 9,
+    DEMO_ACTION_COUNT = 10
+} demo_action_t;
+
+#endif /* ROVER_DEMO_ACTIONS_H */

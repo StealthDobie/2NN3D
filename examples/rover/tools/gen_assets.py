@@ -173,7 +173,7 @@ def assert_outward(vertices, indices):
             raise SystemExit("inward triangle at %s" % (center,))
 
 
-# First line is player X/Z. Remaining records define collision props or input bindings.
+# Named records describe the player, collision props and input bindings in any order.
 COURSE = """player 0 16 0 0 0 1
 rock -16 -10 1.4 0 0 1 0 1
 rock 16 -6 1.1 0 0 0 0 1

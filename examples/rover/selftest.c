@@ -105,6 +105,9 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
 {
     if (rover == NULL)
         return SELFTEST_ERR_ARG;
+    /* Exercise the uploaded mesh and texture handles in a second scene. */
+    if (demo_rebuild(&rover->demo) != DEMO_OK)
+        return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_forward(rover));
     SELFTEST_TRY(selftest_strafe(rover));
     SELFTEST_TRY(selftest_push(rover));

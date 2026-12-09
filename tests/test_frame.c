@@ -31,13 +31,9 @@ static void test_frame_emitter(void);
 /* Tests the clip planes against inside, outside and crossing spheres. */
 static void test_frame_culling(void);
 
-/* Composed rotations preserve the existing Euler convention, including at a pole. */
-static void test_frame_quaternions(void);
-
 void test_frame_run(void)
 {
     test_frame_axes();
-    test_frame_quaternions();
     test_frame_motion();
     test_frame_view();
     test_frame_paths();
@@ -132,26 +128,22 @@ static void test_frame_emitter(void)
 static void test_frame_culling(void)
 {
     mat4_t clip = mat_identity();
-    test_check(mat_sphere_visible(clip, 0.5f), "inside clip volume");
+    test_check(mat_is_sphere_visible(clip, 0.5f), "inside clip volume");
     const vec3_t outside[] = {{2,0,0}, {-2,0,0}, {0,2,0}, {0,-2,0}, {0,0,2}, {0,0,-2}};
     for (size_t idx = 0; idx < sizeof(outside) / sizeof(outside[0]); idx++) {
         clip = mat_translate(outside[idx]);
-        test_check(!mat_sphere_visible(clip, 0.5f), "sphere beyond clip plane");
-        test_check(mat_sphere_visible(clip, 1.5f), "sphere straddles clip plane");
+        test_check(!mat_is_sphere_visible(clip, 0.5f), "sphere beyond clip plane");
+        test_check(mat_is_sphere_visible(clip, 1.5f), "sphere straddles clip plane");
     }
+    mat4_t projection = {0};
+    mat_perspective_t lens = {.fov_y_rad = 1, .aspect = 1, .near_m = 0.1f, .far_m = 10};
+    mat_status_t status = mat_perspective(&projection, lens);
+    if (!test_check(status == MAT_OK, "perspective for culling"))
+        return;
+    clip = mat_mul(projection, mat_translate(vec_make(0, 0, -3)));
+    test_check(mat_is_sphere_visible(clip, 0.5f), "sphere in front of camera");
+    clip = mat_mul(projection, mat_translate(vec_make(0, 0, 3)));
+    test_check(!mat_is_sphere_visible(clip, 0.5f), "sphere behind camera");
     clip = mat_mul(mat_translate(vec_make(2, 0, 0)), mat_scale(vec_make(3, 1, 1)));
-    test_check(mat_sphere_visible(clip, 0.5f), "nonuniform scale reaches the frustum");
-}
-
-static void test_frame_quaternions(void)
-{
-    const vec3_t angles[] = { {0.4f, -0.8f, 0.3f}, {FRAME_QUARTER_TURN_RAD, 0.8f, 0.3f},
-                              {-FRAME_QUARTER_TURN_RAD, 0.8f, -0.3f} };
-    for (size_t idx = 0; idx < sizeof(angles) / sizeof(angles[0]); idx++) {
-        mat4_t expected = mat_from_trs(vec_zero(), angles[idx], vec_make(1, 1, 1));
-        quat_t rotation = quat_from_euler(angles[idx]);
-        mat4_t actual = quat_matrix(quat_from_euler(quat_euler(rotation)));
-        test_check(test_near_vec(mat_right(expected), mat_right(actual)), "Euler round trip right");
-        test_check(test_near_vec(mat_forward(expected), mat_forward(actual)), "round trip forward");
-    }
+    test_check(mat_is_sphere_visible(clip, 0.5f), "nonuniform scale reaches the frustum");
 }

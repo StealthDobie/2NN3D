@@ -31,6 +31,7 @@ typedef enum {
  * ambient in [0, 1] is the light a face turned away still receives. */
 typedef struct {
     vec3_t clear_color;
+    vec3_t fog_color; /* Colour approached by distant fogged surfaces. */
     vec3_t light_dir;
     float ambient;
     vec3_t line_color;

@@ -7,7 +7,9 @@
 
 #include "nn3d/mat.h"
 
-enum { MAT_AXIS = 3 };
+enum { MAT_AXIS = 3, MAT_CLIP_W = 3, MAT_PLANE_SIDES = 2 };
+
+static const float MAT_PLANE_SIGNS[MAT_PLANE_SIDES] = {1.0f, -1.0f};
 
 static const float MAT_LENGTH_MIN = 0.000001f;
 static const float MAT_DET_MIN = 0.000001f;
@@ -413,21 +415,20 @@ vec3_t mat_translation(mat4_t m)
     return vec_make(mat_elem(m, 0, 3), mat_elem(m, 1, 3), mat_elem(m, 2, 3));
 }
 
-bool mat_sphere_visible(mat4_t clip, float radius)
+bool mat_is_sphere_visible(mat4_t clip, float radius)
 {
     /* Transform the six clip inequalities w +/- axis >= 0 into local space.
      * The maximum of a plane over the sphere is offset + radius * |normal|. */
-    for (size_t axis = 0; axis < MAT_AXIS; axis++) {
-        for (size_t side = 0; side < 2; side++) {
-            float sign = side == 0 ? 1.0f : -1.0f;
-            vec3_t normal = vec_make(mat_elem(clip, MAT_AXIS, 0) + sign * mat_elem(clip, axis, 0),
-                                     mat_elem(clip, MAT_AXIS, 1) + sign * mat_elem(clip, axis, 1),
-                                     mat_elem(clip, MAT_AXIS, 2) + sign * mat_elem(clip, axis, 2));
-            float offset = mat_elem(clip, MAT_AXIS, MAT_AXIS)
-                         + sign * mat_elem(clip, axis, MAT_AXIS);
-            if (offset < -radius * vec_length(normal))
-                return false;
-        }
+    for (size_t plane = 0; plane < MAT_AXIS * MAT_PLANE_SIDES; plane++) {
+        size_t axis = plane / MAT_PLANE_SIDES;
+        float sign = MAT_PLANE_SIGNS[plane % MAT_PLANE_SIDES];
+        vec3_t normal = vec_make(mat_elem(clip, MAT_CLIP_W, 0) + sign * mat_elem(clip, axis, 0),
+                                 mat_elem(clip, MAT_CLIP_W, 1) + sign * mat_elem(clip, axis, 1),
+                                 mat_elem(clip, MAT_CLIP_W, 2) + sign * mat_elem(clip, axis, 2));
+        float offset = mat_elem(clip, MAT_CLIP_W, MAT_CLIP_W)
+                     + sign * mat_elem(clip, axis, MAT_CLIP_W);
+        if (offset < -radius * vec_length(normal))
+            return false;
     }
     return true;
 }

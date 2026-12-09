@@ -59,6 +59,8 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
 static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
 
 static const render_env_t DEMO_ENV = {
+    /* RGB of the generated sky horizon, expressed as normalized texture samples. */
+    .fog_color = { 0.77647f, 0.85882f, 0.95294f },
     .clear_color = { 0.53f, 0.70f, 0.90f },
     .light_dir = { 0.35f, -1.0f, 0.20f },
     .ambient = 0.38f,
@@ -129,7 +131,7 @@ static demo_status_t demo_build(demo_t *demo);
 static demo_status_t demo_add_terrain(demo_t *demo);
 
 /* Spawns one crate-mesh body from the prop table. */
-static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t prop);
+static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
 
 /* Spawns the rover sphere. */
 static demo_status_t demo_add_player(demo_t *demo);
@@ -142,7 +144,7 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
                                     demo_look_t look);
 
 /* Texture for a prop skin. */
-static texture_t demo_skin_texture(const demo_t *demo, demo_skin_t skin);
+static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin);
 
 /* World position on the ground at x, z with the bottom lifted by lift_m. */
 static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
@@ -257,6 +259,20 @@ demo_status_t demo_finish_frame(demo_t *demo)
     DEMO_TRY(demo_from_camera(camera_update(demo->host.camera, demo->host.scene)));
     scene_update(demo->host.scene);
     return DEMO_OK;
+}
+
+demo_status_t demo_rebuild(demo_t *demo)
+{
+    if (demo == NULL)
+        return DEMO_ERR_ARG;
+    if (scene_init(demo->host.scene) != SCENE_OK)
+        return DEMO_ERR_SCENE;
+    if (physics_init(demo->host.physics, demo->host.scene) != PHYSICS_OK)
+        return DEMO_ERR_PHYSICS;
+    demo_status_t status = demo_init_rig(demo);
+    if (status != DEMO_OK)
+        return status;
+    return demo_build(demo);
 }
 
 demo_status_t demo_reset(demo_t *demo)
@@ -415,13 +431,13 @@ static demo_status_t demo_add_terrain(demo_t *demo)
     return demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look);
 }
 
-static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, demo_prop_t prop)
+static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)
 {
     float half = DEMO_CRATE_HALF_M * prop.scale;
     demo_look_t look = {
         .scale = vec_make(prop.scale, prop.scale, prop.scale),
         .mesh = demo->crate_mesh,
-        .texture = demo_skin_texture(demo, prop.skin)
+        .texture = course_skin_texture(demo, prop.skin)
     };
 
     assert(slot != NULL);
@@ -493,9 +509,9 @@ static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t paren
     return demo_from_scene(scene_set_drawable(scene, *out_node, look.mesh, look.texture));
 }
 
-static texture_t demo_skin_texture(const demo_t *demo, demo_skin_t skin)
+static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin)
 {
-    if (skin == DEMO_SKIN_ROCK)
+    if (skin == COURSE_SKIN_ROCK)
         return demo->rock_tex;
     return demo->crate_tex;
 }
