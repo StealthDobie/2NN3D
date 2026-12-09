@@ -54,6 +54,10 @@ static void test_mesh_errors(void);
 
 void test_mesh_run(const char *dir)
 {
+    mesh_vertex_t vertices[] = {{.px = 1}, {.py = -3, .pz = 4}};
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 2};
+    test_check(test_near(mesh_radius(&cpu), 5), "radius covers the farthest vertex");
+    test_check(mesh_radius(NULL) == 0, "missing mesh has no extent");
     test_mesh_cases(dir);
     test_mesh_quad(dir);
     test_mesh_long_line(dir);
