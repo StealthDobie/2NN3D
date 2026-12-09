@@ -7,6 +7,7 @@
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
 
+#include "demo_actions.h"
 #include "course.h"
 
 typedef enum {
@@ -45,7 +46,7 @@ typedef struct {
  * show_colliders is the debug wireframe flag. */
 typedef struct {
     demo_host_t host;
-    demo_course_t course;
+    course_t course;
     terrain_t terrain;
     skybox_t sky;
     mesh_t rover_mesh;

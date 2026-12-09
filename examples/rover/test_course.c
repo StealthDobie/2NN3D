@@ -3,8 +3,10 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 
+#include "demo_actions.h"
 #include "course.h"
 
 typedef struct {
@@ -51,6 +53,9 @@ static bool test_case(const char *path, course_case_t item);
 /* Writes a repeated record and checks which physical line overflowed. */
 static bool test_limit(const char *path, const char *record, size_t limit);
 
+/* Checks malformed physical records, including embedded zero bytes. */
+static bool test_raw_record(const char *path, const char *bytes, size_t size, course_status_t want);
+
 /* Verifies named bindings, normalized rotation and order-independent push selection. */
 static bool test_mapping(const char *path);
 
@@ -68,12 +73,20 @@ int main(int argc, char **argv)
         passed = passed && ok;
     }
     const char *path = argv[TEST_SCRATCH];
+    enum { TEST_LONG_LINE = 192, TEST_MAX_LINES = 4096 };
+    char long_line[TEST_LONG_LINE] = {0};
+    memset(long_line, ' ', sizeof(long_line));
+    bool overlong = test_raw_record(path, long_line, sizeof(long_line), COURSE_ERR_LIMIT);
+    const char binary[] = "player\0 0";
+    bool nul = test_raw_record(path, binary, sizeof(binary) - 1, COURSE_ERR_FIELDS);
+    bool lines = test_limit(path, "\n", TEST_MAX_LINES);
+    passed = passed && overlong && nul && lines;
     bool mapped = test_mapping(path);
     bool props = test_limit(path, TEST_CRATE, COURSE_MAX_PROPS);
     bool axes = test_limit(path, TEST_AXIS, COURSE_MAX_BINDINGS);
     bool edges = test_limit(path, TEST_EDGE, COURSE_MAX_BINDINGS);
     int removed = remove(path);
-    demo_course_t course = {0};
+    course_t course = {0};
     size_t line = 1;
     course_status_t missing = course_load(&course, &line, path);
     return passed && mapped && props && axes && edges && removed == 0 &&
@@ -91,7 +104,7 @@ static bool test_case(const char *path, course_case_t item)
     int closed = fclose(file);
     if (written == EOF || closed != 0)
         return false;
-    demo_course_t course = {0};
+    course_t course = {0};
     size_t line = 0;
     course_status_t status = course_load(&course, &line, path);
     if (status == item.status && (status == COURSE_OK || line == item.line))
@@ -109,7 +122,7 @@ static bool test_limit(const char *path, const char *record, size_t limit)
     for (size_t i = 0; i <= limit; i++)
         fputs(record, file);
     int closed = fclose(file);
-    demo_course_t course = {0};
+    course_t course = {0};
     size_t line = 0;
     course_status_t status = course_load(&course, &line, path);
     return closed == 0 && status == COURSE_ERR_LIMIT && line == limit + 1;
@@ -118,7 +131,7 @@ static bool test_limit(const char *path, const char *record, size_t limit)
 static bool test_shipped(const char *path)
 {
     assert(path != NULL);
-    demo_course_t course = {0};
+    course_t course = {0};
     size_t line = 0;
     course_status_t status = course_load(&course, &line, path);
     if (status != COURSE_OK || course.push_prop >= course.prop_count)
@@ -133,7 +146,7 @@ static bool test_mapping(const char *path)
     course_case_t item = {TEST_PUSH TEST_AXIS "rock 1 1 1 0 0 1 0 1\n"
                           TEST_PLAYER "edge jump space", COURSE_OK, 0};
     bool written = test_case(path, item);
-    demo_course_t course = {0};
+    course_t course = {0};
     size_t line = 0;
     course_status_t status = course_load(&course, &line, path);
     if (!written || status != COURSE_OK || course.push_prop != 0)
@@ -145,4 +158,18 @@ static bool test_mapping(const char *path)
            axis.positive == INPUT_KEY_W && axis.negative == INPUT_KEY_S &&
            course.edges[0].action == DEMO_ACTION_JUMP && course.edges[0].key == INPUT_KEY_SPACE &&
            fabsf(mat_forward(quat_matrix(rotation)).x + 1.0f) < 0.00001f;
+}
+
+static bool test_raw_record(const char *path, const char *bytes, size_t size, course_status_t want)
+{
+    assert(path != NULL && bytes != NULL);
+    FILE *file = fopen(path, "wb");
+    if (file == NULL)
+        return false;
+    size_t written = fwrite(bytes, 1, size, file);
+    int closed = fclose(file);
+    course_t course = {0};
+    size_t line = 0;
+    course_status_t status = course_load(&course, &line, path);
+    return written == size && closed == 0 && status == want && line == 1;
 }
