@@ -1,5 +1,6 @@
 /* window.c: owns the SDL window, the OpenGL context, and frame pacing. */
 
+#include <math.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +116,14 @@ void window_drawable_size(const window_t *window, int32_t *out_width_px, int32_t
         return;
     *out_width_px = (int32_t)width;
     *out_height_px = (int32_t)height;
+}
+
+float window_display_scale(const window_t *window)
+{
+    if (window == NULL || window->sdl == NULL)
+        return 1;
+    float scale = SDL_GetWindowDisplayScale(window->sdl);
+    return scale > 0 && isfinite(scale) ? scale : 1;
 }
 
 void window_swap(window_t *window)

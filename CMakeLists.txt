@@ -49,6 +49,7 @@ add_library(nn3d_core STATIC
     src/core/physics.c
     src/core/camera.c
     src/core/control.c
+    src/core/hud.c
 )
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS})
@@ -94,6 +95,7 @@ add_library(nn3d STATIC
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render.c
+    src/gfx/render_hud.c
 )
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "nn3d/host.h"
+#include "nn3d/hud.h"
 #include "nn3d/path.h"
 #include "rover.h"
 
@@ -27,6 +28,9 @@ static const char ROVER_ASSET_DIR[] = "assets";
         if (rover_try_s_ != ROVER_OK)         \
             return rover_try_s_;              \
     } while (0)
+
+/* Shows the selected camera mode over the 3D view. */
+static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
 
 /* Opens the GL window. Fails with ROVER_ERR_WINDOW. */
 static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse);
@@ -129,6 +133,23 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     render_status_t drawn = render_draw(&rover->renderer, &pass);
     if (drawn != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)drawn);
+    hud_view_t view = { .width_px = pass.width_px, .height_px = pass.height_px,
+                        .scale = window_display_scale(rover->window) };
+    return rover_draw_hud(rover, view);
+}
+
+static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
+{
+    static const hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
+    static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
+    static const vec3_t background = { .x = 0.06f, .y = 0.12f, .z = 0.16f };
+    render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel, background);
+    if (status != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "HUD panel", (int)status);
+    const char *mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
+    status = render_draw_hud_text(&rover->renderer, view, mode, label);
+    if (status != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);
     return ROVER_OK;
 }
 
