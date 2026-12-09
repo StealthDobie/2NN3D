@@ -471,8 +471,10 @@ static void render_colliders(renderer_t *renderer, const render_pass_t *pass)
     if (physics == NULL)
         return;
     assert(physics->count <= (size_t)PHYSICS_MAX_BODIES);
-    for (size_t idx = 0; idx < physics->count; idx++)
-        render_body(renderer, pass->scene, &physics->bodies[idx]);
+    for (size_t idx = 0; idx < physics->count; idx++) {
+        if (physics->bodies[idx].occupied)
+            render_body(renderer, pass->scene, &physics->bodies[idx]);
+    }
 }
 
 static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t color)
