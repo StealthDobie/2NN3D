@@ -26,13 +26,15 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       LIBGL_ALWAYS_SOFTWARE: "1"
       SDL_VIDEO_DRIVER: x11
+      # Xvfb has no accelerated GLX visual. EGL supplies desktop GL on Mesa llvmpipe.
+      SDL_VIDEO_FORCE_EGL: "1"
     steps:
       - name: Install build tools, SDL3 and software GL
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates git cmake gcc make libc6-dev libsdl3-dev libgl-dev \
-            libgl1-mesa-dri libglx-mesa0 xvfb xauth
+            libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 xvfb xauth
       - uses: actions/checkout@v7
       - name: Compile the full engine and rover
         run: |
