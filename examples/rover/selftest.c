@@ -35,6 +35,7 @@ static const float SELFTEST_BEHIND_M = 2.0f;
 /* One frame read back from the device. pixels is owned, RGBA, with a
  * bottom-left origin. */
 typedef struct {
+    bool grayscale;
     float hud_scale;
     uint8_t *pixels;
     int32_t width_px;
@@ -280,6 +281,7 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
     out_frame->pixels = calloc((size_t)width_px * (size_t)height_px, (size_t)SELFTEST_RGBA);
     if (out_frame->pixels == NULL)
         return SELFTEST_ERR_RUN;
+    out_frame->grayscale = render_post_is_live(&rover->grayscale);
     out_frame->hud_scale = window_display_scale(rover->window);
     out_frame->width_px = width_px;
     out_frame->height_px = height_px;
@@ -319,7 +321,8 @@ static bool selftest_has_hud(const selftest_frame_t *frame)
                                            top - (int32_t)((float)SELFTEST_STROKE_Y * scale));
     selftest_log_pixel("HUD panel", panel);
     selftest_log_pixel("HUD label", stroke);
-    return panel[SELFTEST_RED] < SELFTEST_PANEL_RED_MAX &&
+    return panel[SELFTEST_BLUE] > panel[SELFTEST_RED] &&
+           panel[SELFTEST_RED] < SELFTEST_PANEL_RED_MAX &&
            stroke[SELFTEST_RED] > SELFTEST_STROKE_RED_MIN;
 }
 
@@ -329,6 +332,9 @@ static bool selftest_has_sky(const selftest_frame_t *frame)
     const uint8_t *px = selftest_pixel(frame, frame->width_px / SELFTEST_CENTER_DIV, y);
 
     selftest_log_pixel("top pixel", px);
+    if (frame->grayscale)
+        return px[SELFTEST_BLUE] > SELFTEST_TOP_BLUE && px[SELFTEST_RED] == px[SELFTEST_GREEN] &&
+               px[SELFTEST_RED] == px[SELFTEST_BLUE];
     return px[SELFTEST_BLUE] > (uint8_t)SELFTEST_TOP_BLUE && px[SELFTEST_BLUE] > px[SELFTEST_RED];
 }
 
@@ -338,6 +344,12 @@ static bool selftest_has_ground(const selftest_frame_t *frame)
     const uint8_t *px = selftest_pixel(frame, frame->width_px / SELFTEST_CENTER_DIV, y);
 
     selftest_log_pixel("bottom pixel", px);
+    if (frame->grayscale) {
+        const uint8_t *sky = selftest_pixel(frame, frame->width_px / SELFTEST_CENTER_DIV,
+                                            frame->height_px - 1 - y);
+        return px[SELFTEST_RED] > 0 && px[SELFTEST_RED] < sky[SELFTEST_RED] &&
+               px[SELFTEST_RED] == px[SELFTEST_GREEN] && px[SELFTEST_RED] == px[SELFTEST_BLUE];
+    }
     return px[SELFTEST_BLUE] < px[SELFTEST_RED] || px[SELFTEST_BLUE] < px[SELFTEST_GREEN];
 }
 

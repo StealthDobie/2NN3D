@@ -4,11 +4,12 @@
 
 #include "gl.h"
 #include "render_post.h"
+#include "render_units.h"
 
-enum { POST_SCENE_UNIT = 0, POST_TRIANGLE_VERTICES = 3 };
+enum { RENDER_POST_TRIANGLE_VERTICES = 3 };
 
 /* The oversized triangle covers the viewport without an internal diagonal. */
-static const char POST_VERTEX[] =
+static const char RENDER_POST_VERTEX[] =
     "out vec2 v_uv;\n"
     "void main() {\n"
     "    const vec2 uv[3] = vec2[3](vec2(0,0), vec2(2,0), vec2(0,2));\n"
@@ -27,11 +28,16 @@ render_status_t render_post_init(render_post_t *post, const char *fragment)
     if (post == NULL || fragment == NULL)
         return RENDER_ERR_ARG;
     *post = (render_post_t){0};
-    shader_status_t status = shader_build(&post->shader, POST_VERTEX, fragment);
+    shader_status_t status = shader_build(&post->shader, RENDER_POST_VERTEX, fragment);
     if (status != SHADER_OK)
         return RENDER_ERR_SHADER;
     post->scene_sampler = shader_uniform(post->shader, "u_scene");
     return RENDER_OK;
+}
+
+bool render_post_is_live(const render_post_t *post)
+{
+    return post != NULL && post->shader.program != 0;
 }
 
 void render_post_deinit(render_post_t *post)
@@ -40,11 +46,11 @@ void render_post_deinit(render_post_t *post)
         shader_deinit(&post->shader);
 }
 
-render_status_t render_post_begin(render_target_t *target, int32_t *out_destination,
+render_status_t render_target_begin(render_target_t *target, int32_t *out_destination,
                                   const render_pass_t *pass)
 {
     assert(target != NULL && out_destination != NULL && pass != NULL);
-    if (pass->post == NULL || pass->post->shader.program == 0)
+    if (!render_post_is_live(pass->post))
         return RENDER_ERR_ARG;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
     if (target->width_px == pass->width_px && target->height_px == pass->height_px) {
@@ -55,10 +61,10 @@ render_status_t render_post_begin(render_target_t *target, int32_t *out_destinat
     render_status_t status = render_post_allocate(&replacement, pass->width_px, pass->height_px);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)*out_destination);
-        render_post_release(&replacement);
+        render_target_deinit(&replacement);
         return status;
     }
-    render_post_release(target);
+    render_target_deinit(target);
     *target = replacement;
     return RENDER_OK;
 }
@@ -71,19 +77,19 @@ void render_post_present(const renderer_t *renderer, const render_post_t *post,
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     shader_use(post->shader);
-    glActiveTexture(GL_TEXTURE0 + POST_SCENE_UNIT);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
     glBindTexture(GL_TEXTURE_2D, renderer->post_target.color);
-    glUniform1i(post->scene_sampler, POST_SCENE_UNIT);
+    glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
     /* A core profile needs a VAO even when every vertex comes from gl_VertexID. */
     glBindVertexArray(renderer->line_vao);
-    glDrawArrays(GL_TRIANGLES, 0, POST_TRIANGLE_VERTICES);
+    glDrawArrays(GL_TRIANGLES, 0, RENDER_POST_TRIANGLE_VERTICES);
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
 }
 
-void render_post_release(render_target_t *target)
+void render_target_deinit(render_target_t *target)
 {
     assert(target != NULL);
     glDeleteFramebuffers(1, &target->framebuffer);

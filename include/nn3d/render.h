@@ -9,6 +9,7 @@
 #include "nn3d/hud.h"
 #include "nn3d/physics.h"
 #include "nn3d/shader.h"
+#include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
 
 enum {
@@ -28,16 +29,6 @@ typedef enum {
     RENDER_ERR_LIMIT = -5
 } render_status_t;
 
-/* A directional shadow map covers a cube centred at center in light space.
- * radius_m is its half-width. bias is in normalized depth units. Strength in [0,1]
- * attenuates only direct illumination. Zero bypasses the pass and allocates nothing. */
-typedef struct {
-    vec3_t center;
-    float radius_m;
-    float bias;
-    float strength;
-} render_shadow_cfg_t;
-
 /* The look of one view. clear_color and line_color are linear RGB in
  * [0, 1]. light_dir is the direction light travels and need not be unit.
  * ambient in [0, 1] is the light a face turned away still receives. */
@@ -47,7 +38,7 @@ typedef struct {
     vec3_t light_dir;
     float ambient;
     vec3_t line_color;
-    render_shadow_cfg_t shadow;
+    shadow_cfg_t shadow;
 } render_env_t;
 
 /* Caller-owned fullscreen program. The input is the scene colour before the HUD. */
@@ -121,9 +112,14 @@ typedef struct {
 render_status_t render_init(renderer_t *renderer);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
- * Sample uniform sampler2D u_scene at in vec2 v_uv. Both pointers are required.
+ * Sample uniform sampler2D u_scene at in vec2 v_uv and write your own out vec4.
+ * The prelude supplies the GLSL version and highp float precision on WebGL. Both
+ * pointers are required.
  * Start with unused storage. On success release it with render_post_deinit. */
 render_status_t render_post_init(render_post_t *post, const char *fragment);
+
+/* True for a built program. NULL and a released effect return false. */
+bool render_post_is_live(const render_post_t *post);
 
 /* Deletes the effect's program. Safe on NULL or a zeroed effect, with its GL context current. */
 void render_post_deinit(render_post_t *post);
@@ -131,7 +127,9 @@ void render_post_deinit(render_post_t *post);
 /* Draws the sky when the pass has one, then visible scene meshes, then
  * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, or an empty or oversized viewport.
- * Fails with RENDER_ERR_CAMERA when the view cannot be built. */
+ * Fails with RENDER_ERR_CAMERA when the view cannot be built. Post-processing writes colour
+ * only. The destination depth buffer retains its previous contents. Depth testing and
+ * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
 
 /* Draws an opaque rectangle over a completed scene pass. view describes its drawable. */

@@ -43,6 +43,7 @@ add_library(nn3d_core STATIC
     src/core/timestep.c
     src/core/input.c
     src/core/scene.c
+    src/core/shadow.c
     src/core/mesh.c
     src/core/terrain.c
     src/core/physics_ray.c

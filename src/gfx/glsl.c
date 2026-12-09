@@ -24,7 +24,7 @@ const char GLSL_MESH_FRAG[] =
     "in vec3 v_normal;\n"
     "in vec2 v_uv;\n"
     "in vec3 v_shadow;\n"
-    "uniform sampler2D u_shadow_map;\n"
+    "uniform highp sampler2D u_shadow_map;\n"
     "uniform float u_shadow_strength;\n"
     "uniform float u_shadow_bias;\n"
     "uniform sampler2D u_albedo;\n"

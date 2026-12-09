@@ -8,11 +8,9 @@
 #include "rover.h"
 #include "selftest.h"
 
-enum {
-    GAME_ARG_FLAG = 1,
-    GAME_ARG_FRAME = 2
-};
+enum { GAME_FIRST_ARG = 1 };
 
+static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 
 /* The command line: play, or run the scripted check and exit.
@@ -96,14 +94,19 @@ static game_args_t game_parse_args(int argc, char **argv)
 {
     game_args_t args = { .self_test = false, .frame_path = NULL };
 
-    if (argc <= GAME_ARG_FLAG || argv == NULL || argv[GAME_ARG_FLAG] == NULL)
+    if (argv == NULL)
         return args;
-    args.grayscale = strcmp(argv[GAME_ARG_FLAG], "--grayscale") == 0;
-    if (strcmp(argv[GAME_ARG_FLAG], GAME_SELF_TEST_FLAG) != 0)
-        return args;
-    args.self_test = true;
-    if (argc > GAME_ARG_FRAME)
-        args.frame_path = argv[GAME_ARG_FRAME];
+    for (int idx = GAME_FIRST_ARG; idx < argc; idx++) {
+        const char *arg = argv[idx];
+        if (arg == NULL)
+            continue;
+        if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0)
+            args.self_test = true;
+        else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0)
+            args.grayscale = true;
+        else if (args.self_test && args.frame_path == NULL && arg[0] != '-')
+            args.frame_path = arg;
+    }
     return args;
 }
 

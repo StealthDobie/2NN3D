@@ -18,4 +18,6 @@ See the shipped course for all action names. Edit `tools/gen_assets.py` and rege
 the checked-in asset to change the default course.
 
 Launch `rover --grayscale` to apply the example's luminance shader to the world before
-drawing the HUD. With no flag the rover draws directly to the window.
+drawing the HUD. Use `rover.html?grayscale=1` for the same effect in a browser.
+The native flags can be combined in either order, for example
+`rover --self-test frame.ppm --grayscale`. With no flag the rover draws directly to the window.

@@ -89,7 +89,7 @@ rover_status_t rover_enable_grayscale(rover_t *rover)
 {
     if (rover == NULL || !rover->renderer_ready)
         return ROVER_ERR_ARG;
-    if (rover->grayscale.shader.program != 0)
+    if (render_post_is_live(&rover->grayscale))
         return ROVER_OK;
     render_status_t status = render_post_init(&rover->grayscale, ROVER_GRAYSCALE);
     if (status != RENDER_OK)
@@ -149,7 +149,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .sky = &rover->demo.sky,
         .physics = &rover->physics,
         .env = demo_env(),
-        .post = rover->grayscale.shader.program != 0 ? &rover->grayscale : NULL,
+        .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
         .draw_colliders = colliders
     };
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
