@@ -183,13 +183,9 @@ scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad)
 scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
 {
     SCENE_TRY(scene_validate(scene, node));
-    float length = hypotf(hypotf(rotation.axis.x, rotation.axis.y),
-                          hypotf(rotation.axis.z, rotation.w));
-    if (!(length > 0) || !isfinite(length))
+    quat_status_t status = quat_normalize(&rotation, rotation);
+    if (status != QUAT_OK)
         return SCENE_ERR_ARG;
-    rotation.axis = vec_make(rotation.axis.x / length, rotation.axis.y / length,
-                             rotation.axis.z / length);
-    rotation.w /= length;
     scene->nodes[node].rotation = rotation;
     return SCENE_OK;
 }

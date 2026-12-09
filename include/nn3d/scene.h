@@ -102,7 +102,8 @@ void scene_update(scene_t *scene);
 /* Copies the local translation. */
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node);
 
-/* Copies the local euler radians. */
+/* Reconstructs local Euler angles from the quaternion. Yaw wraps to [-pi, pi].
+ * At a pitch pole roll is zero and yaw carries the remaining rotation. */
 scene_status_t scene_euler(const scene_t *scene, vec3_t *out_euler, size_t node);
 
 /* Copies the world translation. */
