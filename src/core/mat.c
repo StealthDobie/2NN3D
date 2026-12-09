@@ -423,7 +423,8 @@ bool mat_sphere_visible(mat4_t clip, float radius)
             vec3_t normal = vec_make(mat_elem(clip, MAT_AXIS, 0) + sign * mat_elem(clip, axis, 0),
                                      mat_elem(clip, MAT_AXIS, 1) + sign * mat_elem(clip, axis, 1),
                                      mat_elem(clip, MAT_AXIS, 2) + sign * mat_elem(clip, axis, 2));
-            float offset = mat_elem(clip, MAT_AXIS, MAT_AXIS) + sign * mat_elem(clip, axis, MAT_AXIS);
+            float offset = mat_elem(clip, MAT_AXIS, MAT_AXIS)
+                         + sign * mat_elem(clip, axis, MAT_AXIS);
             if (offset < -radius * vec_length(normal))
                 return false;
         }
