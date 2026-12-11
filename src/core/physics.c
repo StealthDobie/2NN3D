@@ -355,6 +355,8 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
     for (size_t idx = 0; idx < world->count; idx++) {
         if (!world->bodies[idx].occupied)
             continue;
+        /* Sloped terrain and pair impulses can add horizontal speed after integration. */
+        physics_clamp_horizontal(&world->bodies[idx]);
         /* physics_pull resolved every live reference. No step phase changes membership. */
         scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node.slot,
                                                    positions[idx]);

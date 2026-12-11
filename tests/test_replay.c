@@ -130,10 +130,19 @@ static void test_replay_files(const char *path)
         bytes[cases[i].offset] = cases[i].byte;
         replay.count = 1;
         replay.pending_presses = 1;
+        test_check(replay_load_buffer(&replay, bytes, cases[i].size) == cases[i].expected &&
+                   replay.count == 0 && replay.pending_presses == 0, "reject malformed buffer");
+        replay.count = 1;
+        replay.pending_presses = 1;
         test_check(test_replay_write(path, bytes, cases[i].size) &&
                    replay_load(&replay, path) == cases[i].expected && replay.count == 0 &&
                    replay.pending_presses == 0, "reject malformed file without playable prefix");
     }
+    test_check(replay_load_buffer(&replay, TEST_FILE, sizeof(TEST_FILE)) == REPLAY_OK &&
+               replay.count == 1 && replay.steps[0].look.yaw_rad == 0.25f &&
+               signbit(replay.steps[0].axes[1]), "decode exact binary32 values from memory");
+    test_check(replay_load_buffer(&replay, NULL, 0) == REPLAY_ERR_FORMAT && replay.count == 0,
+               "empty replay buffer is a truncated header");
     test_check(replay_save(&replay, path) == REPLAY_OK && replay_load(&replay, path) == REPLAY_OK &&
                replay.count == 0, "empty file round trip");
 }

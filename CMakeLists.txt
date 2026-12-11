@@ -17,6 +17,7 @@ endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
+option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UBSan" OFF)
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
 set(NN3D_SCENE_MAX_NODES 64 CACHE STRING "Scene node capacity")
 set(NN3D_PARTICLE_CAPACITY 16 CACHE STRING "Maximum particles per emitter")
@@ -65,6 +66,16 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
+
+if(NN3D_BUILD_FUZZERS)
+    if(EMSCRIPTEN OR NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "NN3D_BUILD_FUZZERS requires native Clang with a libFuzzer runtime")
+    endif()
+    target_compile_options(nn3d_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined
+        -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+    target_link_options(nn3d_core INTERFACE -fsanitize=address,undefined)
+    add_subdirectory(tests/fuzz)
+endif()
 
 if(NN3D_BUILD_TESTS)
     enable_testing()

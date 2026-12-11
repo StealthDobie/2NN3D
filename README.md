@@ -37,6 +37,10 @@ The native test suite checks the engine and the rover. Its audio test plays a WA
 
 CI uses one workflow file, `.github/workflows/ci.yml`. Its Linux job tests the headless configuration, then runs the full Release build under Xvfb with Mesa software rendering. The windowed suite includes an [engine renderer harness](tests/README.md) that compares a fixed scene against its llvmpipe reference.
 
+Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
+OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
+can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz target is opt-in.
+
 ## Rover controls
 
 | Input | Action |

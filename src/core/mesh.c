@@ -1,7 +1,7 @@
 /* mesh.c: owns OBJ parsing into CPU vertex and index arrays. */
 
-#include <math.h>
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +17,11 @@ enum {
     MESH_MAX_INDICES = 32768,
     MESH_MAX_LINES = 20000,
     MESH_LINE_BYTES = 256,
+    /* fgets formerly reserved one byte each for the newline and terminator. */
+    MESH_LINE_TEXT_MAX = MESH_LINE_BYTES - 2,
+    MESH_FILE_MAX_BYTES = MESH_MAX_LINES * (MESH_LINE_TEXT_MAX + 1),
+    MESH_READ_BLOCK = 4096,
+    MESH_GROWTH_FACTOR = 2,
     MESH_DECIMAL_BASE = 10,
     MESH_QUAD_CORNERS = 4,
     MESH_TRIANGLE_CORNERS = 3,
@@ -57,19 +62,15 @@ static mesh_status_t mesh_parse_init(mesh_parse_t *parse);
 /* Releases parse tables. Safe on a zeroed parse. */
 static void mesh_parse_deinit(mesh_parse_t *parse);
 
-/* Opens path, parses it into the tables, and closes it.
- * Fails with MESH_ERR_FILE when the file cannot be opened and
- * MESH_ERR_PARSE when it holds no face. */
-static mesh_status_t mesh_parse_file(mesh_parse_t *parse, const char *path);
+/* Reads a bounded stream into owned bytes, then calls the public memory parser. */
+static mesh_status_t mesh_read_obj(mesh_cpu_t *out_cpu, FILE *file);
 
-/* Parses every line of an open file. Fails with MESH_ERR_LIMIT when a
- * line is longer than MESH_LINE_BYTES or the file has more than
- * MESH_MAX_LINES lines, so a large file is never silently truncated. */
-static mesh_status_t mesh_parse_stream(mesh_parse_t *parse, FILE *file);
+/* Parses whole length-delimited lines. Enforces the same line limits with or without a newline. */
+static mesh_status_t mesh_parse_bytes(mesh_parse_t *parse, const uint8_t *bytes, size_t size);
 
-/* True when the buffer holds a whole line: it ends in a newline or the
- * file ended. */
-static bool mesh_line_is_whole(const char *line, FILE *file);
+/* Consumes one whole record from the bounded input. The output count includes any newline. */
+static mesh_status_t mesh_parse_record(mesh_parse_t *parse, size_t *out_consumed,
+                                       const uint8_t *bytes, size_t size);
 
 /* Parses one line. Unknown record types are skipped. */
 static mesh_status_t mesh_parse_line(mesh_parse_t *parse, const char *line);
@@ -146,16 +147,34 @@ bool mesh_is_live(mesh_t mesh)
 
 mesh_status_t mesh_cpu_parse_obj(mesh_cpu_t *out_cpu, const char *path)
 {
-    mesh_parse_t parse;
-
     if (out_cpu == NULL || path == NULL)
         return MESH_ERR_ARG;
-    memset(out_cpu, 0, sizeof(*out_cpu));
+    *out_cpu = (mesh_cpu_t){0};
+    FILE *file = fopen(path, "rb");
+    if (file == NULL)
+        return MESH_ERR_FILE;
+    mesh_status_t status = mesh_read_obj(out_cpu, file);
+    if (fclose(file) != 0 && status == MESH_OK) {
+        mesh_cpu_deinit(out_cpu);
+        return MESH_ERR_FILE;
+    }
+    return status;
+}
 
+mesh_status_t mesh_cpu_parse_obj_buffer(mesh_cpu_t *out_cpu, const uint8_t *bytes, size_t size)
+{
+    if (out_cpu == NULL || (bytes == NULL && size != 0))
+        return MESH_ERR_ARG;
+    *out_cpu = (mesh_cpu_t){0};
+    if (size == 0)
+        return MESH_ERR_PARSE;
+    if (size > MESH_FILE_MAX_BYTES)
+        return MESH_ERR_LIMIT;
+    mesh_parse_t parse = {0};
     mesh_status_t status = mesh_parse_init(&parse);
     if (status != MESH_OK)
         return status;
-    status = mesh_parse_file(&parse, path);
+    status = mesh_parse_bytes(&parse, bytes, size);
     if (status == MESH_OK)
         status = mesh_parse_publish(&parse, out_cpu);
     mesh_parse_deinit(&parse);
@@ -204,47 +223,70 @@ static void mesh_parse_deinit(mesh_parse_t *parse)
     memset(parse, 0, sizeof(*parse));
 }
 
-static mesh_status_t mesh_parse_file(mesh_parse_t *parse, const char *path)
+static mesh_status_t mesh_read_obj(mesh_cpu_t *out_cpu, FILE *file)
 {
-    FILE *file = fopen(path, "r");
+    assert(out_cpu != NULL && file != NULL);
+    size_t size = 0;
+    uint8_t *bytes = NULL;
+    mesh_status_t status = MESH_ERR_LIMIT;
+    /* One extra byte distinguishes an exactly full stream from an oversized one. */
+    while (size < MESH_FILE_MAX_BYTES + 1) {
+        size_t capacity = size == 0 ? MESH_READ_BLOCK : size * MESH_GROWTH_FACTOR;
+        if (capacity > MESH_FILE_MAX_BYTES + 1)
+            capacity = MESH_FILE_MAX_BYTES + 1;
+        uint8_t *grown = realloc(bytes, capacity);
+        if (grown == NULL) {
+            status = MESH_ERR_ALLOC;
+            break;
+        }
+        bytes = grown;
+        size += fread(bytes + size, 1, capacity - size, file);
+        if (ferror(file)) {
+            status = MESH_ERR_FILE;
+            break;
+        }
+        if (size < capacity) {
+            status = mesh_cpu_parse_obj_buffer(out_cpu, bytes, size);
+            break;
+        }
+    }
+    free(bytes);
+    return status;
+}
 
-    if (file == NULL)
-        return MESH_ERR_FILE;
-
-    mesh_status_t status = mesh_parse_stream(parse, file);
-    fclose(file);
-    if (status != MESH_OK)
-        return status;
+static mesh_status_t mesh_parse_bytes(mesh_parse_t *parse, const uint8_t *bytes, size_t size)
+{
+    assert(parse != NULL && bytes != NULL && size <= MESH_FILE_MAX_BYTES);
+    for (size_t lines = 0; lines < MESH_MAX_LINES && size > 0; lines++) {
+        size_t consumed = 0;
+        MESH_TRY(mesh_parse_record(parse, &consumed, bytes, size));
+        bytes += consumed;
+        size -= consumed;
+    }
+    if (size != 0)
+        return MESH_ERR_LIMIT;
     if (parse->index_count == 0)
         return MESH_ERR_PARSE;
     return MESH_OK;
 }
 
-static mesh_status_t mesh_parse_stream(mesh_parse_t *parse, FILE *file)
+static mesh_status_t mesh_parse_record(mesh_parse_t *parse, size_t *out_consumed,
+                                       const uint8_t *bytes, size_t size)
 {
-    char line[MESH_LINE_BYTES];
-
-    assert(parse != NULL);
-    assert(file != NULL);
-    for (size_t lines = 0; lines < (size_t)MESH_MAX_LINES; lines++) {
-        if (fgets(line, (int)sizeof(line), file) == NULL)
-            return MESH_OK;
-        if (!mesh_line_is_whole(line, file))
-            return MESH_ERR_LIMIT;
-        MESH_TRY(mesh_parse_line(parse, line));
-    }
-    if (fgetc(file) != EOF)
+    assert(parse != NULL && out_consumed != NULL && bytes != NULL && size != 0);
+    size_t window = size < MESH_LINE_BYTES ? size : MESH_LINE_BYTES;
+    const uint8_t *newline = memchr(bytes, '\n', window);
+    size_t length = newline == NULL ? window : (size_t)(newline - bytes);
+    if (length > MESH_LINE_TEXT_MAX)
         return MESH_ERR_LIMIT;
+    if (memchr(bytes, 0, length) != NULL)
+        return MESH_ERR_PARSE;
+    char line[MESH_LINE_BYTES];
+    memcpy(line, bytes, length);
+    line[length] = '\0';
+    MESH_TRY(mesh_parse_line(parse, line));
+    *out_consumed = length + (newline != NULL ? 1u : 0u);
     return MESH_OK;
-}
-
-static bool mesh_line_is_whole(const char *line, FILE *file)
-{
-    size_t len = strlen(line);
-
-    if (len > 0 && line[len - 1] == '\n')
-        return true;
-    return feof(file) != 0;
 }
 
 static mesh_status_t mesh_parse_line(mesh_parse_t *parse, const char *line)

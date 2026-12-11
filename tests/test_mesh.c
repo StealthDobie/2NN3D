@@ -56,6 +56,12 @@ static void test_mesh_quad(const char *dir);
 /* A line longer than the parser's buffer is a limit error. */
 static void test_mesh_long_line(const char *dir);
 
+/* Exercises exact buffer boundaries independently of the filesystem. */
+static void test_mesh_buffer(void);
+
+/* Checks the last allowed line and line count, with and without a final newline. */
+static void test_mesh_buffer_limits(void);
+
 /* Missing files and NULL arguments. */
 static void test_mesh_errors(void);
 
@@ -73,6 +79,8 @@ void test_mesh_run(const char *dir)
     test_mesh_optional(dir);
     test_mesh_long_line(dir);
     test_mesh_errors();
+    test_mesh_buffer();
+    test_mesh_buffer_limits();
 }
 
 static mesh_status_t test_mesh_parse(mesh_cpu_t *out_cpu, const char *dir, const char *file,
@@ -153,5 +161,55 @@ static void test_mesh_optional(const char *dir)
     mesh_cpu_deinit(&cpu);
     test_check(test_mesh_parse(&cpu, dir, "bad.obj", "f 1/ 2 3\n") == MESH_ERR_PARSE,
                "dangling slash rejected");
+    mesh_cpu_deinit(&cpu);
+}
+
+static void test_mesh_buffer(void)
+{
+    static const char triangle[] = "v 0 0 0\r\nv 1 0 0\nv 0 1 0\nf 1 2 3";
+    uint8_t bytes[sizeof(triangle)]; /* Poison just beyond the span passed to the parser. */
+    memcpy(bytes, triangle, sizeof(triangle) - 1);
+    bytes[sizeof(bytes) - 1] = 'x';
+    mesh_cpu_t cpu = {0};
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, sizeof(bytes) - 1) == MESH_OK &&
+               cpu.index_count == 3 && cpu.vertex_count == 3, "unterminated OBJ byte span");
+    mesh_cpu_deinit(&cpu);
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, sizeof(bytes)) == MESH_ERR_PARSE,
+               "include final invalid face character");
+    bytes[sizeof(bytes) - 1] = 0;
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, sizeof(bytes)) == MESH_ERR_PARSE,
+               "embedded NUL is not an implicit end of input");
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, NULL, 0) == MESH_ERR_PARSE &&
+               mesh_cpu_parse_obj_buffer(&cpu, NULL, 1) == MESH_ERR_ARG &&
+               mesh_cpu_parse_obj_buffer(NULL, bytes, sizeof(bytes)) == MESH_ERR_ARG,
+               "empty and missing OBJ inputs");
+    mesh_cpu_deinit(&cpu);
+}
+
+static void test_mesh_buffer_limits(void)
+{
+    enum { TEXT_LIMIT = 254, LINE_LIMIT = 20000, TRIANGLE_LINES = 4 };
+    static const char triangle[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    size_t prefix = sizeof(triangle) - 1;
+    static uint8_t bytes[sizeof(triangle) + LINE_LIMIT];
+    memcpy(bytes, triangle, prefix);
+    memset(bytes + prefix, '#', TEXT_LIMIT + 1);
+    mesh_cpu_t cpu = {0};
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, prefix + TEXT_LIMIT) == MESH_OK,
+               "longest final OBJ line without newline");
+    mesh_cpu_deinit(&cpu);
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, prefix + TEXT_LIMIT + 1) == MESH_ERR_LIMIT,
+               "one more byte exceeds OBJ line limit");
+    bytes[prefix + TEXT_LIMIT] = '\n';
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, prefix + TEXT_LIMIT + 1) == MESH_OK,
+               "longest OBJ line with newline");
+    mesh_cpu_deinit(&cpu);
+    size_t blanks = LINE_LIMIT - TRIANGLE_LINES;
+    memset(bytes + prefix, '\n', blanks + 1);
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, prefix + blanks) == MESH_OK,
+               "exactly the OBJ line-count limit");
+    mesh_cpu_deinit(&cpu);
+    test_check(mesh_cpu_parse_obj_buffer(&cpu, bytes, prefix + blanks + 1) == MESH_ERR_LIMIT,
+               "reject one extra OBJ line");
     mesh_cpu_deinit(&cpu);
 }

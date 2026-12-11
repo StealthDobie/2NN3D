@@ -1,2 +1,3 @@
 tests/gpu/assets/*.ppm binary
 tests/replay/*.nnrp binary
+tests/fuzz/corpus/obj/*.obj -text
