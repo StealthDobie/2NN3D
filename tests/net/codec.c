@@ -14,6 +14,8 @@
 static bool digest_is(const uint8_t *input, size_t size, const char *expected);
 /* Checks the HTTP challenge, origin policy and split headers. */
 static bool upgrade_cases(void);
+/* Checks fragment capacity from the continuation header, before payload bytes arrive. */
+static bool frame_limits(void);
 /* Exercises all length encodings, controls interleaved with fragments and error boundaries. */
 static bool frame_cases(void);
 
@@ -30,7 +32,7 @@ int main(void)
         !digest_is((const uint8_t *)multi, strlen(multi),
                    "84983e441c3bd26ebaae4aa1f95129e5e54670f1") ||
         !digest_is(million, sizeof(million), "34aa973cd4c4daa4f61eeb2bdbad27316534016f") ||
-        !upgrade_cases() || !frame_cases())
+        !upgrade_cases() || !frame_limits() || !frame_cases())
         return EXIT_FAILURE;
     puts("SHA-1 vectors, HTTP upgrade and binary frame checks passed");
     return EXIT_SUCCESS;
@@ -65,6 +67,23 @@ static bool upgrade_cases(void)
         return false;
     config.origin_count = 0;
     return ws_request(request, sizeof(request), &config, accept, &used) == WS_INVALID;
+}
+
+static bool frame_limits(void)
+{
+    ws_message_t message = {0};
+    ws_result_t out = {0};
+    uint8_t input[NET_DATAGRAM_BYTES] = {0};
+    uint8_t frame[WS_FRAME_BYTES];
+    size_t size = ws_write(frame, WS_BINARY, input, sizeof(input), NULL);
+    if (ws_frame(&message, &out, frame, size, true) != WS_INVALID)
+        return false;
+    frame[0] = WS_BINARY;
+    if (ws_frame(&message, &out, frame, size, false) != WS_READY ||
+        !message.fragmented || message.size != NET_DATAGRAM_BYTES)
+        return false;
+    static const uint8_t continuation[] = {0x80, 1};
+    return ws_frame(&message, &out, continuation, sizeof(continuation), false) == WS_INVALID;
 }
 
 static bool frame_cases(void)
