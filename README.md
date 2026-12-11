@@ -8,40 +8,24 @@ SDL3 handles windowing and input. The renderer uses calls shared by OpenGL 3.3 c
 
 - CMake 3.16 or newer and a C11 compiler
 - SDL3 (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
-- Python 3, only to regenerate the rover assets
 
 stb_image is vendored in `third_party/`.
 
-## Build, run, test
+## Build and test
 
 ```
 cmake -S . -B build
 cmake --build build
-./build/examples/rover/rover
 ctest --test-dir build --output-on-failure
 ```
 
 For a headless build, configure with `cmake -S . -B build-headless -DNN3D_HEADLESS=ON`.
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-To save a frame from the rover's native self-test, run `./build/examples/rover/rover --self-test frame.ppm`.
-The [test guide](tests/README.md) covers the renderer checks and reference images.
+The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
 can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz target is opt-in.
-
-## Rover controls
-
-| Input | Action |
-| --- | --- |
-| W A S D or arrows | Drive, or fly in free camera |
-| Mouse | Look |
-| Space | Jump, or rise in free camera |
-| Left Ctrl | Descend in free camera |
-| C | Switch between chase camera and free flight, with a short audio cue |
-| F1 | Draw colliders |
-| R | Reset |
-| Esc | Quit |
 
 ## Layout
 
@@ -52,7 +36,6 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
 | `tests/` | Headless core tests and the engine GPU harness |
-| `examples/rover/` | Rover driving game, course, and asset generator |
 | `third_party/` | stb_image |
 
 Three libraries come out of the build:
@@ -91,7 +74,9 @@ game_status_t game_frame(game_t *game);     /* one frame: step, draw, swap */
 void game_destroy(game_t *game);            /* release everything */
 ```
 
-Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`. For a camera and lighting setup, see [demo.c](examples/rover/demo.c).
+Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
+
+The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
 ## Recording and replaying input
 
@@ -152,22 +137,9 @@ The same sources build for the browser with Emscripten (`brew install emscripten
 emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
 cmake --build build-web
 ctest --test-dir build-web --output-on-failure
-python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rover
 ```
 
-Then open `http://localhost:8765/rover.html`. A browser will not load the page from a `file://` path, so it has to be served. `ctest` runs the core tests under Node.
-
-The build uses Emscripten's SDL3 port (`--use-port=sdl3`), requests WebGL 2, and packs the rover's assets into `rover.data`.
-
-What differs in a browser:
-
-- Click the canvas in a normal browser tab to capture the mouse. Moving it turns the view while the pointer is locked. Esc releases capture.
-- Quitting stops the game and leaves the last frame on the page. Reload to play again.
-- `--self-test` is a native check; the page does not run it.
-
-## Assets
-
-`examples/rover/assets` holds generated OBJ meshes and BMP textures. They are checked in so a build needs no Python. To change them, edit `examples/rover/tools/gen_assets.py` and rerun it; its output is deterministic. The engine's built-in shader programs are compiled into the library. A game can add its own with `shader_build` or `shader_build_files`.
+The build uses Emscripten's SDL3 port and targets WebGL 2. CTest runs the core tests under Node.
 
 ## Contributing
 

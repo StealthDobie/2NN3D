@@ -8,7 +8,7 @@ For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 4. Open a pull request against `main`. Include `Closes #N`, describe what changed, and list the
    tests you ran. Ask another contributor with write access to approve the changes before merging.
 
-The [README](README.md#build-run-test) has the build commands.
+The [README](README.md#build-and-test) has the build commands.
 [AGENTS.md](AGENTS.md) explains the C style and the boundaries between engine modules.
 
 ## Maintainers
