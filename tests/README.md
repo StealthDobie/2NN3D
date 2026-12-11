@@ -12,6 +12,27 @@ the driver withholds the timer. The reference image is captured before the overl
 
 ![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
 
+## Fixed-step replay
+
+`ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)
+on a flat heightfield. A controller moves, pushes a dynamic box and jumps. The test verifies raw
+FNV-1a hashes at all 300 ticks between two frame schedules and against a checked-in hash every
+60 ticks. It also checks finite transforms and velocities, terrain contact slop and horizontal
+speed caps at every tick. Changing the final forward axis must change the final hash.
+
+The same test runs under Node with `emcmake cmake -S . -B build-replay-web -DNN3D_HEADLESS=ON`,
+followed by `cmake --build build-replay-web` and `ctest --test-dir build-replay-web -R replay -V`.
+Core compiles with `-ffp-contract=off`. The fixture's step path uses `sinf` and `cosf` for look,
+`sqrtf` for lengths and normals, and `fabsf` for box contacts. The test compares exact bits.
+Matching this fixture does not establish cross-platform agreement for every possible input.
+
+Version 1 uses little-endian 32-bit words. Its header contains the four bytes `NNRP`, version,
+binary32 step seconds, action count and step count. Each row contains an action press bitmask,
+absolute yaw and pitch in radians, then one binary32 axis per action. There is no padding or
+trailer. [The fixture generator](replay/make_fixture.py) writes these bytes independently of the
+C codec. Run it with Python 3 to reproduce the input. The checkpoint values in
+[the driver](replay/driver.c) change separately and should be reviewed for simulation changes.
+
 ## Run without the examples
 
 ```sh

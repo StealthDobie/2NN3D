@@ -44,6 +44,9 @@ add_library(nn3d_core STATIC
     src/core/perf_overlay.c
     src/core/path.c
     src/core/timestep.c
+    src/core/replay.c
+    src/core/replay_file.c
+    src/core/replay_hash.c
     src/core/input.c
     src/core/scene.c
     src/core/shadow.c
@@ -56,7 +59,7 @@ add_library(nn3d_core STATIC
     src/core/hud.c
 )
 target_include_directories(nn3d_core PUBLIC include)
-target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS})
+target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}

@@ -1,1 +1,2 @@
 tests/gpu/assets/*.ppm binary
+tests/replay/*.nnrp binary
