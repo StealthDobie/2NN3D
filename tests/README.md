@@ -20,7 +20,12 @@ FNV-1a hashes at all 300 ticks between two frame schedules and against a checked
 60 ticks. It also checks finite transforms and velocities, terrain contact slop and horizontal
 speed caps at every tick. Changing the final forward axis must change the final hash.
 
-The same test runs under Node with `emcmake cmake -S . -B build-replay-web -DNN3D_HEADLESS=ON`,
+The headless core suite also feeds keyboard and mouse events to a live physics controller, saves
+its four-tick recording, reloads it and checks the raw hash at each tick under a different frame
+schedule. A separate test advances a real chase camera with the simulation held still. The
+full-scene hash changes as the camera extends, while the hash over the gameplay nodes stays fixed.
+
+The 300-tick test runs under Node with `emcmake cmake -S . -B build-replay-web -DNN3D_HEADLESS=ON`,
 followed by `cmake --build build-replay-web` and `ctest --test-dir build-replay-web -R replay -V`.
 Core compiles with `-ffp-contract=off`. The fixture's step path uses `sinf` and `cosf` for look,
 `sqrtf` for lengths and normals, and `fabsf` for box contacts. The test compares exact bits.

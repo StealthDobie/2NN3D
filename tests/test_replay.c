@@ -35,8 +35,12 @@ static void test_replay_actions(void);
 /* Verifies authoritative transform selection, holes and stale body references. */
 static void test_replay_hash(void);
 
+/* Checks reference lifetime, slot ordering and mandatory body coverage in a selection. */
+static void test_replay_selection(void);
+
 void test_replay_run(const char *dir)
 {
+    test_replay_selection();
     char path[PATH_BYTES];
     if (!test_check(test_path(path, dir, "replay-test.nnrp"), "replay scratch path"))
         return;
@@ -197,4 +201,45 @@ static void test_replay_hash(void)
     base = hash;
     test_check(scene_remove(&scene, root) == SCENE_OK && replay_hash(&world, &hash) ==
                REPLAY_ERR_SCENE && hash == base, "stale body leaves hash unchanged");
+}
+
+static void test_replay_selection(void)
+{
+    static scene_t scene;
+    physics_world_t world = {0};
+    size_t root = 0;
+    size_t child = 0;
+    size_t body = 0;
+    nn_ref_t nodes[3] = {0};
+    if (!test_check(scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK &&
+                    test_add_root(&scene, &root, vec_up()) &&
+                    scene_add(&scene, &child, root) == SCENE_OK, "node selection scene"))
+        return;
+    physics_desc_t desc = { .node = root };
+    if (!test_check(physics_add(&world, &body, desc) == PHYSICS_OK &&
+                    scene_capture_ref(&scene, &nodes[0], child) == SCENE_OK &&
+                    scene_capture_ref(&scene, &nodes[1], root) == SCENE_OK, "node selection setup"))
+        return;
+    nodes[2] = nodes[0];
+    uint64_t all = 0;
+    uint64_t hash = 0;
+    test_check(replay_hash(&world, &all) == REPLAY_OK &&
+               replay_hash_nodes(&world, &hash, nodes, 3) == REPLAY_OK && hash == all,
+               "out-of-order and duplicate references match full hash");
+    test_check(scene_set_scale(&scene, child, vec_make(2, 1, 1)) == SCENE_OK &&
+               replay_hash_nodes(&world, &hash, nodes, 3) == REPLAY_OK && hash != all,
+               "selected non-body transform affects hash");
+    uint64_t bodies = 0;
+    test_check(replay_hash_nodes(&world, &bodies, NULL, 0) == REPLAY_OK &&
+               physics_set_velocity(&world, body, vec_up()) == PHYSICS_OK &&
+               replay_hash_nodes(&world, &hash, NULL, 0) == REPLAY_OK && hash != bodies,
+               "empty selection still hashes body state");
+    uint64_t previous = hash;
+    test_check(scene_remove(&scene, child) == SCENE_OK &&
+               scene_add(&scene, &child, root) == SCENE_OK &&
+               replay_hash_nodes(&world, &hash, nodes, 3) == REPLAY_ERR_SCENE &&
+               hash == previous, "reused slot cannot silently change selection");
+    test_check(replay_hash_nodes(&world, &hash, NULL, 1) == REPLAY_ERR_ARG && hash == previous &&
+               replay_hash_nodes(&world, &hash, nodes, SCENE_MAX_NODES + 1) == REPLAY_ERR_ARG &&
+               hash == previous, "invalid selection leaves hash unchanged");
 }

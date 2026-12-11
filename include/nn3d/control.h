@@ -81,6 +81,12 @@ control_status_t control_attach(control_t *control, size_t node, size_t body,
  * CONTROL_ERR_SCENE when the node is gone. */
 control_status_t control_look(control_t *control);
 
+/* Applies the same mouse look as control_look. When it changes the pose, writes the exact
+ * Euler angles sent to the scene. When there is no look delta or on error, preserves the
+ * caller's angles. Initialize them to the node's authored pose and update them on resets.
+ * Pass NULL to omit capture, as control_look does. */
+control_status_t control_look_capture(control_t *control, vec3_t *inout_euler_rad);
+
 /* Latches this frame's jump press for the next simulation step, so a
  * frame that runs no step cannot lose it. Call once per frame.
  * Fails with CONTROL_ERR_ARG on NULL. */

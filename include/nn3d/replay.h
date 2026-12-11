@@ -67,8 +67,17 @@ replay_status_t replay_save(const replay_t *replay, const char *path);
 replay_status_t replay_load(replay_t *replay, const char *path);
 
 /* FNV-1a 64 of live body poses, velocities and ground flags, then live node local transforms
- * in slot order. Ignores presentation, generations and vacant slots. A stale body returns
- * REPLAY_ERR_SCENE without changing the output. */
+ * in slot order. Skips vacant slots and interpolation history. Frame-driven nodes, such
+ * as a chase camera, make this hash depend on frame timing. A stale body returns
+ * REPLAY_ERR_SCENE. Errors leave the output unchanged. */
 replay_status_t replay_hash(const physics_world_t *world, uint64_t *out_hash);
+
+/* Hashes the same live body fields, then only the specified node transforms, in slot order.
+ * Pass the simulation nodes, including any ancestors whose transforms affect gameplay.
+ * Duplicate references are hashed once. NULL with zero count selects no node transforms.
+ * At most SCENE_MAX_NODES references are accepted. Stale references return REPLAY_ERR_SCENE.
+ * Errors leave the output unchanged. */
+replay_status_t replay_hash_nodes(const physics_world_t *world, uint64_t *out_hash,
+                                  const nn_ref_t *nodes, size_t count);
 
 #endif /* NN_REPLAY_H */

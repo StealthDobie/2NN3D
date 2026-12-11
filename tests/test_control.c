@@ -1,6 +1,8 @@
 /* test_control.c: mouse look, the jump latch, and free flight. */
 
 #include "nn3d/control.h"
+#include "nn3d/path.h"
+#include "nn3d/replay.h"
 #include "test.h"
 
 enum {
@@ -10,6 +12,8 @@ enum {
     CONTROL_TEST_LOOK_X = 3,
     CONTROL_TEST_LOOK_Y = 4,
     CONTROL_TEST_JUMP = 5,
+    CONTROL_TEST_ACTIONS,
+    CONTROL_TEST_LIVE_STEPS = 4,
     CONTROL_TEST_SETTLE_STEPS = 120
 };
 
@@ -39,6 +43,19 @@ typedef struct {
     size_t body;
 } control_rig_t;
 
+typedef struct {
+    replay_t replay;
+    replay_step_t storage[CONTROL_TEST_LIVE_STEPS];
+    uint64_t hashes[CONTROL_TEST_LIVE_STEPS];
+    vec3_t angles;
+} control_test_recording_t;
+
+typedef struct {
+    float mouse_x;
+    bool jump;
+    size_t steps;
+} control_test_frame_t;
+
 /* Builds the rig with scripted input and lets the sphere settle.
  * False when setup fails; the caller still calls test_control_rig_deinit. */
 static bool test_control_rig_init(control_rig_t *rig);
@@ -67,8 +84,22 @@ static void test_control_errors(void);
 /* Reuse of the controller's bound slots must not steer their replacement occupants. */
 static void test_control_replaced(void);
 
-void test_control_run(void)
+/* Captures live keyboard and mouse input, then compares a new world's playback tick by tick. */
+static void test_control_replay(const char *dir);
+
+/* Records a short session with a zero-step frame and a two-step frame. */
+static bool test_control_record(control_rig_t *rig, control_test_recording_t *take);
+
+/* Applies live frame input before recording the state consumed by each step. */
+static bool test_control_record_frame(control_rig_t *rig, control_test_recording_t *take,
+                                      control_test_frame_t frame);
+
+/* Plays a saved session with one step per frame and compares the live hashes. */
+static bool test_control_play(control_rig_t *rig, const control_test_recording_t *take);
+
+void test_control_run(const char *dir)
 {
+    test_control_replay(dir);
     test_control_replaced();
     test_control_jump_latch();
     test_control_look();
@@ -246,7 +277,9 @@ static void test_control_free(void)
     if (test_check(test_add_root(&rig.scene, &free_node, vec_zero()), "free node")) {
         control_attach(&rig.control, free_node, NN_NONE, CONTROL_DRIVE_KINEMATIC);
         input_script_axis(&rig.input, CONTROL_TEST_LOOK_Y, -CONTROL_TEST_HUGE_PX);
-        control_look(&rig.control);
+        vec3_t applied = vec_zero();
+        test_check(control_look_capture(&rig.control, &applied) == CONTROL_OK &&
+                   applied.x == CONTROL_TEST_TUNING.pitch_limit_rad, "capture clamped pitch");
         scene_euler(&rig.scene, &euler, free_node);
         test_check(test_near(euler.x, CONTROL_TEST_TUNING.pitch_limit_rad), "pitch is clamped");
         scene_set_euler(&rig.scene, free_node, vec_zero());
@@ -296,4 +329,89 @@ static void test_control_replaced(void)
                    "controller rejects replacement node");
     }
     test_control_rig_deinit(&rig);
+}
+
+static void test_control_replay(const char *dir)
+{
+    control_rig_t rig = {0};
+    control_test_recording_t take = {0};
+    replay_config_t cfg = { .step_s = CONTROL_TEST_STEP_S, .actions = CONTROL_TEST_ACTIONS };
+    char path[PATH_BYTES];
+    if (!test_check(test_path(path, dir, "controller-live.nnrp") &&
+                    replay_init(&take.replay, take.storage, CONTROL_TEST_LIVE_STEPS, cfg)
+                    == REPLAY_OK, "live replay setup"))
+        return;
+    bool recorded = test_control_rig_init(&rig) && test_control_record(&rig, &take);
+    test_control_rig_deinit(&rig);
+    if (!test_check(recorded && replay_save(&take.replay, path) == REPLAY_OK &&
+                    replay_load(&take.replay, path) == REPLAY_OK, "save and reload live recording"))
+        return;
+    bool matched = take.replay.count == CONTROL_TEST_LIVE_STEPS && test_control_rig_init(&rig) &&
+                   test_control_play(&rig, &take);
+    test_check(matched, "live controller and playback match every tick");
+    test_control_rig_deinit(&rig);
+}
+
+static bool test_control_record(control_rig_t *rig, control_test_recording_t *take)
+{
+    static const input_axis_bind_t axes[] = {
+        { .action = CONTROL_TEST_FORWARD, .source = INPUT_SOURCE_KEYS, .positive = INPUT_KEY_W },
+        { .action = CONTROL_TEST_LOOK_X, .source = INPUT_SOURCE_MOUSE_X }
+    };
+    static const input_edge_bind_t jump = { .action = CONTROL_TEST_JUMP, .key = INPUT_KEY_SPACE };
+    static const control_test_frame_t frames[] = {
+        {17, true, 0}, {0, false, 2}, {-9, false, 1}, {0, false, 1}
+    };
+    input_map_t map = { .axes = axes, .axis_count = sizeof(axes) / sizeof(axes[0]),
+                        .edges = &jump, .edge_count = 1 };
+    if (input_init(&rig->input, map) != INPUT_OK)
+        return false;
+    input_feed_key(&rig->input, INPUT_KEY_W, true);
+    for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
+        if (!test_control_record_frame(rig, take, frames[i]))
+            return false;
+    }
+    const replay_step_t *steps = take->storage;
+    return take->replay.count == CONTROL_TEST_LIVE_STEPS && steps[0].look.yaw_rad < 0 &&
+           steps[0].look.yaw_rad == steps[1].look.yaw_rad &&
+           steps[2].look.yaw_rad > steps[1].look.yaw_rad && steps[0].pressed != 0 &&
+           steps[1].pressed == 0 && rig->physics.bodies[rig->body].velocity_mps.y > 0;
+}
+
+static bool test_control_record_frame(control_rig_t *rig, control_test_recording_t *take,
+                                      control_test_frame_t frame)
+{
+    input_feed_motion(&rig->input, (input_motion_t){ .delta_x = frame.mouse_x });
+    input_feed_key(&rig->input, INPUT_KEY_SPACE, frame.jump);
+    if (control_look_capture(&rig->control, &take->angles) != CONTROL_OK ||
+        control_latch(&rig->control) != CONTROL_OK ||
+        replay_latch(&take->replay, &rig->input) != REPLAY_OK)
+        return false;
+    replay_look_t look = { .yaw_rad = take->angles.y, .pitch_rad = take->angles.x };
+    for (size_t i = 0; i < frame.steps; i++) {
+        size_t tick = take->replay.count;
+        if (replay_record(&take->replay, &rig->input, look) != REPLAY_OK ||
+            !test_control_step(rig, 1) ||
+            replay_hash(&rig->physics, &take->hashes[tick]) != REPLAY_OK)
+            return false;
+    }
+    input_end_frame(&rig->input);
+    return true;
+}
+
+static bool test_control_play(control_rig_t *rig, const control_test_recording_t *take)
+{
+    for (size_t i = 0; i < take->replay.count; i++) {
+        replay_look_t look = {0};
+        uint64_t hash = 0;
+        if (replay_apply(&take->replay, &rig->input, &look, i) != REPLAY_OK)
+            return false;
+        vec3_t euler = vec_make(look.pitch_rad, look.yaw_rad, 0);
+        if (scene_set_euler_immediate(&rig->scene, rig->node, euler) != SCENE_OK ||
+            control_latch(&rig->control) != CONTROL_OK || !test_control_step(rig, 1) ||
+            replay_hash(&rig->physics, &hash) != REPLAY_OK || hash != take->hashes[i])
+            return false;
+        input_end_frame(&rig->input);
+    }
+    return true;
 }

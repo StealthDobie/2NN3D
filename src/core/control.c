@@ -103,6 +103,11 @@ control_status_t control_attach(control_t *control, size_t node, size_t body,
 
 control_status_t control_look(control_t *control)
 {
+    return control_look_capture(control, NULL);
+}
+
+control_status_t control_look_capture(control_t *control, vec3_t *inout_euler_rad)
+{
     CONTROL_TRY(control_validate_attached(control));
 
     scene_t *scene = control->cfg.scene;
@@ -112,7 +117,10 @@ control_status_t control_look(control_t *control)
     if (delta.x == 0 && delta.y == 0)
         return CONTROL_OK;
     euler = control_apply_look(control, euler, delta);
-    return control_from_scene(scene_set_euler_immediate(scene, control->node.slot, euler));
+    CONTROL_TRY(control_from_scene(scene_set_euler_immediate(scene, control->node.slot, euler)));
+    if (inout_euler_rad != NULL)
+        *inout_euler_rad = euler;
+    return CONTROL_OK;
 }
 
 control_status_t control_latch(control_t *control)

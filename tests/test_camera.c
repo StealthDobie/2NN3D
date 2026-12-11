@@ -3,6 +3,7 @@
 #include <assert.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/replay.h"
 #include "test.h"
 
 static const float CAMERA_TEST_DISTANCE_M = 5.0f;
@@ -68,8 +69,12 @@ static void test_camera_stale_binding(void);
 /* Measures the actual local pose during recovery after removing a blocking body. */
 static void test_camera_extension(size_t frames);
 
+/* Samples the same simulation with its chase camera at two points in frame-time recovery. */
+static void test_camera_replay_hash(void);
+
 void test_camera_run(void)
 {
+    test_camera_replay_hash();
     test_camera_extension(30);
     test_camera_extension(120);
     test_camera_near_wall();
@@ -330,4 +335,31 @@ static void test_camera_near_ground(void)
     status = camera_step_chase(&rig.camera, &rig.scene, obstacles, 0);
     test_check(status == CAMERA_OK && test_near_vec(mat_translation(rig.scene.nodes[rig.eye].local),
                                                     vec_zero()), "buried target holds zero boom");
+}
+
+static void test_camera_replay_hash(void)
+{
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "replay chase setup"))
+        return;
+    camera_obstacles_t obstacles = { .world = &rig.world };
+    nn_ref_t simulation[] = {rig.camera.follow, rig.world.bodies[rig.body].node};
+    if (!test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK &&
+                    scene_set_position(&rig.scene, rig.prop, vec_make(9, 1, 2)) == SCENE_OK,
+                    "retract camera and move obstruction aside"))
+        return;
+    scene_update(&rig.scene);
+    uint64_t full = 0;
+    uint64_t selected = 0;
+    uint64_t hash = 0;
+    test_check(replay_hash(&rig.world, &full) == REPLAY_OK &&
+               replay_hash_nodes(&rig.world, &selected, simulation, 2) == REPLAY_OK,
+               "hash before camera extension");
+    float before = rig.camera.extension;
+    test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0.125f) == CAMERA_OK &&
+               rig.camera.extension > before, "frame time advances the camera without a tick");
+    test_check(replay_hash(&rig.world, &hash) == REPLAY_OK && hash != full,
+               "full-scene hash includes the frame-driven camera");
+    test_check(replay_hash_nodes(&rig.world, &hash, simulation, 2) == REPLAY_OK && hash == selected,
+               "simulation hash survives camera extension");
 }

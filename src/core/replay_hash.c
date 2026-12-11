@@ -8,6 +8,13 @@
 #define REPLAY_FNV_PRIME UINT64_C(1099511628211)
 enum { REPLAY_OCTET_BITS = 8 };
 
+/* Checks world and scene bounds before either slot array is accessed. */
+static bool replay_is_hashable(const physics_world_t *world);
+
+/* Hashes all bodies and the selected local transforms. A NULL mask includes every live node. */
+static replay_status_t replay_digest(const physics_world_t *world, uint64_t *out_hash,
+                                     const bool *selected);
+
 /* Mixes one octet into the running FNV-1a hash. */
 static uint64_t replay_hash_byte(uint64_t hash, uint8_t byte);
 
@@ -25,11 +32,40 @@ static uint64_t replay_hash_node(uint64_t hash, const scene_node_t *node);
 
 replay_status_t replay_hash(const physics_world_t *world, uint64_t *out_hash)
 {
-    if (world == NULL || world->scene == NULL || out_hash == NULL)
+    if (out_hash == NULL || !replay_is_hashable(world))
         return REPLAY_ERR_ARG;
+    return replay_digest(world, out_hash, NULL);
+}
+
+replay_status_t replay_hash_nodes(const physics_world_t *world, uint64_t *out_hash,
+                                  const nn_ref_t *nodes, size_t count)
+{
+    if (out_hash == NULL || !replay_is_hashable(world) || count > SCENE_MAX_NODES ||
+        (nodes == NULL && count != 0))
+        return REPLAY_ERR_ARG;
+    bool selected[SCENE_MAX_NODES] = {false};
+    for (size_t i = 0; i < count; i++) {
+        size_t slot = 0;
+        if (scene_resolve_ref(world->scene, &slot, nodes[i]) != SCENE_OK)
+            return REPLAY_ERR_SCENE;
+        selected[slot] = true;
+    }
+    return replay_digest(world, out_hash, selected);
+}
+
+static bool replay_is_hashable(const physics_world_t *world)
+{
+    if (world == NULL || world->scene == NULL)
+        return false;
     const scene_t *scene = world->scene;
-    if (world->count > PHYSICS_MAX_BODIES || scene->count > SCENE_MAX_NODES)
-        return REPLAY_ERR_ARG;
+    return world->count <= PHYSICS_MAX_BODIES && scene->count <= SCENE_MAX_NODES;
+}
+
+static replay_status_t replay_digest(const physics_world_t *world, uint64_t *out_hash,
+                                     const bool *selected)
+{
+    assert(replay_is_hashable(world) && out_hash != NULL);
+    const scene_t *scene = world->scene;
     uint64_t hash = REPLAY_FNV_OFFSET;
     for (size_t i = 0; i < world->count; i++) {
         const physics_body_t *body = &world->bodies[i];
@@ -45,7 +81,7 @@ replay_status_t replay_hash(const physics_world_t *world, uint64_t *out_hash)
         hash = replay_hash_byte(hash, body->on_ground ? 1 : 0);
     }
     for (size_t i = 0; i < scene->count; i++) {
-        if (scene->nodes[i].occupied)
+        if (scene->nodes[i].occupied && (selected == NULL || selected[i]))
             hash = replay_hash_node(hash, &scene->nodes[i]);
     }
     *out_hash = hash;
