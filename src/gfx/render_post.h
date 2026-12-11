@@ -5,11 +5,11 @@
 
 /* Redirects scene colour to a texture of the viewport size. Saves the destination
  * for presentation. On failure the original draw framebuffer remains bound. */
-render_status_t render_target_begin(render_target_t *target, int32_t *out_destination,
+render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
                                     const render_pass_t *pass);
 
 /* Applies a borrowed game program to the scene colour on the saved destination. */
-void render_post_present(const renderer_t *renderer, const render_post_t *post,
+void render_post_present(renderer_t *renderer, const render_post_t *post,
                          int32_t destination);
 
 /* Releases all owned target attachments. Safe on a zeroed target. */

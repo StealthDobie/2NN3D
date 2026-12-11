@@ -92,7 +92,20 @@ void gpu_fixture_deinit(game_t *game)
 
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor)
 {
-    if (game == NULL || out == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
+    if (out == NULL)
+        return GPU_ERR_ARG;
+    gpu_status_t status = gpu_draw_scene(game, effects, divisor);
+    if (status != GPU_OK)
+        return status;
+    if (render_read_rgba((uint8_t *)out->pixels, GPU_WIDTH / (int32_t)divisor,
+                         GPU_HEIGHT / (int32_t)divisor) != RENDER_OK)
+        return GPU_ERR_RENDER;
+    return GPU_OK;
+}
+
+gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
+{
+    if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
         return GPU_ERR_ARG;
     scene_material_t ground = {
         .tint = GPU_GROUND_TINT, .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
@@ -104,14 +117,13 @@ gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsig
         return GPU_ERR_SCENE;
     render_pass_t pass = {
         .scene = &game->scene, .camera = &game->camera, .env = GPU_ENV,
+        .measure_gpu = (effects & GPU_TIMER) != 0,
         .post = (effects & GPU_POST) ? &game->post : NULL,
         .width_px = GPU_WIDTH / (int32_t)divisor, .height_px = GPU_HEIGHT / (int32_t)divisor
     };
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
     if (render_draw(&game->renderer, &pass) != RENDER_OK)
-        return GPU_ERR_RENDER;
-    if (render_read_rgba((uint8_t *)out->pixels, pass.width_px, pass.height_px) != RENDER_OK)
         return GPU_ERR_RENDER;
     return GPU_OK;
 }

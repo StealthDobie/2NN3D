@@ -40,6 +40,8 @@ add_library(nn3d_core STATIC
     src/core/vec.c
     src/core/mat.c
     src/core/particle.c
+    src/core/perf.c
+    src/core/perf_overlay.c
     src/core/path.c
     src/core/timestep.c
     src/core/input.c
@@ -96,6 +98,7 @@ add_library(nn3d STATIC
     src/gfx/shader.c
     src/gfx/glsl.c
     src/gfx/skybox.c
+    src/gfx/render_metrics.c
     src/gfx/render.c
     src/gfx/render_post.c
     src/gfx/render_shadow.c

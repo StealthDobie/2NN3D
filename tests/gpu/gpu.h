@@ -16,7 +16,10 @@ enum {
     GPU_OFF = 0,
     GPU_SHADOW = 1,
     GPU_FOG = 2,
-    GPU_POST = 4
+    GPU_POST = 4,
+    GPU_TIMER = 8,
+    GPU_PROFILE_FRAMES = 4,
+    GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
 
 typedef enum {
@@ -28,7 +31,8 @@ typedef enum {
     GPU_ERR_SCENE,
     GPU_ERR_RENDER,
     GPU_ERR_FILE,
-    GPU_ERR_PICTURE
+    GPU_ERR_PICTURE,
+    GPU_ERR_RUN
 } gpu_status_t;
 
 typedef struct {
@@ -47,6 +51,9 @@ struct game {
     nn_ref_t ground;
     gpu_frame_t baseline;
     gpu_frame_t candidate;
+    perf_t perf;
+    uint64_t last_present_ns;
+    vec3_t overlay_vertices[GPU_OVERLAY_VERTICES];
     bool strict;
     bool write_golden;
 };
@@ -65,6 +72,12 @@ void gpu_fixture_deinit(game_t *game);
 /* Captures the selected effects into caller storage. divisor 1 is the full reference size,
  * 2 exercises a smaller post target. Pixels are tightly packed at the selected resolution. */
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor);
+
+/* Draws the same fixed view as gpu_capture, without a synchronous readback. */
+gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
+
+/* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
+gpu_status_t gpu_profile_frame(game_t *game);
 
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);

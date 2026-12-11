@@ -14,7 +14,7 @@ static const uint8_t HUD_FONT[][HUD_ROWS] = {
     {5,5,5,5,7}, {5,5,5,5,2}, {5,5,7,7,5}, {5,5,2,5,5}, {5,5,2,2,2},
     {7,1,2,4,7}, {7,5,5,5,7}, {2,6,2,2,7}, {6,1,2,4,7}, {6,1,2,1,6},
     {5,5,7,1,1}, {7,4,6,1,6}, {3,4,6,5,2}, {7,1,2,2,2}, {2,5,2,5,2},
-    {2,5,3,1,6}, {0,0,7,0,0}, {0,0,0,0,0}
+    {2,5,3,1,6}, {0,0,7,0,0}, {0,0,0,0,2}, {1,1,2,4,4}, {0,0,0,0,0}
 };
 
 /* Resolves a character to five bitmap rows. */
@@ -79,7 +79,9 @@ static const uint8_t *hud_find_glyph(char letter)
     enum {
         HUD_DIGITS = 'Z' - 'A' + 1,
         HUD_DASH = HUD_DIGITS + '9' - '0' + 1,
-        HUD_BLANK = HUD_DASH + 1
+        HUD_POINT = HUD_DASH + 1,
+        HUD_SLASH = HUD_POINT + 1,
+        HUD_BLANK = HUD_SLASH + 1
     };
     if (letter >= 'a' && letter <= 'z')
         letter = (char)(letter - 'a' + 'A');
@@ -87,6 +89,10 @@ static const uint8_t *hud_find_glyph(char letter)
         return HUD_FONT[letter - 'A'];
     if (letter >= '0' && letter <= '9')
         return HUD_FONT[HUD_DIGITS + letter - '0'];
+    if (letter == '.')
+        return HUD_FONT[HUD_POINT];
+    if (letter == '/')
+        return HUD_FONT[HUD_SLASH];
     return HUD_FONT[letter == '-' ? HUD_DASH : HUD_BLANK];
 }
 

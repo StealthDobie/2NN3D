@@ -33,7 +33,7 @@ Each boundary exists so a specific later change stays cheap.
 
 - `src/core` includes neither SDL nor OpenGL. The headless engine tests link only `nn3d_core`, and the web build must take core unchanged. `otool -L build/tests/nn3d_core_test` lists only the system library.
 - `src/platform` is the only code that includes SDL, so an SDL upgrade touches one directory.
-- `src/gfx` is the only code that includes OpenGL, and only through `src/gfx/gl.h`. Use calls present in both GL 3.3 core and ES 3.0. GLSL sources carry no `#version` line; `shader_build` prepends the dialect.
+- `src/gfx` is the only code that includes OpenGL, and only through `src/gfx/gl.h`. Required rendering uses calls shared by GL 3.3 core and ES 3.0. Optional features may use an extension after checking support, and rendering must still work when it is unavailable. GLSL sources carry no `#version` line; `shader_build` prepends the dialect.
 - The engine never includes or names anything under `examples/`. Tuning, key bindings, asset paths, colours, and scene layout belong to the game and reach the engine as configuration structs, so a second game can live in another repository. `grep -ril 'rover\|demo\|crate' src include` prints nothing.
 - A game does not write a main loop. It defines the four functions in `include/nn3d/game.h` and links `nn3d_main`, because in a browser the page owns the loop and calls back once per frame.
 

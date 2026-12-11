@@ -1,6 +1,7 @@
 /* Checks each renderer switch against the same bypass image at a fixed camera pose. */
 
 #include <assert.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +32,12 @@ static const vec3_t GPU_LUMA = { 0.2126f, 0.7152f, 0.0722f };
 
 /* Exercises every switch, then restores bypass at this viewport size. */
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor);
+
+/* Checks every submission counter from the bypass capture, including disabled GPU timing. */
+static bool gpu_check_bypass_stats(const perf_render_t *stats);
+
+/* Reports the actual and expected values of one named bypass metric. */
+static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expected);
 
 /* Checks one independent enabled capture against the previously captured bypass. */
 static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigned divisor);
@@ -73,8 +80,10 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
     gpu_status_t status = gpu_capture(game, &game->baseline, GPU_OFF, divisor);
     if (status != GPU_OK)
         return status;
+    bool counters = gpu_check_bypass_stats(&game->renderer.stats);
     size_t pixels = GPU_PIXELS / (divisor * divisor);
-    gpu_status_t verdict = gpu_has_geometry(&game->baseline, pixels) ? GPU_OK : GPU_ERR_PICTURE;
+    bool geometry = gpu_has_geometry(&game->baseline, pixels);
+    gpu_status_t verdict = counters && geometry ? GPU_OK : GPU_ERR_PICTURE;
     for (size_t i = 0; i < sizeof(GPU_SWITCHES) / sizeof(GPU_SWITCHES[0]); i++) {
         status = gpu_check_switch(game, GPU_SWITCHES[i], divisor);
         if (status != GPU_OK) {
@@ -84,6 +93,26 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
         }
     }
     return verdict;
+}
+
+static bool gpu_check_bypass_stats(const perf_render_t *stats)
+{
+    assert(stats != NULL);
+    bool draws = gpu_expect_count("draw calls", stats->draw_calls, 2);
+    bool triangles = gpu_expect_count("triangles", stats->triangles, 24);
+    bool programs = gpu_expect_count("program binds", stats->program_binds, 1);
+    bool textures = gpu_expect_count("texture binds", stats->texture_binds, 2);
+    bool timing = gpu_expect_count("GPU timing available", stats->gpu_available, 0);
+    return draws && triangles && programs && textures && timing;
+}
+
+static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expected)
+{
+    assert(label != NULL);
+    bool passed = actual == expected;
+    printf("%s all off, %s (got %" PRIu64 ", expected %" PRIu64 ")\n",
+           passed ? "PASS" : "FAIL", label, actual, expected);
+    return passed;
 }
 
 static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigned divisor)
