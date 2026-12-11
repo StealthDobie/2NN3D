@@ -31,6 +31,7 @@ bool test_write_text(const char *path, const char *text);
 /* Adds a root node at position. False when the scene refuses it. */
 bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position);
 
+void test_replay_run(const char *dir);
 void test_perf_run(void);
 void test_hud_run(void);
 void test_shadow_run(void);
@@ -41,7 +42,7 @@ void test_timestep_run(void);
 void test_input_run(void);
 void test_quat_run(void);
 void test_camera_run(void);
-void test_control_run(void);
+void test_control_run(const char *dir);
 void test_physics_run(void);
 
 /* The file suites write their fixtures into dir. */

@@ -3,6 +3,7 @@
 
 add_executable(nn3d_core_test
     test_main.c
+    test_replay.c
     test_perf.c
     test_hud.c
     test_shadow.c
@@ -43,3 +44,13 @@ if(NN3D_BUILD_EXAMPLES)
     add_test(NAME rover_course_test COMMAND rover_course_test
         "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_source}/assets/course.txt")
 endif()
+
+# A second public core client plays the checked-in input through a small simulation.
+add_executable(nn3d_replay_test replay/driver.c)
+target_link_libraries(nn3d_replay_test PRIVATE nn3d_core)
+target_compile_options(nn3d_replay_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+if(EMSCRIPTEN)
+    target_link_options(nn3d_replay_test PRIVATE -sNODERAWFS=1)
+endif()
+add_test(NAME nn3d_replay_test COMMAND nn3d_replay_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/replay/push-jump.nnrp")
