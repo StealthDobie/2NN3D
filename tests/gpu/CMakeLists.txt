@@ -1,0 +1,31 @@
+add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c)
+target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
+target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
+
+set(fixtures assets/block.obj assets/ridge.obj assets/white.ppm assets/llvmpipe.ppm)
+if(EMSCRIPTEN)
+    foreach(fixture IN LISTS fixtures)
+        configure_file("${fixture}" "${fixture}" COPYONLY)
+    endforeach()
+    set_target_properties(nn3d_gpu_test PROPERTIES SUFFIX ".html")
+    set(shell "${CMAKE_CURRENT_SOURCE_DIR}/shell.html")
+    set_property(TARGET nn3d_gpu_test APPEND PROPERTY LINK_DEPENDS "${shell}")
+    foreach(fixture IN LISTS fixtures)
+        set_property(TARGET nn3d_gpu_test APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/${fixture}")
+    endforeach()
+    target_link_options(nn3d_gpu_test PRIVATE "--shell-file=${shell}"
+        "--preload-file=${CMAKE_CURRENT_BINARY_DIR}/assets@/assets")
+else()
+    # Resolve the per-configuration executable directory at generation time. The copy
+    # target can then run before the executable builds, including on CMake 3.16.
+    set(stage "${CMAKE_CURRENT_BINARY_DIR}/stage-assets-$<CONFIG>.cmake")
+    file(GENERATE OUTPUT "${stage}" CONTENT
+        "file(COPY [[${CMAKE_CURRENT_SOURCE_DIR}/assets]] DESTINATION [[$<TARGET_FILE_DIR:nn3d_gpu_test>]])\n")
+    add_custom_target(nn3d_gpu_assets COMMAND "${CMAKE_COMMAND}" -P "${stage}" VERBATIM)
+    add_dependencies(nn3d_gpu_test nn3d_gpu_assets)
+    add_test(NAME nn3d_gpu_test COMMAND nn3d_gpu_test)
+    # Also exercise a launch outside the fixture directory. Failure images go here.
+    set_tests_properties(nn3d_gpu_test PROPERTIES LABELS gpu
+        WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+endif()

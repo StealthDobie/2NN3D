@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "effect_test.h"
 #include "selftest.h"
 
 enum {
@@ -120,7 +119,6 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     /* Exercise the uploaded mesh and texture handles in a second scene. */
     if (demo_rebuild(&rover->demo) != DEMO_OK)
         return SELFTEST_ERR_RUN;
-    SELFTEST_TRY(effect_test_run(rover));
     SELFTEST_TRY(selftest_forward(rover));
     SELFTEST_TRY(selftest_strafe(rover));
     SELFTEST_TRY(selftest_push(rover));

@@ -29,6 +29,11 @@ typedef enum {
     RENDER_ERR_LIMIT = -5
 } render_status_t;
 
+/* Every optional effect has an off state. Set env.shadow.strength to zero to skip the
+ * shadow pass, set each material's fog_per_m to zero to bypass fog, and leave pass.post
+ * NULL to bypass fullscreen processing. A NULL sky uses the clear colour. Leave
+ * draw_colliders false to skip debug lines. Document new effects' off states here. */
+
 /* The look of one view. clear_color and line_color are linear RGB in
  * [0, 1]. light_dir is the direction light travels and need not be unit.
  * ambient in [0, 1] is the light a face turned away still receives. */
@@ -140,6 +145,10 @@ render_status_t render_draw_hud_rect(renderer_t *renderer, hud_view_t view, hud_
  * Returns RENDER_ERR_LIMIT if the line exceeds the limit. */
 render_status_t render_draw_hud_text(renderer_t *renderer, hud_view_t view, const char *text,
                                      hud_text_style_t style);
+
+/* GL renderer name for diagnostics. Borrowed until the current context is destroyed.
+ * Call with a current context. Returns an empty string when the name is unavailable. */
+const char *render_device_name(void);
 
 /* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
  * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */

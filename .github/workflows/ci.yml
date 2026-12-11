@@ -12,6 +12,7 @@ jobs:
     env:
       DEBIAN_FRONTEND: noninteractive
       LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: llvmpipe
       SDL_VIDEO_DRIVER: x11
       # Xvfb has no accelerated GLX visual. EGL supplies desktop GL on Mesa llvmpipe.
       SDL_VIDEO_FORCE_EGL: "1"
@@ -33,4 +34,12 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
       - name: Test with an X11 display
-        run: xvfb-run -a ctest --test-dir build --output-on-failure
+        id: display
+        run: xvfb-run -a ctest --test-dir build --verbose
+      - name: Upload the renderer difference image
+        if: failure() && steps.display.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: renderer-difference
+          path: build/llvmpipe-diff.ppm
+          if-no-files-found: ignore

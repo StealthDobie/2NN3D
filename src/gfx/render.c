@@ -215,6 +215,12 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     return RENDER_OK;
 }
 
+const char *render_device_name(void)
+{
+    const GLubyte *name = glGetString(GL_RENDERER);
+    return name != NULL ? (const char *)name : "";
+}
+
 render_status_t render_read_rgba(uint8_t *out_pixels, int32_t width_px, int32_t height_px)
 {
     if (out_pixels == NULL)
