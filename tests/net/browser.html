@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>nn3d WebSocket echo test</title>
+<h1>WebSocket echo</h1>
+<pre id="result">Connecting to the local game server…</pre>
+<script>
+const result = document.getElementById("result");
+var Module = {
+    arguments: [new URLSearchParams(location.search).get("port")],
+    print: text => { result.textContent = text; },
+    printErr: text => { result.textContent = text; }
+};
+</script>
+<script src="nn3d_net_browser.js"></script>
+</html>

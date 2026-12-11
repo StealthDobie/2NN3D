@@ -35,6 +35,8 @@ target_compile_options(nn3d_stb PRIVATE -w)
 # nn3d_core: math, scene, physics, terrain, input state, OBJ parsing.
 # No SDL and no OpenGL, so it builds and tests headless.
 add_library(nn3d_core STATIC
+    src/core/net.c
+    src/core/net_loop.c
     src/core/generation.c
     src/core/id.c
     src/core/quat.c
@@ -67,6 +69,8 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
 
+add_subdirectory(src/net)
+
 if(NN3D_BUILD_FUZZERS)
     if(EMSCRIPTEN OR NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "NN3D_BUILD_FUZZERS requires native Clang with a libFuzzer runtime")
@@ -83,8 +87,8 @@ if(NN3D_BUILD_TESTS)
 endif()
 
 # Everything below needs a window and a GL context. NN3D_HEADLESS builds
-# only the core library and its tests.
-option(NN3D_HEADLESS "Build only the SDL-free, GL-free core" OFF)
+# the core and network libraries and their tests.
+option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
 if(NN3D_HEADLESS)
     return()
 endif()

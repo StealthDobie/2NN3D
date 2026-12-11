@@ -19,3 +19,9 @@ function(nn3d_add_fuzzer loader)
 endfunction()
 
 nn3d_add_fuzzer(obj obj_result.c)
+
+foreach(parser IN ITEMS ws_handshake ws_frame)
+    nn3d_add_fuzzer(${parser})
+    target_include_directories(nn3d_fuzz_${parser} PRIVATE "${PROJECT_SOURCE_DIR}/src/net")
+    target_link_libraries(nn3d_fuzz_${parser} PRIVATE nn3d_net)
+endforeach()
