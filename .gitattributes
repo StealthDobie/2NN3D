@@ -1,3 +1,6 @@
 tests/gpu/assets/*.ppm binary
 tests/replay/*.nnrp binary
 tests/fuzz/corpus/obj/*.obj -text
+
+tests/fuzz/corpus/ws_handshake/* binary
+tests/fuzz/corpus/ws_frame/* binary

@@ -73,3 +73,5 @@ target_compile_options(nn3d_property_test PRIVATE ${NN3D_WARNINGS} -ffp-contract
 foreach(seed IN ITEMS 0x13579bdf 0x2468ace1 0xc001d00d)
     add_test(NAME "nn3d_property_${seed}" COMMAND nn3d_property_test ${seed})
 endforeach()
+
+add_subdirectory(net)
