@@ -178,9 +178,9 @@ What differs in a browser:
 
 `examples/rover/assets` holds generated OBJ meshes and BMP textures. They are checked in so a build needs no Python. To change them, edit `examples/rover/tools/gen_assets.py` and rerun it; its output is deterministic. The engine's three shader programs are compiled into the library. A game can add its own with `shader_build` or `shader_build_files`.
 
-## Workflow
+## Contributing
 
-All work goes through GitHub. Planned work is a [GitHub issue](https://github.com/StealthDobie/2NN3D/issues), and the roadmap lives there. A change lands as a pull request that names the issue it addresses, and the Actions workflow runs the tests on it.
+Start with the [open issues](https://github.com/StealthDobie/2NN3D/issues). The [contribution guide](CONTRIBUTING.md) explains how to test a change and submit it for review.
 
 ## Code style and agent guidance
 
@@ -191,7 +191,7 @@ The C in this repository follows the [write-legible-c](https://github.com/7etsuo
 - [Learn C Games Programming](https://learncgames.com/) by David Bolton: tutorials and ebooks on writing games in C with SDL. It was the reference for the C and SDL fundamentals here. Its material is 2D; the 3D math, physics, and rendering in nn3d are not taken from it.
 - [write-legible-c](https://github.com/7etsuo/write-legible-c): the C standard and review skill used on this code.
 - [SDL3](https://wiki.libsdl.org/SDL3/FrontPage): window, input, timing, and the main-callback entry point.
-- [stb_image](https://github.com/nothings/stb): image decoding, public domain.
+- [stb_image](https://github.com/nothings/stb): image decoding. Its [licence notices](third_party/stb_image.h) offer a choice of MIT or public domain.
 
 ## Licence
 
