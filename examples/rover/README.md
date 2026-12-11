@@ -1,6 +1,37 @@
-The example game. `game.c` defines the four `nn3d/game.h` functions, `rover.c` owns the window, engine objects, and fixed-step frame, `demo.c` holds everything specific to this game as data (bindings, tuning, props, colours, asset names), and `selftest.c` is the scripted check behind `--self-test`. The build copies `assets/` beside the executable.
+# Rover
 
-The game loads `assets/course.txt` at startup. Records can appear in any order. Blank
+Follow the [build instructions](../../README.md#build-and-test), then launch the game from the repository root.
+
+```sh
+./build/examples/rover/rover
+```
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| W A S D or arrows | Drive, or fly in free camera |
+| Mouse | Look |
+| Space | Jump, or rise in free camera |
+| Left Ctrl | Descend in free camera |
+| C | Switch between chase camera and free flight, with a short audio cue |
+| F1 | Draw colliders |
+| R | Reset |
+| Esc | Quit |
+
+## Browser
+
+After a [web build](../../README.md#web-build), serve the generated files from the repository root.
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rover
+```
+
+Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
+
+## Course
+
+The build copies `assets/` beside the executable. At startup, the rover loads [course.txt](assets/course.txt). Records can appear in any order. Blank
 lines and `#` comments are allowed. The loader reports the file and physical line on error.
 
 | Record | Fields |
@@ -14,10 +45,13 @@ A course needs one player, at least one prop, one axis and one edge. Quaternions
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
-See the shipped course for all action names. Edit `tools/gen_assets.py` and regenerate
-the checked-in asset to change the default course.
+See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
 
-Launch `rover --grayscale` to apply the example's luminance shader to the world before
-drawing the HUD. Use `rover.html?grayscale=1` for the same effect in a browser.
-The native flags can be combined in either order, for example
-`rover --self-test frame.ppm --grayscale`. With no flag the rover draws directly to the window.
+## Grayscale rendering
+
+Run `rover --grayscale` to render the world in grayscale before drawing the HUD. Use `rover.html?grayscale=1` for the same effect in a browser.
+To save a frame from the native self-test, run `./build/examples/rover/rover --self-test frame.ppm` from the repository root. Add `--grayscale` to capture a grayscale frame.
+
+## Source
+
+[game.c](game.c) implements the nn3d callbacks. [rover.c](rover.c) manages the window and advances the simulation at a fixed timestep. [demo.c](demo.c) sets up the scene, camera, and lighting. [selftest.c](selftest.c) runs the scripted driving checks for `--self-test`.

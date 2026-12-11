@@ -1,1 +1,1 @@
-Generated meshes and BMP textures for the rover example. `../tools/gen_assets.py` rewrites every file here; edit the script, not the files.
+This directory contains the rover's meshes, textures, course, and camera-switch sound. To change them, edit [gen_assets.py](../tools/gen_assets.py) and run `python3 examples/rover/tools/gen_assets.py` from the repository root.

@@ -1,49 +1,31 @@
 # nn3d
 
-A small 3D game engine in C11, with a driveable example game.
+nn3d is a small C11 game engine for desktop and WebGL 2. It includes a scene graph, rigid-body physics on heightfields, chase and free-fly cameras, and configurable input bindings.
 
-nn3d has an in-tree math library, scene graph, rigid-body physics on a heightfield, a chase and free-fly camera, an action-mapped input layer, and an OpenGL renderer with a skybox. SDL3 provides the window and input. The engine is a set of libraries; `examples/rover` is a game built on top of them in the same way a game in another repository would be.
-
-The renderer uses only the calls shared by OpenGL 3.3 core and OpenGL ES 3.0, and shaders are written once and given a version line at load, so the desktop and web builds share all engine code.
+SDL3 handles windowing and input. The renderer uses calls shared by OpenGL 3.3 core and OpenGL ES 3.0 and selects the shader dialect at load time.
 
 ## Requirements
 
 - CMake 3.16 or newer and a C11 compiler
 - SDL3 (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
-- Python 3, only to regenerate the example's assets
 
 stb_image is vendored in `third_party/`.
 
-## Build, run, test
+## Build and test
 
 ```
 cmake -S . -B build
 cmake --build build
-./build/examples/rover/rover
 ctest --test-dir build --output-on-failure
 ```
 
 For a headless build, configure with `cmake -S . -B build-headless -DNN3D_HEADLESS=ON`.
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-To save a frame from the rover's native self-test, run `./build/examples/rover/rover --self-test frame.ppm`.
-The [test guide](tests/README.md) covers the renderer checks and reference images.
+The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
 can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz target is opt-in.
-
-## Rover controls
-
-| Input | Action |
-| --- | --- |
-| W A S D or arrows | Drive, or fly in free camera |
-| Mouse | Look |
-| Space | Jump, or rise in free camera |
-| Left Ctrl | Descend in free camera |
-| C | Switch between chase camera and free flight, with a short audio cue |
-| F1 | Draw colliders |
-| R | Reset |
-| Esc | Quit |
 
 ## Layout
 
@@ -54,7 +36,6 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
 | `tests/` | Headless core tests and the engine GPU harness |
-| `examples/rover/` | The example game, its assets, and its asset generator |
 | `third_party/` | stb_image |
 
 Three libraries come out of the build:
@@ -67,7 +48,7 @@ Conventions: right-handed, Y up, local forward is -Z, positive yaw is counter-cl
 
 ## Building a game on nn3d
 
-A game is its own CMake project. Nothing in the engine names the rover, so the steps are the same in another repository:
+In your game's `CMakeLists.txt`, add nn3d with `FetchContent` and link your executable to `nn3d_main` and `nn3d`.
 
 ```cmake
 include(FetchContent)
@@ -78,9 +59,9 @@ add_executable(mygame game.c)
 target_link_libraries(mygame PRIVATE nn3d_main nn3d)
 ```
 
-Pulled in this way, the engine builds only its libraries: examples, tests, and `-Werror` are on by default only when nn3d is the top-level project (`NN3D_BUILD_EXAMPLES`, `NN3D_BUILD_TESTS`, `NN3D_WERROR`). Scene and physics capacities are set with `NN3D_SCENE_MAX_NODES` and `NN3D_PHYSICS_MAX_BODIES`.
+When you include nn3d as a dependency, `NN3D_BUILD_EXAMPLES`, `NN3D_BUILD_TESTS`, and `NN3D_WERROR` default to `OFF`. Use `NN3D_SCENE_MAX_NODES` and `NN3D_PHYSICS_MAX_BODIES` to set the scene and physics capacities.
 
-The game does not write `main` or a loop. It defines the four functions declared in `nn3d/game.h`, and the engine calls them:
+`nn3d_main` provides the entry point and calls `game_frame` once per frame on desktop and web. Define your game state and implement the four callbacks declared in [game.h](include/nn3d/game.h).
 
 ```c
 #include "nn3d/game.h"
@@ -93,9 +74,9 @@ game_status_t game_frame(game_t *game);     /* one frame: step, draw, swap */
 void game_destroy(game_t *game);            /* release everything */
 ```
 
-One frame at a time is the shape a browser requires, so the same game code runs natively and on the web.
+Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
-Everything a game tunes is passed in rather than compiled into the engine: key and mouse bindings (`input_map_t`), controller speeds (`control_cfg_t`), lens and chase arm (`camera_cfg_t`), fixed step (`timestep_cfg_t`), terrain size, sky, light and colours (`render_pass_t`), and the asset directory (`host_base_path()` plus `path_join`). `examples/rover/demo.c` shows each of them in use and is the place to start reading.
+The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
 ## Recording and replaying input
 
@@ -156,22 +137,9 @@ The same sources build for the browser with Emscripten (`brew install emscripten
 emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
 cmake --build build-web
 ctest --test-dir build-web --output-on-failure
-python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rover
 ```
 
-Then open `http://localhost:8765/rover.html`. A browser will not load the page from a `file://` path, so it has to be served. `ctest` runs the core tests under Node.
-
-The build uses Emscripten's SDL3 port (`--use-port=sdl3`), requests WebGL 2, and packs the rover's assets into `rover.data`.
-
-What differs in a browser:
-
-- Click the canvas in a normal browser tab to capture the mouse. Moving it turns the view while the pointer is locked. Esc releases capture.
-- Quitting stops the game and leaves the last frame on the page. Reload to play again.
-- `--self-test` is a native check; the page does not run it.
-
-## Assets
-
-`examples/rover/assets` holds generated OBJ meshes and BMP textures. They are checked in so a build needs no Python. To change them, edit `examples/rover/tools/gen_assets.py` and rerun it; its output is deterministic. The engine's built-in shader programs are compiled into the library. A game can add its own with `shader_build` or `shader_build_files`.
+The build uses Emscripten's SDL3 port and targets WebGL 2. CTest runs the core tests under Node.
 
 ## Contributing
 
@@ -181,7 +149,7 @@ Start with the [open issues](https://github.com/StealthDobie/2NN3D/issues). The 
 
 ## References
 
-- [Learn C Games Programming](https://learncgames.com/) by David Bolton: tutorials and ebooks on writing games in C with SDL. It was the reference for the C and SDL fundamentals here. Its material is 2D; the 3D math, physics, and rendering in nn3d are not taken from it.
+- [Learn C Games Programming](https://learncgames.com/) by David Bolton: a reference for game programming in C with SDL.
 - [write-legible-c](https://github.com/7etsuo/write-legible-c): the project's C style guide.
 - [SDL3](https://wiki.libsdl.org/SDL3/FrontPage): window, input, timing, and the main-callback entry point.
 - [stb_image](https://github.com/nothings/stb): image decoding. Its [licence notices](third_party/stb_image.h) offer a choice of MIT or public domain.
