@@ -24,11 +24,18 @@ enum {
     REPLAY_ROW_BYTES = (REPLAY_ROW_AXES + INPUT_MAX_ACTIONS) * REPLAY_WORD_BYTES
 };
 
+/* A file streams one row at a time. A memory source borrows the remaining input bytes. */
+typedef struct {
+    FILE *file;
+    const uint8_t *bytes;
+    size_t remaining;
+} replay_source_t;
+
 /* Writes the header and each committed step to a borrowed open stream. */
 static replay_status_t replay_write(const replay_t *replay, FILE *file);
 
 /* Checks the header, then decodes rows into scratch storage. Commits only at clean EOF. */
-static replay_status_t replay_read(replay_t *replay, FILE *file);
+static replay_status_t replay_read(replay_t *replay, replay_source_t *source);
 
 /* Encodes one validated step into a row large enough for actions axes. */
 static void replay_encode(uint8_t *row, const replay_step_t *step, uint32_t actions);
@@ -37,7 +44,7 @@ static void replay_encode(uint8_t *row, const replay_step_t *step, uint32_t acti
 static replay_status_t replay_decode(replay_step_t *step, const uint8_t *row, uint32_t actions);
 
 /* Reads exactly size bytes, distinguishing malformed short files from I/O failures. */
-static replay_status_t replay_read_bytes(FILE *file, uint8_t *out, size_t size);
+static replay_status_t replay_read_bytes(replay_source_t *source, uint8_t *out, size_t size);
 
 /* Stores a 32-bit word at the given word index in a valid header or row. */
 static void replay_put_word(uint8_t *bytes, size_t index, uint32_t word);
@@ -74,12 +81,23 @@ replay_status_t replay_load(replay_t *replay, const char *path)
     FILE *file = fopen(path, "rb");
     if (file == NULL)
         return REPLAY_ERR_FILE;
-    replay_status_t status = replay_read(replay, file);
+    replay_source_t source = { .file = file };
+    replay_status_t status = replay_read(replay, &source);
     if (fclose(file) != 0) {
         replay->count = 0;
         return REPLAY_ERR_FILE;
     }
     return status;
+}
+
+replay_status_t replay_load_buffer(replay_t *replay, const uint8_t *bytes, size_t size)
+{
+    if (!replay_is_ready(replay) || (bytes == NULL && size != 0))
+        return REPLAY_ERR_ARG;
+    replay->count = 0;
+    replay->pending_presses = 0;
+    replay_source_t source = { .bytes = bytes, .remaining = size };
+    return replay_read(replay, &source);
 }
 
 static replay_status_t replay_write(const replay_t *replay, FILE *file)
@@ -103,11 +121,11 @@ static replay_status_t replay_write(const replay_t *replay, FILE *file)
     return REPLAY_OK;
 }
 
-static replay_status_t replay_read(replay_t *replay, FILE *file)
+static replay_status_t replay_read(replay_t *replay, replay_source_t *source)
 {
-    assert(replay_is_ready(replay) && file != NULL && replay->count == 0);
+    assert(replay_is_ready(replay) && source != NULL && replay->count == 0);
     uint8_t header[REPLAY_HEADER_WORDS * REPLAY_WORD_BYTES];
-    replay_status_t status = replay_read_bytes(file, header, sizeof(header));
+    replay_status_t status = replay_read_bytes(source, header, sizeof(header));
     if (status != REPLAY_OK)
         return status;
     if (replay_get_word(header, REPLAY_HEADER_MAGIC) != REPLAY_MAGIC ||
@@ -121,16 +139,16 @@ static replay_status_t replay_read(replay_t *replay, FILE *file)
     size_t size = (REPLAY_ROW_AXES + replay->config.actions) * REPLAY_WORD_BYTES;
     for (size_t i = 0; i < count; i++) {
         uint8_t row[REPLAY_ROW_BYTES];
-        status = replay_read_bytes(file, row, size);
+        status = replay_read_bytes(source, row, size);
         if (status != REPLAY_OK)
             return status;
         status = replay_decode(&replay->steps[i], row, replay->config.actions);
         if (status != REPLAY_OK)
             return status;
     }
-    if (fgetc(file) != EOF)
+    if (source->remaining != 0 || (source->file != NULL && fgetc(source->file) != EOF))
         return REPLAY_ERR_FORMAT;
-    if (ferror(file))
+    if (source->file != NULL && ferror(source->file))
         return REPLAY_ERR_FILE;
     replay->count = count;
     return REPLAY_OK;
@@ -157,12 +175,20 @@ static replay_status_t replay_decode(replay_step_t *step, const uint8_t *row, ui
     return replay_is_valid_step(step, actions) ? REPLAY_OK : REPLAY_ERR_FORMAT;
 }
 
-static replay_status_t replay_read_bytes(FILE *file, uint8_t *out, size_t size)
+static replay_status_t replay_read_bytes(replay_source_t *source, uint8_t *out, size_t size)
 {
-    assert(file != NULL && out != NULL);
-    if (fread(out, 1, size, file) == size)
-        return REPLAY_OK;
-    return ferror(file) ? REPLAY_ERR_FILE : REPLAY_ERR_FORMAT;
+    assert(source != NULL && out != NULL && size > 0);
+    if (source->file != NULL) {
+        if (fread(out, 1, size, source->file) == size)
+            return REPLAY_OK;
+        return ferror(source->file) ? REPLAY_ERR_FILE : REPLAY_ERR_FORMAT;
+    }
+    if (size > source->remaining)
+        return REPLAY_ERR_FORMAT;
+    memcpy(out, source->bytes, size);
+    source->bytes += size;
+    source->remaining -= size;
+    return REPLAY_OK;
 }
 
 static void replay_put_word(uint8_t *bytes, size_t index, uint32_t word)

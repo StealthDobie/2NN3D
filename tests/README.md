@@ -12,6 +12,38 @@ the driver withholds the timer. The reference image is captured before the overl
 
 ![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
 
+## Seeded properties and OBJ fuzzing
+
+Run `ctest --test-dir build -R 'nn3d_property_|nn3d_obj_corpus_test' -V` for the property
+counts and corpus results. The three seeds in `tests/CMakeLists.txt` run on every CTest build,
+including under Node. To try another nonzero 32-bit seed, run
+`./build/tests/nn3d_property_test 0x13579bdf`. Keep any seed that exposes a bug in the CMake list.
+
+The scene test tracks each node lifetime independently of the engine's generation values. The
+physics test drops spheres and boxes on generated heightfields and checks position, velocity,
+terrain clearance and horizontal speed after every solver step. The math test normalizes each
+quaternion twice and checks that rotating a vector preserves its length. Every seed must include
+slot reuse, stale-reference rejection after reuse, landings, capped speeds and nontrivial rotations.
+The fixed seeds cover a regression where hitting a slope pushed a body past its speed cap.
+
+The [libFuzzer](https://llvm.org/docs/LibFuzzer.html) target takes an OBJ byte span, checks the
+returned mesh, and frees it. It runs without a window or file I/O in the callback. Use native
+Clang with the compiler-rt libFuzzer, AddressSanitizer and UndefinedBehaviorSanitizer runtimes.
+
+```sh
+cmake -S . -B build-fuzz -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DNN3D_HEADLESS=ON -DNN3D_BUILD_FUZZERS=ON -DNN3D_BUILD_TESTS=OFF
+cmake --build build-fuzz --target nn3d_fuzz_obj --parallel
+mkdir -p build-fuzz/obj-work
+./build-fuzz/tests/fuzz/nn3d_fuzz_obj -max_total_time=60 build-fuzz/obj-work tests/fuzz/corpus/obj
+```
+
+The first corpus directory receives generated inputs. The tracked directory supplies the initial
+OBJ cases. To retain a regression, add the smallest representative OBJ there with a `.valid.obj`
+or `.reject.obj` suffix. Normal CTest discovers the file and checks the expected parse outcome.
+Add a future loader with `nn3d_add_fuzzer` in `tests/fuzz/CMakeLists.txt` and give it its own
+corpus. The single CI fuzz step runs each registered target for about 30 seconds.
+
 ## Fixed-step replay
 
 `ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)

@@ -1,0 +1,21 @@
+add_custom_target(nn3d_fuzz_smoke)
+
+# Each loader gets an independent binary, a checked-in corpus and writable scratch coverage.
+function(nn3d_add_fuzzer loader)
+    set(target "nn3d_fuzz_${loader}")
+    add_executable(${target} "${loader}.c" ${ARGN})
+    target_link_libraries(${target} PRIVATE nn3d_core)
+    target_compile_options(${target} PRIVATE ${NN3D_WARNINGS} -fsanitize=fuzzer,address,undefined
+        -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+    target_link_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined)
+
+    set(scratch "${CMAKE_CURRENT_BINARY_DIR}/corpus/${loader}")
+    set(seeds "${CMAKE_CURRENT_SOURCE_DIR}/corpus/${loader}")
+    add_custom_target("smoke_${target}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${scratch}"
+        COMMAND ${target} -max_total_time=30 "${scratch}" "${seeds}"
+        DEPENDS ${target} VERBATIM)
+    add_dependencies(nn3d_fuzz_smoke "smoke_${target}")
+endfunction()
+
+nn3d_add_fuzzer(obj obj_result.c)

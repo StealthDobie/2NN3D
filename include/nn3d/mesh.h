@@ -57,10 +57,15 @@ bool mesh_is_live(mesh_t mesh);
  * v, v/vt, v//vn and v/vt/vn. Missing UVs default to (0,0). Missing normals
  * use the triangle winding. A degenerate face cannot supply a missing normal.
  * Fails with MESH_ERR_ARG on a NULL argument, MESH_ERR_FILE when the file
- * cannot be opened, MESH_ERR_ALLOC on allocation failure, MESH_ERR_LIMIT
+ * cannot be opened or read, MESH_ERR_ALLOC on allocation failure, MESH_ERR_LIMIT
  * when a line, the line count, or a table cap is exceeded, MESH_ERR_PARSE
  * on a bad record, a face with more than four corners, or no face. */
 mesh_status_t mesh_cpu_parse_obj(mesh_cpu_t *out_cpu, const char *path);
+
+/* Parses the same OBJ records from exactly size bytes, with no trailing terminator required.
+ * Embedded NUL is a parse error. NULL bytes are valid only with size zero (no face).
+ * Supply empty output storage. On parse, limit or allocation failure it remains empty. */
+mesh_status_t mesh_cpu_parse_obj_buffer(mesh_cpu_t *out_cpu, const uint8_t *bytes, size_t size);
 
 /* Releases CPU arrays. Safe on a zeroed mesh. */
 void mesh_cpu_deinit(mesh_cpu_t *cpu);

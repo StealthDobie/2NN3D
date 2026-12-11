@@ -43,3 +43,9 @@ jobs:
           name: renderer-difference
           path: build/llvmpipe-diff.ppm
           if-no-files-found: ignore
+      - name: Fuzz core parsers with Clang
+        run: |
+          apt-get install -y --no-install-recommends clang libclang-rt-dev
+          cmake -S . -B build-fuzz -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DNN3D_HEADLESS=ON -DNN3D_BUILD_FUZZERS=ON -DNN3D_BUILD_TESTS=OFF
+          cmake --build build-fuzz --target nn3d_fuzz_smoke --parallel
