@@ -7,6 +7,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/hud.h"
+#include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
@@ -32,7 +33,7 @@ typedef enum {
 /* Every optional effect has an off state. Set env.shadow.strength to zero to skip the
  * shadow pass, set each material's fog_per_m to zero to bypass fog, and leave pass.post
  * NULL to bypass fullscreen processing. A NULL sky uses the clear colour. Leave
- * draw_colliders false to skip debug lines. Document new effects' off states here. */
+ * draw_colliders false to skip debug lines. Leave measure_gpu false to skip timing. */
 
 /* The look of one view. clear_color and line_color are linear RGB in
  * [0, 1]. light_dir is the direction light travels and need not be unit.
@@ -74,13 +75,28 @@ typedef struct {
     bool draw_colliders;
     int32_t width_px;
     int32_t height_px;
+    /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
+    bool measure_gpu;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
 
+/* Renderer-owned query state. A pending query is never read until GL reports it ready. */
+typedef struct {
+    uint32_t query;
+    uint64_t last_ns;
+    bool probed;
+    bool pending;
+    bool has_result;
+} render_timer_t;
+
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.
  * PHYSICS_MAX_BODIES determines its capacity. line_count counts queued collider vertices. */
 typedef struct {
+    /* Counters cover render_draw, including shadows, post and bind/unbind during target setup.
+     * Separate HUD submissions are excluded. GPU time is unavailable until a query completes. */
+    perf_render_t stats;
+    render_timer_t timer;
     render_target_t post_target;
     shader_t mesh;
     shader_t sky;
@@ -141,10 +157,14 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
 render_status_t render_draw_hud_rect(renderer_t *renderer, hud_view_t view, hud_rect_t rect,
                                      vec3_t color);
 
-/* Draws up to HUD_MAX_CHARS letters, digits, spaces or hyphens in logical window units.
+/* Draws up to HUD_MAX_CHARS letters, digits, spaces, hyphens, points or slashes in logical units.
  * Returns RENDER_ERR_LIMIT if the line exceeds the limit. */
 render_status_t render_draw_hud_text(renderer_t *renderer, hud_view_t view, const char *text,
                                      hud_text_style_t style);
+
+/* Draws caller-built HUD triangles in one colour. The batch is borrowed for this call. */
+render_status_t render_draw_hud_batch(renderer_t *renderer, hud_view_t view,
+                                      const hud_batch_t *batch, vec3_t color);
 
 /* GL renderer name for diagnostics. Borrowed until the current context is destroyed.
  * Call with a current context. Returns an empty string when the name is unavailable. */

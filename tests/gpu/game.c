@@ -7,6 +7,9 @@
 
 #include "gpu.h"
 
+/* Runs the regression checks once before showing the overlay. */
+static game_status_t gpu_regression_checks(game_t *game);
+
 /* Maps the optional native golden operation into the zeroed game's options. */
 static gpu_status_t gpu_parse_options(game_t *game, int argc, char **argv);
 
@@ -25,6 +28,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         fprintf(stderr, "FAIL fixture (status %d) %s\n", status, window_last_error());
         return GAME_ERR;
     }
+    if (perf_init(&game->perf, GPU_PROFILE_FRAMES, 2) != PERF_OK)
+        return GAME_ERR;
     printf("Renderer %s\n", render_device_name());
     return GAME_OK;
 }
@@ -39,6 +44,28 @@ game_status_t game_frame(game_t *game)
 {
     if (game == NULL)
         return GAME_ERR;
+    if (game->perf.count == 0 && gpu_regression_checks(game) != GAME_OK)
+        return GAME_ERR;
+    gpu_status_t status = gpu_profile_frame(game);
+    if (status != GPU_OK) {
+        fprintf(stderr, "FAIL profile frame (status %d)\n", status);
+        return GAME_ERR;
+    }
+    if (game->perf.count < GPU_PROFILE_FRAMES)
+        return GAME_OK;
+    printf("PASS renderer checks\n");
+    return GAME_DONE;
+}
+
+void game_destroy(game_t *game)
+{
+    gpu_fixture_deinit(game);
+    free(game);
+}
+
+static game_status_t gpu_regression_checks(game_t *game)
+{
+    assert(game != NULL);
     gpu_status_t switches = gpu_check_switches(game);
     if (game->write_golden && switches != GPU_OK) {
         fprintf(stderr, "FAIL refusing to record a scene with failed switch checks\n");
@@ -46,16 +73,9 @@ game_status_t game_frame(game_t *game)
     }
     gpu_status_t golden = gpu_check_golden(game);
     bool passed = switches == GPU_OK && golden == GPU_OK;
-    printf("%s renderer checks (switches %d, golden %d)\n",
-           passed ? "PASS" : "FAIL", switches, golden);
-    window_swap(game->window);
-    return passed ? GAME_DONE : GAME_ERR;
-}
-
-void game_destroy(game_t *game)
-{
-    gpu_fixture_deinit(game);
-    free(game);
+    printf("%s scene checks (switches %d, golden %d)\n", passed ? "PASS" : "FAIL",
+           switches, golden);
+    return passed ? GAME_OK : GAME_ERR;
 }
 
 static gpu_status_t gpu_parse_options(game_t *game, int argc, char **argv)

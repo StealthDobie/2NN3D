@@ -55,6 +55,22 @@ render_status_t render_draw_hud_text(renderer_t *renderer, hud_view_t view, cons
     return RENDER_OK;
 }
 
+render_status_t render_draw_hud_batch(renderer_t *renderer, hud_view_t view,
+                                      const hud_batch_t *batch, vec3_t color)
+{
+    enum { RENDER_TRIANGLE_VERTS = 3 };
+    if (renderer == NULL || batch == NULL || batch->vertices == NULL ||
+        batch->count > batch->capacity || batch->count % RENDER_TRIANGLE_VERTS != 0)
+        return RENDER_ERR_ARG;
+    if (batch->count > INT32_MAX || batch->count > PTRDIFF_MAX / sizeof(*batch->vertices))
+        return RENDER_ERR_LIMIT;
+    mat4_t clip = {0};
+    if (hud_make_projection(&clip, view) != HUD_OK)
+        return RENDER_ERR_ARG;
+    render_submit_hud(renderer, *batch, clip, color);
+    return RENDER_OK;
+}
+
 static void render_submit_hud(renderer_t *renderer, hud_batch_t batch, mat4_t clip, vec3_t color)
 {
     assert(renderer != NULL && batch.vertices != NULL && batch.count <= batch.capacity);

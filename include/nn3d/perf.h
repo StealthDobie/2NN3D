@@ -1,0 +1,96 @@
+#ifndef NN_PERF_H
+#define NN_PERF_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "nn3d/hud.h"
+
+enum { PERF_FRAME_CAPACITY = 120 };
+
+typedef enum {
+    PERF_OK = 0,
+    PERF_ERR_ARG,
+    PERF_ERR_STATE,
+    PERF_ERR_CAPACITY
+} perf_status_t;
+
+typedef enum {
+    PERF_SIMULATE = 0,
+    PERF_RENDER,
+    PERF_PRESENT,
+    PERF_SCOPE_COUNT
+} perf_scope_t;
+
+/* Submissions in one scene draw. GPU time is the latest completed measurement,
+ * possibly from an earlier draw. Zero time is valid when gpu_available is true. */
+typedef struct {
+    uint64_t draw_calls;
+    uint64_t triangles;
+    uint64_t program_binds;
+    uint64_t texture_binds;
+    uint64_t gpu_ns;
+    bool gpu_available;
+} perf_render_t;
+
+typedef struct {
+    uint64_t total_ns;
+    uint64_t scope_ns[PERF_SCOPE_COUNT];
+    size_t fixed_steps;
+    perf_render_t render;
+} perf_frame_t;
+
+/* Caller-owned history. next is the next slot to replace. sorted_ns contains exactly
+ * the same completed durations in ascending order. Only one scope can be open. */
+typedef struct {
+    perf_frame_t frames[PERF_FRAME_CAPACITY];
+    uint64_t sorted_ns[PERF_FRAME_CAPACITY];
+    size_t capacity;
+    size_t count;
+    size_t next;
+    double hitch_multiple;
+    perf_frame_t current;
+    uint64_t start_ns;
+    uint64_t last_event_ns;
+    perf_scope_t scope;
+    bool recording;
+} perf_t;
+
+typedef struct {
+    double mean_ns;
+    double median_ns;
+    uint64_t p99_ns;
+    uint64_t worst_ns;
+    size_t hitches;
+    perf_frame_t latest;
+} perf_summary_t;
+
+/* Initializes caller storage. Capacity is 1..PERF_FRAME_CAPACITY. The median multiplier
+ * must be finite and positive. The module reads no clock and owns no heap resources. */
+perf_status_t perf_init(perf_t *perf, size_t capacity, double hitch_multiple);
+
+/* Starts an empty frame at a caller-supplied monotonic timestamp in nanoseconds.
+ * An unfinished frame returns PERF_ERR_STATE. */
+perf_status_t perf_frame_begin(perf_t *perf, uint64_t now_ns);
+
+/* Starts one named CPU interval within an open frame. Overlapping scopes are rejected.
+ * Repeated intervals of the same kind accumulate. Timestamps within a frame cannot regress. */
+perf_status_t perf_scope_begin(perf_t *perf, perf_scope_t scope, uint64_t now_ns);
+
+/* Closes the matching CPU interval. An invalid call leaves the open interval intact. */
+perf_status_t perf_scope_end(perf_t *perf, perf_scope_t scope, uint64_t now_ns);
+
+/* Commits a frame with no open interval. Stores its measured CPU scopes alongside its draws. */
+perf_status_t perf_frame_end(perf_t *perf, uint64_t now_ns, size_t fixed_steps, perf_render_t draw);
+
+/* Returns zeros for an empty history. Median averages the two middle durations. P99 uses
+ * nearest rank. Hitches strictly exceed median times the configured multiplier. */
+perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out);
+
+/* Appends four rows of text to caller-owned triangles. style sets the origin and cell size.
+ * The renderer supplies the colour at submission. Failure leaves batch->count unchanged. */
+perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summary,
+                                 hud_text_style_t style);
+
+#endif /* NN_PERF_H */

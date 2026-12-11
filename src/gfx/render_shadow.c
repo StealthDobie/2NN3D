@@ -5,6 +5,7 @@
 #include "gl.h"
 #include "nn3d/mesh_gpu.h"
 #include "render_shadow.h"
+#include "render_metrics.h"
 #include "render_units.h"
 
 enum { RENDER_SHADOW_SIZE_PX = 1024 };
@@ -16,7 +17,7 @@ static const float RENDER_SHADOW_DEPTH_UNITS = 4.0f;
 static render_status_t render_shadow_target(renderer_t *renderer);
 
 /* Writes nearest caster depths, including meshes outside the camera frustum. */
-static void render_shadow_casters(const renderer_t *renderer, const scene_t *scene);
+static void render_shadow_casters(renderer_t *renderer, const scene_t *scene);
 
 render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pass)
 {
@@ -39,7 +40,7 @@ render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pas
     return status;
 }
 
-void render_shadow_bind(const renderer_t *renderer, shadow_cfg_t cfg)
+void render_shadow_bind(renderer_t *renderer, shadow_cfg_t cfg)
 {
     assert(renderer != NULL);
     glUniform1f(renderer->mesh_shadow_strength, cfg.strength);
@@ -50,7 +51,7 @@ void render_shadow_bind(const renderer_t *renderer, shadow_cfg_t cfg)
         return;
     }
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
-    glBindTexture(GL_TEXTURE_2D, renderer->shadow_depth);
+    render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
     glUniform1i(renderer->mesh_shadow_map, RENDER_UNIT_SHADOW);
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
 }
@@ -75,7 +76,7 @@ static render_status_t render_shadow_target(renderer_t *renderer)
         render_shadow_deinit(renderer);
         return RENDER_ERR_GL;
     }
-    glBindTexture(GL_TEXTURE_2D, renderer->shadow_depth);
+    render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, RENDER_SHADOW_SIZE_PX,
                  RENDER_SHADOW_SIZE_PX, 0,
                  GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
@@ -95,7 +96,7 @@ static render_status_t render_shadow_target(renderer_t *renderer)
     return RENDER_ERR_GL;
 }
 
-static void render_shadow_casters(const renderer_t *renderer, const scene_t *scene)
+static void render_shadow_casters(renderer_t *renderer, const scene_t *scene)
 {
     assert(renderer != NULL && scene != NULL);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->shadow_framebuffer);
@@ -105,7 +106,7 @@ static void render_shadow_casters(const renderer_t *renderer, const scene_t *sce
     /* The flat shader needs only position and a matrix. This target discards its colour. */
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(RENDER_SHADOW_SLOPE_FACTOR, RENDER_SHADOW_DEPTH_UNITS);
-    shader_use(renderer->line);
+    render_bind_program(renderer, renderer->line);
     for (size_t idx = 0; idx < scene->count; idx++) {
         const scene_node_t *node = &scene->nodes[idx];
         if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) ||
@@ -114,6 +115,7 @@ static void render_shadow_casters(const renderer_t *renderer, const scene_t *sce
         mat4_t clip = mat_mul(renderer->shadow_clip, node->world);
         glUniformMatrix4fv(renderer->line_mvp, 1, GL_FALSE, clip.m);
         mesh_draw(node->mesh);
+        render_count_mesh(renderer, node->mesh);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
 }

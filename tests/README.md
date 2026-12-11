@@ -4,6 +4,14 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing. The rover keeps its own motion, camera, HUD and scene checks.
 
+The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
+four measured frames so the driver can return timing results on later frames. It checks the
+submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel
+and text pixels. GPU time may read `n/a` until a result is available, or for the whole run when
+the driver withholds the timer. The reference image is captured before the overlay is drawn.
+
+![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
+
 ## Run without the examples
 
 ```sh

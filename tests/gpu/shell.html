@@ -4,6 +4,7 @@
 <title>nn3d renderer checks</title>
 <h1>nn3d renderer checks</h1>
 <canvas id="canvas" width="320" height="180"></canvas>
+<canvas id="preview" hidden aria-label="Final scene with performance overlay"></canvas>
 <pre id="results" aria-live="polite"></pre>
 <script>
   const results = document.getElementById("results");
@@ -13,7 +14,19 @@
   var Module = {
     canvas: document.getElementById("canvas"),
     arguments: new URLSearchParams(location.search).get("strict") === "1" ? ["--strict"] : [],
-    print(message) { console.log(message); report(message); },
+    print(message) {
+      // SDL closes its canvas on exit. Keep one copy of the successful final frame.
+      if (message === "PASS renderer checks") {
+        const preview = document.getElementById("preview");
+        preview.width = Module.canvas.width;
+        preview.height = Module.canvas.height;
+        preview.getContext("2d").drawImage(Module.canvas, 0, 0);
+        preview.hidden = false;
+        Module.canvas.hidden = true;
+      }
+      console.log(message);
+      report(message);
+    },
     printErr(message) { console.error(message); report(message); }
   };
 </script>

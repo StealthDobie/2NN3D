@@ -73,6 +73,10 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
     gpu_status_t status = gpu_capture(game, &game->baseline, GPU_OFF, divisor);
     if (status != GPU_OK)
         return status;
+    perf_render_t stats = game->renderer.stats;
+    if (stats.draw_calls != 2 || stats.triangles != 24 || stats.program_binds != 1 ||
+        stats.texture_binds != 2 || stats.gpu_available)
+        return GPU_ERR_PICTURE;
     size_t pixels = GPU_PIXELS / (divisor * divisor);
     gpu_status_t verdict = gpu_has_geometry(&game->baseline, pixels) ? GPU_OK : GPU_ERR_PICTURE;
     for (size_t i = 0; i < sizeof(GPU_SWITCHES) / sizeof(GPU_SWITCHES[0]); i++) {

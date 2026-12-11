@@ -1,0 +1,26 @@
+#ifndef NN_RENDER_METRICS_H
+#define NN_RENDER_METRICS_H
+
+#include "gl.h"
+#include "nn3d/render.h"
+
+/* Submits one program bind to the current context. Records the call in the active draw. */
+void render_bind_program(renderer_t *renderer, shader_t shader);
+
+/* Counts every explicit texture bind, including target setup and unbinding name zero. */
+void render_bind_texture(renderer_t *renderer, GLenum target, GLuint name);
+
+/* Counts one mesh submission. Caller supplies a live mesh that was actually drawn. */
+void render_count_mesh(renderer_t *renderer, mesh_t mesh);
+
+/* Polls the previous query once. Starts a new one only if supported and idle.
+ * Returns true if the caller must end it, including on an unsuccessful render. */
+bool render_timer_begin(renderer_t *renderer);
+
+/* Ends the interval started by render_timer_begin without waiting for its result. */
+void render_timer_end(render_timer_t *timer);
+
+/* Releases any allocated query while its owning context is current. */
+void render_timer_deinit(render_timer_t *timer);
+
+#endif /* NN_RENDER_METRICS_H */

@@ -8,6 +8,7 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "render_metrics.h"
 #include "render_post.h"
 #include "render_shadow.h"
 #include "render_units.h"
@@ -78,8 +79,11 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
             return render_try_s_;               \
     } while (0)
 
-/* Rejects a missing renderer or an empty viewport. */
-static render_status_t render_validate(const renderer_t *renderer, const render_pass_t *pass);
+/* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
+static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
+
+/* Rejects a missing pass, scene or camera, or an invalid viewport. */
+static render_status_t render_validate(const render_pass_t *pass);
 
 /* Maps a camera failure onto RENDER_ERR_CAMERA. */
 static render_status_t render_from_camera(camera_status_t status);
@@ -190,29 +194,15 @@ render_status_t render_init(renderer_t *renderer)
 
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
 {
-    RENDER_TRY(render_validate(renderer, pass));
-    float aspect = (float)pass->width_px / (float)pass->height_px;
-    mat4_t view = mat_identity();
-    RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
-    mat4_t projection = mat_identity();
-    RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
-    render_mesh_state();
-    RENDER_TRY(render_shadow_map(renderer, pass));
-    int32_t destination = 0;
-    if (pass->post != NULL)
-        RENDER_TRY(render_target_begin(&renderer->post_target, &destination, pass));
-    render_viewport(pass->width_px, pass->height_px);
-    render_clear(pass->env.clear_color);
-    if (pass->sky != NULL)
-        render_sky(renderer, pass->sky, view, projection);
-    render_scene(renderer, pass, mat_mul(projection, view));
-    if (pass->draw_colliders) {
-        render_colliders(renderer, pass);
-        render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
-    }
-    if (pass->post != NULL)
-        render_post_present(renderer, pass->post, destination);
-    return RENDER_OK;
+    if (renderer == NULL)
+        return RENDER_ERR_ARG;
+    renderer->stats = (perf_render_t){0};
+    RENDER_TRY(render_validate(pass));
+    bool timing = pass->measure_gpu && render_timer_begin(renderer);
+    render_status_t status = render_view(renderer, pass);
+    if (timing)
+        render_timer_end(&renderer->timer);
+    return status;
 }
 
 const char *render_device_name(void)
@@ -238,6 +228,7 @@ void render_deinit(renderer_t *renderer)
 {
     if (renderer == NULL)
         return;
+    render_timer_deinit(&renderer->timer);
     render_target_deinit(&renderer->post_target);
     render_shadow_deinit(renderer);
     shader_deinit(&renderer->mesh);
@@ -246,6 +237,32 @@ void render_deinit(renderer_t *renderer)
     render_delete_buffer(&renderer->line_vbo);
     render_delete_array(&renderer->line_vao);
     renderer->line_count = 0;
+}
+
+static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
+{
+    float aspect = (float)pass->width_px / (float)pass->height_px;
+    mat4_t view = mat_identity();
+    RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
+    mat4_t projection = mat_identity();
+    RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
+    render_mesh_state();
+    RENDER_TRY(render_shadow_map(renderer, pass));
+    int32_t destination = 0;
+    if (pass->post != NULL)
+        RENDER_TRY(render_target_begin(renderer, &destination, pass));
+    render_viewport(pass->width_px, pass->height_px);
+    render_clear(pass->env.clear_color);
+    if (pass->sky != NULL)
+        render_sky(renderer, pass->sky, view, projection);
+    render_scene(renderer, pass, mat_mul(projection, view));
+    if (pass->draw_colliders) {
+        render_colliders(renderer, pass);
+        render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
+    }
+    if (pass->post != NULL)
+        render_post_present(renderer, pass->post, destination);
+    return RENDER_OK;
 }
 
 static render_status_t render_load(renderer_t *renderer)
@@ -308,9 +325,9 @@ static render_status_t render_make_lines(renderer_t *renderer)
     return RENDER_OK;
 }
 
-static render_status_t render_validate(const renderer_t *renderer, const render_pass_t *pass)
+static render_status_t render_validate(const render_pass_t *pass)
 {
-    if (renderer == NULL || pass == NULL)
+    if (pass == NULL)
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
@@ -354,10 +371,12 @@ static void render_sky(renderer_t *renderer, const skybox_t *sky, mat4_t view, m
 
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
-    shader_use(renderer->sky);
+    render_bind_program(renderer, renderer->sky);
     render_mat4(renderer->sky_view_proj, view_proj);
     render_sampler(renderer->sky_sampler, RENDER_UNIT_ALBEDO);
     skybox_draw(sky);
+    renderer->stats.texture_binds++; /* skybox_draw binds its cubemap once. */
+    render_count_mesh(renderer, sky->mesh);
     glDepthMask(GL_TRUE);
     glEnable(GL_CULL_FACE);
 }
@@ -367,7 +386,7 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     const scene_t *scene = pass->scene;
 
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
-    shader_use(renderer->mesh);
+    render_bind_program(renderer, renderer->mesh);
     render_shadow_bind(renderer, pass->env.shadow);
     render_vec3(renderer->mesh_light, pass->env.light_dir);
     render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
@@ -398,7 +417,7 @@ static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t co
     if (renderer->line_count == 0)
         return;
     glDisable(GL_DEPTH_TEST);
-    shader_use(renderer->line);
+    render_bind_program(renderer, renderer->line);
     render_mat4(renderer->line_mvp, view_proj);
     render_vec3(renderer->line_color, color);
     glBindVertexArray((GLuint)renderer->line_vao);
@@ -406,6 +425,7 @@ static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t co
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(renderer->line_count * sizeof(render_vert_t)),
                  renderer->line_verts, GL_DYNAMIC_DRAW);
     glDrawArrays(GL_LINES, 0, (GLsizei)renderer->line_count);
+    renderer->stats.draw_calls++;
     glEnable(GL_DEPTH_TEST);
 }
 
@@ -482,7 +502,9 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     render_vec3(renderer->mesh_tint, node->material.tint);
     render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);
     texture_bind(node->texture, (uint32_t)RENDER_UNIT_ALBEDO);
+    renderer->stats.texture_binds++;
     mesh_draw(node->mesh);
+    render_count_mesh(renderer, node->mesh);
 }
 
 static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)
