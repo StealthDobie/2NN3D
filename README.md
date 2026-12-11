@@ -4,14 +4,6 @@ A small 3D game engine in C11, with a driveable example game.
 
 nn3d has an in-tree math library, scene graph, rigid-body physics on a heightfield, a chase and free-fly camera, an action-mapped input layer, and an OpenGL renderer with a skybox. SDL3 provides the window and input. The engine is a set of libraries; `examples/rover` is a game built on top of them in the same way a game in another repository would be.
 
-## Status
-
-| Platform | State |
-| --- | --- |
-| macOS (Apple silicon, Homebrew SDL3) | Builds, tests pass, rover runs |
-| Linux | Core and windowed rover pass CTest with GCC, SDL3, Mesa software GL and an Xvfb display |
-| Web (Emscripten 7.0.2, WebGL 2) | Builds, core tests pass under Node, rover renders and responds to keyboard and pointer-locked mouse input in desktop Chrome |
-
 The renderer uses only the calls shared by OpenGL 3.3 core and OpenGL ES 3.0, and shaders are written once and given a version line at load, so the desktop and web builds share all engine code.
 
 ## Requirements
@@ -31,11 +23,10 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The native test suite checks the engine and the rover. Its audio test plays a WAV twice using SDL’s dummy output. `nn3d_core_test` is headless: it links only the SDL-free, GL-free core. `rover_self_test` opens a window, scripts the rover, and checks motion, the chase camera, and the pixels of a drawn frame; it carries the `gpu` label, so `ctest -LE gpu` skips it on a machine with no display. `rover --self-test frame.ppm` also saves the frame it checked.
-
-`cmake -DNN3D_HEADLESS=ON` builds just the core and its tests and needs neither SDL nor OpenGL.
-
-CI uses one workflow file, `.github/workflows/ci.yml`. Its Linux job tests the headless configuration, then runs the full Release build under Xvfb with Mesa software rendering. The windowed suite includes an [engine renderer harness](tests/README.md) that compares a fixed scene against its llvmpipe reference.
+For a headless build, configure with `cmake -S . -B build-headless -DNN3D_HEADLESS=ON`.
+To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
+To save a frame from the rover's native self-test, run `./build/examples/rover/rover --self-test frame.ppm`.
+The [test guide](tests/README.md) covers the renderer checks and reference images.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
@@ -159,7 +150,7 @@ shows a working client. Measurements never feed back into the fixed-step simulat
 
 ## Web build
 
-The same sources build for the browser with Emscripten (`brew install emscripten` on macOS). Built and run with Emscripten 7.0.2.
+The same sources build for the browser with Emscripten (`brew install emscripten` on macOS).
 
 ```
 emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
@@ -170,32 +161,30 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Then open `http://localhost:8765/rover.html`. A browser will not load the page from a `file://` path, so it has to be served. `ctest` runs the core tests under Node.
 
-The build uses Emscripten's SDL3 port (`--use-port=sdl3`), requests WebGL 2, and packs the rover's assets into `rover.data`. The page is Emscripten's default shell.
+The build uses Emscripten's SDL3 port (`--use-port=sdl3`), requests WebGL 2, and packs the rover's assets into `rover.data`.
 
 What differs in a browser:
 
-- Click the canvas in a normal browser tab to capture the mouse. Moving it turns the view while the pointer is locked. Esc releases capture. Verified with desktop Chrome 158 on macOS.
+- Click the canvas in a normal browser tab to capture the mouse. Moving it turns the view while the pointer is locked. Esc releases capture.
 - Quitting stops the game and leaves the last frame on the page. Reload to play again.
 - `--self-test` is a native check; the page does not run it.
 
 ## Assets
 
-`examples/rover/assets` holds generated OBJ meshes and BMP textures. They are checked in so a build needs no Python. To change them, edit `examples/rover/tools/gen_assets.py` and rerun it; its output is deterministic. The engine's three shader programs are compiled into the library. A game can add its own with `shader_build` or `shader_build_files`.
+`examples/rover/assets` holds generated OBJ meshes and BMP textures. They are checked in so a build needs no Python. To change them, edit `examples/rover/tools/gen_assets.py` and rerun it; its output is deterministic. The engine's built-in shader programs are compiled into the library. A game can add its own with `shader_build` or `shader_build_files`.
 
-## Workflow
+## Contributing
 
-All work goes through GitHub. Planned work is a [GitHub issue](https://github.com/StealthDobie/2NN3D/issues), and the roadmap lives there. A change lands as a pull request that names the issue it addresses, and the Actions workflow runs the tests on it.
+Start with the [open issues](https://github.com/StealthDobie/2NN3D/issues). The [contribution guide](CONTRIBUTING.md) explains how to test a change and submit it for review.
 
-## Code style and agent guidance
-
-The C in this repository follows the [write-legible-c](https://github.com/7etsuo/write-legible-c) standard, and the tree was reviewed with that tool: one status enum per module, a contract comment on every function, named constants, bounded loops, small functions. `AGENTS.md` records the build commands, the module boundaries and the reason for each, and what counts as done, for people and coding agents alike.
+[AGENTS.md](AGENTS.md) describes the project's C style and module boundaries.
 
 ## References
 
 - [Learn C Games Programming](https://learncgames.com/) by David Bolton: tutorials and ebooks on writing games in C with SDL. It was the reference for the C and SDL fundamentals here. Its material is 2D; the 3D math, physics, and rendering in nn3d are not taken from it.
-- [write-legible-c](https://github.com/7etsuo/write-legible-c): the C standard and review skill used on this code.
+- [write-legible-c](https://github.com/7etsuo/write-legible-c): the project's C style guide.
 - [SDL3](https://wiki.libsdl.org/SDL3/FrontPage): window, input, timing, and the main-callback entry point.
-- [stb_image](https://github.com/nothings/stb): image decoding, public domain.
+- [stb_image](https://github.com/nothings/stb): image decoding. Its [licence notices](third_party/stb_image.h) offer a choice of MIT or public domain.
 
 ## Licence
 
