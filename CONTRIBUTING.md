@@ -1,5 +1,6 @@
 # Contributing to nn3d
 
+For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 1. Find or open a [GitHub issue](https://github.com/StealthDobie/2NN3D/issues) for the change.
 2. Start a branch from `main`. If you don't have write access, push the branch to your fork.
 3. Build and run the [tests](tests/README.md). Add a headless test for changes to core behaviour.
