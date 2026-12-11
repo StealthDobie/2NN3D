@@ -12,11 +12,11 @@ cmake --build build --parallel
 ctest --test-dir build -R nn3d_gpu_test -V
 ```
 
-CTest sets the working directory to `build/tests/gpu`, beside the copied `assets`. On Linux without a display, use the Xvfb environment below. The automated golden gate uses desktop Mesa llvmpipe. Other renderers report the measured difference. On another desktop driver, run `./nn3d_gpu_test --strict` from the test directory to enforce the same limits.
+The harness finds its bundled inputs beside the executable, so you can run it from any directory. CTest runs it from the build root. On Linux without a display, use the Xvfb environment below. CI requests Mesa llvmpipe and logs the actual renderer and golden verdict. A native run with `GALLIUM_DRIVER=llvmpipe` fails if GL reports another renderer. Other desktop drivers normally report the difference as advisory. Pass `--strict` to enforce the same limits there.
 
 ## Review or regenerate the golden
 
-The reference is one opaque, top-down 320 × 180 PPM of the shadowed scene with ground fog. The comparison includes alpha (implicitly 255 in the reference). A maximum channel difference above 8 fails. More than 24 pixels with any channel difference above 1 also fails. The harness writes `llvmpipe-diff.ppm` on a failed comparison. Black means unchanged. Each differing channel is amplified 16×, and an alpha error shows in all three channels. CI attaches the image to the failed display run.
+The reference is one opaque, top-down 320 × 180 PPM of the shadowed scene with ground fog. The comparison includes alpha (implicitly 255 in the reference). A maximum channel difference above 8 fails. More than 24 pixels with any channel difference above 1 also fails. The harness writes `llvmpipe-diff.ppm` in the working directory on a failed comparison. Black means unchanged. Each differing channel is amplified 16×, and an alpha error shows in all three channels. CI attaches the image to the failed display run.
 
 To record a replacement on Linux, use the same SDL3, Mesa and Xvfb packages as CI. From the repository root, after building, run
 

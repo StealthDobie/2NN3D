@@ -3,6 +3,7 @@
 #include <assert.h>
 
 #include "gpu.h"
+#include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 
 static const window_cfg_t GPU_WINDOW = {
@@ -36,7 +37,7 @@ static const char GPU_GRAYSCALE[] =
 static gpu_status_t gpu_load_assets(game_t *game);
 
 /* Uploads the named OBJ into an empty handle, releasing CPU vertices after upload. */
-static gpu_status_t gpu_load_mesh(mesh_t *out, const char *path);
+static gpu_status_t gpu_load_mesh(mesh_t *out, const char *asset);
 
 /* Builds the fixture roots in a fresh graph. Their transforms remain fixed. */
 static gpu_status_t gpu_build_scene(game_t *game);
@@ -66,6 +67,14 @@ gpu_status_t gpu_fixture_init(game_t *game)
     if (status != GPU_OK)
         return status;
     return gpu_build_scene(game);
+}
+
+gpu_status_t gpu_asset_path(char *out, size_t capacity, const char *asset)
+{
+    if (out == NULL || capacity == 0 || asset == NULL)
+        return GPU_ERR_ARG;
+    path_status_t status = path_join(out, capacity, host_base_path(), asset);
+    return status == PATH_OK ? GPU_OK : GPU_ERR_ASSET;
 }
 
 void gpu_fixture_deinit(game_t *game)
@@ -110,17 +119,25 @@ gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsig
 static gpu_status_t gpu_load_assets(game_t *game)
 {
     assert(game != NULL);
-    if (texture_load_2d(&game->white, "assets/white.ppm") != TEXTURE_OK)
+    char path[PATH_BYTES] = {0};
+    gpu_status_t status = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
+    if (status != GPU_OK)
+        return status;
+    if (texture_load_2d(&game->white, path) != TEXTURE_OK)
         return GPU_ERR_ASSET;
-    gpu_status_t status = gpu_load_mesh(&game->ridge, "assets/ridge.obj");
+    status = gpu_load_mesh(&game->ridge, "assets/ridge.obj");
     if (status != GPU_OK)
         return status;
     return gpu_load_mesh(&game->block, "assets/block.obj");
 }
 
-static gpu_status_t gpu_load_mesh(mesh_t *out, const char *path)
+static gpu_status_t gpu_load_mesh(mesh_t *out, const char *asset)
 {
-    assert(out != NULL && path != NULL);
+    assert(out != NULL && asset != NULL);
+    char path[PATH_BYTES] = {0};
+    gpu_status_t resolved = gpu_asset_path(path, sizeof(path), asset);
+    if (resolved != GPU_OK)
+        return resolved;
     mesh_cpu_t cpu = {0};
     if (mesh_cpu_parse_obj(&cpu, path) != MESH_OK)
         return GPU_ERR_ASSET;

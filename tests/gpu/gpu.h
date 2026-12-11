@@ -2,6 +2,7 @@
 #define NN_TEST_GPU_H
 
 #include "nn3d/game.h"
+#include "nn3d/path.h"
 #include "nn3d/render.h"
 #include "nn3d/window.h"
 
@@ -53,6 +54,10 @@ struct game {
 /* Builds a fixed view in zeroed caller-owned storage. On failure release partial resources
  * through gpu_fixture_deinit while the window context is still current. */
 gpu_status_t gpu_fixture_init(game_t *game);
+
+/* Resolves a bundled asset relative to the executable. Both pointers are required.
+ * Returns GPU_ERR_ASSET if the path does not fit the caller's buffer. */
+gpu_status_t gpu_asset_path(char *out, size_t capacity, const char *asset);
 
 /* Releases the fixture's resources. Accepts NULL or partially initialized storage. */
 void gpu_fixture_deinit(game_t *game);

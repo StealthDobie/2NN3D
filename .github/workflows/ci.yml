@@ -35,11 +35,11 @@ jobs:
           cmake --build build --parallel
       - name: Test with an X11 display
         id: display
-        run: xvfb-run -a ctest --test-dir build --output-on-failure
+        run: xvfb-run -a ctest --test-dir build --verbose
       - name: Upload the renderer difference image
         if: failure() && steps.display.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: renderer-difference
-          path: build/tests/gpu/llvmpipe-diff.ppm
+          path: build/llvmpipe-diff.ppm
           if-no-files-found: ignore

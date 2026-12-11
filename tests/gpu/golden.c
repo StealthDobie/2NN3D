@@ -16,6 +16,7 @@ enum {
     GOLDEN_HEADER_BYTES = 32
 };
 
+#define GOLDEN_DRIVER "llvmpipe"
 #define GOLDEN_REFERENCE "assets/llvmpipe.ppm"
 #define GOLDEN_RECORDING "llvmpipe-new.ppm"
 #define GOLDEN_DIFFERENCE "llvmpipe-diff.ppm"
@@ -29,6 +30,9 @@ typedef struct {
     unsigned maximum;
     size_t above_soft_limit;
 } golden_difference_t;
+
+/* Identifies the desktop reference driver. An explicit llvmpipe request must be honored. */
+static gpu_status_t golden_detect_driver(bool *out_llvmpipe);
 
 /* Runs the selected file operation with one reusable top-down image. */
 static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe);
@@ -58,20 +62,36 @@ gpu_status_t gpu_check_golden(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
-    gpu_status_t status = gpu_capture(game, &game->candidate, GPU_SHADOW | GPU_FOG, 1);
+    bool llvmpipe = false;
+    gpu_status_t status = golden_detect_driver(&llvmpipe);
     if (status != GPU_OK)
         return status;
-    bool llvmpipe = strstr(render_device_name(), "llvmpipe") != NULL;
-#ifdef __EMSCRIPTEN__
-    /* Only the desktop reference driver gates automatically. */
-    llvmpipe = false;
-#endif
+    status = gpu_capture(game, &game->candidate, GPU_SHADOW | GPU_FOG, 1);
+    if (status != GPU_OK)
+        return status;
     golden_image_t *image = malloc(sizeof(*image));
     if (image == NULL)
         return GPU_ERR_ALLOC;
     status = golden_process(game, image, llvmpipe);
     free(image);
     return status;
+}
+
+static gpu_status_t golden_detect_driver(bool *out_llvmpipe)
+{
+    assert(out_llvmpipe != NULL);
+#ifdef __EMSCRIPTEN__
+    *out_llvmpipe = false;
+#else
+    const char *actual = render_device_name();
+    *out_llvmpipe = strstr(actual, GOLDEN_DRIVER) != NULL;
+    const char *requested = getenv("GALLIUM_DRIVER");
+    if (requested != NULL && strcmp(requested, GOLDEN_DRIVER) == 0 && !*out_llvmpipe) {
+        fprintf(stderr, "FAIL requested %s but GL reports '%s'\n", requested, actual);
+        return GPU_ERR_RENDER;
+    }
+#endif
+    return GPU_OK;
 }
 
 static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe)
@@ -126,7 +146,11 @@ static gpu_status_t golden_compare(golden_image_t *image, const gpu_frame_t *fra
 static gpu_status_t golden_read(golden_image_t *image)
 {
     assert(image != NULL);
-    FILE *file = fopen(GOLDEN_REFERENCE, "rb");
+    char path[PATH_BYTES] = {0};
+    gpu_status_t status = gpu_asset_path(path, sizeof(path), GOLDEN_REFERENCE);
+    if (status != GPU_OK)
+        return status;
+    FILE *file = fopen(path, "rb");
     if (file == NULL)
         return GPU_ERR_FILE;
     char expected[GOLDEN_HEADER_BYTES] = {0};
