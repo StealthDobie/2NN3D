@@ -1,0 +1,74 @@
+/* Owns the fixture for one frame of the engine's normal game lifecycle. */
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gpu.h"
+
+/* Maps the optional native golden operation into the zeroed game's options. */
+static gpu_status_t gpu_parse_options(game_t *game, int argc, char **argv);
+
+game_status_t game_create(game_t **out_game, int argc, char **argv)
+{
+    if (out_game == NULL)
+        return GAME_ERR;
+    game_t *game = calloc(1, sizeof(*game));
+    *out_game = game; /* The host calls game_destroy even on initialization failure. */
+    if (game == NULL)
+        return GAME_ERR;
+    gpu_status_t status = gpu_parse_options(game, argc, argv);
+    if (status == GPU_OK)
+        status = gpu_fixture_init(game);
+    if (status != GPU_OK) {
+        fprintf(stderr, "FAIL fixture (status %d) %s\n", status, window_last_error());
+        return GAME_ERR;
+    }
+    printf("Renderer %s\n", render_device_name());
+    return GAME_OK;
+}
+
+input_t *game_input(game_t *game)
+{
+    (void)game;
+    return NULL;
+}
+
+game_status_t game_frame(game_t *game)
+{
+    if (game == NULL)
+        return GAME_ERR;
+    gpu_status_t switches = gpu_check_switches(game);
+    if (game->write_golden && switches != GPU_OK) {
+        fprintf(stderr, "FAIL refusing to record a scene with failed switch checks\n");
+        return GAME_ERR;
+    }
+    gpu_status_t golden = gpu_check_golden(game);
+    bool passed = switches == GPU_OK && golden == GPU_OK;
+    printf("%s renderer checks (switches %d, golden %d)\n",
+           passed ? "PASS" : "FAIL", switches, golden);
+    window_swap(game->window);
+    return passed ? GAME_DONE : GAME_ERR;
+}
+
+void game_destroy(game_t *game)
+{
+    gpu_fixture_deinit(game);
+    free(game);
+}
+
+static gpu_status_t gpu_parse_options(game_t *game, int argc, char **argv)
+{
+    assert(game != NULL);
+    if (argc <= 1)
+        return GPU_OK;
+    if (argc != 2 || argv == NULL)
+        return GPU_ERR_ARG;
+    game->strict = strcmp(argv[1], "--strict") == 0;
+    game->write_golden = strcmp(argv[1], "--write-golden") == 0;
+    if (game->strict || game->write_golden)
+        return GPU_OK;
+    fprintf(stderr, "Usage: nn3d_gpu_test [--strict|--write-golden]\n");
+    return GPU_ERR_ARG;
+}

@@ -110,6 +110,10 @@ add_library(nn3d_main STATIC src/platform/entry.c)
 target_compile_options(nn3d_main PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d_main PUBLIC nn3d)
 
+if(NN3D_BUILD_TESTS)
+    add_subdirectory(tests/gpu)
+endif()
+
 if(NN3D_BUILD_EXAMPLES)
     add_subdirectory(examples/rover)
 endif()

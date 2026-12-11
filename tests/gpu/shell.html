@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>nn3d renderer checks</title>
+<h1>nn3d renderer checks</h1>
+<canvas id="canvas" width="320" height="180"></canvas>
+<pre id="results" aria-live="polite"></pre>
+<script>
+  const results = document.getElementById("results");
+  function report(message) {
+    results.append(document.createTextNode(message + "\n"));
+  }
+  var Module = {
+    canvas: document.getElementById("canvas"),
+    arguments: new URLSearchParams(location.search).get("strict") === "1" ? ["--strict"] : [],
+    print(message) { console.log(message); report(message); },
+    printErr(message) { console.error(message); report(message); }
+  };
+</script>
+{{{ SCRIPT }}}
+</html>

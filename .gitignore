@@ -1,6 +1,7 @@
 build/
 build-web/
 *.ppm
+!tests/gpu/assets/*.ppm
 .claude/
 .DS_Store
 .remember/

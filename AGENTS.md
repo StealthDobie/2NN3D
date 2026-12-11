@@ -21,7 +21,7 @@ The build uses `-Wall -Wextra -Werror -Wconversion -Wshadow`. stb_image is the o
 
 ## Done
 
-A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. `rover_self_test` and `rover_grayscale_test` both open a window and carry the `gpu` label. Use `-LE gpu` on a machine without a display. Linux CI runs both the headless tests and full Release CTest with SDL3, Mesa software GL and Xvfb. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
+A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. The engine's `nn3d_gpu_test` and both rover window tests carry the `gpu` label. Use `-LE gpu` without a display. Linux CI runs the headless configuration, then full Release CTest under Xvfb with Mesa llvmpipe. [The test guide](tests/README.md) covers the browser run and golden regeneration. Show before and after images in a PR that changes a golden. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
 
 ## Workflow
 
@@ -31,7 +31,7 @@ All work goes through GitHub. Planned work is a GitHub issue, so find or open on
 
 Each boundary exists so a specific later change stays cheap.
 
-- `src/core` includes neither SDL nor OpenGL. The tests link only `nn3d_core`, and the web build must take core unchanged. `otool -L build/tests/nn3d_core_test` lists only the system library.
+- `src/core` includes neither SDL nor OpenGL. The headless engine tests link only `nn3d_core`, and the web build must take core unchanged. `otool -L build/tests/nn3d_core_test` lists only the system library.
 - `src/platform` is the only code that includes SDL, so an SDL upgrade touches one directory.
 - `src/gfx` is the only code that includes OpenGL, and only through `src/gfx/gl.h`. Use calls present in both GL 3.3 core and ES 3.0. GLSL sources carry no `#version` line; `shader_build` prepends the dialect.
 - The engine never includes or names anything under `examples/`. Tuning, key bindings, asset paths, colours, and scene layout belong to the game and reach the engine as configuration structs, so a second game can live in another repository. `grep -ril 'rover\|demo\|crate' src include` prints nothing.

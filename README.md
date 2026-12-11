@@ -35,7 +35,7 @@ The native test suite checks the engine and the rover. Its audio test plays a WA
 
 `cmake -DNN3D_HEADLESS=ON` builds just the core and its tests and needs neither SDL nor OpenGL.
 
-CI uses one workflow file, `.github/workflows/ci.yml`. Its Linux job tests the headless configuration, then runs the full Release build under Xvfb with Mesa software rendering. The latter runs the same rover self-test as a desktop build.
+CI uses one workflow file, `.github/workflows/ci.yml`. Its Linux job tests the headless configuration, then runs the full Release build under Xvfb with Mesa software rendering. The windowed suite includes an [engine renderer harness](tests/README.md) that compares a fixed scene against its llvmpipe reference.
 
 ## Rover controls
 
@@ -58,7 +58,7 @@ CI uses one workflow file, `.github/workflows/ci.yml`. Its Linux job tests the h
 | `src/core/` | Math, scene, physics, terrain, camera, controller, input state, timestep, OBJ parsing. No SDL, no OpenGL |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
-| `tests/` | Headless tests of the core |
+| `tests/` | Headless core tests and the engine GPU harness |
 | `examples/rover/` | The example game, its assets, and its asset generator |
 | `third_party/` | stb_image |
 

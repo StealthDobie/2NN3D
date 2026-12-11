@@ -1,0 +1,21 @@
+# Six quads form a ridge with a narrow bank on the left. Light grazes the bank.
+# A shared terrain shading normal keeps false shadows visible on that steep receiver.
+v -7 -0.25 6
+v -7 1.75 -2
+v -7 -1.25 -6
+v -4 -0.25 6
+v -4 1.75 -2
+v -4 -1.25 -6
+v -3 -1 6
+v -3 1 -2
+v -3 -2 -6
+v 7 -1 6
+v 7 1 -2
+v 7 -2 -6
+vn 0 1 0
+f 1//1 4//1 5//1 2//1
+f 2//1 5//1 6//1 3//1
+f 4//1 7//1 8//1 5//1
+f 5//1 8//1 9//1 6//1
+f 7//1 10//1 11//1 8//1
+f 8//1 11//1 12//1 9//1
