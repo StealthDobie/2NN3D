@@ -22,7 +22,7 @@ static bool join_server(uint16_t port);
 /* Leaves a client unread and fills its bounded send path. */
 static bool pressure(net_t *server, net_peer_t peer);
 /* Runs a localhost echo fixture for an independent client or a browser. */
-static int serve(const char *origin);
+static int serve(const char *origin, size_t max_peers_per_address);
 /* Yields for actual TCP progress between polls. */
 static void pause_poll(void);
 
@@ -32,8 +32,16 @@ int main(int argc, char **argv)
         unsigned long port = strtoul(argv[2], NULL, 10);
         return port <= UINT16_MAX && join_server((uint16_t)port) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
-    if (argc == 3 && strcmp(argv[1], "--serve") == 0)
-        return serve(argv[2]);
+    if ((argc == 3 || argc == 4) && strcmp(argv[1], "--serve") == 0) {
+        size_t limit = 0;
+        if (argc == 4) {
+            char *end = NULL;
+            limit = strtoul(argv[3], &end, 10);
+            if (end == argv[3] || *end != '\0' || limit > NET_MAX_PEERS)
+                return EXIT_FAILURE;
+        }
+        return serve(argv[2], limit);
+    }
     if (argc == 2 && strcmp(argv[1], "--ipv6") == 0)
         return round_trip(NET_UDP, "::1") ? EXIT_SUCCESS : EXIT_FAILURE;
     return round_trip(NET_UDP, "127.0.0.1") && round_trip(NET_WEBSOCKET, "127.0.0.1")
@@ -73,7 +81,7 @@ static bool round_trip(net_carrier_t carrier, const char *host)
             }
         } else if (status == NET_OK && event.kind == NET_DISCONNECTED)
             client_closed = true;
-        else if (status != NET_EMPTY)
+        else if (status != NET_EMPTY && status != NET_AGAIN)
             ok = false;
         status = net_poll(server, &event);
         if (status == NET_OK && event.kind == NET_CONNECTED)
@@ -82,7 +90,7 @@ static bool round_trip(net_carrier_t carrier, const char *host)
             ok = ok && net_send(server, event.peer, event.bytes, event.size) == NET_OK;
         else if (status == NET_OK && event.kind == NET_DISCONNECTED)
             server_closed = true;
-        else if (status != NET_EMPTY)
+        else if (status != NET_EMPTY && status != NET_AGAIN)
             ok = false;
         pause_poll();
     }
@@ -92,6 +100,13 @@ static bool round_trip(net_carrier_t carrier, const char *host)
          (carrier == NET_UDP || server_closed);
     net_destroy(client);
     net_destroy(server);
+    if (ok && carrier == NET_WEBSOCKET) {
+        uint16_t reopened_port = 0;
+        server = NULL;
+        ok = net_listen(&server, &reopened_port, &config) == NET_OK && reopened_port == port;
+        net_destroy(server);
+        printf("%s WebSocket restart on the same port %s\n", host, ok ? "passed" : "failed");
+    }
     printf("%s %s echo and disconnect %s\n", host, carrier == NET_UDP ? "UDP" : "WebSocket",
            ok ? "passed" : "failed");
     return ok;
@@ -137,10 +152,11 @@ static bool pressure(net_t *server, net_peer_t peer)
     return false;
 }
 
-static int serve(const char *origin)
+static int serve(const char *origin, size_t max_peers_per_address)
 {
     net_config_t config = {
-        .host = "127.0.0.1", .carrier = NET_WEBSOCKET, .origins = &origin, .origin_count = 1};
+        .host = "127.0.0.1", .carrier = NET_WEBSOCKET, .origins = &origin, .origin_count = 1,
+        .max_peers_per_address = max_peers_per_address};
     net_t *server = NULL;
     uint16_t port = 0;
     if (net_listen(&server, &port, &config) != NET_OK)

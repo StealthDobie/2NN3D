@@ -21,7 +21,8 @@ typedef enum {
     NET_ERR_PEER,
     NET_ERR_IO,
     NET_ERR_ALLOC,
-    NET_ERR_UNSUPPORTED
+    NET_ERR_UNSUPPORTED,
+    NET_AGAIN
 } net_status_t;
 typedef enum { NET_CONNECTED, NET_DATAGRAM, NET_DISCONNECTED } net_event_kind_t;
 typedef enum { NET_UDP, NET_WEBSOCKET } net_carrier_t;
@@ -51,7 +52,8 @@ net_status_t net_loop_create(net_t *out_pair[2], const net_loop_config_t *config
 /* Advances a loopback link by elapsed_ms. Other carriers return NET_ERR_ARG. */
 net_status_t net_loop_advance(net_t *net, uint32_t elapsed_ms);
 
-/* Returns the next event, or NET_EMPTY. Poll regularly to service every native peer.
+/* NET_OK writes one event. NET_EMPTY means no event is ready. On NET_AGAIN the native UDP
+ * receive budget was used. Poll again to continue draining, or defer to the next game tick.
  * A UDP server reports a connection on the first datagram and expires peers after inactivity. */
 net_status_t net_poll(net_t *net, net_event_t *out);
 
@@ -77,6 +79,8 @@ typedef struct {
     size_t origin_count;
     const char *origin;
     bool secure;
+    /* Listener limit per source IP. Zero selects NET_PER_ADDRESS. Maximum is NET_MAX_PEERS. */
+    size_t max_peers_per_address;
 } net_config_t;
 
 /* Opens a native listener, returning the actual bound port. Browser builds are client-only. */

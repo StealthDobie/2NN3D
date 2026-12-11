@@ -1,8 +1,10 @@
 # Game network transport
 
 Link `nn3d_net` and include `nn3d/net.h`. A game calls `net_listen` or `net_connect` once,
-then calls `net_poll` regularly on its game or server thread. Each poll services the socket and
-returns one connection, datagram or disconnection event. Pass the event's opaque peer handle to
+then calls `net_poll` regularly on its game or server thread. `NET_OK` delivers one connection,
+datagram or disconnection event. `NET_EMPTY` ends the current drain. UDP skips discarded
+datagrams within a bounded receive loop. If it returns `NET_AGAIN`, poll again while the
+game tick has time left. Pass the event's opaque peer handle to
 `net_send` for replies. Each endpoint owns its handles until disconnection. Release endpoints
 with `net_destroy`. These calls are single-threaded.
 
@@ -14,14 +16,16 @@ connection, `net_send` returns `NET_DROPPED` once a partial game frame occupies 
 The browser checks its buffered amount before sending. Games can discard stale updates.
 
 Native listeners bind the configured IPv4 or IPv6 address and return the actual port. A listener
-accepts up to 16 peers, with at most four from one IP address. A WebSocket upgrade must finish
+accepts up to 16 peers, with a default of four from one IP address. A WebSocket upgrade must finish
 within five seconds, fit within 4,096 bytes and contain at most 32 headers. Provide the server
 with a list of exact allowed Origin values and keep the list alive for its lifetime. A native
 client supplies its Origin explicitly. Chrome and other browsers supply their page's Origin.
 
 Native WebSocket endpoints speak plain `ws`. To connect from an HTTPS page, terminate TLS at a
 reverse proxy, forward WebSocket upgrades and Origin to the listener, and set `secure = true`
-on the browser client. Per-address limits apply to the address observed on the socket.
+on the browser client. Players behind the same proxy or NAT share one source IP. Set the
+listener's `max_peers_per_address` to the number of players it should admit from that IP,
+up to `NET_MAX_PEERS`. Zero selects the default of four.
 
 ## Simulating a link
 

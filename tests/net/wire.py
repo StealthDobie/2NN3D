@@ -2,7 +2,7 @@
 
 import base64
 import hashlib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 import socket
 import struct
@@ -103,10 +103,19 @@ def native_client(executable):
             proc.wait(timeout=3)
 
 
-def websocket(executable):
-    proc = subprocess.Popen([executable, "--serve", ORIGIN], stdout=subprocess.PIPE, text=True)
+@contextmanager
+def echo_server(executable, *args):
+    proc = subprocess.Popen([executable, "--serve", ORIGIN, *args], stdout=subprocess.PIPE,
+                            text=True)
     try:
-        port = int(proc.stdout.readline())
+        yield proc, int(proc.stdout.readline())
+    finally:
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
+def websocket(executable):
+    with echo_server(executable) as (proc, port):
         for _ in range(6):
             refused(port, handshake(origin="http://elsewhere"))
         refused(port, b"G" * 4096)
@@ -132,9 +141,14 @@ def websocket(executable):
             assert player.recv(1) == b""
         print("Rejected upgrades release slots. A second player echoed, ponged and closed "
               "while the first stopped reading.")
-    finally:
-        proc.terminate()
-        proc.wait(timeout=3)
+
+    with echo_server(executable, "5") as (_, port), ExitStack() as stack:
+        players = [stack.enter_context(connect(port)) for _ in range(5)]
+        for player in players:
+            upgrade(player)
+        refused(port, handshake())
+        exchange(players[-1], 2, 2, b"fifth player")
+        print("Five players shared one address with the configured limit.")
 
 
 if __name__ == "__main__":

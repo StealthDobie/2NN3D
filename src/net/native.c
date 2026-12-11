@@ -1,5 +1,6 @@
 /* native.c: POSIX endpoint ownership, address resolution and peer lifecycle. */
 
+#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -15,6 +16,8 @@
 static bool native_open(native_net_t *net, const net_config_t *config, uint16_t *port);
 /* Tries one resolved address and takes ownership of a successful descriptor. */
 static bool native_address(native_net_t *net, const struct addrinfo *address);
+/* Binds the listener, allowing a TCP server to restart while closed connections expire. */
+static bool native_bind_listener(int fd, const struct addrinfo *address);
 /* Creates a fixed-capacity endpoint and releases all resources on setup failure. */
 static net_status_t native_create(net_t **out, uint16_t *port, const net_config_t *config);
 /* Scans peers round-robin before polling the shared UDP descriptor. */
@@ -99,7 +102,7 @@ native_peer_t *native_claim(native_net_t *net, const struct sockaddr_storage *ad
         else if (native_equal(&p->address, addr, false))
             same++;
     }
-    if (slot == NULL || same >= NET_PER_ADDRESS)
+    if (slot == NULL || same >= net->config.max_peers_per_address)
         return NULL;
     *slot = (native_peer_t){.address = *addr,
                             .address_size = len,
@@ -125,6 +128,8 @@ static net_status_t native_create(net_t **out, uint16_t *port, const net_config_
         (config->carrier != NET_UDP && config->carrier != NET_WEBSOCKET))
         return NET_ERR_ARG;
     *out = NULL;
+    if (port != NULL && config->max_peers_per_address > NET_MAX_PEERS)
+        return NET_ERR_ARG;
     if (config->secure)
         return NET_ERR_UNSUPPORTED;
     if (port != NULL && config->carrier == NET_WEBSOCKET) {
@@ -143,6 +148,8 @@ static net_status_t native_create(net_t **out, uint16_t *port, const net_config_
     net->random_fd = NATIVE_NO_FD;
     net->server = port != NULL;
     net->config = *config;
+    if (net->config.max_peers_per_address == 0)
+        net->config.max_peers_per_address = NET_PER_ADDRESS;
     if (!net->server && config->carrier == NET_WEBSOCKET)
         net->random_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (!native_open(net, config, port)) {
@@ -185,8 +192,7 @@ static bool native_address(native_net_t *net, const struct addrinfo *address)
         return false;
     bool ok = native_configure(fd);
     if (ok && net->server) {
-        ok = bind(fd, address->ai_addr, address->ai_addrlen) == 0 &&
-             (net->config.carrier == NET_UDP || listen(fd, NET_MAX_PEERS) == 0);
+        ok = native_bind_listener(fd, address);
     } else if (ok) {
         ok = connect(fd, address->ai_addr, address->ai_addrlen) == 0 || errno == EINPROGRESS;
     }
@@ -217,6 +223,20 @@ static bool native_address(native_net_t *net, const struct addrinfo *address)
         }
     }
     return true;
+}
+
+static bool native_bind_listener(int fd, const struct addrinfo *address)
+{
+    assert(fd >= 0 && address != NULL);
+    bool stream = address->ai_socktype == SOCK_STREAM;
+    if (stream) {
+        const int enabled = 1;
+        if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled)) != 0)
+            return false;
+    }
+    if (bind(fd, address->ai_addr, address->ai_addrlen) != 0)
+        return false;
+    return !stream || listen(fd, NET_MAX_PEERS) == 0;
 }
 
 static net_status_t native_poll(net_t *base, net_event_t *out)
