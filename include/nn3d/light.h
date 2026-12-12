@@ -25,9 +25,16 @@ typedef struct {
     float outer_rad;
 } light_t;
 
-/* True for a finite, nonnegative light with positive range. A spot needs a normalizable
- * direction and distinct cone cosines with 0 <= inner < outer <= pi/2. */
-bool light_valid(const light_t *light);
+/* A borrowed array. The caller keeps every entry live over the selection. */
+typedef struct {
+    const light_t *lights;
+    size_t count;
+} light_list_t;
+
+/* True for a finite, nonnegative light with positive range and finite RGB after scaling.
+ * A spot needs a normalizable direction and distinct cone cosines with
+ * 0 <= inner < outer <= pi/2. */
+bool light_is_valid(const light_t *light);
 
 /* Smoothly windowed inverse square. Caps the singularity at 1 cm. A negative distance,
  * nonpositive range, nonfinite input or distance at or beyond range returns zero. */
@@ -40,7 +47,6 @@ float light_cone(const light_t *light, float cosine);
 /* Writes up to LIGHTS_PER_DRAW indices into a validated list. The mesh's local sphere
  * is centred at its origin. Touching range spheres qualify, ordered by world distance
  * to the mesh centre, then input order. Returns zero for a missing array or bad radius. */
-size_t light_select(size_t *out_indices, const light_t *lights, size_t count,
-                    mat4_t world, float radius_m);
+size_t light_select(size_t *out_indices, light_list_t list, mat4_t world, float radius_m);
 
 #endif /* NN_LIGHT_H */

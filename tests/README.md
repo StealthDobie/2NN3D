@@ -9,6 +9,39 @@ point light's range, the inner and outer spot cone and the overlap of two colour
 checking that an empty list restores the original bytes. The headless suite checks the
 distance window, cone interpolation and per-mesh selection separately.
 
+A second plane check compares overlapping GGX point and spot emitters with an independent
+half-angle prediction in floating point and forced RGBA8. The two channels isolate their
+responses. The blue channel checks that sky and emission contribute once per fragment.
+
+For GGX materials the GPU harness lights a white plane head-on. Half exposure avoids
+clipping the reference. The rough dielectric must be within four sRGB codes of Lambert
+at the centre and no pixel can exceed its Lambert counterpart. The polished metal must
+brighten at the mirror direction and darken away from it. A flat normal map must restore
+every byte while a tilted one moves the highlight. Single-texel linear maps exercise
+green roughness and blue metallic independently in HDR and forced RGBA8. An additional
+check loads the authored [Toy Car maps](assets/ToyCar/README.md). Only base colour uses sRGB.
+The CPU tests exercise UV orientation, singular charts and generated frames on decoded
+geometry. Split mirrored seams before computing tangents on a custom mesh.
+
+The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
+display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
+intermediate colours. FXAA must change some pixels, fewer than 10% of the image, and preserve
+the flat sky patch byte for byte. The texture stays white at all filter settings, so this
+check reads the parameter back, including a request beyond the reported limit and a reset.
+The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
+reports supported counts separately for each colour and depth format. A request for two
+samples may be rounded up to four. A format with no shared count bypasses multisampling.
+
+Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
+The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
+At each viewport size the harness checks that only filtered edges contain partially shaded
+pixels, open slopes stay clear and zero strength bypasses shadows even with filtering selected.
+
+The output check loads the same grey bytes as sRGB and linear data. It compares exposure,
+direct and ambient highlights, ACES and AgX before and after forcing the 8-bit path.
+A scene target without floating point clips values above one before tone mapping.
+A nonfinite sun or a direct radiance outside the float range must fail before drawing.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel
@@ -48,6 +81,18 @@ OBJ cases. To retain a regression, add the smallest representative OBJ there wit
 or `.reject.obj` suffix. Normal CTest discovers the file and checks the expected parse outcome.
 Add a future loader with `nn3d_add_fuzzer` in `tests/fuzz/CMakeLists.txt` and give it its own
 corpus. The single CI fuzz step runs each registered target for about 30 seconds.
+
+## glTF scene checks
+
+The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
+all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
+loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
+base-colour factor matches the original block tint in the existing llvmpipe golden.
+
+To run the in-memory glTF loader through libFuzzer, configure the Clang build above
+and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies the binary
+block from `tests/assets/gltf/` into the build directory alongside the generated inputs.
+The self-contained JSON triangle lives in `tests/fuzz/corpus/gltf/`.
 
 ## Fixed-step replay
 

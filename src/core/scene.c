@@ -1,12 +1,15 @@
 /* scene.c: owns the bounded node graph and parent-before-child world matrices. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 
 #include "generation.h"
 #include "nn3d/id.h"
 #include "nn3d/scene.h"
+
+enum { SCENE_BASIS_AXES = MAT_ORDER - 1 };
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define SCENE_TRY(expr)                       \
@@ -15,6 +18,18 @@
         if (scene_try_s_ != SCENE_OK)         \
             return scene_try_s_;              \
     } while (0)
+
+/* Presents one slot after its parent, marking a vacant slot without copying stale fields. */
+static void scene_present_slot(scene_t *view, size_t idx, const scene_node_t *source, float alpha);
+
+/* RGB radiances and colour factors must be finite and nonnegative. */
+static bool scene_is_color_valid(vec3_t color);
+
+/* Emission reaches the shader as a single RGB float triplet. */
+static bool scene_is_emission_valid(vec3_t color, float strength);
+
+/* A borrowed material map is either absent or a 2D texture with dimensions. */
+static bool scene_is_map_valid(texture_t map);
 
 /* Interpolates one borrowed TRS node in place in the presentation graph. */
 static void scene_blend_node(scene_node_t *node, float alpha);
@@ -39,6 +54,9 @@ static void scene_clear_node(scene_node_t *node, size_t parent);
 
 /* Rebuilds one node's local matrix, then its world matrix. */
 static void scene_compose(scene_t *scene, size_t idx);
+
+/* Builds a TRS node's local matrix by scaling the rotated basis columns. */
+static mat4_t scene_local_trs(const scene_node_t *node);
 
 /* Writes the local translation. */
 static void scene_write_position(scene_t *scene, size_t node, vec3_t position);
@@ -210,10 +228,21 @@ scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, text
     return scene_set_visible(scene, node, true);
 }
 
+scene_material_t scene_material_default(void)
+{
+    return (scene_material_t){.tint = {1, 1, 1}, .ggx = true, .roughness = 1};
+}
+
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material)
 {
     SCENE_TRY(scene_validate(scene, node));
-    if (!isfinite(material.fog_per_m) || material.fog_per_m < 0)
+    if (!isfinite(material.fog_per_m) || material.fog_per_m < 0 ||
+        !isfinite(material.metallic) || material.metallic < 0 || material.metallic > 1 ||
+        !isfinite(material.roughness) || material.roughness < 0 || material.roughness > 1 ||
+        !scene_is_color_valid(material.tint) ||
+        !scene_is_emission_valid(material.emissive, material.emissive_strength) ||
+        !scene_is_map_valid(material.metallic_roughness) ||
+        !scene_is_map_valid(material.normal_map))
         return SCENE_ERR_ARG;
     scene->nodes[node].material = material;
     return SCENE_OK;
@@ -256,13 +285,10 @@ scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha
 {
     if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
         return SCENE_ERR_ARG;
-    *out = *scene;
-    for (size_t idx = 0; idx < out->count; idx++) {
-        scene_node_t *node = &out->nodes[idx];
-        if (node->occupied && node->previous.valid)
-            scene_blend_node(node, alpha);
-    }
-    scene_update(out);
+    /* A parent always precedes its children, so each world matrix is ready on first use. */
+    out->count = scene->count;
+    for (size_t idx = 0; idx < out->count; idx++)
+        scene_present_slot(out, idx, &scene->nodes[idx], alpha);
     return SCENE_OK;
 }
 
@@ -343,7 +369,7 @@ static void scene_clear_node(scene_node_t *node, size_t parent)
     node->world = mat_identity();
     node->mesh = mesh_empty();
     node->texture = (texture_t){ .id = 0, .width_px = 0, .height_px = 0 };
-    node->material = (scene_material_t){ .tint = vec_make(1, 1, 1) };
+    node->material = scene_material_default();
     node->visible = false;
 }
 
@@ -381,21 +407,66 @@ static void scene_write_scale(scene_t *scene, size_t node, vec3_t scale)
     scene->nodes[node].scale = scale;
 }
 
+static void scene_present_slot(scene_t *view, size_t idx, const scene_node_t *source, float alpha)
+{
+    assert(view != NULL && idx < view->count);
+    assert(source != NULL && alpha >= 0 && alpha <= 1);
+    scene_node_t *node = &view->nodes[idx];
+    if (!source->occupied) {
+        node->occupied = false;
+        return;
+    }
+    *node = *source;
+    if (node->previous.valid)
+        scene_blend_node(node, alpha);
+    scene_compose(view, idx);
+}
+
 static void scene_compose(scene_t *scene, size_t idx)
 {
     assert(scene != NULL);
     assert(idx < scene->count);
     scene_node_t *node = &scene->nodes[idx];
-    if (node->pose == SCENE_POSE_TRS) {
-        mat4_t linear = mat_mul(quat_matrix(node->rotation), mat_scale(node->scale));
-        node->local = mat_mul(mat_translate(node->position), linear);
-    }
+    if (node->pose == SCENE_POSE_TRS)
+        node->local = scene_local_trs(node);
     if (nn_is_none(node->parent)) {
         node->world = node->local;
         return;
     }
     assert(node->parent < idx);
     node->world = mat_mul(scene->nodes[node->parent].world, node->local);
+}
+
+static mat4_t scene_local_trs(const scene_node_t *node)
+{
+    assert(node != NULL && node->pose == SCENE_POSE_TRS);
+    const float scale[SCENE_BASIS_AXES] = {node->scale.x, node->scale.y, node->scale.z};
+    mat4_t local = quat_matrix(node->rotation);
+    for (size_t axis = 0; axis < SCENE_BASIS_AXES; axis++) {
+        for (size_t row = 0; row < SCENE_BASIS_AXES; row++)
+            local.m[axis * MAT_ORDER + row] *= scale[axis];
+    }
+    return mat_replace_translation(local, node->position);
+}
+
+static bool scene_is_color_valid(vec3_t color)
+{
+    return isfinite(color.x) && color.x >= 0 && isfinite(color.y) && color.y >= 0 &&
+           isfinite(color.z) && color.z >= 0;
+}
+
+static bool scene_is_emission_valid(vec3_t color, float strength)
+{
+    if (!scene_is_color_valid(color) || !isfinite(strength) || strength < 0)
+        return false;
+    double scale = strength;
+    return scale * color.x <= FLT_MAX && scale * color.y <= FLT_MAX &&
+           scale * color.z <= FLT_MAX;
+}
+
+static bool scene_is_map_valid(texture_t map)
+{
+    return !map.id || (map.width_px > 0 && map.height_px > 0);
 }
 
 static void scene_blend_node(scene_node_t *node, float alpha)

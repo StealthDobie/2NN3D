@@ -7,8 +7,10 @@
 #include "gpu.h"
 #include "nn3d/host.h"
 
+/* Two mesh textures, the shadow map and two fullscreen bind/unbind pairs. */
+enum { GPU_STEADY_TEXTURE_BINDS = 7 };
 static const hud_view_t GPU_VIEW = { .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT, .scale = 1 };
-static const hud_rect_t GPU_PANEL = { .x = 1, .y = 1, .width = 210, .height = 30 };
+static const hud_rect_t GPU_PANEL = { .x = 1, .y = 1, .width = 210, .height = 38 };
 static const hud_text_style_t GPU_TEXT = { .x = 4, .y = 3, .pixel_size = 1, .color = {1, 1, 1} };
 
 /* Includes browser callback pacing in the interval between consecutive presentations. */
@@ -71,12 +73,13 @@ static gpu_status_t gpu_begin_frame(game_t *game)
 static gpu_status_t gpu_measured_scene(game_t *game)
 {
     assert(game != NULL);
-    uint64_t binds = 7;
+    uint64_t binds = GPU_STEADY_TEXTURE_BINDS;
     if (game->renderer.post_target.width_px != GPU_WIDTH)
         binds++;
     if (game->renderer.scene_target.width_px != GPU_WIDTH)
         binds++;
-    gpu_status_t status = gpu_draw_scene(game, GPU_SHADOW | GPU_POST | GPU_TIMER, 1);
+    unsigned timing = game->perf.count < GPU_PROFILE_FRAMES / 2 ? GPU_TIMER : GPU_STAGE_TIMES;
+    gpu_status_t status = gpu_draw_scene(game, GPU_SHADOW | GPU_POST | timing, 1);
     if (status != GPU_OK)
         return status;
     perf_render_t stats = game->renderer.stats;
@@ -84,6 +87,8 @@ static gpu_status_t gpu_measured_scene(game_t *game)
            " texture binds %" PRIu64 "\n", stats.draw_calls, stats.triangles,
            stats.program_binds, stats.texture_binds);
     /* Both meshes are drawn into shadow and scene, then output and game post. */
+    if (stats.stages_requested != (timing == GPU_STAGE_TIMES))
+        return GPU_ERR_PICTURE;
     if (stats.draw_calls != 6 || stats.triangles != 50 || stats.program_binds != 4 ||
         stats.texture_binds != binds)
         return GPU_ERR_PICTURE;

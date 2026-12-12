@@ -1,5 +1,7 @@
 /* light.c: punctual light attenuation and per-mesh selection. */
 
+#include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 
@@ -10,24 +12,43 @@ static const float LIGHT_MIN_DISTANCE_M = 0.01f;
 static const float LIGHT_SMOOTH_SCALE = 3.0f;
 static const float LIGHT_SMOOTH_SLOPE = 2.0f;
 
+/* Stable partial sort. The caller owns the output array throughout selection. */
+typedef struct {
+    size_t *indices;
+    double squared[LIGHTS_PER_DRAW];
+    size_t used;
+} light_selection_t;
+
 /* True when all three components are finite. */
-static bool light_finite(vec3_t v);
+static bool light_is_finite(vec3_t v);
+
+/* Insert one touching emitter if it improves the nearest list. Preserve equal-distance ties. */
+static void light_insert(light_selection_t *selection, size_t index, double squared);
 
 /* Bounds the model's largest stretch, including shear from scaled parent nodes. */
-static float light_stretch(mat4_t world);
+static double light_stretch(mat4_t world);
 
-bool light_valid(const light_t *light)
+/* Absolute row-sum bound on the Gram matrix of three basis vectors. */
+static double light_gram_bound(vec3_t x, vec3_t y, vec3_t z);
+
+/* Accumulate squared scales without overflowing or underflowing float products. */
+static double light_dot(vec3_t a, vec3_t b);
+
+bool light_is_valid(const light_t *light)
 {
-    if (light == NULL || !light_finite(light->position) || !light_finite(light->color))
+    if (light == NULL || !light_is_finite(light->position) || !light_is_finite(light->color))
         return false;
     vec3_t c = light->color;
     if (c.x < 0 || c.y < 0 || c.z < 0 || !isfinite(light->intensity) ||
-        light->intensity < 0 || !light_finite(vec_scale(c, light->intensity)) ||
-        !(light->range_m > 0) || !isfinite(light->range_m))
+        light->intensity < 0 || !(light->range_m > 0) || !isfinite(light->range_m))
+        return false;
+    /* The product is uploaded as floats. Validate before multiplying at that precision. */
+    double scale = light->intensity;
+    if (scale * c.x > FLT_MAX || scale * c.y > FLT_MAX || scale * c.z > FLT_MAX)
         return false;
     if (light->type == LIGHT_POINT)
         return true;
-    if (light->type != LIGHT_SPOT || !light_finite(light->direction))
+    if (light->type != LIGHT_SPOT || !light_is_finite(light->direction))
         return false;
     vec3_t axis = vec_normalize(light->direction);
     return vec_dot(axis, axis) > 0 && light->inner_rad >= 0 &&
@@ -43,7 +64,9 @@ float light_attenuation(float distance_m, float range_m)
     float square = ratio * ratio;
     float window = 1.0f - square * square;
     float distance = fmaxf(distance_m, LIGHT_MIN_DISTANCE_M);
-    return window * window / (distance * distance);
+    /* Divide first to match the shader and avoid overflowing a finite squared distance. */
+    float falloff = window / distance;
+    return falloff * falloff;
 }
 
 float light_cone(const light_t *light, float cosine)
@@ -57,60 +80,80 @@ float light_cone(const light_t *light, float cosine)
     return t * t * (LIGHT_SMOOTH_SCALE - LIGHT_SMOOTH_SLOPE * t);
 }
 
-size_t light_select(size_t *out_indices, const light_t *lights, size_t count,
-                    mat4_t world, float radius_m)
+size_t light_select(size_t *out_indices, light_list_t list, mat4_t world, float radius_m)
 {
+    const light_t *lights = list.lights;
+    size_t count = list.count;
     if (out_indices == NULL || lights == NULL || count == 0 ||
         count > SIZE_MAX / sizeof(*lights) || radius_m < 0 || !isfinite(radius_m))
         return 0;
     vec3_t center = mat_translation(world);
     double radius = (double)radius_m * light_stretch(world);
-    double nearest[LIGHTS_PER_DRAW];
-    size_t used = 0;
+    light_selection_t selection = {.indices = out_indices};
     for (size_t i = 0; i < count; i++) {
         vec3_t p = lights[i].position;
         double x = (double)p.x - center.x;
         double y = (double)p.y - center.y;
         double z = (double)p.z - center.z;
-        double distance = x * x + y * y + z * z;
+        double squared = x * x + y * y + z * z;
         double reach = radius + lights[i].range_m;
-        if (distance > reach * reach)
-            continue;
-        size_t slot = used;
-        while (slot > 0 && distance < nearest[slot - 1]) {
-            if (slot < LIGHTS_PER_DRAW) {
-                nearest[slot] = nearest[slot - 1];
-                out_indices[slot] = out_indices[slot - 1];
-            }
-            slot--;
-        }
-        if (slot == LIGHTS_PER_DRAW)
-            continue;
-        nearest[slot] = distance;
-        out_indices[slot] = i;
-        if (used < LIGHTS_PER_DRAW)
-            used++;
+        if (squared <= reach * reach)
+            light_insert(&selection, i, squared);
     }
-    return used;
+    return selection.used;
 }
 
-static bool light_finite(vec3_t v)
+static bool light_is_finite(vec3_t v)
 {
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
 }
 
-static float light_stretch(mat4_t world)
+static void light_insert(light_selection_t *selection, size_t index, double squared)
 {
-    /* The largest absolute row sum of M^T M bounds its largest eigenvalue.
-     * With orthogonal axes this is just the square of the largest scale. */
-    vec3_t x = mat_mul_dir(world, vec_make(1, 0, 0));
-    vec3_t y = mat_mul_dir(world, vec_up());
+    assert(selection != NULL && selection->indices != NULL);
+    assert(selection->used <= LIGHTS_PER_DRAW);
+    size_t slot = selection->used;
+    while (slot > 0 && squared < selection->squared[slot - 1]) {
+        if (slot < LIGHTS_PER_DRAW) {
+            selection->squared[slot] = selection->squared[slot - 1];
+            selection->indices[slot] = selection->indices[slot - 1];
+        }
+        slot--;
+    }
+    if (slot == LIGHTS_PER_DRAW)
+        return;
+    selection->squared[slot] = squared;
+    selection->indices[slot] = index;
+    if (selection->used < LIGHTS_PER_DRAW)
+        selection->used++;
+}
+
+static double light_stretch(mat4_t world)
+{
+    /* M^T M and M M^T have the same largest eigenvalue. The column bound is tight
+     * for rotation after scale, the row bound for a rotated child of a scaled parent.
+     * Taking the smaller bound stays conservative for general shear. */
+    vec3_t x = mat_right(world);
+    vec3_t y = mat_up_axis(world);
     vec3_t z = mat_mul_dir(world, vec_make(0, 0, 1));
-    float xy = fabsf(vec_dot(x, y));
-    float xz = fabsf(vec_dot(x, z));
-    float yz = fabsf(vec_dot(y, z));
-    float a = vec_dot(x, x) + xy + xz;
-    float b = vec_dot(y, y) + xy + yz;
-    float c = vec_dot(z, z) + xz + yz;
-    return sqrtf(fmaxf(a, fmaxf(b, c)));
+    double columns = light_gram_bound(x, y, z);
+    double rows = light_gram_bound(vec_make(x.x, y.x, z.x), vec_make(x.y, y.y, z.y),
+                                   vec_make(x.z, y.z, z.z));
+    return sqrt(fmin(columns, rows));
+}
+
+static double light_gram_bound(vec3_t x, vec3_t y, vec3_t z)
+{
+    double xy = fabs(light_dot(x, y));
+    double xz = fabs(light_dot(x, z));
+    double yz = fabs(light_dot(y, z));
+    double a = light_dot(x, x) + xy + xz;
+    double b = light_dot(y, y) + xy + yz;
+    double c = light_dot(z, z) + xz + yz;
+    return fmax(a, fmax(b, c));
+}
+
+static double light_dot(vec3_t a, vec3_t b)
+{
+    return (double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z;
 }

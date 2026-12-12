@@ -1,4 +1,4 @@
-/* Tracks submitted work and one asynchronous elapsed-time query per renderer. */
+/* Tracks submitted work and asynchronous elapsed-time queries without nesting them. */
 
 #include <assert.h>
 
@@ -22,8 +22,8 @@ enum { RENDER_TRIANGLE_INDICES = 3 };
 /* Allocates a reusable query only when the elapsed-time counter has usable bits. */
 static void render_timer_probe(render_timer_t *timer);
 
-/* Discards invalid WebGL intervals or consumes an available 64-bit time. */
-static void render_timer_poll(render_timer_t *timer);
+/* Discard every pending interval on WebGL disjoint, otherwise poll just this query. */
+static void render_timer_poll(renderer_t *renderer, render_timer_t *timer);
 
 void render_bind_program(renderer_t *renderer, shader_t shader)
 {
@@ -49,14 +49,22 @@ void render_count_mesh(renderer_t *renderer, mesh_t mesh)
 bool render_timer_begin(renderer_t *renderer)
 {
     assert(renderer != NULL);
-    render_timer_t *timer = &renderer->timer;
+    perf_stage_t sample = {0};
+    bool active = render_measure_begin(renderer, &renderer->timer, &sample);
+    renderer->stats.gpu_available = sample.available;
+    renderer->stats.gpu_ns = sample.ns;
+    return active;
+}
+
+bool render_measure_begin(renderer_t *renderer, render_timer_t *timer, perf_stage_t *sample)
+{
+    assert(renderer != NULL && timer != NULL && sample != NULL);
     if (!timer->probed)
         render_timer_probe(timer);
     if (timer->query == 0)
         return false;
-    render_timer_poll(timer);
-    renderer->stats.gpu_available = timer->has_result;
-    renderer->stats.gpu_ns = timer->last_ns;
+    render_timer_poll(renderer, timer);
+    *sample = (perf_stage_t){.ns = timer->last_ns, .available = timer->has_result};
     if (timer->pending)
         return false;
     glBeginQuery(RENDER_TIME_ELAPSED, timer->query);
@@ -93,18 +101,27 @@ static void render_timer_probe(render_timer_t *timer)
         glGenQueries(1, &timer->query);
 }
 
-static void render_timer_poll(render_timer_t *timer)
+static void render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 {
     assert(timer != NULL && timer->query != 0);
 #ifdef __EMSCRIPTEN__
     GLboolean disjoint = GL_FALSE;
     glGetBooleanv(GL_GPU_DISJOINT_EXT, &disjoint);
     if (disjoint) {
-        timer->pending = false;
-        timer->has_result = false;
-        timer->last_ns = 0;
+        /* Reading the disjoint flag consumes it for the context, not just this query. */
+        renderer->timer.pending = false;
+        renderer->timer.has_result = false;
+        renderer->timer.last_ns = 0;
+        for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
+            renderer->stage_timers[i].pending = false;
+            renderer->stage_timers[i].has_result = false;
+            renderer->stage_timers[i].last_ns = 0;
+            renderer->stats.stages[i] = (perf_stage_t){0};
+        }
         return;
     }
+#else
+    (void)renderer;
 #endif
     if (!timer->pending)
         return;

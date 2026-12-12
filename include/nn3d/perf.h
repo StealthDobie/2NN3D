@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/hud.h"
+#include "nn3d/prediction.h"
 
 enum { PERF_FRAME_CAPACITY = 120 };
 
@@ -23,6 +24,13 @@ typedef enum {
     PERF_SCOPE_COUNT
 } perf_scope_t;
 
+/* Latest completed elapsed-time samples in the stage profiler. */
+typedef enum { PERF_BLOOM, PERF_OUTPUT, PERF_EFFECTS, PERF_POST_GROUPS } perf_post_group_t;
+typedef struct {
+    uint64_t ns;
+    bool available;
+} perf_stage_t;
+
 /* Submissions in one scene draw. GPU time is the latest completed measurement,
  * possibly from an earlier draw. Zero time is valid when gpu_available is true. */
 typedef struct {
@@ -32,6 +40,8 @@ typedef struct {
     uint64_t texture_binds;
     uint64_t gpu_ns;
     bool gpu_available;
+    bool stages_requested;
+    perf_stage_t stages[PERF_POST_GROUPS];
 } perf_render_t;
 
 typedef struct {
@@ -88,9 +98,23 @@ perf_status_t perf_frame_end(perf_t *perf, uint64_t now_ns, size_t fixed_steps, 
  * nearest rank. Hitches strictly exceed median times the configured multiplier. */
 perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out);
 
-/* Appends four rows of text to caller-owned triangles. style sets the origin and cell size.
+/* Format just the three post times in milliseconds. N/A denotes an absent result.
+ * Pass HUD_MAX_CHARS + 1 bytes for all values. A short buffer returns PERF_ERR_CAPACITY.
+ * Invalid arguments return PERF_ERR_ARG. Failure leaves out unchanged. */
+perf_status_t perf_format_stages(char *out, size_t capacity, const perf_render_t *draw);
+
+/* Appends four rows, plus a fifth when stage timing was requested.
+ * style sets the origin and cell size.
  * The renderer supplies the colour at submission. Failure leaves batch->count unchanged. */
 perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summary,
                                  hud_text_style_t style);
+
+/* Append prediction_sample below the frame rows and any post timings.
+ * A NULL sample keeps the ordinary overlay.
+ * Shows corrections/s, mean correction in game units and cumulative server repeats.
+ * An absent side reads N/A. Failure restores the original batch count. */
+perf_status_t perf_build_prediction_overlay(hud_batch_t *batch, const perf_summary_t *summary,
+                                            const prediction_stats_t *sample,
+                                            hud_text_style_t style);
 
 #endif /* NN_PERF_H */

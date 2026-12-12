@@ -1,11 +1,17 @@
 /* test_scene.c: parent-before-child world matrices and scene error paths. */
 
+#include <float.h>
 #include <math.h>
 
 #include "test.h"
 
+static const float SCENE_QUARTER_TURN_RAD = 1.57079633f;
+
 /* A child's world position is its parent's plus its own offset. */
 static void test_scene_parenting(void);
+
+/* Check a new node's default material and recovery from invalid assignments. */
+static void test_scene_material(scene_t *scene, size_t first);
 
 /* Bad arguments and bad links are reported, not applied. */
 static void test_scene_errors(void);
@@ -22,14 +28,34 @@ static void test_scene_rotation(void);
 /* A retained node cannot resolve to a later occupant of the same slot. */
 static void test_scene_reference(void);
 
+/* Normals follow rotations and use reciprocal scale. */
+static void test_scene_normal(void);
+
 void test_scene_run(void)
 {
+    test_scene_normal();
     test_scene_reference();
     test_scene_parenting();
     test_scene_errors();
     test_scene_rotation();
     test_scene_capacity();
     test_scene_reuse();
+}
+
+static void test_scene_normal(void)
+{
+    float normal[MAT_NORMAL_FLOATS] = {0};
+    mat4_t rotation = mat_rotate_z(SCENE_QUARTER_TURN_RAD);
+    mat4_t scale = mat_scale(vec_make(2.0f, 3.0f, 4.0f));
+    mat4_t model = mat_mul(rotation, scale);
+    if (!test_check(mat_normal(normal, MAT_NORMAL_FLOATS, model) == MAT_OK, "normal matrix"))
+        return;
+    vec3_t x = vec_make(normal[0], normal[1], normal[2]);
+    vec3_t y = vec_make(normal[3], normal[4], normal[5]);
+    test_check(test_near_vec(x, vec_make(0.0f, 0.5f, 0.0f)), "normal rotates positive X to Y");
+    test_check(test_near_vec(y, vec_make(-1.0f / 3.0f, 0.0f, 0.0f)), "normal rotates Y to -X");
+    vec3_t tangent = mat_mul_dir(model, vec_make(1.0f, -1.0f, 0.0f));
+    test_check(test_near(vec_dot(vec_add(x, y), tangent), 0.0f), "normal stays perpendicular");
 }
 
 static void test_scene_parenting(void)
@@ -50,6 +76,29 @@ static void test_scene_parenting(void)
     scene_update(&scene);
     test_check(scene_world_position(&scene, &world, child) == SCENE_OK, "child world");
     test_check(test_near_vec(world, vec_make(5.0f, 2.0f, 3.0f)), "child inherits parent");
+}
+
+static void test_scene_material(scene_t *scene, size_t first)
+{
+    scene_material_t rough = scene->nodes[first].material;
+    test_check(rough.ggx && rough.roughness == 1 && rough.metallic == 0,
+               "default is a rough GGX dielectric");
+    rough.metallic = 2;
+    test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "reject excess metal");
+    rough = scene_material_default();
+    rough.roughness = NAN;
+    test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "reject NaN roughness");
+    rough = scene_material_default();
+    rough.normal_map.id = 1;
+    test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "reject cube data map");
+    rough = scene_material_default();
+    rough.emissive_strength = -1;
+    test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "negative emission");
+    rough.emissive_strength = FLT_MAX;
+    rough.emissive.y = 2;
+    test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "emission overflow");
+    test_check(scene->nodes[first].material.roughness == 1 &&
+               scene->nodes[first].material.emissive.y == 0, "bad factors leave material intact");
 }
 
 static void test_scene_errors(void)
@@ -73,6 +122,7 @@ static void test_scene_errors(void)
     test_check(scene.nodes[first].material.fog_per_m == 0, "neighbor keeps default material");
     test_check(test_near_vec(scene.nodes[first].material.tint, vec_make(1, 1, 1)),
                "default material leaves texture colours unchanged");
+    test_scene_material(&scene, first);
     material.fog_per_m = NAN;
     scene_status_t status = scene_set_material(&scene, second, material);
     test_check(status == SCENE_ERR_ARG, "reject non-finite fog density");

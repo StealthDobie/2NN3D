@@ -6,14 +6,17 @@
 
 /* The default shader skips a prefix that enables per-draw local lighting. */
 #define GLSL_VECTORS_PER_LIGHT 3
-extern const char GLSL_LOCAL_VERT[];
+extern const char GLSL_MESH_VERT[];
 extern const char GLSL_LOCAL_FRAG[];
-extern const char *const GLSL_MESH_VERT;
 extern const char *const GLSL_MESH_FRAG;
 
 /* Cubemap sky drawn at the far plane. Uniforms: u_view_proj, u_sky, u_sky_intensity. */
 extern const char GLSL_SKY_VERT[];
 extern const char GLSL_SKY_FRAG[];
+
+/* Threshold-free downsample and tent reconstruction for the linear scene. */
+extern const char GLSL_BLOOM_DOWN[];
+extern const char GLSL_BLOOM_UP[];
 
 /* Flat-coloured lines. Uniforms: u_mvp, u_color. */
 extern const char GLSL_LINE_VERT[];
