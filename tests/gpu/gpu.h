@@ -37,6 +37,14 @@ typedef enum {
     GPU_ERR_RUN
 } gpu_status_t;
 
+typedef enum {
+    GPU_DAY_NOON,
+    GPU_DAY_MIDNIGHT,
+    GPU_DAY_DRY,
+    GPU_DAY_NO_SHADOW,
+    GPU_DAY_AMBIENT
+} gpu_day_case_t;
+
 typedef struct {
     uint8_t pixels[GPU_PIXELS][GPU_RGBA]; /* Bottom row first, as read from GL. */
 } gpu_frame_t;
@@ -86,11 +94,7 @@ gpu_status_t gpu_profile_frame(game_t *game);
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
 
-typedef enum {
-    GPU_DAY_NOON, GPU_DAY_MIDNIGHT, GPU_DAY_DRY, GPU_DAY_NO_SHADOW, GPU_DAY_AMBIENT
-} gpu_day_case_t;
-
-/* Captures a level view of a box and a flat receiver under a sampled sky. */
+/* Capture a level view into borrowed storage. Reject a missing fixture or unknown case. */
 gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t which);
 
 /* Checks a fogged horizon, a shadowless night and hemisphere lighting. */

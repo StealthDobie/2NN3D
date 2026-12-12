@@ -122,8 +122,9 @@ cmake --build build
 xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
 ```
 
-The daylight checks always test the noon horizon, midnight shadow bypass and the
-hemisphere's top and side brightness. The same Mesa recording command also produces
+The daylight checks test the noon horizon, midnight shadow bypass and the
+hemisphere's top and side brightness. Midnight must use fewer draws than noon and
+match the pixels and draw count with shadows disabled. The Mesa command also produces
 `noon-new.ppm` and `midnight-new.ppm`. Review both images, then stage them separately.
 Leave the shadowed-scene reference alone when adding only the two daylight references.
 

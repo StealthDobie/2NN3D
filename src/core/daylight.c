@@ -1,4 +1,5 @@
 /* daylight.c: pure helpers for a game-owned clock and sky table. */
+
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
@@ -7,18 +8,18 @@
 
 static const double DAYLIGHT_HOURS = 24;
 static const double DAYLIGHT_HALF_DAY = 12;
-static const float DAYLIGHT_HALF_PI = 1.5707963268f;
+static const double DAYLIGHT_QUARTERS = 4;
 static const double DAYLIGHT_TAU = 6.2831853071795864769;
 static const float DAYLIGHT_HORIZON_SINE = 0.1f;
 static const float DAYLIGHT_DIRECTION_EPS = 1e-4f;
 /* At optical depth exp(3) opacity already rounds to one in binary32. */
 static const double DAYLIGHT_LOG_OPAQUE = 3;
 
-/* Locate the first later key, wrapping at midnight. SIZE_MAX rejects a malformed table. */
-static size_t daylight_next_key(const daylight_cfg_t *cfg, double time);
+/* Reduce a finite time to a signed offset within one day, preserving small negative times. */
+static double daylight_offset(float hour);
 
-/* Wrap finite hours, including negative offsets. */
-static double daylight_hour(float hour);
+/* Locate the first later key in the borrowed table. SIZE_MAX rejects malformed keys. */
+static size_t daylight_next_key(const daylight_cfg_t *cfg, double time);
 
 /* Checks the colour channels for nonnegative finite values. */
 static bool daylight_is_color_valid(vec3_t color);
@@ -34,11 +35,13 @@ static vec3_t daylight_mix(vec3_t a, vec3_t b, double t);
 
 vec3_t daylight_sun(float hour, float sunrise_hour, float tilt_rad)
 {
-    if (!isfinite(hour) || !isfinite(sunrise_hour) || !(fabsf(tilt_rad) < DAYLIGHT_HALF_PI))
+    if (!isfinite(hour) || !isfinite(sunrise_hour) ||
+        !(fabs(tilt_rad) < DAYLIGHT_TAU / DAYLIGHT_QUARTERS))
         return vec_zero();
-    /* Use a signed phase close to sunrise. Rounding 24 - epsilon to 24
-     * and taking the sine of a rounded full turn can light a night frame. */
-    double elapsed = remainder(daylight_hour(hour) - daylight_hour(sunrise_hour), DAYLIGHT_HOURS);
+    /* Normalising a tiny negative hour to 24 before subtraction can hide a sunrise. */
+    double elapsed = daylight_offset(hour) - daylight_offset(sunrise_hour);
+    if (fabs(elapsed) > DAYLIGHT_HALF_DAY)
+        elapsed = remainder(elapsed, DAYLIGHT_HOURS);
     if (fabs(elapsed) == DAYLIGHT_HALF_DAY)
         return vec_make(-1, 0, 0);
     double angle = elapsed * (DAYLIGHT_TAU / DAYLIGHT_HOURS);
@@ -55,7 +58,9 @@ daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, fl
     vec3_t sun = daylight_sun(hour, cfg->sunrise_hour, cfg->tilt_rad);
     if (vec_dot(sun, sun) == 0)
         return DAYLIGHT_ERR_ARG;
-    double time = daylight_hour(hour);
+    double time = daylight_offset(hour);
+    if (time < 0)
+        time += DAYLIGHT_HOURS;
     size_t next = daylight_next_key(cfg, time);
     if (next == SIZE_MAX)
         return DAYLIGHT_ERR_ARG;
@@ -80,23 +85,6 @@ daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, fl
     };
     *out = (daylight_t){.colors = colors, .direction = sun};
     return DAYLIGHT_OK;
-}
-
-static size_t daylight_next_key(const daylight_cfg_t *cfg, double time)
-{
-    assert(cfg != NULL && cfg->keys != NULL && cfg->count > 0);
-    const daylight_key_t *keys = cfg->keys;
-    size_t next = 0;
-    for (size_t i = 0; i < cfg->count; i++) {
-        float hour = keys[i].hour;
-        if (!(hour >= 0 && hour < DAYLIGHT_HOURS) || (i > 0 && hour <= keys[i - 1].hour))
-            return SIZE_MAX;
-        if (!daylight_has_valid_colors(keys[i].colors))
-            return SIZE_MAX;
-        if (hour <= time)
-            next = i + 1;
-    }
-    return next == cfg->count ? 0 : next;
 }
 
 bool daylight_is_valid(const daylight_t *day)
@@ -135,10 +123,27 @@ float daylight_fog(float density_per_m, float falloff_per_m, daylight_ray_t ray)
     return log_depth >= DAYLIGHT_LOG_OPAQUE ? 1 : (float)-expm1(-exp(log_depth));
 }
 
-static double daylight_hour(float hour)
+static double daylight_offset(float hour)
 {
-    double wrapped = fmod(hour, DAYLIGHT_HOURS);
-    return wrapped < 0 ? wrapped + DAYLIGHT_HOURS : wrapped;
+    assert(isfinite(hour));
+    return fabsf(hour) < DAYLIGHT_HOURS ? hour : fmod(hour, DAYLIGHT_HOURS);
+}
+
+static size_t daylight_next_key(const daylight_cfg_t *cfg, double time)
+{
+    assert(cfg != NULL && cfg->keys != NULL && cfg->count > 0);
+    const daylight_key_t *keys = cfg->keys;
+    size_t next = 0;
+    for (size_t i = 0; i < cfg->count; i++) {
+        float hour = keys[i].hour;
+        if (!(hour >= 0 && hour < DAYLIGHT_HOURS) || (i > 0 && hour <= keys[i - 1].hour))
+            return SIZE_MAX;
+        if (!daylight_has_valid_colors(keys[i].colors))
+            return SIZE_MAX;
+        if (hour <= time)
+            next = i + 1;
+    }
+    return next == cfg->count ? 0 : next;
 }
 
 static bool daylight_is_color_valid(vec3_t color)

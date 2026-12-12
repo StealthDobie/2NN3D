@@ -1,4 +1,5 @@
 /* test_daylight.c: clock wrapping, interpolation and integrated height fog. */
+
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
@@ -10,6 +11,9 @@ static const float DAYLIGHT_TEST_EPS = 1e-5f;
 
 /* Check a tilted path and continuity through the final key-to-first-key interval. */
 static void test_daylight_clock(void);
+
+/* A single key supplies the same light throughout the entire day. */
+static void test_daylight_single(void);
 
 /* Check the zero falloff and horizontal limits, plus the exact sloped integral. */
 static void test_daylight_fog(void);
@@ -23,6 +27,7 @@ static void test_daylight_config(void);
 void test_daylight_run(void)
 {
     test_daylight_clock();
+    test_daylight_single();
     test_daylight_edges();
     test_daylight_config();
     test_daylight_fog();
@@ -38,7 +43,9 @@ static void test_daylight_clock(void)
         {.hour = 2, .colors = {.intensity = 1, .zenith = {0, 1, 1}}},
         {.hour = 22, .colors = {.intensity = 3, .zenith = {1, 0, 1}}}
     };
-    daylight_t before = {0}, after = {0}, midnight = {0};
+    daylight_t before = {0};
+    daylight_t after = {0};
+    daylight_t midnight = {0};
     daylight_cfg_t cfg = {.keys = keys, .count = 2, .sunrise_hour = 6};
     daylight_status_t first = daylight_sample(&cfg, &before, 23.999f);
     daylight_status_t second = daylight_sample(&cfg, &after, 0.001f);
@@ -48,8 +55,13 @@ static void test_daylight_clock(void)
                vec_near(midnight.colors.zenith, vec_make(0.5f, 0.5f, 1), DAYLIGHT_TEST_EPS) &&
                vec_near(before.colors.zenith, after.colors.zenith, 0.001f), "seamless midnight");
     test_check(daylight_visibility(&midnight) == 0, "no sun at midnight");
+}
+
+static void test_daylight_single(void)
+{
+    daylight_key_t keys[] = {{.hour = 2, .colors = {.intensity = 1}}, {.hour = 2}};
+    daylight_cfg_t cfg = {.keys = keys, .count = 1, .sunrise_hour = 6};
     daylight_t day = {0};
-    cfg.count = 1;
     daylight_status_t noon_status = daylight_sample(&cfg, &day, 12);
     test_check(noon_status == DAYLIGHT_OK &&
                daylight_visibility(&day) == 1 && day.colors.intensity == 1, "one key");
@@ -57,7 +69,6 @@ static void test_daylight_clock(void)
     test_check(dawn == DAYLIGHT_OK &&
                daylight_visibility(&day) > 0 && daylight_visibility(&day) < 1, "sunrise fade");
     float saved = day.colors.intensity;
-    keys[1].hour = keys[0].hour;
     cfg.count = 2;
     daylight_status_t duplicate = daylight_sample(&cfg, &day, 0);
     test_check(duplicate == DAYLIGHT_ERR_ARG &&
@@ -75,6 +86,8 @@ static void test_daylight_edges(void)
     day.direction = daylight_sun(nextafterf(6, 7), 6, 0);
     test_check(daylight_visibility(&day) > 0, "sunrise begins smoothly");
     test_check(daylight_sun(18, 6, 0).y == 0, "exact sunset");
+    test_check(daylight_sun(-1e-18f, 0, 0).y < 0 && daylight_sun(0, -1e-18f, 0).y > 0,
+               "midnight sunrise preserves the signed phase");
     daylight_key_t keys[] = {
         {.hour = 1e-6f, .colors = {.intensity = 1, .ground = {0, 1, 0}}},
         {.hour = nextafterf(24, 0)}
