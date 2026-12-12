@@ -6,9 +6,12 @@
 
 enum {
     SEQUENCE_HALF = 32768,
+    ACK_SPAN = PACKET_ACK_BITS + 1,
     BYTE_BITS = 8,
     SHORT_BITS = 16,
     WORD_BITS = 32,
+    HIGH_HALF = SHORT_BITS / BYTE_BITS,
+    HIGH_BYTE = WORD_BITS / BYTE_BITS - 1,
     VAR_BITS = 7,
     VAR_MORE = 128,
     VAR_LAST = 28,
@@ -63,6 +66,50 @@ bool packet_record(packet_ack_t *ack, uint16_t sequence)
     return true;
 }
 
+bool packet_loss_update(packet_loss_t *loss, const packet_ack_t *ack, uint16_t next)
+{
+    if (loss == NULL || ack == NULL || !ack->valid || loss->span > ACK_SPAN)
+        return false;
+    unsigned pending = (uint16_t)(next - loss->first);
+    unsigned offset = (uint16_t)(ack->latest - loss->first);
+    if (pending >= SEQUENCE_HALF || offset >= pending || pending < loss->span)
+        return false;
+
+    /* Bit zero represents the newest receipt. Merge late acks without rewinding. */
+    uint64_t incoming = ((uint64_t)ack->bits << 1) | 1;
+    unsigned extent = offset + 1;
+    unsigned span = loss->span;
+    if (extent > span) {
+        unsigned advance = extent - span;
+        if (extent > ACK_SPAN) {
+            unsigned retired = extent - ACK_SPAN;
+            unsigned retained = retired < span ? span - retired : 0;
+            uint64_t arrived = loss->receipts >> retained;
+            loss->evaluated += retired;
+            loss->missed += retired;
+            while (arrived != 0) {
+                loss->missed--;
+                arrived &= arrived - 1;
+            }
+            loss->first = (uint16_t)(loss->first + retired);
+        }
+        loss->receipts = advance < ACK_SPAN ? loss->receipts << advance : 0;
+        loss->span = extent < ACK_SPAN ? (uint16_t)extent : ACK_SPAN;
+    } else {
+        incoming <<= span - extent;
+    }
+    uint64_t mask = (UINT64_C(1) << loss->span) - 1;
+    loss->receipts = (loss->receipts | incoming) & mask;
+    return true;
+}
+
+double packet_loss_fraction(const packet_loss_t *loss)
+{
+    if (loss == NULL || loss->evaluated == 0)
+        return 0.0;
+    return (double)loss->missed / (double)loss->evaluated;
+}
+
 static size_t packet_capacity(size_t bytes)
 {
     return bytes <= SIZE_MAX / BYTE_BITS ? bytes * BYTE_BITS : 0;
@@ -97,6 +144,35 @@ bool packet_bits(packet_stream_t *s, uint32_t *value, unsigned width)
         return false;
     if (!reading && width < WORD_BITS && (*value >> width) != 0)
         return false;
+
+    /* Headers and integer byte groups already start on byte boundaries. Use explicit
+     * little-endian loads and stores, including when the buffer is unaligned. */
+    if ((width == BYTE_BITS || width == SHORT_BITS || width == WORD_BITS) &&
+        s->position % BYTE_BITS == 0) {
+        size_t index = s->position / BYTE_BITS;
+        if (reading) {
+            const uint8_t *p = s->input + index;
+            uint32_t field = p[0];
+            if (width >= SHORT_BITS)
+                field |= (uint32_t)p[1] << BYTE_BITS;
+            if (width == WORD_BITS) {
+                field |= (uint32_t)p[HIGH_HALF] << SHORT_BITS;
+                field |= (uint32_t)p[HIGH_BYTE] << (SHORT_BITS + BYTE_BITS);
+            }
+            *value = field;
+        } else if (s->mode == PACKET_WRITE) {
+            uint8_t *p = s->output + index;
+            p[0] = (uint8_t)*value;
+            if (width >= SHORT_BITS)
+                p[1] = (uint8_t)(*value >> BYTE_BITS);
+            if (width == WORD_BITS) {
+                p[HIGH_HALF] = (uint8_t)(*value >> SHORT_BITS);
+                p[HIGH_BYTE] = (uint8_t)(*value >> (SHORT_BITS + BYTE_BITS));
+            }
+        }
+        s->position += width;
+        return true;
+    }
 
     /* A field can cross byte boundaries. Assemble bytes explicitly on either host endian. */
     uint32_t result = 0;

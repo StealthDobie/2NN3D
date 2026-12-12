@@ -15,6 +15,8 @@ static const packet_identity_t ID = {.protocol = 0x12345678, .salt = 0x76543210,
 
 /* Check the serial number half-range, wrap and exact bitmap boundaries. */
 static void test_history(void);
+/* Compare mature ack decisions against a separate loss schedule across wraps. */
+static void test_loss(void);
 /* Check scalar codecs at non-byte offsets and several invalid encodings. */
 static void test_codec(void);
 /* Check fixed wire bytes and output boundaries against an independent example. */
@@ -31,6 +33,7 @@ static void test_loop(uint32_t loss, bool disorder);
 int main(void)
 {
     test_history();
+    test_loss();
     test_codec();
     test_wire();
     test_frames();
@@ -63,6 +66,51 @@ static void test_history(void)
     CHECK(!packet_record(&ack, 0));
     CHECK(packet_record(&ack, 66) && ack.bits == 0);
     CHECK(!packet_record(&ack, 32834) && ack.latest == 66);
+}
+
+static void test_loss(void)
+{
+    enum { START = 65530, COUNT = 150000, PERIOD = 5, DELAY = 4, JUMP = 500 };
+    packet_loss_t loss = {.first = START};
+    packet_ack_t ack = {0};
+    CHECK(!packet_loss_update(&loss, &ack, START));
+    CHECK(packet_loss_fraction(&loss) == 0);
+    for (unsigned i = 0; i < COUNT; i++) {
+        uint16_t seq = (uint16_t)(START + i);
+        uint16_t next = (uint16_t)(seq + 1);
+        if (i % PERIOD == 0)
+            continue;
+        /* Delay one receipt, then merge an older report with that bit set. */
+        if (i % PERIOD != 1) {
+            CHECK(packet_record(&ack, seq));
+            CHECK(packet_loss_update(&loss, &ack, next));
+        }
+        if (i % PERIOD == DELAY) {
+            packet_ack_t late = {.valid = true, .latest = (uint16_t)(seq - DELAY + 1)};
+            CHECK(packet_loss_update(&loss, &late, next));
+        }
+        if (ack.valid)
+            CHECK(packet_loss_update(&loss, &ack, next));
+    }
+    CHECK(loss.evaluated == COUNT - PACKET_ACK_BITS - 1);
+    CHECK(loss.missed == (loss.evaluated + PERIOD - 1) / PERIOD);
+    CHECK(fabs(packet_loss_fraction(&loss) - 0.2) < 0.00001);
+    uint16_t next = (uint16_t)((START + COUNT) & UINT16_MAX);
+    packet_ack_t future = {.valid = true, .latest = next};
+    CHECK(!packet_loss_update(&loss, &future, next));
+    future.latest = (uint16_t)(loss.first - 1);
+    CHECK(!packet_loss_update(&loss, &future, next));
+    printf("PASS ack loss %llu/%llu, fraction %.6f\n",
+           (unsigned long long)loss.missed, (unsigned long long)loss.evaluated,
+           packet_loss_fraction(&loss));
+
+    loss = (packet_loss_t){0};
+    ack = (packet_ack_t){.valid = true, .latest = JUMP, .bits = UINT32_MAX};
+    CHECK(packet_loss_update(&loss, &ack, JUMP + 1));
+    CHECK(loss.evaluated == JUMP - PACKET_ACK_BITS && loss.missed == loss.evaluated);
+    ack.latest = JUMP + PACKET_ACK_BITS + 1;
+    CHECK(packet_loss_update(&loss, &ack, (uint16_t)(ack.latest + 1)));
+    CHECK(loss.evaluated == JUMP + 1 && loss.missed == JUMP - PACKET_ACK_BITS);
 }
 
 static void test_codec(void)

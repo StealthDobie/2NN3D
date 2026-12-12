@@ -33,6 +33,24 @@ bool packet_acked(const packet_ack_t *ack, uint16_t sequence);
  * For newest-only delivery also require ack->latest == sequence after recording. */
 bool packet_record(packet_ack_t *ack, uint16_t sequence);
 
+/* For a datagram stream with a distinct sequence per send, keep one window of
+ * provisional acknowledgements. first is the oldest unclassified sequence.
+ * Zero-initialize, setting first to the starting sequence if it is not zero. */
+typedef struct {
+    uint64_t evaluated, missed, receipts;
+    uint16_t first, span;
+} packet_loss_t;
+
+/* Merge a peer's receipt map. next is the next unused send sequence. A datagram
+ * counts as missed only once it ages past the peer's ack history. This estimates
+ * delivery from feedback, so sustained ack loss or extreme reordering can overstate
+ * misses. Do not mix channels or reuse sequence numbers for retransmissions here.
+ * Update at least once per half sequence space. Ignore invalid or stale feedback. */
+bool packet_loss_update(packet_loss_t *loss, const packet_ack_t *ack, uint16_t next);
+
+/* Cumulative fraction, or zero before any datagrams have been classified. */
+double packet_loss_fraction(const packet_loss_t *loss);
+
 typedef enum { PACKET_MEASURE, PACKET_WRITE, PACKET_READ } packet_mode_t;
 typedef struct {
     packet_mode_t mode;
