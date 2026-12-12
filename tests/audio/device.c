@@ -1,7 +1,9 @@
-/* Exercise the real stream and conversion path. The browser calls start from a click. */
+/* Exercise real SDL conversion and stream overlap from one browser gesture or native main. */
+
+#include <assert.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
-
 #ifndef __EMSCRIPTEN__
 #include <time.h>
 #if !defined(__STDC_NO_THREADS__) && !defined(__APPLE__)
@@ -11,128 +13,224 @@
 
 #include "nn3d/audio.h"
 
-enum { FRAMES = 12000, PERIOD = 32, TWO_PLAYS = 2, TIMEOUT_S = 8 };
-static const char PATH[] = "nn3d-mixer-test.wav";
-static audio_sound_t *sound;
-static uint64_t expected;
-static uint64_t finished;
+enum {
+    DEVICE_FRAMES = 12000,
+    DEVICE_PERIOD = 32,
+    DEVICE_HALF_PERIOD = DEVICE_PERIOD / 2,
+    DEVICE_LOW = 120,
+    DEVICE_HIGH = 136,
+    DEVICE_PLAYS = 2,
+    DEVICE_TIMEOUT_S = 8,
+    DEVICE_POLL_NS = 5000000,
+    DEVICE_FAILED = -1,
+    DEVICE_WAIT = 0,
+    DEVICE_DONE = 1
+};
+static const char DEVICE_PATH[] = "nn3d-mixer-test.wav";
 
-/* Generate half a second of mono unsigned 8-bit PCM at 24 kHz. */
-static bool fixture(void);
-/* Decode a stereo WAV with phase-opposed channels and an isolated right channel. */
-static bool stereo_fixture(void);
-/* The same four entry points run in the native test and browser harness. */
+/* A browser page owns one pending session across exported calls. Native main uses
+ * the same lifecycle. The test advances only after every admitted voice ends. */
+static audio_sound_t *device_sound;
+static uint64_t device_expected;
+static uint64_t device_finished;
+
+/* The browser test reads int flags for start/repeat and a signed result for poll. */
+/* Start two voices after conversion checks. Return zero on failure. */
 int device_start(void);
+/* Repeat the pair on focus return. Return zero on playback error. */
 int device_repeat(void);
+/* Wait for completion. Return DEVICE_FAILED on error or DEVICE_DONE on success. */
 int device_poll(void);
+/* Release any active session including partially started playback. */
 void device_end(void);
 
-static bool fixture(void)
+/* Decode phase-opposed stereo samples to check channel separation. */
+static bool device_test_stereo(void);
+
+/* Close the required private file. Always remove it after the decode attempt. */
+static bool device_load_file(audio_sound_t **out, FILE *file, bool written);
+
+/* Check the decoded channels directly, leaving mixer behaviour to the core suite. */
+static bool device_is_stereo(mixer_clip_t clip);
+
+/* Decode half a second of mono unsigned 8-bit PCM at 24 kHz. */
+static bool device_load_tone(void);
+
+/* Reject borrowed buffers or altered dimensions before any callback can consume them. */
+static bool device_test_views(void);
+
+int device_start(void)
 {
-    static const unsigned char header[] = {
-        'R','I','F','F', 4,47,0,0, 'W','A','V','E', 'f','m','t',' ',
-        16,0,0,0, 1,0,1,0, 192,93,0,0, 192,93,0,0, 1,0,8,0,
-        'd','a','t','a', 224,46,0,0
-    };
-    enum { LOW = 120, HIGH = 136, HALF_PERIOD = PERIOD / 2 };
-    FILE *file = fopen(PATH, "wbx");
-    if (!file)
-        return false;
-    bool ok = fwrite(header, 1, sizeof(header), file) == sizeof(header);
-    for (unsigned i = 0; i < FRAMES && ok; ++i)
-        ok = fputc(i % PERIOD < HALF_PERIOD ? LOW : HIGH, file) != EOF;
-    return fclose(file) == 0 && ok;
+    if (device_sound)
+        return 0;
+    bool stereo = device_test_stereo();
+    if (!stereo)
+        return 0;
+    bool loaded = device_load_tone();
+    if (!loaded)
+        return 0;
+    bool views = device_test_views();
+    if (!views)
+        return 0;
+    device_expected = 0;
+    return device_repeat();
 }
 
-static bool stereo_fixture(void)
+int device_repeat(void)
+{
+    if (!device_sound)
+        return 0;
+    for (size_t i = 0; i < DEVICE_PLAYS; ++i) {
+        audio_status_t status = audio_sound_play(device_sound);
+        if (status != AUDIO_OK)
+            return 0;
+    }
+    device_expected += DEVICE_PLAYS;
+    device_finished = 0;
+    assert(device_expected >= DEVICE_PLAYS);
+    return 1;
+}
+
+int device_poll(void)
+{
+    if (!device_sound || !device_expected)
+        return DEVICE_FAILED;
+    audio_stats_t stats = {0};
+    audio_status_t status = audio_get_stats(&stats);
+    if (status != AUDIO_OK || stats.rejected)
+        return DEVICE_FAILED;
+    if (stats.pending || stats.active || stats.started < device_expected)
+        return DEVICE_WAIT;
+    if (stats.peak < DEVICE_PLAYS || stats.started != device_expected)
+        return DEVICE_FAILED;
+    /* Await one further device block after the final samples. */
+    if (!device_finished) {
+        device_finished = stats.rendered_frames;
+    }
+    if (stats.rendered_frames - device_finished < stats.largest_request_frames)
+        return DEVICE_WAIT;
+    printf("PASS started %" PRIu64 " peak %zu active %zu rendered %" PRIu64
+           " largest request %zu frames\n", stats.started, stats.peak, stats.active,
+           stats.rendered_frames, stats.largest_request_frames);
+    return DEVICE_DONE;
+}
+
+void device_end(void)
+{
+    audio_sound_destroy(device_sound);
+    device_sound = NULL;
+    device_finished = 0;
+    device_expected = 0;
+    assert(!device_sound);
+}
+
+#ifndef __EMSCRIPTEN__
+int main(void)
+{
+    int started = device_start();
+    int result = started ? DEVICE_WAIT : DEVICE_FAILED;
+    time_t start = time(NULL);
+    while (result == DEVICE_WAIT && difftime(time(NULL), start) < DEVICE_TIMEOUT_S) {
+        result = device_poll();
+#if !defined(__STDC_NO_THREADS__) && !defined(__APPLE__)
+        struct timespec delay = {.tv_nsec = DEVICE_POLL_NS};
+        int slept = thrd_sleep(&delay, NULL);
+        if (slept < 0)
+            break;
+#endif
+    }
+    device_end();
+    if (result != DEVICE_DONE) {
+        fputs("overlapping voices failed or timed out\n", stderr);
+    }
+    return result == DEVICE_DONE ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+#endif
+
+static bool device_test_stereo(void)
 {
     static const unsigned char wav[] = {
         'R','I','F','F', 44,0,0,0, 'W','A','V','E', 'f','m','t',' ',
         16,0,0,0, 1,0,2,0, 128,187,0,0, 0,238,2,0, 4,0,16,0,
         'd','a','t','a', 8,0,0,0, 0,64,0,192, 0,0,0,32
     };
-    FILE *file = fopen(PATH, "wbx");
+    FILE *file = fopen(DEVICE_PATH, "wbx");
     if (!file)
         return false;
-    bool ok = fwrite(wav, 1, sizeof(wav), file) == sizeof(wav);
+    bool written = fwrite(wav, 1, sizeof(wav), file) == sizeof(wav);
     audio_sound_t *pair = NULL;
-    ok = fclose(file) == 0 && ok && audio_sound_create(&pair, PATH) == AUDIO_OK;
-    remove(PATH);
-    static mixer_t mixer;
-    float out[4];
-    mixer_request_t r = mixer_request(audio_sound_clip(pair));
-    ok = ok && r.clips[0].frames == 2 && mixer_init(&mixer, 1) == MIXER_OK &&
-         mixer_play(&mixer, &r, NULL) == MIXER_OK && mixer_render(&mixer, out, 2) == MIXER_OK &&
-         out[0] == 0.5f && out[1] == -0.5f && out[2] == 0 && out[3] == 0.25f;
+    bool loaded = device_load_file(&pair, file, written);
+    bool separated = loaded && device_is_stereo(audio_sound_clip(pair));
     audio_sound_destroy(pair);
-    if (!ok)
+    if (!separated) {
         fputs("stereo WAV channel separation failed\n", stderr);
-    return ok;
-}
-
-int device_start(void)
-{
-    if (sound || !stereo_fixture() || !fixture())
-        return 0;
-    audio_status_t status = audio_sound_create(&sound, PATH);
-    remove(PATH);
-    if (status != AUDIO_OK || audio_sound_clip(sound).frames != MIXER_RATE / TWO_PLAYS)
-        return 0;
-    expected = 0;
-    return device_repeat();
-}
-
-int device_repeat(void)
-{
-    if (audio_sound_play(sound) != AUDIO_OK || audio_sound_play(sound) != AUDIO_OK)
-        return 0;
-    expected += TWO_PLAYS;
-    finished = 0;
-    return 1;
-}
-
-int device_poll(void)
-{
-    audio_stats_t stats;
-    if (audio_stats(&stats) != AUDIO_OK || stats.rejected)
-        return -1;
-    if (stats.pending || stats.active || stats.started < expected)
-        return 0;
-    if (stats.peak < TWO_PLAYS || stats.started != expected)
-        return -1;
-    /* Allow a further device block after the callback rendered the final samples. */
-    if (!finished)
-        finished = stats.rendered_frames;
-    if (stats.rendered_frames - finished < stats.largest_request_frames)
-        return 0;
-    printf("PASS started %llu peak %u active %u rendered %llu largest request %u frames\n",
-           (unsigned long long)stats.started, (unsigned)stats.peak, (unsigned)stats.active,
-           (unsigned long long)stats.rendered_frames, (unsigned)stats.largest_request_frames);
-    return 1;
-}
-
-void device_end(void)
-{
-    audio_sound_destroy(sound);
-    sound = NULL;
-}
-
-#ifndef __EMSCRIPTEN__
-int main(void)
-{
-    int result = device_start() ? 0 : -1;
-    time_t start = time(NULL);
-    while (result == 0 && difftime(time(NULL), start) < TIMEOUT_S) {
-        result = device_poll();
-#if !defined(__STDC_NO_THREADS__) && !defined(__APPLE__)
-        enum { POLL_NS = 5000000 };
-        struct timespec delay = {0, POLL_NS};
-        thrd_sleep(&delay, NULL);
-#endif
     }
-    device_end();
-    if (result != 1)
-        fputs("overlapping voices failed or timed out\n", stderr);
-    return result == 1 ? EXIT_SUCCESS : EXIT_FAILURE;
+    return separated;
 }
-#endif
+
+static bool device_load_file(audio_sound_t **out, FILE *file, bool written)
+{
+    assert(out != NULL);
+    assert(file != NULL);
+    bool closed = fclose(file) == 0;
+    audio_status_t status = AUDIO_ERR_FILE;
+    if (closed && written) {
+        status = audio_sound_create(out, DEVICE_PATH);
+    }
+    bool removed = remove(DEVICE_PATH) == 0;
+    return status == AUDIO_OK && removed;
+}
+
+static bool device_is_stereo(mixer_clip_t clip)
+{
+    if (!clip.stereo || clip.frames != 2 || !clip.samples)
+        return false;
+    const float *samples = clip.samples;
+    return samples[0] == 0.5f && samples[1] == -0.5f && samples[2] == 0 && samples[3] == 0.25f;
+}
+
+static bool device_load_tone(void)
+{
+    static const unsigned char header[] = {
+        'R','I','F','F', 4,47,0,0, 'W','A','V','E', 'f','m','t',' ',
+        16,0,0,0, 1,0,1,0, 192,93,0,0, 192,93,0,0, 1,0,8,0,
+        'd','a','t','a', 224,46,0,0
+    };
+    FILE *file = fopen(DEVICE_PATH, "wbx");
+    if (!file)
+        return false;
+    bool written = fwrite(header, 1, sizeof(header), file) == sizeof(header);
+    for (size_t i = 0; i < DEVICE_FRAMES && written; ++i) {
+        int sample = i % DEVICE_PERIOD < DEVICE_HALF_PERIOD ? DEVICE_LOW : DEVICE_HIGH;
+        written = fputc(sample, file) != EOF;
+    }
+    bool loaded = device_load_file(&device_sound, file, written);
+    return loaded && audio_sound_clip(device_sound).frames == MIXER_RATE / 2;
+}
+
+static bool device_test_views(void)
+{
+    assert(device_sound != NULL);
+    mixer_clip_t clip = audio_sound_clip(device_sound);
+    assert(clip.frames > 0);
+    mixer_request_t request = mixer_request(clip);
+    ++request.clips[0].frames;
+    audio_status_t longer = audio_play(&request);
+    request.clips[0] = clip;
+    request.clips[0].stereo = true;
+    audio_status_t channels = audio_crossfade(&request, 0);
+    static const float other[] = {0};
+    request.clips[0] = clip;
+    request.clips[1] = (mixer_clip_t){.samples = other, .frames = 1};
+    request.count = 2;
+    audio_status_t borrowed = audio_play(&request);
+    audio_stats_t stats = {0};
+    audio_status_t status = audio_get_stats(&stats);
+    bool rejected = longer == AUDIO_ERR_ARG && channels == AUDIO_ERR_ARG &&
+                    borrowed == AUDIO_ERR_ARG && status == AUDIO_OK;
+    bool untouched = !stats.pending && !stats.started && !stats.rendered_frames;
+    if (!rejected || !untouched)
+        return false;
+    puts("PASS invalid device views rejected before opening playback");
+    return true;
+}

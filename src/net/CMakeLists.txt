@@ -13,3 +13,10 @@ if(NN3D_BUILD_FUZZERS)
     target_compile_options(nn3d_net PRIVATE -fsanitize=fuzzer-no-link,address,undefined
         -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
 endif()
+
+if(UNIX AND NOT EMSCRIPTEN)
+    add_library(nn3d_server_main STATIC server_entry.c server_run.c)
+    target_compile_options(nn3d_server_main PRIVATE ${NN3D_WARNINGS})
+    target_compile_definitions(nn3d_server_main PRIVATE _POSIX_C_SOURCE=200809L)
+    target_link_libraries(nn3d_server_main PUBLIC nn3d_net nn3d_core)
+endif()

@@ -13,7 +13,7 @@ createAudioTest().then(api => {
     let first = false, away = false
     function run(start, label) {
         log.textContent = 'Playing ' + label
-        if (!start()) { log.textContent = 'Start failed'; return }
+        if (!start()) { api._device_end(); log.textContent = 'Start failed'; return }
         const timer = setInterval(() => {
             const result = api._device_poll()
             if (!result) return

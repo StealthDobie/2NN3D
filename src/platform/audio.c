@@ -1,17 +1,20 @@
-/* A single default playback device. Only the game thread loads or frees clips.
- * SDL holds the stream lock during the callback. Playback requests cross a bounded
- * queue under that lock. File I/O and decoding always happen outside it. */
-#include <SDL3/SDL.h>
+/* audio.c: one playback stream. Game-thread calls enqueue decoded clips outside the callback. */
+
+#include <assert.h>
 #include <limits.h>
 #include <stdlib.h>
+
+#include <SDL3/SDL.h>
 
 #include "nn3d/audio.h"
 
 enum { AUDIO_BLOCK_FRAMES = 256, AUDIO_QUEUE = MIXER_VOICES };
 
+/* The game thread owns this list. clip borrows storage until audio_sound_destroy. */
 struct audio_sound {
     mixer_clip_t clip;
     Uint8 *storage;
+    audio_sound_t *next;
 };
 
 typedef struct {
@@ -20,71 +23,107 @@ typedef struct {
     bool bed;
 } audio_command_t;
 
+/* The stream lock protects the mixer, pending commands, counters and callback failure.
+ * Only game-thread code touches the owners list or opens and closes the stream. */
 typedef struct {
     SDL_AudioStream *stream;
     mixer_t mixer;
     audio_command_t commands[AUDIO_QUEUE];
     audio_stats_t stats;
     float block[AUDIO_BLOCK_FRAMES * MIXER_CHANNELS];
+    audio_sound_t *sounds;
     size_t owners;
     bool failed;
 } audio_device_t;
 
-static audio_device_t output;
-static const SDL_AudioSpec MONO = {SDL_AUDIO_F32, 1, MIXER_RATE};
-static const SDL_AudioSpec STEREO = {SDL_AUDIO_F32, MIXER_CHANNELS, MIXER_RATE};
+static audio_device_t audio_output;
+static const SDL_AudioSpec AUDIO_MONO = {
+    .format = SDL_AUDIO_F32, .channels = 1, .freq = MIXER_RATE
+};
+static const SDL_AudioSpec AUDIO_STEREO = {
+    .format = SDL_AUDIO_F32, .channels = MIXER_CHANNELS, .freq = MIXER_RATE
+};
 
-/* Open and start the shared output on demand. Balance subsystem ownership on failure. */
-static audio_status_t audio_open(void);
-/* Stop the callback before dropping the final clip or resetting shared state. */
-static void audio_close(void);
-/* Lock the live stream, or succeed immediately before the first play. */
-static bool audio_lock(void);
-/* Release a successful audio_lock. */
-static void audio_unlock(void);
-/* Validate and append a request without holding the lock during device setup. */
+/* Load a required WAV into a new sound. Free partial conversion on file failure. */
+static audio_status_t audio_decode(audio_sound_t *sound, const char *path);
+
+/* Reject missing requests or views that the game thread cannot keep alive. */
+static bool audio_is_request(const mixer_request_t *request);
+
+/* Look up one exact borrowed view before taking the callback lock. */
+static bool audio_has_clip(mixer_clip_t clip);
+
+/* Append a checked command. Report stream, device or queue errors to the caller. */
 static audio_status_t audio_enqueue(const mixer_request_t *request, bool bed, uint32_t frames);
-/* Fill the requested input bytes in fixed scratch blocks. SDL owns the callback lock. */
-static void SDLCALL audio_fill(void *context, SDL_AudioStream *stream, int bytes, int total);
-/* Admit pending plays at a block boundary with the stream lock held. */
-static void audio_drain(audio_device_t *device);
-/* Remove all pending references to a clip and stop its playing voices under lock. */
+
+/* Open the shared device on demand. Balance subsystem ownership on failure. */
+static audio_status_t audio_open(void);
+
+/* Acquire the stream lock when active. A locking failure gives AUDIO_ERR_STREAM. */
+static audio_status_t audio_lock(void);
+
+/* Release an acquired stream lock. Unlock failure takes precedence over prior status. */
+static audio_status_t audio_unlock(audio_status_t status);
+
+/* Remove a required live owner from the game-thread list. A missing owner is ignored. */
+static bool audio_unlink(const audio_sound_t *sound);
+
+/* Discard pending variants plus live voices of a required clip under lock. */
 static void audio_cancel(const float *samples);
+
+/* Check a required command for references to the retiring sample buffer. */
+static bool audio_has_samples(const mixer_request_t *request, const float *samples);
+
+/* Stop the callback before resetting shared state. Preserve the game-thread owners. */
+static void audio_close(void);
+
+/* Under SDL's lock, fill requested bytes. SDL fixes this callback's int byte counts. */
+static void SDLCALL audio_fill(void *context, SDL_AudioStream *stream, int bytes, int total);
+
+/* Admit pending plays at a block boundary of a locked device. */
+static void audio_drain(audio_device_t *device);
+
+/* Forward one locked command to the required mixer, preserving its admission result. */
+static mixer_status_t audio_admit(mixer_t *mixer, const audio_command_t *command);
+
+/* Render one bounded block into the required locked stream or report a stream fault. */
+static audio_status_t audio_block(audio_device_t *device, SDL_AudioStream *stream, size_t frames);
 
 audio_status_t audio_sound_create(audio_sound_t **out, const char *path)
 {
-    if (!out || !path)
+    if (!out)
         return AUDIO_ERR_ARG;
     *out = NULL;
-    SDL_AudioSpec input;
-    Uint8 *data = NULL;
-    Uint32 bytes = 0;
-    if (!SDL_LoadWAV(path, &input, &data, &bytes) || !bytes || bytes > INT_MAX) {
-        SDL_free(data);
-        return AUDIO_ERR_FILE;
+    if (!path)
+        return AUDIO_ERR_ARG;
+    if (!audio_output.owners) {
+        mixer_status_t ready = mixer_init(&audio_output.mixer, 1);
+        if (ready != MIXER_OK)
+            return AUDIO_ERR_ARG;
     }
-    Uint8 *samples = NULL;
-    int size = 0;
-    const SDL_AudioSpec *format = input.channels == 1 ? &MONO : &STEREO;
-    size_t stride = (size_t)format->channels * sizeof(float);
-    bool decoded = SDL_ConvertAudioSamples(&input, data, (int)bytes, format, &samples, &size);
-    SDL_free(data);
-    if (!decoded || size <= 0 || (size_t)size % stride) {
-        SDL_free(samples);
-        return AUDIO_ERR_FILE;
-    }
-    audio_sound_t *sound = malloc(sizeof(*sound));
-    if (!sound) {
-        SDL_free(samples);
+    audio_sound_t *sound = calloc(1, sizeof(*sound));
+    if (!sound)
         return AUDIO_ERR_ALLOC;
+    audio_status_t decoded = audio_decode(sound, path);
+    if (decoded != AUDIO_OK) {
+        free(sound);
+        return decoded;
     }
-    sound->storage = samples;
-    sound->clip = (mixer_clip_t){(const float *)samples, (size_t)size / stride, format == &STEREO};
-    if (!output.owners)
-        mixer_init(&output.mixer, 1);
-    ++output.owners;
+    sound->next = audio_output.sounds;
+    audio_output.sounds = sound;
+    ++audio_output.owners;
     *out = sound;
+    assert(sound->clip.samples != NULL);
+    assert(audio_output.owners > 0);
     return AUDIO_OK;
+}
+
+audio_status_t audio_sound_play(audio_sound_t *sound)
+{
+    if (!sound)
+        return AUDIO_ERR_ARG;
+    mixer_request_t request = mixer_request(sound->clip);
+    return audio_play(&request);
 }
 
 mixer_clip_t audio_sound_clip(const audio_sound_t *sound)
@@ -92,191 +131,333 @@ mixer_clip_t audio_sound_clip(const audio_sound_t *sound)
     return sound ? sound->clip : (mixer_clip_t){0};
 }
 
-audio_status_t audio_sound_play(audio_sound_t *sound)
-{
-    mixer_request_t request = mixer_request(audio_sound_clip(sound));
-    return audio_play(&request);
-}
-
 audio_status_t audio_play(const mixer_request_t *request)
 {
+    if (!audio_is_request(request))
+        return AUDIO_ERR_ARG;
     return audio_enqueue(request, false, 0);
 }
 
 audio_status_t audio_crossfade(const mixer_request_t *request, uint32_t frames)
 {
+    if (!audio_is_request(request))
+        return AUDIO_ERR_ARG;
     return audio_enqueue(request, true, frames);
 }
 
-audio_status_t audio_listener(mat4_t camera, vec3_t velocity)
+audio_status_t audio_set_listener(mat4_t camera, vec3_t velocity)
 {
-    if (!output.owners)
+    if (!audio_output.owners)
         return AUDIO_ERR_ARG;
-    if (!audio_lock())
-        return AUDIO_ERR_STREAM;
-    mixer_status_t result = mixer_listener(&output.mixer, camera, velocity);
-    audio_unlock();
-    return result == MIXER_OK ? AUDIO_OK : AUDIO_ERR_ARG;
+    audio_status_t status = audio_lock();
+    if (status != AUDIO_OK)
+        return status;
+    mixer_status_t result = mixer_set_listener(&audio_output.mixer, camera, velocity);
+    return audio_unlock(result == MIXER_OK ? AUDIO_OK : AUDIO_ERR_ARG);
 }
 
-audio_status_t audio_volume(mixer_bus_t bus, float gain)
+audio_status_t audio_set_volume(mixer_bus_t bus, float gain)
 {
-    if (!output.owners)
+    if (!audio_output.owners)
         return AUDIO_ERR_ARG;
-    if (!audio_lock())
-        return AUDIO_ERR_STREAM;
-    mixer_status_t result = mixer_volume(&output.mixer, bus, gain);
-    audio_unlock();
-    return result == MIXER_OK ? AUDIO_OK : AUDIO_ERR_ARG;
+    audio_status_t status = audio_lock();
+    if (status != AUDIO_OK)
+        return status;
+    mixer_status_t result = mixer_set_volume(&audio_output.mixer, bus, gain);
+    return audio_unlock(result == MIXER_OK ? AUDIO_OK : AUDIO_ERR_ARG);
 }
 
-audio_status_t audio_stats(audio_stats_t *out)
+audio_status_t audio_get_stats(audio_stats_t *out)
 {
     if (!out)
         return AUDIO_ERR_ARG;
-    if (!audio_lock())
-        return AUDIO_ERR_STREAM;
-    *out = output.stats;
-    bool failed = output.failed;
-    audio_unlock();
-    return failed ? AUDIO_ERR_STREAM : AUDIO_OK;
+    audio_status_t status = audio_lock();
+    if (status != AUDIO_OK)
+        return status;
+    *out = audio_output.stats;
+    assert(out->pending <= AUDIO_QUEUE);
+    assert(out->active <= MIXER_VOICES);
+    return audio_unlock(audio_output.failed ? AUDIO_ERR_STREAM : AUDIO_OK);
 }
 
 void audio_sound_destroy(audio_sound_t *sound)
 {
     if (!sound)
         return;
-    --output.owners;
-    if (!output.owners || !audio_lock()) {
-        audio_close();
+    bool owned = audio_unlink(sound);
+    if (!owned)
+        return;
+    if (audio_output.owners) {
+        audio_status_t status = audio_lock();
+        if (status == AUDIO_OK) {
+            audio_cancel(sound->clip.samples);
+            status = audio_unlock(AUDIO_OK);
+        }
+        /* The existing void destructor cannot report a lock error. Stop the callback
+         * before releasing any referenced samples, even if this silences other clips. */
+        if (status != AUDIO_OK) {
+            audio_close();
+        }
     } else {
-        audio_cancel(sound->clip.samples);
-        audio_unlock();
+        audio_close();
     }
     SDL_free(sound->storage);
     free(sound);
 }
 
-static bool audio_lock(void)
+static audio_status_t audio_decode(audio_sound_t *sound, const char *path)
 {
-    return !output.stream || SDL_LockAudioStream(output.stream);
-}
-
-static void audio_unlock(void)
-{
-    if (output.stream)
-        SDL_UnlockAudioStream(output.stream);
-}
-
-static void audio_close(void)
-{
-    if (output.stream) {
-        SDL_DestroyAudioStream(output.stream);
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        output.stream = NULL;
+    assert(sound != NULL);
+    assert(path != NULL);
+    SDL_AudioSpec input = {0};
+    Uint8 *data = NULL;
+    Uint32 bytes = 0;
+    bool loaded = SDL_LoadWAV(path, &input, &data, &bytes);
+    if (!loaded || !bytes || bytes > INT_MAX) {
+        SDL_free(data);
+        return AUDIO_ERR_FILE;
     }
-    output.stats = (audio_stats_t){0};
-    output.failed = false;
-    mixer_init(&output.mixer, 1);
-}
-
-static audio_status_t audio_open(void)
-{
-    if (output.stream)
-        return AUDIO_OK;
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
-        return AUDIO_ERR_DEVICE;
-    output.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &STEREO,
-                                               audio_fill, &output);
-    if (!output.stream) {
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        return AUDIO_ERR_DEVICE;
+    /* SDL_ConvertAudioSamples uses int for both byte counts. */
+    int size = 0;
+    const SDL_AudioSpec *format = input.channels == 1 ? &AUDIO_MONO : &AUDIO_STEREO;
+    bool decoded = SDL_ConvertAudioSamples(&input, data, (int)bytes, format,
+                                            &sound->storage, &size);
+    SDL_free(data);
+    size_t stride = (size_t)format->channels * sizeof(float);
+    if (!decoded || size <= 0 || (size_t)size % stride) {
+        SDL_free(sound->storage);
+        return AUDIO_ERR_FILE;
     }
-    if (!SDL_ResumeAudioStreamDevice(output.stream)) {
-        audio_close();
-        return AUDIO_ERR_DEVICE;
-    }
+    sound->clip = (mixer_clip_t){
+        .samples = (const float *)sound->storage,
+        .frames = (size_t)size / stride,
+        .stereo = format == &AUDIO_STEREO
+    };
     return AUDIO_OK;
+}
+
+static bool audio_is_request(const mixer_request_t *request)
+{
+    if (!audio_output.owners || !mixer_is_valid(request))
+        return false;
+    for (size_t i = 0; i < request->count; ++i) {
+        if (!audio_has_clip(request->clips[i]))
+            return false;
+    }
+    return true;
+}
+
+static bool audio_has_clip(mixer_clip_t clip)
+{
+    assert(clip.samples != NULL);
+    assert(clip.frames > 0);
+    const audio_sound_t *sound = audio_output.sounds;
+    for (size_t i = 0; i < audio_output.owners; ++i) {
+        assert(sound != NULL);
+        mixer_clip_t owned = sound->clip;
+        if (owned.samples == clip.samples)
+            return owned.frames == clip.frames && owned.stereo == clip.stereo;
+        sound = sound->next;
+    }
+    return false;
 }
 
 static audio_status_t audio_enqueue(const mixer_request_t *request, bool bed, uint32_t frames)
 {
-    if (!output.owners || !mixer_valid(request))
-        return AUDIO_ERR_ARG;
+    assert(request != NULL);
+    assert(audio_output.owners > 0);
     audio_status_t status = audio_open();
     if (status != AUDIO_OK)
         return status;
-    if (!audio_lock())
-        return AUDIO_ERR_STREAM;
-    if (output.failed)
+    status = audio_lock();
+    if (status != AUDIO_OK)
+        return status;
+    if (audio_output.failed) {
         status = AUDIO_ERR_STREAM;
-    else if (output.stats.pending == AUDIO_QUEUE)
+    } else if (audio_output.stats.pending == AUDIO_QUEUE) {
         status = AUDIO_ERR_FULL;
-    else
-        output.commands[output.stats.pending++] = (audio_command_t){*request, frames, bed};
-    audio_unlock();
-    return status;
+    } else {
+        size_t index = audio_output.stats.pending;
+        audio_output.commands[index] = (audio_command_t){
+            .request = *request, .fade_frames = frames, .bed = bed
+        };
+        ++audio_output.stats.pending;
+    }
+    return audio_unlock(status);
+}
+
+static audio_status_t audio_open(void)
+{
+    assert(audio_output.owners > 0);
+    if (audio_output.stream)
+        return AUDIO_OK;
+    bool ready = SDL_InitSubSystem(SDL_INIT_AUDIO);
+    if (!ready)
+        return AUDIO_ERR_DEVICE;
+    audio_output.stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+                                                      &AUDIO_STEREO, audio_fill, &audio_output);
+    if (!audio_output.stream) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return AUDIO_ERR_DEVICE;
+    }
+    bool resumed = SDL_ResumeAudioStreamDevice(audio_output.stream);
+    if (!resumed) {
+        audio_close();
+        return AUDIO_ERR_DEVICE;
+    }
+    assert(audio_output.stream != NULL);
+    return AUDIO_OK;
+}
+
+static audio_status_t audio_lock(void)
+{
+    if (!audio_output.stream)
+        return AUDIO_OK;
+    bool locked = SDL_LockAudioStream(audio_output.stream);
+    return locked ? AUDIO_OK : AUDIO_ERR_STREAM;
+}
+
+static audio_status_t audio_unlock(audio_status_t status)
+{
+    if (!audio_output.stream)
+        return status;
+    bool unlocked = SDL_UnlockAudioStream(audio_output.stream);
+    return unlocked ? status : AUDIO_ERR_STREAM;
+}
+
+static bool audio_unlink(const audio_sound_t *sound)
+{
+    assert(sound != NULL);
+    audio_sound_t **link = &audio_output.sounds;
+    for (size_t i = 0; i < audio_output.owners; ++i) {
+        audio_sound_t *current = *link;
+        assert(current != NULL);
+        if (current == sound) {
+            *link = current->next;
+            --audio_output.owners;
+            return true;
+        }
+        link = &current->next;
+    }
+    return false;
 }
 
 static void audio_cancel(const float *samples)
 {
+    assert(samples != NULL);
+    assert(audio_output.stats.pending <= AUDIO_QUEUE);
     size_t keep = 0;
-    for (size_t i = 0; i < output.stats.pending; ++i) {
-        const mixer_request_t *request = &output.commands[i].request;
-        bool discard = false;
-        for (unsigned j = 0; j < request->count; ++j)
-            if (request->clips[j].samples == samples)
-                discard = true;
-        if (!discard)
-            output.commands[keep++] = output.commands[i];
+    for (size_t i = 0; i < audio_output.stats.pending; ++i) {
+        const audio_command_t *command = &audio_output.commands[i];
+        if (audio_has_samples(&command->request, samples))
+            continue;
+        audio_output.commands[keep] = *command;
+        ++keep;
     }
-    output.stats.pending = keep;
-    for (unsigned i = 0; i < MIXER_VOICES; ++i) {
-        mixer_voice_t *v = &output.mixer.voices[i];
-        if (v->id && v->clip.samples == samples)
-            v->id = 0;
+    audio_output.stats.pending = keep;
+    mixer_t *mixer = &audio_output.mixer;
+    for (size_t i = 0; i < MIXER_VOICES; ++i) {
+        const mixer_voice_t *voice = &mixer->voices[i];
+        if (voice->id && voice->clip.samples == samples) {
+            bool stopped = mixer_stop(mixer, voice->id);
+            assert(stopped);
+            (void)stopped;
+        }
     }
-    output.stats.active = mixer_active(&output.mixer);
+    audio_output.stats.active = mixer_active_count(mixer);
 }
 
-static void audio_drain(audio_device_t *device)
+static bool audio_has_samples(const mixer_request_t *request, const float *samples)
 {
-    for (size_t i = 0; i < device->stats.pending; ++i) {
-        const audio_command_t *cmd = &device->commands[i];
-        mixer_status_t result = cmd->bed
-            ? mixer_crossfade(&device->mixer, &cmd->request, cmd->fade_frames, NULL)
-            : mixer_play(&device->mixer, &cmd->request, NULL);
-        if (result == MIXER_OK)
-            ++device->stats.started;
-        else
-            ++device->stats.rejected;
+    assert(request != NULL);
+    assert(samples != NULL);
+    for (size_t i = 0; i < request->count; ++i) {
+        if (request->clips[i].samples == samples)
+            return true;
     }
-    device->stats.pending = 0;
-    size_t active = mixer_active(&device->mixer);
-    if (active > device->stats.peak)
-        device->stats.peak = active;
+    return false;
+}
+
+static void audio_close(void)
+{
+    if (audio_output.stream) {
+        SDL_DestroyAudioStream(audio_output.stream);
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        audio_output.stream = NULL;
+    }
+    audio_output.stats = (audio_stats_t){0};
+    mixer_status_t status = mixer_init(&audio_output.mixer, 1);
+    audio_output.failed = status != MIXER_OK;
+    assert(audio_output.stats.pending == 0);
+    assert(audio_output.stream == NULL);
 }
 
 static void SDLCALL audio_fill(void *context, SDL_AudioStream *stream, int bytes, int total)
 {
     (void)total;
+    assert(context != NULL);
+    assert(stream != NULL);
     audio_device_t *device = context;
     if (bytes <= 0 || device->failed)
         return;
     const size_t stride = MIXER_CHANNELS * sizeof(float);
     size_t remaining = ((size_t)bytes + stride - 1) / stride;
-    if (remaining > device->stats.largest_request_frames)
+    if (remaining > device->stats.largest_request_frames) {
         device->stats.largest_request_frames = remaining;
+    }
     audio_drain(device);
+    /* Every successful iteration removes at least one frame from this byte request. */
     while (remaining) {
         size_t frames = remaining > AUDIO_BLOCK_FRAMES ? AUDIO_BLOCK_FRAMES : remaining;
-        mixer_render(&device->mixer, device->block, frames);
-        if (!SDL_PutAudioStreamData(stream, device->block, (int)(frames * stride))) {
+        audio_status_t status = audio_block(device, stream, frames);
+        if (status != AUDIO_OK) {
             device->failed = true;
             break;
         }
         remaining -= frames;
     }
-    device->stats.active = mixer_active(&device->mixer);
+    device->stats.active = mixer_active_count(&device->mixer);
     device->stats.rendered_frames = device->mixer.frames;
+}
+
+static void audio_drain(audio_device_t *device)
+{
+    assert(device != NULL);
+    assert(device->stats.pending <= AUDIO_QUEUE);
+    for (size_t i = 0; i < device->stats.pending; ++i) {
+        const audio_command_t *command = &device->commands[i];
+        mixer_status_t result = audio_admit(&device->mixer, command);
+        if (result == MIXER_OK) {
+            ++device->stats.started;
+        } else {
+            ++device->stats.rejected;
+        }
+    }
+    device->stats.pending = 0;
+    size_t active = mixer_active_count(&device->mixer);
+    if (active > device->stats.peak) {
+        device->stats.peak = active;
+    }
+}
+
+static mixer_status_t audio_admit(mixer_t *mixer, const audio_command_t *command)
+{
+    assert(mixer != NULL);
+    assert(command != NULL);
+    if (command->bed)
+        return mixer_crossfade(mixer, NULL, &command->request, command->fade_frames);
+    return mixer_play(mixer, NULL, &command->request);
+}
+
+static audio_status_t audio_block(audio_device_t *device, SDL_AudioStream *stream, size_t frames)
+{
+    assert(device && stream);
+    assert(frames > 0 && frames <= AUDIO_BLOCK_FRAMES);
+    mixer_status_t status = mixer_render(&device->mixer, device->block, frames);
+    if (status != MIXER_OK)
+        return AUDIO_ERR_STREAM;
+    /* SDL_PutAudioStreamData takes a signed int byte count. */
+    int bytes = (int)(frames * MIXER_CHANNELS * sizeof(float));
+    bool queued = SDL_PutAudioStreamData(stream, device->block, bytes);
+    return queued ? AUDIO_OK : AUDIO_ERR_STREAM;
 }
