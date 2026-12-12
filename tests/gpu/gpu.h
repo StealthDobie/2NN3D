@@ -82,6 +82,9 @@ gpu_status_t gpu_profile_frame(game_t *game);
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);
 
+/* Draws an anchored menu over the current viewport and checks the actual focus pixels. */
+gpu_status_t gpu_check_menu(game_t *game, unsigned divisor);
+
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */
 gpu_status_t gpu_check_golden(game_t *game);

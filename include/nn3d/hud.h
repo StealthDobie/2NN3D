@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "nn3d/input.h"
 #include "nn3d/mat.h"
 
 enum {
@@ -47,6 +48,65 @@ typedef struct {
     size_t capacity;
     size_t count;
 } hud_batch_t;
+
+typedef enum {
+    HUD_TOP_LEFT, HUD_TOP, HUD_TOP_RIGHT,
+    HUD_LEFT, HUD_CENTER, HUD_RIGHT,
+    HUD_BOTTOM_LEFT, HUD_BOTTOM, HUD_BOTTOM_RIGHT
+} hud_anchor_t;
+
+/* Insets are logical distances inward from each window edge. Zero means no inset. */
+typedef struct {
+    float left, top, right, bottom;
+} hud_insets_t;
+
+typedef struct {
+    float reference_width, reference_height;
+    float user_scale;
+    hud_insets_t inset;
+} hud_layout_cfg_t;
+
+/* Coordinates returned by layout and projection are ready for the same view's HUD batch. */
+typedef struct {
+    hud_rect_t safe;
+    float width, height;
+    float scale;
+    float density;
+} hud_layout_t;
+
+typedef struct {
+    float x, y;
+    float arrow_x, arrow_y; /* Unit direction on the border, zero inside. Positive Y is down. */
+    bool behind, clamped;
+} hud_marker_t;
+
+/* Scales by the smaller viewport/reference ratio times user_scale. Rejects empty safe areas. */
+hud_status_t hud_layout_init(hud_layout_t *out, hud_view_t view, hud_layout_cfg_t cfg);
+
+/* rect is in reference units. Its x and y are inward margins at edges and signed offsets
+ * on centred axes. The rectangle is aligned to the same anchor on the safe area. */
+hud_status_t hud_anchor(hud_rect_t *out, const hud_layout_t *layout, hud_anchor_t anchor,
+                         hud_rect_t rect);
+
+/* Snaps each font cell to a whole number of drawable pixels. Returns zero on invalid input.
+ * Xbox Accessibility Guideline 101 at 1080p and density one calls for 26 px on console and
+ * 18 px on PC. Five rows need pixel_size 6 (30 px) and 4 (20 px) respectively. */
+float hud_pixel_size(const hud_layout_t *layout, float reference);
+
+/* Project using projection * view. Clamp off-screen and behind-camera points along their
+ * screen direction to the safe border minus padding in logical units. Directly behind
+ * points down. A nonpositive homogeneous w counts as behind. */
+hud_status_t hud_project(hud_marker_t *out, const hud_layout_t *layout, mat4_t clip,
+                          vec3_t position, float padding);
+
+/* Signed XZ angle in radians from forward to target - eye. Positive is right. A missing
+ * horizontal direction returns zero. */
+float hud_bearing(vec3_t eye, vec3_t forward, vec3_t target);
+
+/* Static labels for the declared physical keys and digital pad buttons. Unknown keys and
+ * unbound actions return NULL. The first edge wins, then the first positive or negative key. */
+const char *hud_key_name(input_key_t key);
+const char *hud_binding_label(const input_map_t *map, size_t action);
 
 /* Maps logical coordinates to clip space. Requires positive dimensions and display scale. */
 hud_status_t hud_make_projection(mat4_t *out, hud_view_t view);

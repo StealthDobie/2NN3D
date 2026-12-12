@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "gpu.h"
+#include "nn3d/menu.h"
 
 typedef struct {
     const char *name;
@@ -92,7 +93,53 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
             verdict = status;
         }
     }
-    return verdict;
+    status = gpu_check_menu(game, divisor);
+    return verdict == GPU_OK ? status : verdict;
+}
+
+gpu_status_t gpu_check_menu(game_t *game, unsigned divisor)
+{
+    if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
+        return GPU_ERR_ARG;
+    hud_view_t view = {GPU_WIDTH / (int32_t)divisor, GPU_HEIGHT / (int32_t)divisor, 1};
+    hud_layout_cfg_t config = {.reference_width = 160, .reference_height = 90, .user_scale = 1};
+    hud_layout_t layout;
+    hud_rect_t panel;
+    hud_rect_t offsets = {8, 6, 96, 40};
+    if (hud_layout_init(&layout, view, config) != HUD_OK ||
+        hud_anchor(&panel, &layout, HUD_BOTTOM_RIGHT, offsets) != HUD_OK)
+        return GPU_ERR_RUN;
+    const char *words[] = {"Play", "Back"};
+    menu_item_t items[] = {{.kind = MENU_ACTION}, {.kind = MENU_ACTION, .label = 1}};
+    menu_page_t page = {items, 2};
+    menu_cfg_t cfg = {.strings = words, .string_count = 2, .delay_s = 0.5f, .repeat_s = 0.1f};
+    menu_t menu;
+    size_t half = GPU_OVERLAY_VERTICES / 2;
+    menu_layers_t layers = {.normal = {game->overlay_vertices, half, 0},
+                            .focused = {game->overlay_vertices + half, half, 0}};
+    menu_layout_t rows = {panel, hud_pixel_size(&layout, 2)};
+    if (menu_init(&menu, cfg, &page) != MENU_OK || menu_draw(&menu, &layers, rows) != MENU_OK)
+        return GPU_ERR_RUN;
+    renderer_t *renderer = &game->renderer;
+    vec3_t white = vec_make(1, 1, 1), cyan = vec_make(0, 1, 1);
+    if (render_draw_hud_rect(renderer, view, panel, vec_zero()) != RENDER_OK ||
+        render_draw_hud_batch(renderer, view, &layers.normal, white) != RENDER_OK ||
+        render_draw_hud_batch(renderer, view, &layers.focused, cyan) != RENDER_OK ||
+        render_read_rgba((uint8_t *)game->candidate.pixels, view.width_px, view.height_px) !=
+            RENDER_OK)
+        return GPU_ERR_RENDER;
+    /* The upper P and lower B have lit upper-left cells. Only the upper row has a bar. */
+    size_t scale = GPU_HALF_SIZE_DIVISOR / divisor;
+    size_t width = (size_t)view.width_px, height = (size_t)view.height_px;
+    size_t upper = (height - 1 - 49 * scale) * width;
+    size_t lower = (height - 1 - 69 * scale) * width;
+    const uint8_t active[] = {0, 255, 255}, idle[] = {255, 255, 255}, black[] = {0, 0, 0};
+    bool ok = memcmp(game->candidate.pixels[upper + 56 * scale], active, GPU_RGB) == 0 &&
+              memcmp(game->candidate.pixels[lower + 56 * scale], black, GPU_RGB) == 0 &&
+              memcmp(game->candidate.pixels[upper + 64 * scale], active, GPU_RGB) == 0 &&
+              memcmp(game->candidate.pixels[lower + 64 * scale], idle, GPU_RGB) == 0;
+    printf("%s anchored menu at %zu x %zu\n", ok ? "PASS" : "FAIL", width, height);
+    return ok ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool gpu_check_bypass_stats(const perf_render_t *stats)

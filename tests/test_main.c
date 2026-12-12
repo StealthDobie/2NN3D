@@ -68,6 +68,7 @@ int main(int argc, char **argv)
     test_replay_run(dir);
     test_perf_run();
     test_hud_run();
+    test_menu_run();
     test_shadow_run();
     test_frame_run();
     test_interpolation_run();

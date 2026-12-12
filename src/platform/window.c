@@ -126,6 +126,32 @@ float window_display_scale(const window_t *window)
     return scale > 0 && isfinite(scale) ? scale : 1;
 }
 
+float window_hud_units_per_point(const window_t *window)
+{
+    if (window == NULL || window->sdl == NULL)
+        return 1;
+    float units = SDL_GetWindowPixelDensity(window->sdl) / window_display_scale(window);
+    return isfinite(units) && units > 0 ? units : 1;
+}
+
+hud_insets_t window_safe_insets(const window_t *window)
+{
+    SDL_Rect safe;
+    int width, height;
+    if (window == NULL || window->sdl == NULL ||
+        !SDL_GetWindowSafeArea(window->sdl, &safe) ||
+        !SDL_GetWindowSize(window->sdl, &width, &height) || width <= 0 || height <= 0 ||
+        safe.x < 0 || safe.y < 0 || safe.w <= 0 || safe.h <= 0 ||
+        safe.w > width - safe.x || safe.h > height - safe.y)
+        return (hud_insets_t){0};
+    float units = window_hud_units_per_point(window);
+    return (hud_insets_t){
+        .left = (float)safe.x * units, .top = (float)safe.y * units,
+        .right = (float)(width - safe.x - safe.w) * units,
+        .bottom = (float)(height - safe.y - safe.h) * units
+    };
+}
+
 void window_swap(window_t *window)
 {
     if (window == NULL || window->sdl == NULL)

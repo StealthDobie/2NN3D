@@ -1,5 +1,6 @@
 /* test_hud.c: verifies logical HUD coordinates and bounded glyph geometry without GL. */
 
+#include <math.h>
 #include <string.h>
 
 #include "nn3d/hud.h"
@@ -11,10 +12,99 @@ static void test_hud_projection(void);
 /* Verifies font lookup, cursor advance and rollback on a full batch. */
 static void test_hud_text(void);
 
+/* Checks reference scaling, a phone aspect ratio, display density and safe margins. */
+static void test_hud_anchors(void);
+
+/* Tests a homogeneous projection in front, behind, outside and on the camera plane. */
+static void test_hud_markers(void);
+
+/* Labels resolve the current borrowed bindings on every call. */
+static void test_hud_labels(void);
+
 void test_hud_run(void)
 {
     test_hud_projection();
     test_hud_text();
+    test_hud_anchors();
+    test_hud_markers();
+    test_hud_labels();
+}
+
+static void test_hud_anchors(void)
+{
+    const hud_view_t views[] = {{1280,720,1}, {1920,1080,1}, {375,812,1}, {3840,2160,2}};
+    const float scales[] = {2.0f / 3, 1, 375.0f / 1920, 1};
+    hud_layout_cfg_t cfg = {1920, 1080, 1, {10, 24, 20, 30}};
+    for (size_t i = 0; i < sizeof(views) / sizeof(views[0]); i++) {
+        hud_layout_t layout;
+        if (!test_check(hud_layout_init(&layout, views[i], cfg) == HUD_OK, "layout setup"))
+            return;
+        hud_rect_t rect = {12, 18, 120, 48}, out;
+        float k = scales[i];
+        test_check(hud_anchor(&out, &layout, HUD_BOTTOM_RIGHT, rect) == HUD_OK &&
+                   test_near(out.x, layout.width - 20 - 132 * k) &&
+                   test_near(out.y, layout.height - 30 - 66 * k) &&
+                   test_near(out.width, 120 * k) && test_near(out.height, 48 * k),
+                   "bottom right stays inside safe margins");
+        test_check(hud_anchor(&out, &layout, HUD_TOP, rect) == HUD_OK &&
+                   test_near(out.x, 10 + layout.safe.width / 2 - 48 * k) &&
+                   test_near(out.y, 24 + 18 * k), "centred top edge with signed offset");
+        float pixels = hud_pixel_size(&layout, 6) * views[i].scale;
+        test_check(pixels >= 1 && pixels == roundf(6 * k * views[i].scale),
+                   "bitmap cells snap to whole drawable pixels");
+    }
+    hud_layout_t layout;
+    cfg.user_scale = 2;
+    test_check(hud_layout_init(&layout, views[1], cfg) == HUD_OK &&
+               hud_pixel_size(&layout, 6) == 12, "user scaling doubles the font");
+    cfg.inset.left = 2000;
+    test_check(hud_layout_init(&layout, views[1], cfg) == HUD_ERR_ARG, "empty safe area");
+}
+
+static void test_hud_markers(void)
+{
+    hud_layout_t layout;
+    hud_layout_cfg_t cfg = {800, 600, 1, {20, 30, 40, 10}};
+    mat4_t clip = {0};
+    mat_perspective_t lens = {1.57079633f, 4.0f / 3, 0.1f, 100};
+    if (!test_check(hud_layout_init(&layout, (hud_view_t){800,600,1}, cfg) == HUD_OK &&
+                    mat_perspective(&clip, lens) == MAT_OK, "marker setup"))
+        return;
+    hud_marker_t m;
+    vec3_t front = vec_make(0, 0, -1);
+    test_check(hud_project(&m, &layout, clip, front, 10) == HUD_OK &&
+               !m.clamped && !m.behind && test_near(m.x, 400) && test_near(m.y, 300),
+               "straight ahead uses the optical centre even with uneven insets");
+    test_check(hud_project(&m, &layout, clip, vec_make(1, 0, -2), 10) == HUD_OK &&
+               !m.clamped && test_near(m.x, 550), "right of centre");
+    test_check(hud_project(&m, &layout, clip, vec_make(20, 0, -1), 10) == HUD_OK &&
+               m.clamped && !m.behind && test_near(m.x, 750), "far right border");
+    test_check(hud_project(&m, &layout, clip, vec_make(-1, 0, 1), 10) == HUD_OK &&
+               m.clamped && m.behind && test_near(m.x, 30) && test_near(m.arrow_x, -1),
+               "behind left keeps its direction");
+    test_check(hud_project(&m, &layout, clip, vec_zero(), 10) == HUD_OK &&
+               m.clamped && m.behind && test_near(m.y, 580), "zero w has a finite fallback");
+    test_check(hud_project(&m, &layout, clip, front, 300) == HUD_ERR_ARG,
+               "reject padding that consumes the safe area");
+    test_check(hud_bearing(vec_zero(), front, front) == 0 &&
+               test_near(hud_bearing(vec_zero(), front, vec_make(1, 4, 0)), 1.57079633f) &&
+               test_near(hud_bearing(vec_zero(), front, vec_make(-1, 0, 0)), -1.57079633f),
+               "bearing is signed and ignores altitude");
+}
+
+static void test_hud_labels(void)
+{
+    input_edge_bind_t key = {0, INPUT_KEY_SPACE};
+    input_axis_bind_t axis = {1, INPUT_SOURCE_KEYS, INPUT_KEY_UP, INPUT_KEY_DOWN};
+    input_map_t map = { .edges = &key, .edge_count = 1, .axes = &axis, .axis_count = 1 };
+    test_check(strcmp(hud_binding_label(&map, 0), "Space") == 0, "space label");
+    key.key = INPUT_KEY_F12;
+    test_check(strcmp(hud_binding_label(&map, 0), "F12") == 0 &&
+               strcmp(hud_binding_label(&map, 1), "Up") == 0, "updated edge and axis labels");
+    key.key = (input_key_t)INPUT_KEY_COUNT;
+    test_check(strcmp(hud_binding_label(&map, 0), "Pad South") == 0 &&
+               hud_binding_label(&map, 3) == NULL && hud_key_name(INPUT_KEY_NONE) == NULL,
+               "controller and unknown key labels");
 }
 
 static void test_hud_projection(void)

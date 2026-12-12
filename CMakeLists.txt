@@ -60,6 +60,7 @@ add_library(nn3d_core STATIC
     src/core/camera.c
     src/core/control.c
     src/core/hud.c
+    src/core/menu.c
 )
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)

@@ -34,6 +34,7 @@ bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position);
 void test_replay_run(const char *dir);
 void test_perf_run(void);
 void test_hud_run(void);
+void test_menu_run(void);
 void test_shadow_run(void);
 void test_frame_run(void);
 void test_interpolation_run(void);

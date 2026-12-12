@@ -1,0 +1,114 @@
+#ifndef NN_MENU_H
+#define NN_MENU_H
+
+#include "nn3d/hud.h"
+
+enum { MENU_MAX_DEPTH = 8 };
+
+typedef enum {
+    MENU_OK = 0,
+    MENU_ERR_ARG,
+    MENU_ERR_LIMIT
+} menu_status_t;
+
+typedef enum {
+    MENU_ACTION, MENU_TOGGLE, MENU_SLIDER, MENU_CHOICE, MENU_SUBMENU, MENU_BINDING
+} menu_kind_t;
+
+typedef enum {
+    MENU_STILL, MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT
+} menu_direction_t;
+
+/* ACTIVATED and CHANGED refer to the current focused item. CLOSE is Back at the root. */
+typedef enum {
+    MENU_NONE, MENU_ACTIVATED, MENU_CHANGED, MENU_CLOSE
+} menu_event_t;
+
+typedef struct menu_page menu_page_t;
+
+/* Labels index the strings table. Toggles use value 0 or 1. Choices use 0 through maximum.
+ * Their displayed values index strings[first_text + value]. Sliders use inclusive integer
+ * limits and a positive step. Submenus borrow child. Binding items index bindings. */
+typedef struct {
+    menu_kind_t kind;
+    size_t label;
+    bool disabled;
+    int32_t value, minimum, maximum, step;
+    size_t first_text;
+    const menu_page_t *child;
+    size_t binding;
+} menu_item_t;
+
+/* Prefer five or fewer choices per level. Group settings into short pages.
+ * Each page needs an enabled item. Storage and strings remain caller-owned. */
+struct menu_page {
+    menu_item_t *items;
+    size_t count;
+};
+
+/* Point bindings at mutable key fields of the arrays borrowed by the live input map.
+ * Include each rebindable key once. Capture swaps with the holder of a conflicting key.
+ * Keep the strings and page structure live until the menu is closed. */
+typedef struct {
+    const char *const *strings;
+    size_t string_count;
+    size_t capture_text;
+    input_key_t *const *bindings;
+    size_t binding_count;
+    float delay_s, repeat_s;
+} menu_cfg_t;
+
+typedef struct {
+    const menu_page_t *page;
+    size_t focus;
+} menu_level_t;
+
+typedef struct {
+    menu_cfg_t cfg;
+    menu_level_t current;
+    menu_level_t history[MENU_MAX_DEPTH - 1];
+    size_t depth;
+    bool capturing;
+    menu_direction_t held;
+    double until_repeat_s;
+} menu_t;
+
+/* Feed a held direction every frame and one-frame edges for accept, back, click and key.
+ * Mouse coordinates and bounds use the same logical units as the HUD. */
+typedef struct {
+    menu_direction_t direction;
+    bool accept, back;
+    input_key_t key;
+    bool moved, clicked;
+    float x, y;
+} menu_frame_t;
+
+typedef struct {
+    hud_rect_t bounds;
+    float pixel_size;
+} menu_layout_t;
+
+/* Submit each nonempty batch with its own colour. The focused row also carries a solid bar. */
+typedef struct {
+    hud_batch_t normal, focused, disabled;
+} menu_layers_t;
+
+/* Starts at the first enabled item. Bad tables or nonpositive repeat intervals fail. */
+menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root);
+
+/* Optional physical input adapter. Arrows and D-pad move, Enter or South accepts, Escape
+ * or East goes back. Cursor coordinates initially use input units. Scale x and y by
+ * window_hud_units_per_point when using window_display_scale for the HUD. Pass a custom
+ * frame to remap navigation or supply scripted input. */
+menu_frame_t menu_read_input(const input_t *in);
+
+/* One call per frame. The accept edge that starts capture cannot bind itself. Back cancels.
+ * A click activates its row. Clicking a slider's left or right half steps it accordingly. */
+menu_status_t menu_step(menu_t *menu, menu_event_t *out, menu_frame_t frame,
+                        menu_layout_t layout, float elapsed_s);
+
+/* Appends all rows using the same rectangles as hit testing. On error no counts change.
+ * MENU_ERR_LIMIT covers insufficient geometry storage and text too large for the bounds. */
+menu_status_t menu_draw(const menu_t *menu, menu_layers_t *layers, menu_layout_t layout);
+
+#endif /* NN_MENU_H */
