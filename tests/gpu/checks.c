@@ -80,8 +80,8 @@ static size_t gpu_gray_errors(const game_t *game, size_t count);
 /* Reports the contents of the bypass image to reject a clear-only render. */
 static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count);
 
-/* Dithering a clear colour alone can change adjacent codes by at most one. */
-static bool gpu_is_foreground(const uint8_t *pixel, const uint8_t *sky);
+/* True when the borrowed RGB pixels differ by at most one dithered code per channel. */
+static bool gpu_is_same_color(const uint8_t *pixel, const uint8_t *reference);
 
 gpu_status_t gpu_check_switches(game_t *game)
 {
@@ -213,10 +213,14 @@ static gpu_patch_counts_t gpu_measure_patch(const game_t *game, gpu_patch_t patc
 static bool gpu_is_partial_shadow(const game_t *game, size_t idx, size_t sample)
 {
     assert(game != NULL && sample < GPU_PIXELS && idx < GPU_PIXELS);
-    int32_t lit = game->baseline.pixels[sample][0];
+    /* Dither can move a uniform receiver by one code between sample positions.
+     * Measure the actual shadow drop against this pixel's own unshadowed value. */
+    const uint8_t *reference = game->baseline.pixels[sample];
+    const uint8_t *receiver = game->baseline.pixels[idx];
+    int32_t lit = receiver[0];
     int32_t dark = game->candidate.pixels[sample][0];
     int32_t red = game->candidate.pixels[idx][0];
-    return game->baseline.pixels[idx][0] == lit && red > dark + 1 && red < lit - 1;
+    return gpu_is_same_color(receiver, reference) && red > dark + 1 && red < lit - 1;
 }
 
 static bool gpu_check_shadow(const game_t *game, unsigned divisor, bool filtered)
@@ -270,18 +274,18 @@ static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count)
     const uint8_t *sky = frame->pixels[count - 1];
     size_t foreground = 0;
     for (size_t i = 0; i < count; i++) {
-        if (gpu_is_foreground(frame->pixels[i], sky))
+        if (!gpu_is_same_color(frame->pixels[i], sky))
             foreground++;
     }
     return gpu_report("all off, foreground pixels", foreground > 0, foreground);
 }
 
-static bool gpu_is_foreground(const uint8_t *pixel, const uint8_t *sky)
+static bool gpu_is_same_color(const uint8_t *pixel, const uint8_t *reference)
 {
-    assert(pixel != NULL && sky != NULL);
+    assert(pixel != NULL && reference != NULL);
     for (size_t channel = 0; channel < GPU_RGB; channel++) {
-        if (abs(pixel[channel] - sky[channel]) > 1)
-            return true;
+        if (abs(pixel[channel] - reference[channel]) > 1)
+            return false;
     }
-    return false;
+    return true;
 }
