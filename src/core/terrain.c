@@ -23,6 +23,16 @@ typedef struct {
     size_t side;
 } terrain_image_t;
 
+/* Corner heights in metres with fractional X and Z coordinates within the cell. */
+typedef struct {
+    float h00;
+    float h10;
+    float h01;
+    float h11;
+    float tx;
+    float tz;
+} terrain_cell_t;
+
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define TERRAIN_TRY(expr)                         \
     do {                                          \
@@ -51,9 +61,18 @@ static float terrain_half_m(const terrain_t *terrain);
 /* True when the point lies inside the heightfield span. */
 static bool terrain_contains(const terrain_t *terrain, float x_m, float z_m);
 
-/* Reads one grid cell. Match its mesh triangles or blend all four corners. */
-static terrain_status_t terrain_query(const terrain_t *terrain, float *out_height_m,
-                                      float x_m, float z_m, bool surface);
+/* True when a public height query has valid storage and finite coordinates. */
+static bool terrain_is_query_valid(const terrain_t *terrain, const float *out_height_m,
+                                   float x_m, float z_m);
+
+/* Locates an in-bounds point, repeating the last sample at each positive edge. */
+static terrain_cell_t terrain_find_cell(const terrain_t *terrain, float x_m, float z_m);
+
+/* Blends the four corners of the cell. */
+static float terrain_bilinear_height(terrain_cell_t cell);
+
+/* Interpolates the triangle emitted by terrain_write_cell at this point. */
+static float terrain_triangle_height(terrain_cell_t cell);
 
 /* Grid coordinate for a world axis, clamped to the grid. 0 is the -half edge. */
 static float terrain_grid_coord(const terrain_t *terrain, float meters);
@@ -124,13 +143,23 @@ void terrain_deinit(terrain_t *terrain)
 terrain_status_t terrain_height(const terrain_t *terrain, float *out_height_m, float x_m,
                                 float z_m)
 {
-    return terrain_query(terrain, out_height_m, x_m, z_m, false);
+    if (!terrain_is_query_valid(terrain, out_height_m, x_m, z_m))
+        return TERRAIN_ERR_ARG;
+    *out_height_m = terrain_contains(terrain, x_m, z_m)
+                  ? terrain_bilinear_height(terrain_find_cell(terrain, x_m, z_m))
+                  : terrain->outside_m;
+    return TERRAIN_OK;
 }
 
 terrain_status_t terrain_surface_height(const terrain_t *terrain, float *out_height_m,
                                         float x_m, float z_m)
 {
-    return terrain_query(terrain, out_height_m, x_m, z_m, true);
+    if (!terrain_is_query_valid(terrain, out_height_m, x_m, z_m))
+        return TERRAIN_ERR_ARG;
+    *out_height_m = terrain_contains(terrain, x_m, z_m)
+                  ? terrain_triangle_height(terrain_find_cell(terrain, x_m, z_m))
+                  : terrain->outside_m;
+    return TERRAIN_OK;
 }
 
 terrain_status_t terrain_normal(const terrain_t *terrain, vec3_t *out_normal, float x_m,
@@ -240,16 +269,16 @@ static bool terrain_contains(const terrain_t *terrain, float x_m, float z_m)
     return z_m >= -half && z_m <= half;
 }
 
-static terrain_status_t terrain_query(const terrain_t *terrain, float *out_height_m,
-                                      float x_m, float z_m, bool surface)
+static bool terrain_is_query_valid(const terrain_t *terrain, const float *out_height_m,
+                                   float x_m, float z_m)
 {
-    if (out_height_m == NULL || !terrain_is_ready(terrain) || !isfinite(x_m) || !isfinite(z_m))
-        return TERRAIN_ERR_ARG;
-    if (!terrain_contains(terrain, x_m, z_m)) {
-        *out_height_m = terrain->outside_m;
-        return TERRAIN_OK;
-    }
+    return out_height_m != NULL && terrain_is_ready(terrain) && isfinite(x_m) && isfinite(z_m);
+}
 
+static terrain_cell_t terrain_find_cell(const terrain_t *terrain, float x_m, float z_m)
+{
+    assert(terrain_is_ready(terrain));
+    assert(terrain_contains(terrain, x_m, z_m));
     size_t last = terrain_cells(terrain);
     float gx = terrain_grid_coord(terrain, x_m);
     float gz = terrain_grid_coord(terrain, z_m);
@@ -257,27 +286,34 @@ static terrain_status_t terrain_query(const terrain_t *terrain, float *out_heigh
     size_t z0 = (size_t)gz;
     size_t x1 = x0 < last ? x0 + 1 : x0;
     size_t z1 = z0 < last ? z0 + 1 : z0;
-    float tx = gx - (float)x0;
-    float tz = gz - (float)z0;
-    float h00 = terrain_sample(terrain, x0, z0);
-    float h11 = terrain_sample(terrain, x1, z1);
+    return (terrain_cell_t){
+        .h00 = terrain_sample(terrain, x0, z0),
+        .h10 = terrain_sample(terrain, x1, z0),
+        .h01 = terrain_sample(terrain, x0, z1),
+        .h11 = terrain_sample(terrain, x1, z1),
+        .tx = gx - (float)x0,
+        .tz = gz - (float)z0
+    };
+}
 
-    if (surface) {
-        /* terrain_write_cell joins 00 to 11. Only one off-diagonal corner
-         * contributes. Differences keep a constant surface exactly flat. */
-        if (tx > tz) {
-            float h10 = terrain_sample(terrain, x1, z0);
-            *out_height_m = h00 + (h10 - h00) * (tx - tz) + (h11 - h00) * tz;
-        } else {
-            float h01 = terrain_sample(terrain, x0, z1);
-            *out_height_m = h00 + (h01 - h00) * (tz - tx) + (h11 - h00) * tx;
-        }
-    } else {
-        float near_m = h00 * (1.0f - tx) + terrain_sample(terrain, x1, z0) * tx;
-        float far_m = terrain_sample(terrain, x0, z1) * (1.0f - tx) + h11 * tx;
-        *out_height_m = near_m * (1.0f - tz) + far_m * tz;
-    }
-    return TERRAIN_OK;
+static float terrain_bilinear_height(terrain_cell_t cell)
+{
+    assert(cell.tx >= 0 && cell.tx <= 1);
+    assert(cell.tz >= 0 && cell.tz <= 1);
+    float near_m = cell.h00 * (1 - cell.tx) + cell.h10 * cell.tx;
+    float far_m = cell.h01 * (1 - cell.tx) + cell.h11 * cell.tx;
+    return near_m * (1 - cell.tz) + far_m * cell.tz;
+}
+
+static float terrain_triangle_height(terrain_cell_t cell)
+{
+    assert(cell.tx >= 0 && cell.tx <= 1);
+    assert(cell.tz >= 0 && cell.tz <= 1);
+    /* The 00-11 diagonal selects one off-diagonal corner. Differences keep flats exact. */
+    float diagonal_m = cell.h11 - cell.h00;
+    if (cell.tx > cell.tz)
+        return cell.h00 + (cell.h10 - cell.h00) * (cell.tx - cell.tz) + diagonal_m * cell.tz;
+    return cell.h00 + (cell.h01 - cell.h00) * (cell.tz - cell.tx) + diagonal_m * cell.tx;
 }
 
 static float terrain_grid_coord(const terrain_t *terrain, float meters)

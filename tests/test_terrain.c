@@ -30,9 +30,6 @@ static void test_terrain_bilinear(void);
 /* Compare both triangle interiors and the shared diagonal with the emitted mesh. */
 static void test_terrain_surface(void);
 
-/* An embedded sphere must rise vertically even when the smoothed normal points uphill. */
-static void test_terrain_slope(void);
-
 /* The grid mesh has the expected size and winds upward. */
 static void test_terrain_mesh(void);
 
@@ -53,7 +50,6 @@ void test_terrain_run(const char *dir)
     test_terrain_flat();
     test_terrain_bilinear();
     test_terrain_surface();
-    test_terrain_slope();
     test_terrain_mesh();
     test_terrain_errors();
     test_terrain_image(dir);
@@ -103,7 +99,7 @@ static void test_terrain_surface(void)
     float heights[] = { 0, 4, 8, 2 };
     terrain_t terrain = { .height_m = heights, .grid = 2, .cell_m = 2, .outside_m = -1 };
     mesh_cpu_t mesh = {0};
-    float h = 0;
+    float height_m = 0;
 
     if (!test_check(terrain_build_mesh(&terrain, &mesh) == TERRAIN_OK, "saddle mesh"))
         return;
@@ -113,62 +109,25 @@ static void test_terrain_surface(void)
         mesh_vertex_t c = mesh.vertices[mesh.indices[i + 2]];
         float x = (a.px + b.px + c.px) / 3;
         float z = (a.pz + b.pz + c.pz) / 3;
-        test_check(terrain_surface_height(&terrain, &h, x, z) == TERRAIN_OK &&
-                   test_near(h, (a.py + b.py + c.py) / 3), "height at triangle centroid");
+        test_check(terrain_surface_height(&terrain, &height_m, x, z) == TERRAIN_OK &&
+                   test_near(height_m, (a.py + b.py + c.py) / 3), "height at triangle centroid");
     }
     mesh_cpu_deinit(&mesh);
-    test_check(terrain_surface_height(&terrain, &h, 0, 0) == TERRAIN_OK && h == 1,
+    test_check(terrain_surface_height(&terrain, &height_m, 0, 0) == TERRAIN_OK && height_m == 1,
                "shared diagonal uses two mesh vertices");
-    test_check(terrain_height(&terrain, &h, 0, 0) == TERRAIN_OK && h == 3.5f,
+    test_check(terrain_height(&terrain, &height_m, 0, 0) == TERRAIN_OK && height_m == 3.5f,
                "bilinear query still blends four corners");
-    test_check(terrain_surface_height(&terrain, &h, 1, 0) == TERRAIN_OK && h == 3 &&
-               terrain_surface_height(&terrain, &h, 0, 1) == TERRAIN_OK && h == 5 &&
-               terrain_surface_height(&terrain, &h, 1, 1) == TERRAIN_OK && h == 2,
+    test_check(terrain_surface_height(&terrain, &height_m, 1, 0) == TERRAIN_OK && height_m == 3 &&
+               terrain_surface_height(&terrain, &height_m, 0, 1) == TERRAIN_OK && height_m == 5 &&
+               terrain_surface_height(&terrain, &height_m, 1, 1) == TERRAIN_OK && height_m == 2,
                "positive edges and final corner");
-    test_check(terrain_surface_height(&terrain, &h, 2, 0) == TERRAIN_OK && h == -1,
+    test_check(terrain_surface_height(&terrain, &height_m, 2, 0) == TERRAIN_OK && height_m == -1,
                "outside the mesh");
-    test_check(terrain_surface_height(&terrain, &h, NAN, 0) == TERRAIN_ERR_ARG &&
+    test_check(terrain_surface_height(&terrain, &height_m, NAN, 0) == TERRAIN_ERR_ARG &&
                terrain_surface_height(&terrain, NULL, 0, 0) == TERRAIN_ERR_ARG &&
-               terrain_height(&terrain, &h, 0, INFINITY) == TERRAIN_ERR_ARG && h == -1,
+               terrain_height(&terrain, &height_m, 0, INFINITY) == TERRAIN_ERR_ARG &&
+               height_m == -1,
                "invalid queries preserve output");
-}
-
-static void test_terrain_slope(void)
-{
-    /* The middle cell rises toward +X. The high left edge tips the smoothed normal
-     * toward +X too, so following it would push the sphere into higher ground. */
-    float heights[] = {
-        6, 0, 2, 2,
-        6, 0, 2, 2,
-        6, 0, 2, 2,
-        6, 0, 2, 2
-    };
-    terrain_t terrain = { .height_m = heights, .grid = 4, .cell_m = TERRAIN_TEST_CELL_M };
-    scene_t scene = {0};
-    physics_world_t world = {0};
-    size_t node = NN_NONE;
-    size_t body = NN_NONE;
-    vec3_t position = vec_zero();
-    bool grounded = false;
-    float ground_m = 0;
-
-    if (!test_check(physics_init(&world, &scene) == PHYSICS_OK &&
-                    test_add_root(&scene, &node, vec_make(0, 1, 0)), "slope setup"))
-        return;
-    world.gravity_mps2 = vec_zero();
-    physics_desc_t sphere = { .node = node, .shape = PHYSICS_SHAPE_SPHERE,
-                              .radius_m = 1, .inverse_mass = 1 };
-    if (!test_check(physics_add(&world, &body, sphere) == PHYSICS_OK &&
-                    physics_step(&world, &terrain, 1) == PHYSICS_OK &&
-                    scene_position(&scene, &position, node) == SCENE_OK, "slope step"))
-        return;
-    test_check(physics_grounded(&world, &grounded, body) == PHYSICS_OK && grounded,
-               "sphere is grounded on slope");
-    test_check(test_near(position.x, 0) && test_near(position.z, 0),
-               "terrain correction keeps the sphere over its original point");
-    test_check(terrain_surface_height(&terrain, &ground_m, position.x, position.z) == TERRAIN_OK &&
-               test_near(position.y - sphere.radius_m, ground_m),
-               "sphere bottom meets the mesh at its final position");
 }
 
 static void test_terrain_mesh(void)

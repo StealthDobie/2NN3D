@@ -11,6 +11,11 @@ static const float CAMERA_TEST_HEIGHT_M = 2.0f;
 static const float CAMERA_TEST_BOOM_MAX_RAD = 1.0f;
 static const float CAMERA_TEST_BOOM_PER_PX = 0.01f;
 static const float CAMERA_TEST_BIG_PX = 10000.0f;
+static const float CAMERA_TEST_TARGET_MPS = 8.0f;
+static const float CAMERA_TEST_STEP_S = 1.0f / 60.0f;
+static const float CAMERA_TEST_EARLY_ALPHA = 0.05f;
+static const float CAMERA_TEST_MIDPOINT = 0.5f;
+static const vec3_t CAMERA_TEST_DIAGONAL_TARGET = {0.5f, 1.5f, 0};
 
 static const camera_cfg_t CAMERA_TEST_CFG = {
     .lens = { .fov_y_rad = 1.0f, .near_m = 0.1f, .far_m = 100.0f },
@@ -309,8 +314,8 @@ static void test_camera_interpolated_wall(float wall_motion_m)
     static scene_t presentation;
     if (!test_check(test_camera_build_rig(&rig), "interpolated wall setup"))
         return;
-    vec3_t wall = vec_make(0, 1, 2.5f);
-    vec3_t target = vec_make(0, 0, -8.0f / 60.0f);
+    vec3_t wall = vec_make(0, 1, rig.camera.cfg.chase.distance_m * CAMERA_TEST_MIDPOINT);
+    vec3_t target = vec_make(0, 0, -CAMERA_TEST_TARGET_MPS * CAMERA_TEST_STEP_S);
     if (!test_check(scene_set_position(&rig.scene, rig.prop, wall) == SCENE_OK &&
                     scene_snapshot(&rig.scene) == SCENE_OK &&
                     scene_set_position(&rig.scene, rig.camera.follow.slot, target) == SCENE_OK,
@@ -327,8 +332,8 @@ static void test_camera_interpolated_wall(float wall_motion_m)
     scene_update(&rig.scene);
     float extension = rig.camera.extension;
     vec3_t simulated = mat_translation(rig.scene.nodes[rig.eye].world);
-    if (!test_check(scene_interpolate(&rig.scene, &presentation, 0.05f) == SCENE_OK,
-                    "interpolate near start of tick"))
+    if (!test_check(scene_interpolate(&rig.scene, &presentation, CAMERA_TEST_EARLY_ALPHA)
+                    == SCENE_OK, "interpolate near start of tick"))
         return;
     float front = mat_translation(presentation.nodes[rig.prop].world).z - rig.box.half_m.z;
     test_check(mat_translation(presentation.nodes[rig.eye].world).z > front,
@@ -352,7 +357,8 @@ static void test_camera_diagonal(void)
     terrain_t terrain = { .height_m = heights, .grid = 3, .cell_m = 1 };
     camera_obstacles_t obstacles = { .terrain = &terrain };
     size_t target = rig.camera.follow.slot;
-    if (!test_check(scene_set_position(&rig.scene, target, vec_make(0.5f, 1.5f, 0)) == SCENE_OK,
+    vec3_t start = CAMERA_TEST_DIAGONAL_TARGET;
+    if (!test_check(scene_set_position(&rig.scene, target, start) == SCENE_OK,
                     "aim across raised diagonal"))
         return;
     scene_update(&rig.scene);
@@ -363,7 +369,8 @@ static void test_camera_diagonal(void)
     test_check(eye.z > 0 && eye.z < 0.5f && eye.y > 4 * eye.z + rig.camera.cfg.chase.clearance_m,
                "eye remains above the near triangle");
     /* At this midpoint, the mesh is at 2 m and the bilinear surface is at 1 m. */
-    test_check(scene_set_position(&rig.scene, target, vec_make(0.5f, 1.5f, 0.5f)) == SCENE_OK,
+    start.z = start.x;
+    test_check(scene_set_position(&rig.scene, target, start) == SCENE_OK,
                "place target under the diagonal");
     scene_update(&rig.scene);
     test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK &&
@@ -372,6 +379,7 @@ static void test_camera_diagonal(void)
 
 static void test_camera_partial_boom(void)
 {
+    /* The two scene graphs together exceed the WebAssembly test stack. */
     static camera_test_rig_t rig;
     static scene_t view;
     if (!test_check(test_camera_build_rig(&rig), "partial boom setup"))
@@ -383,8 +391,11 @@ static void test_camera_partial_boom(void)
     terrain_t terrain = { .height_m = heights, .grid = 3, .cell_m = 1 };
     size_t target = rig.camera.follow.slot;
     camera_obstacles_t obstacles = { .world = &rig.world };
-    if (!test_check(scene_set_position(&rig.scene, target, vec_make(0.5f, 1.5f, 0)) == SCENE_OK &&
-                    scene_set_position(&rig.scene, rig.prop, vec_make(0, 1, 1.62f)) == SCENE_OK,
+    vec3_t start = CAMERA_TEST_DIAGONAL_TARGET;
+    float wall_z_m = start.x + rig.box.half_m.z + rig.camera.cfg.chase.clearance_m;
+    vec3_t wall = vec_make(0, 1, wall_z_m);
+    if (!test_check(scene_set_position(&rig.scene, target, start) == SCENE_OK &&
+                    scene_set_position(&rig.scene, rig.prop, wall) == SCENE_OK,
                     "set partial boom endpoints"))
         return;
     scene_update(&rig.scene);

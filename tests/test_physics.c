@@ -4,6 +4,7 @@
 
 enum {
     PHYSICS_TEST_DROP_STEPS = 180,
+    PHYSICS_TEST_SLOPE_GRID = 4,
     PHYSICS_TEST_PAIRS = 3
 };
 
@@ -13,6 +14,7 @@ static const float PHYSICS_TEST_DROP_Y = 3.0f;
 static const float PHYSICS_TEST_PAIR_X = 0.6f;
 static const float PHYSICS_TEST_SEPARATION_M = 0.99f;
 static const float PHYSICS_TEST_FRICTION = 0.2f;
+static const float PHYSICS_TEST_SLOPE_CELL_M = 2.0f;
 static const float PHYSICS_TEST_GROUND_CELL_M = 8.0f;
 
 /* Two overlapping shapes that one step must push apart. */
@@ -38,6 +40,9 @@ static void test_physics_drop(void);
 /* The mesh diagonal supports dynamic bodies while an embedded static box stays put. */
 static void test_physics_diagonal(void);
 
+/* An embedded sphere must rise vertically even when the smoothed normal points uphill. */
+static void test_physics_slope(void);
+
 /* A falling box cannot drive the lower box into the floor, even on the impact tick. */
 static void test_physics_stack(void);
 
@@ -62,6 +67,7 @@ void test_physics_run(void)
     test_physics_reference();
     test_physics_drop();
     test_physics_diagonal();
+    test_physics_slope();
     test_physics_stack();
     test_physics_uphill();
     for (size_t idx = 0; idx < (size_t)PHYSICS_TEST_PAIRS; idx++)
@@ -140,6 +146,46 @@ static void test_physics_diagonal(void)
     test_check(test_near_vec(scene.nodes[node].position, vec_make(0, 1.5f, 0)),
                "sphere rests on mesh diagonal above the bilinear sample");
     test_check(test_near_vec(scene.nodes[fixed].position, placed), "embedded static box stays put");
+}
+
+static void test_physics_slope(void)
+{
+    /* The middle cell rises toward +X. The high left edge tips the smoothed normal
+     * toward +X too, so following it would push the sphere into higher ground. */
+    float heights[] = {
+        6, 0, 2, 2,
+        6, 0, 2, 2,
+        6, 0, 2, 2,
+        6, 0, 2, 2
+    };
+    terrain_t terrain = {
+        .height_m = heights, .grid = PHYSICS_TEST_SLOPE_GRID, .cell_m = PHYSICS_TEST_SLOPE_CELL_M
+    };
+    scene_t scene = {0};
+    physics_world_t world = {0};
+    size_t node = NN_NONE;
+    size_t body = NN_NONE;
+    vec3_t position = vec_zero();
+    bool grounded = false;
+    float ground_m = 0;
+
+    if (!test_check(physics_init(&world, &scene) == PHYSICS_OK &&
+                    test_add_root(&scene, &node, vec_make(0, 1, 0)), "slope setup"))
+        return;
+    world.gravity_mps2 = vec_zero();
+    physics_desc_t sphere = { .node = node, .shape = PHYSICS_SHAPE_SPHERE,
+                              .radius_m = 1, .inverse_mass = 1 };
+    if (!test_check(physics_add(&world, &body, sphere) == PHYSICS_OK &&
+                    physics_step(&world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+                    scene_position(&scene, &position, node) == SCENE_OK, "slope step"))
+        return;
+    test_check(physics_grounded(&world, &grounded, body) == PHYSICS_OK && grounded,
+               "sphere is grounded on slope");
+    test_check(test_near(position.x, 0) && test_near(position.z, 0),
+               "terrain correction keeps the sphere over its original point");
+    test_check(terrain_surface_height(&terrain, &ground_m, position.x, position.z) == TERRAIN_OK &&
+               test_near(position.y - sphere.radius_m, ground_m),
+               "sphere bottom meets the mesh at its final position");
 }
 
 static void test_physics_stack(void)

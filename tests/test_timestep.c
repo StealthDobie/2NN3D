@@ -97,7 +97,9 @@ static void test_timestep_errors(void)
     bad = timestep.cfg;
     bad.max_frame_s = NAN;
     test_check(timestep_init(&timestep, bad) == TIMESTEP_ERR_ARG, "NaN frame cap rejected");
-    timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S);
+    if (!test_check(timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S) == TIMESTEP_OK &&
+                    steps == 0, "half step remains pending"))
+        return;
     steps = 1;
     test_check(timestep_advance(&timestep, &steps, NAN) == TIMESTEP_ERR_ARG &&
                timestep_advance(&timestep, &steps, INFINITY) == TIMESTEP_ERR_ARG &&

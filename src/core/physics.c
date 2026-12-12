@@ -32,6 +32,13 @@ typedef struct {
     float penetration_m;
 } physics_hit_t;
 
+/* A box projection keeps the unsigned axis until all three projections overlap. */
+typedef struct {
+    vec3_t positive;
+    float delta_m;
+    float overlap_m;
+} physics_axis_t;
+
 /* Finds the first vacancy or the append position. */
 static size_t physics_find_free_slot(const physics_world_t *world);
 
@@ -121,6 +128,9 @@ static bool physics_sphere_sphere(physics_hit_t *out, physics_shape_pose_t a,
 /* AABB versus AABB. */
 static bool physics_aabb_aabb(physics_hit_t *out, physics_shape_pose_t a,
                               physics_shape_pose_t b);
+
+/* Projects the box pair onto one positive unit axis. */
+static physics_axis_t physics_overlap_axis(float delta_m, float reach_m, vec3_t positive);
 
 /* Sphere A versus AABB B. */
 static bool physics_sphere_aabb(physics_hit_t *out, physics_shape_pose_t sphere,
@@ -501,6 +511,8 @@ static void physics_solve_pair(physics_participant_t a, physics_participant_t b,
 static void physics_recheck_terrain(physics_participant_t part, vec3_t before,
                                     const terrain_t *terrain)
 {
+    assert(part.body != NULL && part.position != NULL);
+    assert(terrain != NULL);
     if (part.body->inverse_mass == 0)
         return;
     vec3_t after = *part.position;
@@ -604,31 +616,36 @@ static bool physics_aabb_aabb(physics_hit_t *out, physics_shape_pose_t a,
                               physics_shape_pose_t b)
 {
     assert(a.body != NULL && b.body != NULL);
-    float dx = b.position.x - a.position.x;
-    float x = a.body->half_m.x + b.body->half_m.x - fabsf(dx);
-    if (x <= 0)
+    assert(out != NULL);
+    vec3_t delta = vec_sub(b.position, a.position);
+    vec3_t reach = vec_add(a.body->half_m, b.body->half_m);
+    physics_axis_t x = physics_overlap_axis(delta.x, reach.x, (vec3_t){1, 0, 0});
+    if (x.overlap_m <= 0)
         return false;
-    float dy = b.position.y - a.position.y;
-    float y = a.body->half_m.y + b.body->half_m.y - fabsf(dy);
-    if (y <= 0)
+    physics_axis_t y = physics_overlap_axis(delta.y, reach.y, (vec3_t){0, 1, 0});
+    if (y.overlap_m <= 0)
         return false;
-    float dz = b.position.z - a.position.z;
-    float z = a.body->half_m.z + b.body->half_m.z - fabsf(dz);
-    if (z <= 0)
+    physics_axis_t z = physics_overlap_axis(delta.z, reach.z, (vec3_t){0, 0, 1});
+    if (z.overlap_m <= 0)
         return false;
 
-    /* Preserve X, Y, Z tie order and the sign of all components of a negative normal. */
-    if (x <= y && x <= z) {
-        out->penetration_m = x;
-        out->normal = vec_scale(vec_make(1, 0, 0), dx >= 0 ? 1.0f : -1.0f);
-    } else if (y <= z) {
-        out->penetration_m = y;
-        out->normal = vec_scale(vec_up(), dy >= 0 ? 1.0f : -1.0f);
-    } else {
-        out->penetration_m = z;
-        out->normal = vec_scale(vec_make(0, 0, 1), dz >= 0 ? 1.0f : -1.0f);
-    }
+    /* Preserve X, Y, Z tie order and the sign of zero on a negative normal. */
+    physics_axis_t best = y.overlap_m < x.overlap_m ? y : x;
+    if (z.overlap_m < best.overlap_m)
+        best = z;
+    out->penetration_m = best.overlap_m;
+    out->normal = vec_scale(best.positive, best.delta_m >= 0 ? 1.0f : -1.0f);
     return true;
+}
+
+static physics_axis_t physics_overlap_axis(float delta_m, float reach_m, vec3_t positive)
+{
+    assert(vec_dot(positive, positive) == 1);
+    return (physics_axis_t){
+        .positive = positive,
+        .delta_m = delta_m,
+        .overlap_m = reach_m - fabsf(delta_m)
+    };
 }
 
 static bool physics_sphere_aabb(physics_hit_t *out, physics_shape_pose_t sphere,
