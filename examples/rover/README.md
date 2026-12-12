@@ -18,6 +18,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F1 | Draw colliders |
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
+| F4 | Toggle the impact pause, trigger gate and physics readout |
 | R | Reset |
 | Esc | Quit |
 
@@ -32,6 +33,20 @@ Try tapping **Space**, then holding it through the top of a jump. Releasing earl
 cuts the climb. You can steer in the air, and the descent is faster than the climb.
 At 60 Hz a jump still works for five steps after driving off the platform. Pressing
 up to six steps before landing queues a jump for touchdown.
+
+## Impact preview
+
+Press **F4**, then jump with **Space** or drive straight into the crate with **W**.
+The HUD changes from **IMPACT - READY** to **IMPACT - LAND** or **IMPACT - PROP**
+when the rover approaches a contact at 2 m/s or faster. The game holds that pose for
+four 60 Hz intervals, about 67 ms. Rendering and input continue. Press **F4** again
+to disable the preview. Resetting clears a pending pause.
+
+With **F4** on, press **F1** to see the trigger box halfway to the push crate.
+Drive through it with **W**. **GATE** shows the last crossing, **BEGIN** on entry and
+**END** on exit. The gate never blocks the rover. **NEAR** counts other bodies touching
+a 3 m sphere around the rover, including the gate. **HIT** shows the first solid body slot
+and its world normal (X, Y, Z) within 8 m straight ahead. Turn away to see **CLEAR**.
 
 ## Roof windsock
 
