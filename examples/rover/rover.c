@@ -86,7 +86,7 @@ static bool rover_is_complete_line(int length, size_t capacity);
 static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse);
 
 /* Starts the engine objects and the demo. Fails with ROVER_ERR_BOOT. */
-static rover_status_t rover_boot(rover_t *rover, bool interactive);
+static rover_status_t rover_boot(rover_t *rover, rover_options_t options);
 
 /* Restore the camera preference, preserving unreadable or newer files on disk. */
 static rover_status_t rover_load_settings(rover_t *rover);
@@ -108,13 +108,10 @@ static rover_status_t rover_boot_engine(rover_t *rover);
 
 /* Loads the demo from the assets directory beside the program. The path
  * is kept in the rover because the demo borrows it. */
-static rover_status_t rover_boot_demo(rover_t *rover);
+static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion);
 
 /* Prints what failed and its status code, then returns status. */
 static rover_status_t rover_report(rover_status_t status, const char *what, int code);
-
-/* Seconds since the previous frame. Updates the clock sample. */
-static float rover_elapsed_s(rover_t *rover);
 
 /* Runs the frame's input pass, the fixed steps that are due, and the
  * camera pass. Fails with ROVER_ERR_STEP. */
@@ -122,6 +119,9 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s);
 
 /* Run the selected simulation for one fixed step. Propagate step failures. */
 static rover_status_t rover_step(rover_t *rover);
+
+/* Add one shake for a hard terrain contact on the followed rover. */
+static rover_status_t rover_landing_motion(rover_t *rover);
 
 /* Age the notice even during a hold. F4 adds or removes the preview gate.
  * Reset replaces an enabled gate so its previous overlaps cannot survive. */
@@ -142,6 +142,9 @@ static const char *rover_read_contacts(rover_t *rover);
 /* Keep the last transition of this gate and player. Ignore props and reused slots. */
 static void rover_track_crossing(rover_t *rover, const physics_event_t *event);
 
+/* The camera and the impact display use the same approach speed threshold. */
+static bool rover_is_hard_contact(const physics_event_t *event);
+
 /* Return a display label for a hard player contact, or NULL for all other events. */
 static const char *rover_impact_label(const physics_event_t *event, nn_ref_t player);
 
@@ -157,7 +160,7 @@ static rover_status_t rover_from_demo(demo_status_t status);
 /* Rewrites the window title when chase or collider state changed. */
 static void rover_retitle(rover_t *rover);
 
-rover_status_t rover_init(rover_t *rover, bool interactive)
+rover_status_t rover_init(rover_t *rover, rover_options_t options)
 {
     if (rover == NULL)
         return ROVER_ERR_ARG;
@@ -166,9 +169,9 @@ rover_status_t rover_init(rover_t *rover, bool interactive)
     rover->gate_body = NN_REF_NONE;
     rover->gate_player = NN_REF_NONE;
 
-    rover_status_t status = rover_open_window(rover, interactive);
+    rover_status_t status = rover_open_window(rover, options.interactive);
     if (status == ROVER_OK)
-        status = rover_boot(rover, interactive);
+        status = rover_boot(rover, options);
     if (status != ROVER_OK)
         rover_deinit(rover);
     return status;
@@ -270,6 +273,16 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
                         .scale = window_display_scale(rover->window) };
     ROVER_TRY(rover_draw_hud(rover, view));
     return rover->convoy ? convoy_draw(rover->convoy, &rover->renderer, view) : ROVER_OK;
+}
+
+float rover_elapsed_s(rover_t *rover)
+{
+    assert(rover);
+    uint64_t now_ns = host_ticks_ns();
+    float elapsed_s = (float)(now_ns - rover->prev_ns) / ROVER_NS_PER_S;
+
+    rover->prev_ns = now_ns;
+    return elapsed_s;
 }
 
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
@@ -432,12 +445,12 @@ static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse)
     return ROVER_OK;
 }
 
-static rover_status_t rover_boot(rover_t *rover, bool interactive)
+static rover_status_t rover_boot(rover_t *rover, rover_options_t options)
 {
     rover->render_alpha = 1;
     ROVER_TRY(rover_boot_engine(rover));
-    ROVER_TRY(rover_boot_demo(rover));
-    if (interactive) {
+    ROVER_TRY(rover_boot_demo(rover, options.camera_motion));
+    if (options.interactive) {
         rover_status_t status = rover_load_settings(rover);
         if (status == ROVER_ERR_SETTINGS)
             rover_disable_settings(rover);
@@ -536,7 +549,7 @@ static rover_status_t rover_boot_engine(rover_t *rover)
     return ROVER_OK;
 }
 
-static rover_status_t rover_boot_demo(rover_t *rover)
+static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
 {
     char *assets = rover->asset_root;
 
@@ -549,7 +562,8 @@ static rover_status_t rover_boot_demo(rover_t *rover)
         .camera = &rover->camera,
         .control = &rover->control,
         .input = &rover->input,
-        .asset_root = assets
+        .asset_root = assets,
+        .camera_motion = camera_motion
     };
     demo_status_t loaded = demo_init(&rover->demo, host);
     if (loaded != DEMO_OK) {
@@ -563,15 +577,6 @@ static rover_status_t rover_report(rover_status_t status, const char *what, int 
 {
     fprintf(stderr, "rover: %s failed (status %d)\n", what, code);
     return status;
-}
-
-static float rover_elapsed_s(rover_t *rover)
-{
-    uint64_t now_ns = host_ticks_ns();
-    float elapsed_s = (float)(now_ns - rover->prev_ns) / ROVER_NS_PER_S;
-
-    rover->prev_ns = now_ns;
-    return elapsed_s;
 }
 
 static rover_status_t rover_simulate(rover_t *rover, float frame_s)
@@ -602,7 +607,26 @@ static rover_status_t rover_step(rover_t *rover)
     assert(rover);
     if (rover->convoy)
         return convoy_step(rover->convoy);
-    return rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S));
+    ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+    return rover_landing_motion(rover);
+}
+
+static rover_status_t rover_landing_motion(rover_t *rover)
+{
+    assert(rover);
+    if (!rover->demo.host.camera_motion || !demo_is_chasing(&rover->demo))
+        return ROVER_OK;
+    const physics_report_t *report = &rover->physics.report;
+    for (size_t i = 0; i < report->count; ++i) {
+        const physics_event_t *event = &report->events[i];
+        if (!rover_is_hard_contact(event))
+            continue;
+        if (!nn_ref_is_none(event->b) || !rover_is_same_ref(event->a, rover->control.body))
+            continue;
+        camera_status_t status = camera_add_trauma(&rover->camera, 1);
+        return status == CAMERA_OK ? ROVER_OK : ROVER_ERR_STEP;
+    }
+    return ROVER_OK;
 }
 
 static rover_status_t rover_update_impacts(rover_t *rover, float frame_s)
@@ -729,10 +753,16 @@ static void rover_track_crossing(rover_t *rover, const physics_event_t *event)
         rover->gate_event = "END";
 }
 
+static bool rover_is_hard_contact(const physics_event_t *event)
+{
+    assert(event);
+    return event->kind == PHYSICS_CONTACT && event->approach_mps >= ROVER_IMPACT_MPS;
+}
+
 static const char *rover_impact_label(const physics_event_t *event, nn_ref_t player)
 {
     assert(event && !nn_ref_is_none(player));
-    if (event->kind != PHYSICS_CONTACT || event->approach_mps < ROVER_IMPACT_MPS)
+    if (!rover_is_hard_contact(event))
         return NULL;
     if (!rover_is_same_ref(event->a, player) && !rover_is_same_ref(event->b, player))
         return NULL;

@@ -55,6 +55,7 @@ typedef struct {
     control_t *control;
     input_t *input;
     const char *asset_root;
+    bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
@@ -67,6 +68,7 @@ typedef struct {
     course_t course;
     terrain_t terrain;
     skybox_t sky;
+    render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;
     gltf_gpu_t *marker_gpu;
     mesh_t rover_mesh;

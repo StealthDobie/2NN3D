@@ -54,6 +54,13 @@ static const camera_cfg_t DEMO_CAMERA = {
     }
 };
 
+static const camera_motion_cfg_t DEMO_MOTION = {
+    .motion_scale = 1, .decay_s = 0.5f, .shake_hz = 9, .shake_rad = 0.025f,
+    .shake_m = 0.05f, .seed = 23,
+    .lead_s = 0.18f, .lead_max_m = 1.2f, .lead_hz = 2, .follow_hz = 2.5f,
+    .speed_fov_rad = 0.15f, .fov_half_life_s = 0.2f
+};
+
 static const control_actions_t DEMO_CONTROL_ACTIONS = {
     .forward = DEMO_ACTION_FORWARD,
     .strafe = DEMO_ACTION_STRAFE,
@@ -141,6 +148,9 @@ static demo_status_t demo_reset_dust(demo_t *demo);
 
 /* Maps particle argument and capacity errors into the game status domain. */
 static demo_status_t demo_from_particle(particle_status_t status);
+
+/* Convert display-authored colours to the neutral lighting used by every preset. */
+static render_env_t demo_linear_env(void);
 
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
@@ -235,16 +245,11 @@ static demo_status_t demo_from_control(control_status_t status);
 
 render_env_t demo_env(const demo_t *demo)
 {
-    /* Preserve the authored sRGB constants and keep a sun-facing white surface at one. */
-    render_env_t env = DEMO_ENV;
-    env.clear_color = color_linear_rgb(env.clear_color);
-    env.fog_color = color_linear_rgb(env.fog_color);
-    env.line_color = color_linear_rgb(env.line_color);
-    env.ambient = color_srgb_to_linear(env.ambient);
-    env.sun_intensity = 1 - env.ambient;
-    if (demo != NULL)
-        env.shadow.filtered = demo->filtered_shadows;
-    if (demo == NULL || demo->output == DEMO_OUTPUT_NEUTRAL)
+    if (demo == NULL)
+        return demo_linear_env();
+    render_env_t env = demo->linear_env;
+    env.shadow.filtered = demo->filtered_shadows;
+    if (demo->output == DEMO_OUTPUT_NEUTRAL)
         return env;
     /* Keep the light identical for the automatic and forced target previews.
      * Any difference then comes from clipping highlights before tone mapping. */
@@ -270,6 +275,7 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     DEMO_TRY(demo_validate_host(host));
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
+    demo->linear_env = demo_linear_env();
 
     char path[PATH_BYTES] = {0};
     path_status_t joined = path_join(path, sizeof(path), host.asset_root, "course.txt");
@@ -415,6 +421,18 @@ bool demo_shows_colliders(const demo_t *demo)
     return demo->show_colliders;
 }
 
+static render_env_t demo_linear_env(void)
+{
+    render_env_t env = DEMO_ENV;
+    env.clear_color = color_linear_rgb(env.clear_color);
+    env.fog_color = color_linear_rgb(env.fog_color);
+    env.line_color = color_linear_rgb(env.line_color);
+    env.ambient = color_srgb_to_linear(env.ambient);
+    /* A white surface facing the sun should remain white under the neutral preset. */
+    env.sun_intensity = 1 - env.ambient;
+    return env;
+}
+
 static demo_status_t demo_validate_host(demo_host_t host)
 {
     if (host.scene == NULL || host.physics == NULL || host.camera == NULL)
@@ -434,7 +452,12 @@ static demo_status_t demo_init_rig(demo_t *demo)
         .tuning = DEMO_CONTROL_TUNING
     };
 
-    DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, DEMO_CAMERA)));
+    camera_cfg_t camera = DEMO_CAMERA;
+    if (demo->host.camera_motion) {
+        camera.motion = DEMO_MOTION;
+        camera.motion.full_speed_mps = control.tuning.max_speed_mps;
+    }
+    DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, camera)));
     return demo_from_control(control_init(demo->host.control, control));
 }
 
