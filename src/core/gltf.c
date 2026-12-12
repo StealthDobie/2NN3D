@@ -21,8 +21,11 @@ static const cgltf_memory_options GLTF_MEMORY = {
 /* Publishes an asset only once the temporary document has been translated in full. */
 static gltf_status_t gltf_load(gltf_asset_t **out, gltf_source_t source);
 
-/* Translates cgltf's parse result into the loader's status vocabulary. */
+/* Parses a document within the remaining memory budget. */
 static gltf_status_t gltf_parse(cgltf_data **out, gltf_source_t source, size_t *remaining);
+
+/* Maps a cgltf parser result to the corresponding loader status. */
+static gltf_status_t gltf_translate_parse_result(cgltf_result result);
 
 /* Fills a zeroed asset. The caller destroys partial results on failure. */
 static gltf_status_t gltf_import(gltf_asset_t *asset, cgltf_data *data, const char *path);
@@ -131,11 +134,16 @@ static gltf_status_t gltf_parse(cgltf_data **out, gltf_source_t source, size_t *
     assert(out && remaining);
     cgltf_options options = { .memory = GLTF_MEMORY };
     options.memory.user_data = remaining;
-    cgltf_result result;
-    if (source.path)
-        result = cgltf_parse_file(&options, source.path, out);
-    else
-        result = cgltf_parse(&options, source.bytes, source.size, out);
+    if (source.path) {
+        cgltf_result result = cgltf_parse_file(&options, source.path, out);
+        return gltf_translate_parse_result(result);
+    }
+    cgltf_result result = cgltf_parse(&options, source.bytes, source.size, out);
+    return gltf_translate_parse_result(result);
+}
+
+static gltf_status_t gltf_translate_parse_result(cgltf_result result)
+{
     if (result == cgltf_result_file_not_found || result == cgltf_result_io_error)
         return GLTF_ERR_FILE;
     if (result == cgltf_result_out_of_memory)

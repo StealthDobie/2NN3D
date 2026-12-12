@@ -12,11 +12,6 @@ enum { GLTF_MAX_IMAGE_PX = 4096, GLTF_BASE64_GROUP = 4, GLTF_BASE64_BYTES = 3 };
 static const char GLTF_DATA[] = "data:";
 static const char GLTF_BASE64[] = ";base64,";
 
-typedef enum {
-    GLTF_IMAGE_INFO,
-    GLTF_IMAGE_PIXELS
-} gltf_image_step_t;
-
 /* Resolves a buffer view, an embedded data URI or a local image file. */
 static gltf_status_t gltf_read_image(gltf_image_t *out, size_t *remaining,
                                      const cgltf_image *image, const char *path);
@@ -33,9 +28,11 @@ static gltf_status_t gltf_decode_image_uri(gltf_image_t *out, size_t *remaining,
 static gltf_status_t gltf_decode_image(gltf_image_t *out, size_t *remaining,
                                        gltf_source_t source);
 
-/* Adapts the two stb input forms for the header and pixel passes. */
-static gltf_status_t gltf_read_bitmap(gltf_image_t *out, gltf_source_t source,
-                                      gltf_image_step_t step);
+/* Reads the dimensions from the image header without decoding pixels. */
+static gltf_status_t gltf_read_image_size(gltf_image_t *out, gltf_source_t source);
+
+/* Loads top-row-first RGBA pixels at the dimensions approved by the caller. */
+static gltf_status_t gltf_load_image_pixels(gltf_image_t *out, gltf_source_t source);
 
 gltf_status_t gltf_read_images(gltf_asset_t *asset, const cgltf_data *data, const char *path)
 {
@@ -132,7 +129,7 @@ static gltf_status_t gltf_decode_image(gltf_image_t *out, size_t *remaining,
                                        gltf_source_t source)
 {
     assert(out && remaining && (source.path || source.bytes));
-    gltf_status_t status = gltf_read_bitmap(out, source, GLTF_IMAGE_INFO);
+    gltf_status_t status = gltf_read_image_size(out, source);
     if (status != GLTF_OK)
         return status;
     if (out->width_px > GLTF_MAX_IMAGE_PX || out->height_px > GLTF_MAX_IMAGE_PX)
@@ -141,28 +138,33 @@ static gltf_status_t gltf_decode_image(gltf_image_t *out, size_t *remaining,
     status = gltf_charge_bytes(remaining, (size_t)out->height_px, stride);
     if (status != GLTF_OK)
         return status;
-    return gltf_read_bitmap(out, source, GLTF_IMAGE_PIXELS);
+    return gltf_load_image_pixels(out, source);
 }
 
-static gltf_status_t gltf_read_bitmap(gltf_image_t *out, gltf_source_t source,
-                                      gltf_image_step_t step)
+static gltf_status_t gltf_read_image_size(gltf_image_t *out, gltf_source_t source)
 {
     assert(out && (source.path || source.bytes));
     int width = 0;
     int height = 0;
+    int valid = 0;
+    if (source.path)
+        valid = stbi_info(source.path, &width, &height, NULL);
+    else
+        valid = stbi_info_from_memory(source.bytes, (int)source.size, &width, &height, NULL);
+    if (!valid || width <= 0 || height <= 0)
+        return GLTF_ERR_IMAGE;
+    out->width_px = width;
+    out->height_px = height;
+    return GLTF_OK;
+}
+
+static gltf_status_t gltf_load_image_pixels(gltf_image_t *out, gltf_source_t source)
+{
+    assert(out && (source.path || source.bytes));
+    assert(out->width_px > 0 && out->height_px > 0);
+    int width = 0;
+    int height = 0;
     int size = (int)source.size;
-    if (step == GLTF_IMAGE_INFO) {
-        int valid;
-        if (source.path)
-            valid = stbi_info(source.path, &width, &height, NULL);
-        else
-            valid = stbi_info_from_memory(source.bytes, size, &width, &height, NULL);
-        if (!valid || width <= 0 || height <= 0)
-            return GLTF_ERR_IMAGE;
-        out->width_px = width;
-        out->height_px = height;
-        return GLTF_OK;
-    }
     stbi_set_flip_vertically_on_load(0);
     if (source.path)
         out->pixels = stbi_load(source.path, &width, &height, NULL, GLTF_RGBA);

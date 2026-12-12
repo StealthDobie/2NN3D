@@ -302,17 +302,24 @@ static void test_gltf_box(scene_t *scene)
 
 static void test_gltf_unaligned(void)
 {
-    _Alignas(float) static uint8_t bytes[GLTF_TEST_BOX_CAPACITY + 1];
-    FILE *file = fopen(GLTF_TEST_BOX, "rb");
-    if (!test_check(file != NULL, "open Box bytes"))
+    uint8_t *bytes = malloc(GLTF_TEST_BOX_CAPACITY + 1);
+    if (!test_check(bytes != NULL, "allocate Box bytes"))
         return;
+    FILE *file = fopen(GLTF_TEST_BOX, "rb");
+    if (!test_check(file != NULL, "open Box bytes")) {
+        free(bytes);
+        return;
+    }
     size_t size = fread(bytes + 1, 1, GLTF_TEST_BOX_CAPACITY, file);
     bool complete = feof(file) && !ferror(file);
-    fclose(file);
-    if (!test_check(complete && size, "read complete Box bytes"))
+    int closed = fclose(file);
+    if (!test_check(complete && size && closed == 0, "read complete Box bytes")) {
+        free(bytes);
         return;
+    }
     gltf_asset_t *asset = NULL;
     gltf_status_t status = gltf_asset_create_memory(&asset, bytes + 1, size);
+    free(bytes);
     const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
     test_check(status == GLTF_OK && mesh && mesh->cpu.index_count == 36 &&
                mesh->cpu.vertex_count == 24, "unaligned Box imports from memory");
