@@ -51,6 +51,8 @@ static void test_physics_stale_node(void);
 static void test_physics_gravity(void);
 /* A driven body may step up onto a low box only with space for the raised shape. */
 static void test_physics_stair(physics_shape_t shape, float height, bool ceiling);
+/* A sphere can project over a step while its lower surface still clears the edge. */
+static void test_physics_riser(void);
 
 void test_physics_run(void)
 {
@@ -66,6 +68,49 @@ void test_physics_run(void)
     test_physics_stair(PHYSICS_SHAPE_AABB, 0.2f, false);
     test_physics_stair(PHYSICS_SHAPE_AABB, 0.3f, false);
     test_physics_stair(PHYSICS_SHAPE_AABB, 0.2f, true);
+    test_physics_riser();
+}
+
+static void test_physics_riser(void)
+{
+    /* At 0.48 m from the taller riser, the edge is 0.52 m from the sphere centre. */
+    static const struct {
+        float height, vx, vz, expected_vx, expected_y;
+        const char *name;
+    } cases[] = {
+        {0.2f, 0, 0, 0, 0.5f, "standing still beside a low step"},
+        {0.2f, 0, 2, 0, 0.5f, "passing along a low step"},
+        {0.2f, -1, 0, -1, 0.5f, "backing away from a low step"},
+        {0.2f, 3, 2, 3, 0.7f, "approaching a low step"},
+        {0.3f, 3, 2, 0, 0.5f, "sliding along a high step"},
+        {0.3f, 4, 0, 0, 0.5f, "a high step cannot launch the sphere"}
+    };
+    static scene_t scene;
+    static physics_world_t world;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        float half = cases[i].height / 2;
+        size_t node = NN_NONE, id = NN_NONE, obstacle = NN_NONE;
+        physics_desc_t box = {.shape = PHYSICS_SHAPE_AABB, .half_m = {1, half, 1}};
+        bool ready = scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK
+                  && test_add_root(&scene, &node, vec_make(0, 0.5f, 0))
+                  && test_physics_add(&world, &id, node, PHYSICS_SHAPE_SPHERE)
+                  && test_add_root(&scene, &box.node, vec_make(1.48f, half, 0))
+                  && physics_add(&world, &obstacle, box) == PHYSICS_OK;
+        if (!test_check(ready, "riser setup"))
+            return;
+        physics_body_t *body = &world.bodies[id];
+        body->on_ground = true;
+        body->velocity_mps = vec_make(cases[i].vx, 0, cases[i].vz);
+        body->motion = (physics_motion_t){
+            .step_height_m = 0.25f, .follow_ground = true, .own_friction = true
+        };
+        if (!test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "move"))
+            return;
+        vec3_t p = scene.nodes[node].position;
+        test_check(test_near(p.x, cases[i].expected_vx * PHYSICS_TEST_STEP_S) &&
+                   test_near(p.y, cases[i].expected_y) && test_near(body->velocity_mps.y, 0) &&
+                   test_near(p.z, cases[i].vz * PHYSICS_TEST_STEP_S), cases[i].name);
+    }
 }
 
 static void test_physics_gravity(void)

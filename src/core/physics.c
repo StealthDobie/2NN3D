@@ -74,9 +74,10 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
 /* Integrates every body. */
 static void physics_integrate_all(physics_world_t *world, vec3_t *positions, float dt_s);
 
-/* Test the horizontal footprint against a box at the candidate position. */
-static bool physics_over_box(const physics_body_t *body, vec3_t centre, vec3_t half,
-                             vec3_t box);
+/* Positive for an overlapping footprint. Boxes use a binary test. The squared margin
+ * for a sphere also tells whether the centre is moving closer to a riser. */
+static float physics_box_overlap(const physics_body_t *body, vec3_t centre, vec3_t half,
+                                 vec3_t box);
 /* Retry a rejected diagonal along the larger component first, breaking ties on X. */
 static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
                                vec3_t *positions, vec3_t before, vec3_t *after);
@@ -352,16 +353,16 @@ static void physics_integrate_all(physics_world_t *world, vec3_t *positions, flo
     }
 }
 
-static bool physics_over_box(const physics_body_t *body, vec3_t centre, vec3_t half,
-                             vec3_t box)
+static float physics_box_overlap(const physics_body_t *body, vec3_t centre, vec3_t half,
+                                 vec3_t box)
 {
     float dx = fabsf(centre.x - box.x) - half.x;
     float dz = fabsf(centre.z - box.z) - half.z;
     if (body->shape == PHYSICS_SHAPE_AABB)
-        return dx < body->half_m.x && dz < body->half_m.z;
+        return dx < body->half_m.x && dz < body->half_m.z ? 1.0f : 0.0f;
     dx = fmaxf(0, dx);
     dz = fmaxf(0, dz);
-    return dx * dx + dz * dz < body->radius_m * body->radius_m;
+    return body->radius_m * body->radius_m - (dx * dx + dz * dz);
 }
 
 static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
@@ -406,16 +407,21 @@ static bool physics_try_step(const physics_world_t *world, physics_body_t *body,
             continue;
         float top = positions[i].y + box->half_m.y;
         float bottom = positions[i].y - box->half_m.y;
-        bool end = physics_over_box(body, *after, box->half_m, positions[i]);
-        bool start = physics_over_box(body, before, box->half_m, positions[i]);
+        float end = physics_box_overlap(body, *after, box->half_m, positions[i]);
+        float start = physics_box_overlap(body, before, box->half_m, positions[i]);
         if (bottom >= head - PHYSICS_GAP_MIN) {
-            if (start || end)
+            if (start > 0 || end > 0)
                 ceiling = fminf(ceiling, bottom);
-        } else if (end && top >= floor) {
-            if (top - foot <= body->motion.step_height_m + PHYSICS_GAP_MIN) {
+        } else if (end > 0 && top >= floor) {
+            /* A sphere can overhang a riser without touching it. Keep existing support,
+             * but only step up or block the motion when moving into the riser. */
+            float rise = top - foot;
+            if (body->shape == PHYSICS_SHAPE_SPHERE && rise > PHYSICS_SLOP_M && end <= start)
+                continue;
+            if (rise <= body->motion.step_height_m + PHYSICS_GAP_MIN) {
                 floor = top;
                 supported = true;
-            } else if (!start && body->motion.step_height_m > 0) {
+            } else if (end > start && body->motion.step_height_m > 0) {
                 blocked = true;
             }
         }
