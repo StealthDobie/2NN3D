@@ -32,9 +32,11 @@ typedef struct {
     float penetration_m;
 } physics_hit_t;
 
+/* A box projection keeps the unsigned axis until all three projections overlap. */
 typedef struct {
-    float overlap;
-    vec3_t normal;
+    vec3_t positive;
+    float delta_m;
+    float overlap_m;
 } physics_axis_t;
 
 /* Finds the first vacancy or the append position. */
@@ -65,11 +67,19 @@ static physics_status_t physics_validate_body(const physics_world_t *world, size
 /* Rejects a step that cannot run. */
 static physics_status_t physics_validate_step(const physics_world_t *world, float dt_s);
 
-/* Copies root positions out of the scene. Fails when a body is not a root. */
+/* Fills the position array from a borrowed world. Invalid roots fail before integration. */
 static physics_status_t physics_pull(const physics_world_t *world, vec3_t *positions);
 
-/* Writes positions back onto root nodes. */
+/* Reads the current centre from a borrowed scene into a required output.
+ * Returns PHYSICS_ERR_SCENE for a stale reference or a parented node. */
+static physics_status_t physics_read_root(const scene_t *scene, vec3_t *out, nn_ref_t ref);
+
+/* Applies the required solved positions to a borrowed world. Propagates scene write errors. */
 static physics_status_t physics_push(physics_world_t *world, const vec3_t *positions);
+
+/* Writes the centre of a resolved root in the borrowed scene, preserving its pose mode.
+ * Returns PHYSICS_ERR_SCENE if the scene rejects the write. */
+static physics_status_t physics_write_root(scene_t *scene, size_t slot, vec3_t position);
 
 /* Integrates every body. */
 static void physics_integrate_all(physics_world_t *world, vec3_t *positions, float dt_s);
@@ -84,28 +94,36 @@ static void physics_clamp_horizontal(physics_body_t *body);
 /* Damps horizontal speed while coasting on the ground. */
 static void physics_damp_ground(physics_body_t *body, float dt_s);
 
-/* Resolves every body against the heightfield. NULL terrain skips this. */
+/* Resolves dynamic bodies against the heightfield. NULL terrain skips this. */
 static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
                                 const terrain_t *terrain);
 
-/* Pushes one body out of the heightfield along the surface normal. */
+/* Corrects height at the body's centre and removes velocity into the slope. */
 static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
                                     const terrain_t *terrain);
 
 /* Lowest point of the shape. */
 static float physics_bottom(vec3_t position, const physics_body_t *body);
 
-/* Solves pair contacts for a fixed iteration count. */
-static void physics_solve_all(physics_world_t *world, vec3_t *positions);
+/* Solves pair contacts and repairs any resulting terrain penetration. */
+static void physics_solve_all(physics_world_t *world, vec3_t *positions,
+                              const terrain_t *terrain);
 
-/* One Jacobi pass over unique pairs. */
-static void physics_solve_pass(physics_world_t *world, vec3_t *positions);
+/* One sequential pass over unique pairs. */
+static void physics_solve_pass(physics_world_t *world, vec3_t *positions,
+                               const terrain_t *terrain);
 
 /* Solves each occupied pair whose first slot is first. */
-static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first);
+static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first,
+                                    const terrain_t *terrain);
 
 /* Separates one overlapping pair and applies an impulse. */
-static void physics_solve_pair(physics_participant_t a, physics_participant_t b);
+static void physics_solve_pair(physics_participant_t a, physics_participant_t b,
+                               const terrain_t *terrain);
+
+/* Rechecks the floor only when separation could have pushed the body into it. */
+static void physics_recheck_terrain(physics_participant_t part, vec3_t before,
+                                    const terrain_t *terrain);
 
 /* True when the shapes overlap. Normal points from A toward B. */
 static bool physics_contact(physics_hit_t *out, physics_shape_pose_t a,
@@ -119,18 +137,15 @@ static bool physics_sphere_sphere(physics_hit_t *out, physics_shape_pose_t a,
 static bool physics_aabb_aabb(physics_hit_t *out, physics_shape_pose_t a,
                               physics_shape_pose_t b);
 
+/* Projects the box pair onto one positive unit axis. */
+static physics_axis_t physics_overlap_axis(float delta_m, float reach_m, vec3_t positive);
+
 /* Sphere A versus AABB B. */
 static bool physics_sphere_aabb(physics_hit_t *out, physics_shape_pose_t sphere,
                                 physics_shape_pose_t box);
 
 /* Sphere center inside the box. */
 static bool physics_sphere_inside(vec3_t local, vec3_t half, float radius_m, physics_hit_t *out);
-
-/* One separating axis. Positive normal follows the sign of delta. */
-static physics_axis_t physics_overlap_axis(float delta, float reach, vec3_t positive);
-
-/* Picks the shallowest overlapping axis. */
-static physics_hit_t physics_shallowest(physics_axis_t x, physics_axis_t y, physics_axis_t z);
 
 /* Moves the pair apart along normal. */
 static void physics_separate(physics_participant_t a, physics_participant_t b, physics_hit_t hit);
@@ -249,7 +264,7 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     PHYSICS_TRY(physics_pull(world, positions));
     physics_integrate_all(world, positions, dt_s);
     physics_terrain_all(world, positions, terrain);
-    physics_solve_all(world, positions);
+    physics_solve_all(world, positions, terrain);
     return physics_push(world, positions);
 }
 
@@ -307,21 +322,29 @@ static physics_status_t physics_validate_step(const physics_world_t *world, floa
 
 static physics_status_t physics_pull(const physics_world_t *world, vec3_t *positions)
 {
-    assert(positions != NULL);
+    assert(world != NULL && positions != NULL);
+    assert(world->count <= PHYSICS_MAX_BODIES);
     for (size_t idx = 0; idx < world->count; idx++) {
-        const scene_t *scene = world->scene;
         const physics_body_t *body = &world->bodies[idx];
-
         if (!body->occupied)
             continue;
-        size_t slot = NN_NONE;
-        if (scene_resolve_ref(scene, &slot, body->node) != SCENE_OK)
-            return PHYSICS_ERR_SCENE;
-        const scene_node_t *node = &scene->nodes[slot];
-        if (!nn_is_none(node->parent))
-            return PHYSICS_ERR_SCENE;
-        positions[idx] = node->position;
+        PHYSICS_TRY(physics_read_root(world->scene, &positions[idx], body->node));
     }
+    return PHYSICS_OK;
+}
+
+static physics_status_t physics_read_root(const scene_t *scene, vec3_t *out, nn_ref_t ref)
+{
+    assert(scene != NULL && out != NULL);
+    size_t slot = NN_NONE;
+    scene_status_t status = scene_resolve_ref(scene, &slot, ref);
+    if (status != SCENE_OK)
+        return PHYSICS_ERR_SCENE;
+    const scene_node_t *node = &scene->nodes[slot];
+    if (!nn_is_none(node->parent))
+        return PHYSICS_ERR_SCENE;
+    /* A frame may run several fixed steps before rebuilding world matrices. */
+    *out = node->pose == SCENE_POSE_MANUAL ? mat_translation(node->local) : node->position;
     return PHYSICS_OK;
 }
 
@@ -339,32 +362,47 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
     if (terrain == NULL)
         return;
     for (size_t idx = 0; idx < world->count; idx++) {
-        if (world->bodies[idx].occupied)
+        if (world->bodies[idx].occupied && world->bodies[idx].inverse_mass > 0)
             physics_resolve_terrain(&world->bodies[idx], &positions[idx], terrain);
     }
 }
 
-static void physics_solve_all(physics_world_t *world, vec3_t *positions)
+static void physics_solve_all(physics_world_t *world, vec3_t *positions,
+                              const terrain_t *terrain)
 {
     for (size_t iter = 0; iter < (size_t)PHYSICS_SOLVE_ITERS; iter++)
-        physics_solve_pass(world, positions);
+        physics_solve_pass(world, positions, terrain);
 }
 
 static physics_status_t physics_push(physics_world_t *world, const vec3_t *positions)
 {
+    assert(world != NULL && positions != NULL);
+    assert(world->count <= PHYSICS_MAX_BODIES);
     for (size_t idx = 0; idx < world->count; idx++) {
         if (!world->bodies[idx].occupied)
             continue;
         /* Sloped terrain and pair impulses can add horizontal speed after integration. */
         physics_clamp_horizontal(&world->bodies[idx]);
         /* physics_pull resolved every live reference. No step phase changes membership. */
-        scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node.slot,
-                                                   positions[idx]);
-
-        if (status != SCENE_OK)
-            return PHYSICS_ERR_SCENE;
+        size_t slot = world->bodies[idx].node.slot;
+        PHYSICS_TRY(physics_write_root(world->scene, slot, positions[idx]));
     }
     return PHYSICS_OK;
+}
+
+static physics_status_t physics_write_root(scene_t *scene, size_t slot, vec3_t position)
+{
+    assert(scene != NULL && slot < scene->count);
+    const scene_node_t *node = &scene->nodes[slot];
+    assert(node->occupied && nn_is_none(node->parent));
+    scene_status_t status = SCENE_OK;
+    if (node->pose == SCENE_POSE_MANUAL) {
+        mat4_t local = mat_replace_translation(node->local, position);
+        status = scene_set_local(scene, slot, local);
+    } else {
+        status = scene_set_position(scene, slot, position);
+    }
+    return status == SCENE_OK ? PHYSICS_OK : PHYSICS_ERR_SCENE;
 }
 
 static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_t gravity,
@@ -396,10 +434,7 @@ static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
 {
     float ground = 0.0f;
 
-    if (terrain_height(terrain, &ground, position->x, position->z) != TERRAIN_OK)
-        return;
-    vec3_t normal = vec_up();
-    if (terrain_normal(terrain, &normal, position->x, position->z) != TERRAIN_OK)
+    if (terrain_surface_height(terrain, &ground, position->x, position->z) != TERRAIN_OK)
         return;
     float sink = ground - physics_bottom(*position, body);
     if (sink <= 0.0f) {
@@ -407,31 +442,34 @@ static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
             body->on_ground = true;
         return;
     }
-    if (normal.y < PHYSICS_NORMAL_Y_MIN) {
-        position->y += sink;
+    /* Moving along a smoothed normal can shift the centre onto a higher triangle. */
+    position->y += sink;
+    body->on_ground = true;
+    vec3_t normal = vec_up();
+    if (terrain_normal(terrain, &normal, position->x, position->z) != TERRAIN_OK ||
+        normal.y < PHYSICS_NORMAL_Y_MIN) {
         if (body->velocity_mps.y < 0.0f)
             body->velocity_mps.y = 0.0f;
-        body->on_ground = true;
         return;
     }
-    *position = vec_add(*position, vec_scale(normal, sink / normal.y));
     float into = vec_dot(body->velocity_mps, normal);
     if (into < 0.0f)
         body->velocity_mps = vec_sub(body->velocity_mps, vec_scale(normal, into));
-    body->on_ground = true;
     assert(physics_bottom(*position, body) + PHYSICS_SLOP_M >= ground - PHYSICS_SLOP_M);
 }
 
-static void physics_solve_pass(physics_world_t *world, vec3_t *positions)
+static void physics_solve_pass(physics_world_t *world, vec3_t *positions,
+                               const terrain_t *terrain)
 {
     assert(world != NULL && positions != NULL);
     for (size_t first = 0; first < world->count; first++) {
         if (world->bodies[first].occupied)
-            physics_solve_neighbors(world, positions, first);
+            physics_solve_neighbors(world, positions, first, terrain);
     }
 }
 
-static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first)
+static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first,
+                                    const terrain_t *terrain)
 {
     assert(world != NULL && positions != NULL && first < world->count);
     physics_participant_t a = { .body = &world->bodies[first], .position = &positions[first] };
@@ -439,7 +477,7 @@ static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, s
         if (!world->bodies[next].occupied)
             continue;
         physics_participant_t b = { .body = &world->bodies[next], .position = &positions[next] };
-        physics_solve_pair(a, b);
+        physics_solve_pair(a, b, terrain);
     }
 }
 
@@ -477,7 +515,8 @@ static float physics_bottom(vec3_t position, const physics_body_t *body)
     return position.y - body->radius_m;
 }
 
-static void physics_solve_pair(physics_participant_t a, physics_participant_t b)
+static void physics_solve_pair(physics_participant_t a, physics_participant_t b,
+                               const terrain_t *terrain)
 {
     assert(a.body != NULL && b.body != NULL);
     assert(a.position != NULL && b.position != NULL);
@@ -493,6 +532,22 @@ static void physics_solve_pair(physics_participant_t a, physics_participant_t b)
     physics_apply_impulse(a.body, b.body, hit.normal, restitution);
     physics_apply_friction(a.body, b.body, hit.normal);
     physics_mark_ground(a.body, b.body, hit.normal);
+    if (terrain != NULL && hit.penetration_m > PHYSICS_SLOP_M) {
+        physics_recheck_terrain(a, first.position, terrain);
+        physics_recheck_terrain(b, second.position, terrain);
+    }
+}
+
+static void physics_recheck_terrain(physics_participant_t part, vec3_t before,
+                                    const terrain_t *terrain)
+{
+    assert(part.body != NULL && part.position != NULL);
+    assert(terrain != NULL);
+    if (part.body->inverse_mass == 0)
+        return;
+    vec3_t after = *part.position;
+    if (after.x != before.x || after.z != before.z || after.y < before.y)
+        physics_resolve_terrain(part.body, part.position, terrain);
 }
 
 static bool physics_contact(physics_hit_t *out, physics_shape_pose_t a,
@@ -591,16 +646,36 @@ static bool physics_aabb_aabb(physics_hit_t *out, physics_shape_pose_t a,
                               physics_shape_pose_t b)
 {
     assert(a.body != NULL && b.body != NULL);
+    assert(out != NULL);
     vec3_t delta = vec_sub(b.position, a.position);
     vec3_t reach = vec_add(a.body->half_m, b.body->half_m);
-    physics_axis_t x = physics_overlap_axis(delta.x, reach.x, vec_make(1.0f, 0.0f, 0.0f));
-    physics_axis_t y = physics_overlap_axis(delta.y, reach.y, vec_up());
-    physics_axis_t z = physics_overlap_axis(delta.z, reach.z, vec_make(0.0f, 0.0f, 1.0f));
-
-    if (x.overlap <= 0.0f || y.overlap <= 0.0f || z.overlap <= 0.0f)
+    physics_axis_t x = physics_overlap_axis(delta.x, reach.x, (vec3_t){1, 0, 0});
+    if (x.overlap_m <= 0)
         return false;
-    *out = physics_shallowest(x, y, z);
+    physics_axis_t y = physics_overlap_axis(delta.y, reach.y, (vec3_t){0, 1, 0});
+    if (y.overlap_m <= 0)
+        return false;
+    physics_axis_t z = physics_overlap_axis(delta.z, reach.z, (vec3_t){0, 0, 1});
+    if (z.overlap_m <= 0)
+        return false;
+
+    /* Preserve X, Y, Z tie order and the sign of zero on a negative normal. */
+    physics_axis_t best = y.overlap_m < x.overlap_m ? y : x;
+    if (z.overlap_m < best.overlap_m)
+        best = z;
+    out->penetration_m = best.overlap_m;
+    out->normal = vec_scale(best.positive, best.delta_m >= 0 ? 1.0f : -1.0f);
     return true;
+}
+
+static physics_axis_t physics_overlap_axis(float delta_m, float reach_m, vec3_t positive)
+{
+    assert(vec_dot(positive, positive) == 1);
+    return (physics_axis_t){
+        .positive = positive,
+        .delta_m = delta_m,
+        .overlap_m = reach_m - fabsf(delta_m)
+    };
 }
 
 static bool physics_sphere_aabb(physics_hit_t *out, physics_shape_pose_t sphere,
@@ -620,26 +695,6 @@ static bool physics_sphere_aabb(physics_hit_t *out, physics_shape_pose_t sphere,
     out->normal = vec_scale(delta, -1.0f / dist);
     out->penetration_m = sphere.body->radius_m - dist;
     return true;
-}
-
-static physics_axis_t physics_overlap_axis(float delta, float reach, vec3_t positive)
-{
-    return (physics_axis_t){ .overlap = reach - fabsf(delta),
-                             .normal = delta >= 0 ? positive : vec_scale(positive, -1.0f) };
-}
-
-static physics_hit_t physics_shallowest(physics_axis_t x, physics_axis_t y, physics_axis_t z)
-{
-    physics_hit_t hit = { .normal = x.normal, .penetration_m = x.overlap };
-    if (y.overlap < hit.penetration_m) {
-        hit.normal = y.normal;
-        hit.penetration_m = y.overlap;
-    }
-    if (z.overlap < hit.penetration_m) {
-        hit.normal = z.normal;
-        hit.penetration_m = z.overlap;
-    }
-    return hit;
 }
 
 static bool physics_sphere_inside(vec3_t local, vec3_t half, float radius_m, physics_hit_t *out)

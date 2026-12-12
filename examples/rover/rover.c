@@ -39,7 +39,7 @@ static const char ROVER_GRAYSCALE[] =
             return rover_try_s_;              \
     } while (0)
 
-/* Shows the selected camera mode over the 3D view. */
+/* Labels the active gust or camera mode on a live rover. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
 
 /* Opens the GL window. Fails with ROVER_ERR_WINDOW. */
@@ -143,6 +143,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
 
     if (scene_interpolate(&rover->scene, &rover->presentation, rover->render_alpha) != SCENE_OK)
         return ROVER_ERR_DRAW;
+    camera_obstacles_t obstacles = { .world = &rover->physics, .terrain = &rover->demo.terrain };
+    camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
+    if (camera != CAMERA_OK)
+        return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
     render_pass_t pass = {
         .scene = &rover->presentation,
         .camera = &rover->camera,
@@ -170,7 +174,9 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel, background);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD panel", (int)status);
-    const char *mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
+    const char *mode = windsock_label(&rover->demo.windsock);
+    if (mode == NULL)
+        mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
     status = render_draw_hud_text(&rover->renderer, view, mode, label);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);
