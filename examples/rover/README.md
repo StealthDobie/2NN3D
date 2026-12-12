@@ -24,7 +24,9 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | R | Reset |
 | Esc | Quit |
 
-F8 shows the vignette even when bloom needs to bypass an 8-bit target. The timing view
+To see the glow, use F7 to select AUTO LIGHT 4X and press F8 once. Look along the
+ridge against the sky or the sunlit edges of the crates. Press F8 again
+to darken the corners with a vignette. This still works on an 8-bit target. The timing view
 reports the most recent GPU times for bloom, display output and game effects in milliseconds.
 N/A means no measurement is available for that group.
 

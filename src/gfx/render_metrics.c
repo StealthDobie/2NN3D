@@ -25,6 +25,11 @@ static void render_timer_probe(render_timer_t *timer);
 /* Discard every pending interval on WebGL disjoint, otherwise poll just this query. */
 static void render_timer_poll(renderer_t *renderer, render_timer_t *timer);
 
+#ifdef __EMSCRIPTEN__
+/* Discard invalid samples from a borrowed timer without releasing its query. */
+static void render_timer_reset(render_timer_t *timer);
+#endif
+
 void render_bind_program(renderer_t *renderer, shader_t shader)
 {
     assert(renderer != NULL);
@@ -103,19 +108,15 @@ static void render_timer_probe(render_timer_t *timer)
 
 static void render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 {
-    assert(timer != NULL && timer->query != 0);
+    assert(renderer != NULL && timer != NULL && timer->query != 0);
 #ifdef __EMSCRIPTEN__
     GLboolean disjoint = GL_FALSE;
     glGetBooleanv(GL_GPU_DISJOINT_EXT, &disjoint);
     if (disjoint) {
         /* Reading the disjoint flag consumes it for the context, not just this query. */
-        renderer->timer.pending = false;
-        renderer->timer.has_result = false;
-        renderer->timer.last_ns = 0;
+        render_timer_reset(&renderer->timer);
         for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
-            renderer->stage_timers[i].pending = false;
-            renderer->stage_timers[i].has_result = false;
-            renderer->stage_timers[i].last_ns = 0;
+            render_timer_reset(&renderer->stage_timers[i]);
             renderer->stats.stages[i] = (perf_stage_t){0};
         }
         return;
@@ -139,3 +140,13 @@ static void render_timer_poll(renderer_t *renderer, render_timer_t *timer)
     timer->has_result = true;
     timer->pending = false;
 }
+
+#ifdef __EMSCRIPTEN__
+static void render_timer_reset(render_timer_t *timer)
+{
+    assert(timer != NULL);
+    timer->pending = false;
+    timer->has_result = false;
+    timer->last_ns = 0;
+}
+#endif

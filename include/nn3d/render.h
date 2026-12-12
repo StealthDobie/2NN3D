@@ -15,8 +15,9 @@
 
 enum {
     RENDER_BLOOM_LEVELS = 5,
+    RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS,
     RENDER_GAME_STAGES = 4,
-    RENDER_POOL_TARGETS = 2 * RENDER_BLOOM_LEVELS + RENDER_GAME_STAGES,
+    RENDER_POOL_TARGETS = RENDER_BLOOM_STAGES + RENDER_GAME_STAGES,
     RENDER_CIRCLE_SEGMENTS = 16,
     RENDER_RINGS = 3,
     RENDER_RING_VERTS = RENDER_CIRCLE_SEGMENTS * 2,
@@ -233,6 +234,10 @@ const char *render_device_name(void);
 
 /* Diagnostic read of the current context's GL error flag. Consumes one pending error. */
 bool render_device_is_ok(void);
+
+/* Count recorded names still live in the current context. Pass zero for unused names.
+ * A deleted name may refer to a new object after another allocation. */
+size_t render_device_count_objects(uint32_t texture, uint32_t framebuffer, uint32_t renderbuffer);
 
 /* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
  * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */

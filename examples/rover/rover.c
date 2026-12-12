@@ -362,7 +362,7 @@ static const char *rover_select_bloom_label(const rover_t *rover)
     if (rover->demo.bloom == DEMO_BLOOM_OFF)
         return NULL;
     bool lens = rover->demo.bloom != DEMO_BLOOM_ON;
-    if (!rover->renderer.pool_used || !rover->renderer.pool[0].floating)
+    if (!rover->renderer.stats.bloom_active)
         return lens ? "LENS" : "BLOOM - N/A";
     return lens ? "BLOOM / LENS" : "BLOOM";
 }
