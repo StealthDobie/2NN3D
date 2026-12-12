@@ -44,6 +44,8 @@ static void test_replay(void);
 static void test_queue(void);
 /* Check byte order, wrap, bounded decoding and packet length rejection. */
 static void test_packet(void);
+/* Preserve first arrivals interleaved with missing ticks at every user width. */
+static void test_holes(void);
 /* Validate the fixed-step path under seeded datagram loss and delay. */
 static void test_loop(uint32_t delay, uint32_t loss, bool impulse);
 
@@ -235,6 +237,57 @@ static void test_packet(void)
     }
 }
 
+static void test_holes(void)
+{
+    for (unsigned width = 0; width <= PREDICTION_USER_BYTES; ++width) {
+        reset(UINT16_MAX - 1, 0);
+        /* Reuse real queue slots. Unused user bytes must not leak from the prior lap. */
+        uint16_t prior = UINT16_MAX - 1 - PREDICTION_WINDOW;
+        CHECK(prediction_buffer_init(&server, prior, 0) == PREDICTION_OK);
+        for (unsigned i = 1; i <= PREDICTION_WINDOW; ++i) {
+            prediction_command_t old = {.tick = (uint16_t)(prior + i)};
+            memset(old.user, 1, sizeof(old.user));
+            CHECK(prediction_buffer_put(&server, old) == PREDICTION_OK);
+            CHECK(prediction_buffer_take(&server, &old) == PREDICTION_OK);
+        }
+        prediction_command_t expected[REDUNDANCY];
+        for (unsigned i = 0; i < REDUNDANCY; ++i) {
+            uint16_t tick = (uint16_t)(UINT16_MAX + i);
+            prediction_command_t cmd = {.tick = tick, .buttons = 1};
+            if (i == 0) {
+                cmd.forward = -PREDICTION_AXIS_MAX;
+                if (width)
+                    cmd.user[width - 1] = 1;
+            }
+            CHECK(prediction_push(&client, cmd) == PREDICTION_OK);
+            if (i % 2) {
+                cmd.buttons = 0;
+                cmd.user[0] = 2;
+                CHECK(prediction_buffer_put(&server, cmd) == PREDICTION_OK);
+            }
+            expected[i] = cmd;
+        }
+        uint8_t packet[PREDICTION_HEADER_BYTES + REDUNDANCY * PREDICTION_COMMAND_BYTES];
+        size_t size;
+        CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &size) ==
+              PREDICTION_OK);
+        CHECK(packet[3] == width);
+        /* Force -32768 on the oldest record, bypassing the sender's axis clamp. */
+        size_t record = (size - PREDICTION_HEADER_BYTES) / REDUNDANCY;
+        packet[size - record] = 0;
+        CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_OK);
+        CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_STALE);
+        for (unsigned i = 0; i < REDUNDANCY; ++i) {
+            prediction_command_t got;
+            CHECK(prediction_buffer_take(&server, &got) == PREDICTION_OK);
+            CHECK(got.tick == expected[i].tick && got.buttons == expected[i].buttons);
+            CHECK(got.forward == expected[i].forward);
+            CHECK(!memcmp(got.user, expected[i].user, sizeof(got.user)));
+        }
+        CHECK(!server.missing);
+    }
+}
+
 static void test_loop(uint32_t delay, uint32_t loss, bool impulse)
 {
     reset(0, 0);
@@ -333,6 +386,7 @@ int main(void)
     test_replay();
     test_queue();
     test_packet();
+    test_holes();
     test_loop(0, 0, false);
     test_loop(200, LOSS_RATE, false);
     test_loop(200, 0, true);

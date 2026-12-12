@@ -13,10 +13,14 @@ enum {
     PERF_DECIMAL_BASE = 10,
     PERF_DECIMAL_BYTES = 22, /* 20 digits of a uint64_t, a point, and the terminator. */
     PERF_MS_PLACES = 2,
-    PERF_FPS_PLACES = 1
+    PERF_FPS_PLACES = 1,
+    PERF_RATE_PLACES = 2,
+    PERF_ERROR_PLACES = 6
 };
 static const double PERF_NS_PER_HUNDREDTH_MS = 10000.0;
 static const double PERF_TENTH_FPS_NUMERATOR = 1.0e10;
+static const double PERF_RATE_SCALE = 100.0;
+static const double PERF_ERROR_SCALE = 1.0e6;
 
 typedef struct {
     char text[PERF_DECIMAL_BYTES];
@@ -74,6 +78,37 @@ perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summa
     return PERF_OK;
 }
 
+perf_status_t perf_build_prediction_overlay(hud_batch_t *batch, const perf_summary_t *summary,
+                                            const prediction_stats_t *sample,
+                                            hud_text_style_t style)
+{
+    if (!sample)
+        return perf_build_overlay(batch, summary, style);
+    if (!batch || (!sample->has_client && !sample->has_server))
+        return PERF_ERR_ARG;
+    double rate = sample->has_client ? sample->corrections_per_s * PERF_RATE_SCALE : 0;
+    double error = sample->has_client ? sample->mean_error * PERF_ERROR_SCALE : 0;
+    if (!(rate >= 0 && rate < (double)UINT64_MAX && error >= 0 && error < (double)UINT64_MAX))
+        return PERF_ERR_ARG;
+    size_t start = batch->count;
+    perf_status_t status = perf_build_overlay(batch, summary, style);
+    if (status != PERF_OK)
+        return status;
+    perf_decimal_t corrections = perf_decimal(perf_round(rate), PERF_RATE_PLACES);
+    perf_decimal_t mean = perf_decimal(perf_round(error), PERF_ERROR_PLACES);
+    perf_decimal_t repeats = perf_decimal(sample->repeats, 0);
+    const char *row[PERF_ROW_PARTS] = {
+        "CORR/S ", sample->has_client ? corrections.text : "N/A",
+        " MEAN ERR ", sample->has_client ? mean.text : "N/A",
+        " REPEATS ", sample->has_server ? repeats.text : "N/A"
+    };
+    style.y += (float)(PERF_OVERLAY_ROWS * PERF_LINE_HEIGHT) * style.pixel_size;
+    status = perf_append_row(batch, row, style);
+    if (status != PERF_OK)
+        batch->count = start;
+    return status;
+}
+
 static uint64_t perf_round(double value)
 {
     assert(value >= 0);
@@ -82,7 +117,7 @@ static uint64_t perf_round(double value)
 
 static perf_decimal_t perf_decimal(uint64_t scaled, size_t fraction)
 {
-    assert(fraction <= PERF_MS_PLACES);
+    assert(fraction <= PERF_ERROR_PLACES);
     perf_decimal_t number = {0};
     size_t pos = sizeof(number.text) - 1;
     for (size_t digit = 0; digit < PERF_DECIMAL_BYTES - 1; digit++) {

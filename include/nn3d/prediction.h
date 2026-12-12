@@ -123,10 +123,14 @@ typedef struct {
     double corrections_per_s, mean_error;
     uint64_t corrections, repeats;
     double total_error;
+    bool has_client, has_server;
 } prediction_stats_t;
 
-/* Sample totals into a caller-owned interval counter. Zero it at session start
- * or after resync. Pass NULL for an absent client or server. No clock is read. */
+/* Zero the sample at session start or after resync. The rate and mean describe
+ * corrections since the previous client sample. Pass the elapsed seconds since
+ * that sample when resuming. Repeats are the server's running total.
+ * Pass NULL for an absent side. Availability distinguishes missing data from zero.
+ * No clock is read. An invalid interval leaves the previous sample intact. */
 prediction_status_t prediction_sample(prediction_stats_t *stats, const prediction_t *client,
                                       const prediction_buffer_t *server, double elapsed_s);
 

@@ -225,6 +225,14 @@ prediction_status_t prediction_pack(const prediction_t *client, unsigned limit, 
     for (unsigned i = 0; i < n && width < PREDICTION_USER_BYTES; ++i) {
         const uint8_t *user = pending(client, i)->user;
         unsigned end = PREDICTION_USER_BYTES;
+        /* Skip zero tails a word at a time, independent of alignment and byte order. */
+        while (end >= width + sizeof(uint64_t)) {
+            uint64_t tail;
+            memcpy(&tail, user + end - sizeof(tail), sizeof(tail));
+            if (tail)
+                break;
+            end -= (unsigned)sizeof(tail);
+        }
         while (end > width && !user[end - 1])
             --end;
         width = end;
@@ -270,15 +278,23 @@ prediction_status_t prediction_buffer_receive(prediction_buffer_t *buffer,
     const uint8_t *p = src + PREDICTION_HEADER_BYTES;
     prediction_status_t status = PREDICTION_STALE;
     for (unsigned i = 0; i < n && i < gap; ++i, p += stride) {
-        prediction_command_t cmd = {
-            .tick = (uint16_t)(newest - i),
-            .forward = read_signed(p), .strafe = read_signed(p + STRAFE),
-            .yaw = read_signed(p + YAW), .pitch = read_signed(p + PITCH),
-            .buttons = read_pair(p + BUTTON_LO) | ((uint32_t)read_pair(p + BUTTON_HI) << WORD_BITS)
-        };
-        memcpy(cmd.user, p + USER, width);
-        if (prediction_buffer_put(buffer, cmd) == PREDICTION_OK)
-            status = PREDICTION_OK;
+        /* The validated window maps each candidate tick to a distinct slot. */
+        uint16_t tick = (uint16_t)(newest - i);
+        size_t index = tick % PREDICTION_WINDOW;
+        if (buffer->present[index])
+            continue;
+        prediction_command_t *cmd = &buffer->queue[index];
+        cmd->tick = tick;
+        cmd->forward = axis(read_signed(p));
+        cmd->strafe = axis(read_signed(p + STRAFE));
+        cmd->yaw = read_signed(p + YAW);
+        cmd->pitch = read_signed(p + PITCH);
+        cmd->buttons = read_pair(p + BUTTON_LO) | ((uint32_t)read_pair(p + BUTTON_HI) << WORD_BITS);
+        memset(cmd->user, 0, sizeof(cmd->user));
+        if (width)
+            memcpy(cmd->user, p + USER, width);
+        buffer->present[index] = true;
+        status = PREDICTION_OK;
     }
     return status;
 }
@@ -288,15 +304,21 @@ prediction_status_t prediction_sample(prediction_stats_t *stats, const predictio
 {
     if (!stats || (!client && !server) || !isfinite(elapsed_s) || elapsed_s <= 0)
         return PREDICTION_INVALID;
-    uint64_t corrections = client ? client->corrections : 0;
-    double total = client ? client->total_error : 0;
-    if (corrections < stats->corrections || total < stats->total_error)
+    /* Server-only reads must not discard the client's last sampled totals. */
+    uint64_t corrections = client ? client->corrections : stats->corrections;
+    double total = client ? client->total_error : stats->total_error;
+    if (!isfinite(total) || corrections < stats->corrections || total < stats->total_error)
         return PREDICTION_INVALID;
     double count = (double)(corrections - stats->corrections);
+    double rate = count / elapsed_s;
+    if (!isfinite(rate))
+        return PREDICTION_INVALID;
     stats->mean_error = count > 0 ? (total - stats->total_error) / count : 0;
-    stats->corrections_per_s = count / elapsed_s;
+    stats->corrections_per_s = rate;
     stats->corrections = corrections;
     stats->total_error = total;
     stats->repeats = server ? server->repeats : 0;
+    stats->has_client = client != NULL;
+    stats->has_server = server != NULL;
     return PREDICTION_OK;
 }
