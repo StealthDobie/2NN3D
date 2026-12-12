@@ -1,6 +1,7 @@
 /* bloom.c: check a bright quad, target reuse and display-stage ordering. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,9 @@ static gpu_status_t gpu_bloom_check_size(game_t *game, size_t *live, renderer_t 
 
 /* Vary the input and viewport of the two-stage vignette. */
 static gpu_status_t gpu_bloom_check_chain(gpu_bloom_t *fixture, game_t *game, render_pass_t pass);
+
+/* Reject nonfinite shader inputs and blend weights outside the unit interval. */
+static gpu_status_t gpu_bloom_check_values(renderer_t *renderer, render_pass_t pass);
 
 /* Bad stage count, scale or input must fail before borrowing an invalid program. */
 static gpu_status_t gpu_bloom_check_invalid(renderer_t *renderer, render_pass_t pass);
@@ -342,7 +346,26 @@ static gpu_status_t gpu_bloom_check_chain(gpu_bloom_t *fixture, game_t *game, re
         return GPU_ERR_PICTURE;
     printf("PASS two resizes, %zu target objects, vignette center %d corner %d\n",
            live, center, corner);
+    status = gpu_bloom_check_values(renderer, pass);
+    if (status != GPU_OK)
+        return status;
     return gpu_bloom_check_invalid(renderer, pass);
+}
+
+static gpu_status_t gpu_bloom_check_values(renderer_t *renderer, render_pass_t pass)
+{
+    assert(renderer != NULL && pass.stages != NULL);
+    static const float invalid[] = {-1, 1.01f, NAN};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        pass.env.bloom_strength = invalid[i];
+        render_status_t status = render_draw(renderer, &pass);
+        if (status != RENDER_ERR_ARG)
+            return GPU_ERR_PICTURE;
+    }
+    pass.env.bloom_strength = GPU_BLOOM_STRENGTH;
+    pass.time_s = INFINITY;
+    render_status_t status = render_draw(renderer, &pass);
+    return status == RENDER_ERR_ARG ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_bloom_check_invalid(renderer_t *renderer, render_pass_t pass)

@@ -52,6 +52,15 @@ static const char *const ROVER_OUTPUT_LABELS[DEMO_OUTPUT_COUNT] = {
     [DEMO_OUTPUT_RGBA8] = "RGBA8 LIGHT 4X"
 };
 static const float ROVER_BLOOM_STRENGTH = 0.18f;
+static const hud_rect_t ROVER_EFFECT_PANEL = {.x = 16, .y = 48, .width = 180, .height = 30};
+static const hud_text_style_t ROVER_EFFECT_ROW = {
+    .x = ROVER_PROBE_X_PX, .y = ROVER_PROBE_Y_PX,
+    .pixel_size = 3, .color = {.x = 1, .y = 1, .z = 1}
+};
+static const hud_rect_t ROVER_TIMING_PANEL = {.x = 16, .width = 384, .height = 22};
+static const hud_text_style_t ROVER_TIMING_ROW = {
+    .x = ROVER_PROBE_X_PX, .y = 6, .pixel_size = 2, .color = {.x = 1, .y = 1, .z = 1}
+};
 static const char ROVER_VIGNETTE[] =
     "in vec2 v_uv;\n"
     "uniform sampler2D u_scene;\n"
@@ -354,6 +363,7 @@ static rover_status_t rover_prepare_bloom(rover_t *rover, render_pass_t *pass,
 
 static const char *rover_select_bloom_label(const rover_t *rover)
 {
+    assert(rover != NULL);
     if (rover->demo.bloom == DEMO_BLOOM_OFF)
         return NULL;
     bool lens = rover->demo.bloom != DEMO_BLOOM_ON;
@@ -401,60 +411,58 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 
 static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
 {
-    assert(rover != NULL);
+    assert(rover != NULL && rover->demo.output < DEMO_OUTPUT_COUNT);
     const demo_t *demo = &rover->demo;
     const char *effects[] = {
         ROVER_OUTPUT_LABELS[demo->output], rover_select_bloom_label(rover),
         rover_select_filter_label(rover)
     };
-    hud_rect_t panel = {.x = 16, .y = 48, .width = 180, .height = 0};
-    hud_text_style_t row = {
-        .x = ROVER_PROBE_X_PX, .y = ROVER_PROBE_Y_PX,
-        .pixel_size = 3, .color = {.x = 1, .y = 1, .z = 1}
-    };
+    size_t count = sizeof(effects) / sizeof(effects[0]);
+    size_t lines = 0;
+    for (size_t i = 0; i < count; i++)
+        lines += effects[i] != NULL;
+    if (!lines)
+        return ROVER_OK;
     float offset = 0;
     if (rover->convoy)
         offset = ROVER_CONVOY_OFFSET_PX;
     else if (rover->show_impacts)
         offset = ROVER_PROBES_HEIGHT_PX + ROVER_PANEL_GAP_PX;
+    hud_rect_t panel = ROVER_EFFECT_PANEL;
     panel.y += offset;
-    row.y += offset;
-    for (size_t i = 0; i < sizeof(effects) / sizeof(effects[0]); i++) {
-        if (effects[i] != NULL)
-            panel.height = panel.height == 0 ? 30 : panel.height + ROVER_LABEL_STEP;
-    }
+    panel.height += (float)(lines - 1) * ROVER_LABEL_STEP;
     renderer_t *renderer = &rover->renderer;
-    if (panel.height > 0) {
-        render_status_t rect = render_draw_hud_rect(renderer, view, panel, ROVER_HUD_BACKGROUND);
-        if (rect != RENDER_OK)
-            return rover_report(ROVER_ERR_DRAW, "effect panel", (int)rect);
-        panel.y += panel.height + (float)ROVER_PANEL_GAP_PX;
-    }
-    for (size_t i = 0; i < sizeof(effects) / sizeof(effects[0]); i++) {
+    render_status_t rect = render_draw_hud_rect(renderer, view, panel, ROVER_HUD_BACKGROUND);
+    if (rect != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "effect panel", (int)rect);
+    hud_text_style_t row = ROVER_EFFECT_ROW;
+    row.y += offset;
+    for (size_t i = 0; i < count; i++) {
         if (effects[i] == NULL)
             continue;
         ROVER_TRY(rover_draw_label(renderer, view, effects[i], row));
         row.y += ROVER_LABEL_STEP;
     }
-    if (renderer->stats.stages_requested)
-        return rover_draw_stage_times(rover, view, panel.y);
-    return ROVER_OK;
+    if (!renderer->stats.stages_requested)
+        return ROVER_OK;
+    float next = panel.y + panel.height + (float)ROVER_PANEL_GAP_PX;
+    return rover_draw_stage_times(rover, view, next);
 }
 
 static rover_status_t rover_draw_stage_times(rover_t *rover, hud_view_t view, float y)
 {
     assert(rover != NULL && rover->renderer.stats.stages_requested);
-    hud_text_style_t style = {
-        .x = 24, .y = y + 6, .pixel_size = 2, .color = {.x = 1, .y = 1, .z = 1}
-    };
-    hud_rect_t panel = {.x = 16, .y = y, .width = 384, .height = 22};
     char text[HUD_MAX_CHARS + 1] = {0};
     perf_status_t status = perf_format_stages(text, sizeof(text), &rover->renderer.stats);
     if (status != PERF_OK)
         return rover_report(ROVER_ERR_DRAW, "post times", (int)status);
+    hud_rect_t panel = ROVER_TIMING_PANEL;
+    panel.y = y;
     render_status_t rect = render_draw_hud_rect(&rover->renderer, view, panel, vec_zero());
     if (rect != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "post panel", (int)rect);
+    hud_text_style_t style = ROVER_TIMING_ROW;
+    style.y += y;
     return rover_draw_label(&rover->renderer, view, text, style);
 }
 

@@ -150,6 +150,9 @@ static demo_status_t demo_reset_dust(demo_t *demo);
 /* Maps particle argument and capacity errors into the game status domain. */
 static demo_status_t demo_from_particle(particle_status_t status);
 
+/* Convert display-authored colours to the neutral lighting used by every preset. */
+static render_env_t demo_linear_env(void);
+
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
 
@@ -247,16 +250,11 @@ static demo_status_t demo_from_control(control_status_t status);
 
 render_env_t demo_env(const demo_t *demo)
 {
-    /* Preserve the authored sRGB constants and keep a sun-facing white surface at one. */
-    render_env_t env = DEMO_ENV;
-    env.clear_color = color_linear_rgb(env.clear_color);
-    env.fog_color = color_linear_rgb(env.fog_color);
-    env.line_color = color_linear_rgb(env.line_color);
-    env.ambient = color_srgb_to_linear(env.ambient);
-    env.sun_intensity = 1 - env.ambient;
-    if (demo != NULL)
-        env.shadow.filtered = demo->filtered_shadows;
-    if (demo == NULL || demo->output == DEMO_OUTPUT_NEUTRAL)
+    if (demo == NULL)
+        return demo_linear_env();
+    render_env_t env = demo->linear_env;
+    env.shadow.filtered = demo->filtered_shadows;
+    if (demo->output == DEMO_OUTPUT_NEUTRAL)
         return env;
     /* Keep the light identical for the automatic and forced target previews.
      * Any difference then comes from clipping highlights before tone mapping. */
@@ -282,6 +280,7 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     DEMO_TRY(demo_validate_host(host));
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
+    demo->linear_env = demo_linear_env();
 
     char path[PATH_BYTES] = {0};
     path_status_t joined = path_join(path, sizeof(path), host.asset_root, "course.txt");
@@ -425,6 +424,18 @@ bool demo_shows_colliders(const demo_t *demo)
     if (demo == NULL)
         return false;
     return demo->show_colliders;
+}
+
+static render_env_t demo_linear_env(void)
+{
+    render_env_t env = DEMO_ENV;
+    env.clear_color = color_linear_rgb(env.clear_color);
+    env.fog_color = color_linear_rgb(env.fog_color);
+    env.line_color = color_linear_rgb(env.line_color);
+    env.ambient = color_srgb_to_linear(env.ambient);
+    /* A white surface facing the sun should remain white under the neutral preset. */
+    env.sun_intensity = 1 - env.ambient;
+    return env;
 }
 
 static demo_status_t demo_validate_host(demo_host_t host)
