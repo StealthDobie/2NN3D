@@ -10,13 +10,18 @@ enum {
     PREDICTION_STATE_BYTES = 256,
     PREDICTION_USER_BYTES = 16,
     PREDICTION_AXIS_MAX = 32767,
-    PREDICTION_HEADER_BYTES = 4,
-    PREDICTION_COMMAND_BYTES = 12 + PREDICTION_USER_BYTES
+    PREDICTION_PAIR_BYTES = 2,
+    PREDICTION_HEADER_BYTES = PREDICTION_PAIR_BYTES + 1 + 1, /* tick, count, user width */
+    PREDICTION_AXIS_BYTES = PREDICTION_PAIR_BYTES + PREDICTION_PAIR_BYTES,
+    PREDICTION_LOOK_BYTES = PREDICTION_PAIR_BYTES + PREDICTION_PAIR_BYTES,
+    PREDICTION_BUTTON_BYTES = PREDICTION_PAIR_BYTES + PREDICTION_PAIR_BYTES,
+    PREDICTION_BASE_BYTES = PREDICTION_AXIS_BYTES + PREDICTION_LOOK_BYTES + PREDICTION_BUTTON_BYTES,
+    PREDICTION_COMMAND_BYTES = PREDICTION_BASE_BYTES + PREDICTION_USER_BYTES
 };
 
 typedef enum {
     PREDICTION_OK = 0,
-    PREDICTION_INVALID,
+    PREDICTION_ERR_ARG,
     PREDICTION_STALE,
     PREDICTION_FUTURE,
     PREDICTION_FULL
@@ -27,8 +32,10 @@ typedef enum {
  * units and extra payload. Put one-shot presses in user and gate them on receipt. */
 typedef struct {
     uint16_t tick;
-    int32_t forward, strafe;
-    int16_t yaw, pitch;
+    int32_t forward;
+    int32_t strafe;
+    int16_t yaw;
+    int16_t pitch;
     uint32_t buttons;
     uint8_t user[PREDICTION_USER_BYTES];
 } prediction_command_t;
@@ -42,6 +49,9 @@ typedef void (*prediction_step_fn)(void *state, const prediction_command_t *comm
 typedef double (*prediction_error_fn)(const uint8_t *saved, const void *authority,
                                       const void *context);
 
+/* Callback exception. A game can predict several entity types in one process. Each
+ * client borrows its own deterministic step and error metric for the entire session.
+ * A global dispatch table would force core to know the game's entity types. */
 typedef struct {
     void *state;
     size_t bytes;
@@ -60,11 +70,42 @@ typedef struct {
 typedef struct {
     prediction_config_t config;
     prediction_entry_t entries[PREDICTION_WINDOW];
-    uint16_t latest, acknowledged, snapshot;
+    uint16_t latest;
+    uint16_t acknowledged;
+    uint16_t snapshot;
     bool has_snapshot;
-    uint64_t corrections, replayed;
+    uint64_t corrections;
+    uint64_t replayed;
     double total_error;
 } prediction_t;
+
+typedef struct {
+    prediction_command_t queue[PREDICTION_WINDOW];
+    prediction_command_t previous;
+    bool present[PREDICTION_WINDOW];
+    uint16_t last;
+    bool synthesized; /* The last take returned a repeated or neutral command. */
+    uint32_t hold;
+    uint32_t remaining;
+    uint64_t repeats;
+    uint64_t missing;
+} prediction_buffer_t;
+
+/* Borrow capacity writable bytes for one call. Do not overlap client or size. */
+typedef struct {
+    uint8_t *bytes;
+    size_t capacity;
+} prediction_output_t;
+
+typedef struct {
+    double corrections_per_s;
+    double mean_error;
+    uint64_t corrections;
+    uint64_t repeats;
+    double total_error;
+    bool has_client;
+    bool has_server;
+} prediction_stats_t;
 
 /* Initialize or resync from a complete, byte-copyable game state after last_tick.
  * State and context remain caller-owned and separate from this object. No teardown.
@@ -85,18 +126,9 @@ size_t prediction_recent(const prediction_t *client, prediction_command_t *out, 
 prediction_status_t prediction_reconcile(prediction_t *client, uint16_t snapshot, uint16_t ack,
                                          const void *authority);
 
-typedef struct {
-    prediction_command_t queue[PREDICTION_WINDOW], previous;
-    bool present[PREDICTION_WINDOW];
-    uint16_t last;
-    bool synthesized; /* The last take returned a repeated or neutral command. */
-    unsigned hold, remaining;
-    uint64_t repeats, missing;
-} prediction_buffer_t;
-
 /* Initialize a server-side input buffer per player. Hold is in fixed steps. */
 prediction_status_t prediction_buffer_init(prediction_buffer_t *buffer, uint16_t last_tick,
-                                           unsigned hold);
+                                           uint32_t hold);
 
 /* Cache one of the next PREDICTION_WINDOW inputs. First arrival wins. */
 prediction_status_t prediction_buffer_put(prediction_buffer_t *buffer,
@@ -110,33 +142,20 @@ prediction_status_t prediction_buffer_put(prediction_buffer_t *buffer,
  * when used as deltas, before applying a repeated command. */
 prediction_status_t prediction_buffer_take(prediction_buffer_t *buffer, prediction_command_t *out);
 
-/* Borrow capacity writable bytes for one call. Do not overlap client or size. */
-typedef struct {
-    uint8_t *bytes;
-    size_t capacity;
-} prediction_output_t;
-
 /* Encode up to limit pending inputs, newest first. No padding or position data.
  * The little-endian header holds newest tick (u16), count (u8) and user width (u8).
  * Each record holds signed 16-bit axes, yaw and pitch, u32 buttons, then that
  * many user bytes. Omitted trailing bytes are zero. The caller frames the packet.
  * Require an initialized client, nonnull output.bytes and size, and a nonzero limit.
- * No pending input returns OK with size zero. INVALID or FULL preserves both outputs. */
+ * With no pending input, size is zero. ERR_ARG and FULL leave both outputs untouched. */
 prediction_status_t prediction_pack(const prediction_t *client, prediction_output_t output,
-                                    size_t *size, unsigned limit);
+                                    size_t *size, size_t limit);
 
 /* Validate the complete datagram before queuing anything. The newest tick must
  * be in the next window. Old and duplicate records are ignored. STALE means no
  * new tick was queued. Validate game-defined fields before applying an input. */
 prediction_status_t prediction_buffer_receive(prediction_buffer_t *buffer,
                                               const uint8_t *src, size_t size);
-
-typedef struct {
-    double corrections_per_s, mean_error;
-    uint64_t corrections, repeats;
-    double total_error;
-    bool has_client, has_server;
-} prediction_stats_t;
 
 /* Zero the sample at session start or after resync. The rate and mean describe
  * corrections since the previous client sample. Pass the elapsed seconds since

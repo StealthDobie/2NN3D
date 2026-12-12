@@ -17,6 +17,7 @@ enum {
     PERF_RATE_PLACES = 2,
     PERF_ERROR_PLACES = 6
 };
+static const char PERF_UNAVAILABLE[] = "N/A";
 static const double PERF_NS_PER_HUNDREDTH_MS = 10000.0;
 static const double PERF_TENTH_FPS_NUMERATOR = 1.0e10;
 static const double PERF_RATE_SCALE = 100.0;
@@ -62,7 +63,7 @@ perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summa
     const char *rows[PERF_OVERLAY_ROWS][PERF_ROW_PARTS] = {
         { "MEAN ", mean.text, " P99 ", p99.text, " WORST ", worst.text, " MS" },
         { "FPS ", fps.text, "  STEPS ", steps.text },
-        { "CPU ", cpu.text, " MS  GPU ", draw->gpu_available ? gpu.text : "N/A",
+        { "CPU ", cpu.text, " MS  GPU ", draw->gpu_available ? gpu.text : PERF_UNAVAILABLE,
           draw->gpu_available ? " MS" : NULL },
         { "DRAWS ", calls.text, "  TRIS ", triangles.text }
     };
@@ -98,9 +99,9 @@ perf_status_t perf_build_prediction_overlay(hud_batch_t *batch, const perf_summa
     perf_decimal_t mean = perf_decimal(perf_round(error), PERF_ERROR_PLACES);
     perf_decimal_t repeats = perf_decimal(sample->repeats, 0);
     const char *row[PERF_ROW_PARTS] = {
-        "CORR/S ", sample->has_client ? corrections.text : "N/A",
-        " MEAN ERR ", sample->has_client ? mean.text : "N/A",
-        " REPEATS ", sample->has_server ? repeats.text : "N/A"
+        "CORR/S ", sample->has_client ? corrections.text : PERF_UNAVAILABLE,
+        " MEAN ERR ", sample->has_client ? mean.text : PERF_UNAVAILABLE,
+        " REPEATS ", sample->has_server ? repeats.text : PERF_UNAVAILABLE
     };
     style.y += (float)(PERF_OVERLAY_ROWS * PERF_LINE_HEIGHT) * style.pixel_size;
     status = perf_append_row(batch, row, style);
