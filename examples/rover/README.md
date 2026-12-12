@@ -11,7 +11,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | Input | Action |
 | --- | --- |
 | W A S D or arrows | Drive, or fly in free camera |
-| Mouse | Look |
+| Mouse or right stick | Turn and tilt the chase boom, or look in free flight |
+| Left stick | Drive or fly |
+| South button | Tap for a short jump or hold for a high jump |
+| West or 9, East or 0 | Request a half-strength pulse, or stop it with zero scale |
+| Enter | Print a frame of input to the console |
 | Space | Tap for a short jump, hold for a high jump, or rise in free camera |
 | Left Ctrl | Descend in free camera |
 | C | Switch between chase camera and free flight, with a short audio cue |
@@ -20,6 +24,38 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F3 | Switch between nearest and filtered shadows |
 | R | Reset |
 | Esc | Quit |
+
+## Physical controller checks
+
+Run Rover as above. For Chrome, build from the repository root with Emscripten.
+
+```sh
+emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web --parallel
+python3 -m http.server 3000 --bind 127.0.0.1 --directory build-web/examples/rover
+```
+
+Open [Rover](http://127.0.0.1:3000/rover.html), focus the canvas and press a controller
+button to expose it. Use one pad. Record the commit, OS, browser version, controller
+model and connection type with the terminal or DevTools output for each run.
+
+1. Hold left stick forward and right stick right. Press Enter and check that frame time
+   and both inputs are positive while driving and turning. Tilt the boom vertically,
+   then press C to try free look. Stick rates use up to 0.25 seconds per frame.
+2. Return to chase. Hold South and both sticks. Check that only one jump press is
+   logged. Unplug while holding them. With mouse and keyboard still, press Enter
+   twice. All axes, jump and pressed should be zero. The rover can coast to a stop.
+3. Centre the controls and reconnect. In Chrome refocus and tap a non-jump button
+   if needed. Sample again, then drive, look and press South once for one new edge.
+4. Press West for a 250 ms pulse, then East for zero scale. Repeat using 9 and 0 on a
+   pad without rumble. Try 9 while disconnected. Record both the reported result
+   and any vibration. Zero means submitted, -2 disconnected, -3 unsupported and
+   -4 submission failed. Chrome can deny a submitted request asynchronously.
+
+| Physical run | Drive and look | Unplug and reconnect | Pulse, zero and unsupported |
+| --- | --- | --- | --- |
+| Desktop | Pending | Pending | Pending |
+| Chrome | Pending | Pending | Pending |
 
 ## Movement practice
 
@@ -85,13 +121,18 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | `player` | X, Z in metres, then rotation quaternion X Y Z W |
 | `rock`, `crate`, `push-crate` | X, Z, positive scale, dynamic flag (0 or 1), then quaternion |
 | `step` | X, Z, width and height in metres for a stationary square platform |
-| `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x` or `mouse-y` |
+| `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x`, `mouse-y` or a pad source |
 | `edge` | Action and physical key name, for example `edge jump space` |
 
 A course needs one player, at least one prop, one axis and one edge. Quaternions are
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
+For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
+The right stick uses `pad-right-x` and `pad-right-y`. Triggers use `pad-left-trigger`
+and `pad-right-trigger`. Buttons use names such as `pad-south` or `pad-left-shoulder`
+in both `keys` pairs and `edge` records.
+
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
 

@@ -17,7 +17,7 @@ enum {
     COURSE_PROP_FIELDS = 9,
     COURSE_PLAYER_FIELDS = 7,
     COURSE_KEY_AXIS_FIELDS = 5,
-    COURSE_MOUSE_AXIS_FIELDS = 3,
+    COURSE_SINGLE_AXIS_FIELDS = 3,
     COURSE_EDGE_FIELDS = 3
 };
 
@@ -55,11 +55,19 @@ static const course_name_t COURSE_AXES[] = {
 static const course_name_t COURSE_EDGES[] = {
     {"jump", DEMO_ACTION_JUMP}, {"toggle", DEMO_ACTION_TOGGLE}, {"reset", DEMO_ACTION_RESET},
     {"debug", DEMO_ACTION_DEBUG}, {"quit", DEMO_ACTION_QUIT}, {"gust", DEMO_ACTION_GUST},
-    {"shadows", DEMO_ACTION_SHADOWS}
+    {"shadows", DEMO_ACTION_SHADOWS}, {"rumble", DEMO_ACTION_RUMBLE},
+    {"stop-rumble", DEMO_ACTION_STOP_RUMBLE}, {"sample", DEMO_ACTION_SAMPLE}
 };
 static const course_name_t COURSE_SOURCES[] = {
     {"keys", INPUT_SOURCE_KEYS}, {"mouse-x", INPUT_SOURCE_MOUSE_X},
-    {"mouse-y", INPUT_SOURCE_MOUSE_Y}
+    {"mouse-y", INPUT_SOURCE_MOUSE_Y},
+    {"pad-left-x", INPUT_SOURCE_PAD_LEFT_X},
+    {"pad-left-y", INPUT_SOURCE_PAD_LEFT_Y},
+    {"pad-right-x", INPUT_SOURCE_PAD_RIGHT_X},
+    {"pad-right-y", INPUT_SOURCE_PAD_RIGHT_Y},
+    {"pad-left-trigger", INPUT_SOURCE_PAD_LEFT_TRIGGER},
+    {"pad-right-trigger", INPUT_SOURCE_PAD_RIGHT_TRIGGER},
+    {"pad-forward", INPUT_SOURCE_PAD_FORWARD}
 };
 static const course_name_t COURSE_KEYS[] = {
     {"none", INPUT_KEY_NONE},
@@ -95,6 +103,21 @@ static const course_name_t COURSE_KEYS[] = {
     {"lshift", INPUT_KEY_LSHIFT}, {"lalt", INPUT_KEY_LALT},
     {"rctrl", INPUT_KEY_RCTRL}, {"rshift", INPUT_KEY_RSHIFT},
     {"ralt", INPUT_KEY_RALT},
+    {"pad-south", INPUT_PAD_SOUTH},
+    {"pad-east", INPUT_PAD_EAST},
+    {"pad-west", INPUT_PAD_WEST},
+    {"pad-north", INPUT_PAD_NORTH},
+    {"pad-back", INPUT_PAD_BACK},
+    {"pad-guide", INPUT_PAD_GUIDE},
+    {"pad-start", INPUT_PAD_START},
+    {"pad-left-stick", INPUT_PAD_LEFT_STICK},
+    {"pad-right-stick", INPUT_PAD_RIGHT_STICK},
+    {"pad-left-shoulder", INPUT_PAD_LEFT_SHOULDER},
+    {"pad-right-shoulder", INPUT_PAD_RIGHT_SHOULDER},
+    {"pad-up", INPUT_PAD_UP},
+    {"pad-down", INPUT_PAD_DOWN},
+    {"pad-left", INPUT_PAD_LEFT},
+    {"pad-right", INPUT_PAD_RIGHT}
 };
 
 /* Reads one physical line. eof is true when the last byte has been consumed. */
@@ -391,7 +414,7 @@ static course_status_t course_add_axis(course_t *out, const course_words_t *word
     assert(out != NULL && words != NULL);
     if (out->axis_count == COURSE_MAX_BINDINGS)
         return COURSE_ERR_LIMIT;
-    if (words->count < COURSE_MOUSE_AXIS_FIELDS)
+    if (words->count < COURSE_SINGLE_AXIS_FIELDS)
         return COURSE_ERR_FIELDS;
     int action = 0;
     bool found_action = COURSE_LOOKUP(&action, words->items[COURSE_ACTION], COURSE_AXES);
@@ -411,7 +434,7 @@ static course_status_t course_add_axis(course_t *out, const course_words_t *word
             return COURSE_ERR_FIELDS;
         bind.positive = (input_key_t)pos;
         bind.negative = (input_key_t)neg;
-    } else if (words->count != COURSE_MOUSE_AXIS_FIELDS) {
+    } else if (words->count != COURSE_SINGLE_AXIS_FIELDS) {
         return COURSE_ERR_FIELDS;
     }
     /* Jump duration is a one-sided held signal paired with the jump edge. */

@@ -33,12 +33,6 @@ game_status_t game_create(game_t **out_game, int argc, char **argv);
  * are sampled immediately and buttons held before the handoff require a fresh press. */
 input_t *game_input(game_t *game);
 
-/* Requests rumble on the active controller from the frame callback. Strengths and
- * comfort scale are clamped to [0,1]. Zero scale or duration requests a stop.
- * Returns true for a submitted request. A browser can still deny it asynchronously.
- * Web rumble requires exactly one visible pad and may need a button press first. */
-bool gamepad_rumble(float low, float high, uint32_t duration_ms, float scale);
-
 /* Runs one presented frame: read input, step, draw, swap.
  * Returns GAME_OK to continue, GAME_DONE to quit, GAME_ERR to quit with a
  * failure status after reporting why on stderr. */

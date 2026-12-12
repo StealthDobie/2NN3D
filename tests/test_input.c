@@ -29,6 +29,12 @@ static const input_edge_bind_t INPUT_TEST_EDGE_BINDS[INPUT_TEST_EDGES] = {
 /* Exercises both stick components, thresholds, mixing and device removal. */
 static void test_input_pad(void);
 
+/* Check the response at the dead zone, diagonal and outer edge. */
+static void test_input_pad_axes(input_t *in);
+
+/* Check device changes with a pending press. */
+static void test_input_pad_buttons(input_t *in);
+
 /* Fractional response must preserve a small diagonal beyond the inner edge. */
 static void test_input_pad_curve(void);
 
@@ -159,56 +165,66 @@ static void test_input_pad(void)
     input_t in;
     if (!test_check(input_init(&in, map) == INPUT_OK, "pad bindings"))
         return;
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, 0.1f);
-    test_check(input_axis(&in, 0) == 0.0f, "inside dead zone");
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, 0.201f);
-    test_check(input_axis(&in, 0) > 0.0f && input_axis(&in, 0) < 0.00001f, "continuous edge");
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, 0.6f);
-    test_check(fabsf(input_axis(&in, 0) - 0.25f) < 0.000001f, "half travel squared");
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, 1.0f);
-    test_check(input_axis(&in, 0) == 1.0f, "full deflection");
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, 0.8f);
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_Y, 0.8f);
-    float x = input_axis(&in, 0);
-    float y = input_axis(&in, 1);
-    test_check(x == y && fabsf(x * x + y * y - 1.0f) < 0.000001f, "unit diagonal");
-    test_check(input_axis(&in, 4) == -y, "up is positive forward");
-    input_feed_key(&in, INPUT_KEY_W, true);
-    test_check(input_axis(&in, 0) == 1.0f, "keyboard plus stick clamps");
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, 0.1f);
-    test_check(input_axis(&in, 2) == 0.0f, "trigger inner edge");
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, 0.5f);
-    test_check(test_near(input_axis(&in, 2), 0.5f), "trigger rescale");
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, 0.9f);
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, NAN);
-    test_check(input_axis(&in, 2) == 1.0f, "trigger outer edge and ignored NaN");
-    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
-    test_check(input_is_pressed(&in, 3) && input_axis(&in, 3) == 1.0f, "pad button press");
-    input_script_enable(&in, true);
-    test_check(input_axis(&in, 0) == 0.0f && !input_is_pressed(&in, 3), "script wins");
-    input_script_enable(&in, false);
-    input_end_frame(&in);
-    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
-    test_check(!input_is_pressed(&in, 3) && input_axis(&in, 3) == 1.0f, "no repeat edge");
-    input_clear_pad(&in);
-    test_check(input_axis(&in, 0) == 1.0f && input_axis(&in, 1) == 0.0f &&
-               input_axis(&in, 2) == 0.0f && input_axis(&in, 3) == 0.0f, "detach keeps key");
-    input_feed_key(&in, INPUT_KEY_W, false);
-    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_Y, 0.1f);
-    test_check(input_axis(&in, 0) == 0.0f && input_axis(&in, 1) == 0.0f, "no raw carry");
-    /* The old pad can disconnect before its press reaches game_frame. A replacement
-     * can then produce a fresh edge on that same button within the same frame. */
-    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
-    input_feed_pad_button(&in, INPUT_PAD_DOWN, true);
-    input_clear_pad(&in);
-    test_check(!input_is_pressed(&in, 3) && !in.held[INPUT_PAD_DOWN] &&
-               !in.pressed[INPUT_PAD_DOWN], "handoff drops pending accept and direction");
-    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
-    test_check(input_is_pressed(&in, 3) && input_axis(&in, 3) == 1, "fresh replacement press");
+    test_input_pad_axes(&in);
+    test_input_pad_buttons(&in);
     map.left_stick.inner = map.left_stick.outer;
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "collapsed range");
     map.left_stick = (input_curve_t){ .exponent = INFINITY };
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "infinite exponent");
+}
+
+static void test_input_pad_axes(input_t *in)
+{
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_LEFT_X, 0.1f);
+    test_check(input_axis(in, 0) == 0.0f, "inside dead zone");
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_LEFT_X, 0.201f);
+    test_check(input_axis(in, 0) > 0.0f && input_axis(in, 0) < 0.00001f, "continuous edge");
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_LEFT_X, 0.6f);
+    test_check(fabsf(input_axis(in, 0) - 0.25f) < 0.000001f, "half travel squared");
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_LEFT_X, 1.0f);
+    test_check(input_axis(in, 0) == 1.0f, "full deflection");
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_LEFT_X, 0.8f);
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_LEFT_Y, 0.8f);
+    float x = input_axis(in, 0);
+    float y = input_axis(in, 1);
+    test_check(x == y && fabsf(x * x + y * y - 1.0f) < 0.000001f, "unit diagonal");
+    test_check(input_axis(in, 4) == -y, "up is positive forward");
+    input_feed_key(in, INPUT_KEY_W, true);
+    test_check(input_axis(in, 0) == 1.0f, "keyboard plus stick clamps");
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, 0.1f);
+    test_check(input_axis(in, 2) == 0.0f, "trigger inner edge");
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, 0.5f);
+    test_check(test_near(input_axis(in, 2), 0.5f), "trigger rescale");
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, 0.9f);
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, NAN);
+    test_check(input_axis(in, 2) == 1.0f, "trigger outer edge and ignored NaN");
+}
+
+static void test_input_pad_buttons(input_t *in)
+{
+    input_feed_pad_button(in, INPUT_PAD_SOUTH, true);
+    test_check(input_is_pressed(in, 3) && input_axis(in, 3) == 1.0f, "pad button press");
+    input_script_enable(in, true);
+    test_check(input_axis(in, 0) == 0.0f && !input_is_pressed(in, 3), "script wins");
+    input_script_enable(in, false);
+    input_end_frame(in);
+    input_feed_pad_button(in, INPUT_PAD_SOUTH, true);
+    test_check(!input_is_pressed(in, 3) && input_axis(in, 3) == 1.0f, "no repeat edge");
+    input_clear_pad(in);
+    test_check(input_axis(in, 0) == 1.0f && input_axis(in, 1) == 0.0f &&
+               input_axis(in, 2) == 0.0f && input_axis(in, 3) == 0.0f, "detach keeps key");
+    input_feed_key(in, INPUT_KEY_W, false);
+    input_feed_pad_axis(in, INPUT_SOURCE_PAD_LEFT_Y, 0.1f);
+    test_check(input_axis(in, 0) == 0.0f && input_axis(in, 1) == 0.0f, "no raw carry");
+    /* The old pad can disconnect before its press reaches game_frame. A replacement
+     * can then produce a fresh edge on that same button within the same frame. */
+    input_feed_pad_button(in, INPUT_PAD_SOUTH, true);
+    input_feed_pad_button(in, INPUT_PAD_DOWN, true);
+    input_clear_pad(in);
+    test_check(!input_is_pressed(in, 3) && !in->held[INPUT_PAD_DOWN] &&
+               !in->pressed[INPUT_PAD_DOWN], "handoff drops pending accept and direction");
+    input_feed_pad_button(in, INPUT_PAD_SOUTH, true);
+    test_check(input_is_pressed(in, 3) && input_axis(in, 3) == 1, "fresh replacement press");
 }
 
 static void test_input_pad_curve(void)

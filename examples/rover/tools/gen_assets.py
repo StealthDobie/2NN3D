@@ -241,7 +241,18 @@ axis rise keys space lctrl
 axis jump keys space none
 axis look-x mouse-x
 axis look-y mouse-y
+axis forward pad-forward
+axis strafe pad-left-x
+axis look-x pad-right-x
+axis look-y pad-right-y
+axis jump keys pad-south none
 edge jump space
+edge jump pad-south
+edge rumble pad-west
+edge rumble 9
+edge stop-rumble pad-east
+edge stop-rumble 0
+edge sample enter
 edge toggle c
 edge reset r
 edge debug f1

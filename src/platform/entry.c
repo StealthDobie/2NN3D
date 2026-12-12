@@ -8,12 +8,14 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include <assert.h>
 #include <math.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/em_js.h>
 #endif
 
+#include "nn3d/entry.h"
 #include "nn3d/game.h"
 #include "nn3d/vec.h"
 
@@ -64,6 +66,9 @@ static SDL_AppResult entry_result(game_status_t status);
 
 /* Records one platform event in the game's input. in may be NULL. */
 static void entry_feed(input_t *in, const SDL_Event *event);
+
+/* Routes pad events to the active device. Input may be NULL. */
+static void entry_feed_pad(input_t *in, const SDL_Event *event);
 
 /* Records a key change. Auto-repeat is dropped so edges fire once. */
 static void entry_feed_key(input_t *in, const SDL_KeyboardEvent *key);
@@ -131,25 +136,32 @@ EM_JS(int, entry_web_rumble, (float low, float high, unsigned ms), {
         Promise.resolve(request).catch(() => {});
         return 1;
     } catch (error) {
-        return 0;
+        return -1;
     }
 });
 #endif
 
-bool gamepad_rumble(float low, float high, uint32_t duration_ms, float scale)
+entry_status_t entry_rumble(float low, float high, uint32_t duration_ms, float scale)
 {
-    if (entry_pad == NULL || !isfinite(low) || !isfinite(high) || !isfinite(scale))
-        return false;
-    if (!SDL_GamepadConnected(entry_pad))
-        return false;
+    if (!isfinite(low) || !isfinite(high) || !isfinite(scale))
+        return ENTRY_ERR_ARG;
+    if (!entry_pad || !SDL_GamepadConnected(entry_pad))
+        return ENTRY_ERR_NO_PAD;
     float strength = duration_ms == 0 ? 0.0f : vec_clampf(scale, 0.0f, 1.0f);
-    float lo = vec_clampf(low, 0.0f, 1.0f) * strength;
-    float hi = vec_clampf(high, 0.0f, 1.0f) * strength;
+    float strong = vec_clampf(low, 0.0f, 1.0f) * strength;
+    float weak = vec_clampf(high, 0.0f, 1.0f) * strength;
 #ifdef __EMSCRIPTEN__
-    return entry_web_rumble(lo, hi, duration_ms) != 0;
+    int32_t result = entry_web_rumble(strong, weak, duration_ms);
+    if (result == 0)
+        return ENTRY_ERR_UNSUPPORTED;
+    return result > 0 ? ENTRY_OK : ENTRY_ERR_RUMBLE;
 #else
-    return SDL_RumbleGamepad(entry_pad, (Uint16)(lo * (float)UINT16_MAX),
-                             (Uint16)(hi * (float)UINT16_MAX), duration_ms);
+    SDL_PropertiesID properties = SDL_GetGamepadProperties(entry_pad);
+    if (!SDL_GetBooleanProperty(properties, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false))
+        return ENTRY_ERR_UNSUPPORTED;
+    bool submitted = SDL_RumbleGamepad(entry_pad, (Uint16)(strong * (float)UINT16_MAX),
+                                       (Uint16)(weak * (float)UINT16_MAX), duration_ms);
+    return submitted ? ENTRY_OK : ENTRY_ERR_RUMBLE;
 #endif
 }
 
@@ -226,6 +238,29 @@ static void entry_feed(input_t *in, const SDL_Event *event)
     case SDL_EVENT_KEY_UP:
         entry_feed_key(in, &event->key);
         break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        input_feed_button(in, (size_t)event->button.button, event->button.down);
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        input_feed_motion(in, (input_motion_t){
+            .x = event->motion.x, .y = event->motion.y,
+            .delta_x = event->motion.xrel, .delta_y = event->motion.yrel
+        });
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        input_feed_scroll(in, event->wheel.y);
+        break;
+    default:
+        entry_feed_pad(in, event);
+        break;
+    }
+}
+
+static void entry_feed_pad(input_t *in, const SDL_Event *event)
+{
+    assert(event != NULL);
+    switch (event->type) {
     case SDL_EVENT_GAMEPAD_ADDED:
         entry_open_pad(in, event->gdevice.which, true);
         break;
@@ -247,19 +282,6 @@ static void entry_feed(input_t *in, const SDL_Event *event)
             input_key_t key = (input_key_t)(INPUT_PAD_SOUTH + event->gbutton.button);
             input_feed_pad_button(in, key, event->gbutton.down);
         }
-        break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-    case SDL_EVENT_MOUSE_BUTTON_UP:
-        input_feed_button(in, (size_t)event->button.button, event->button.down);
-        break;
-    case SDL_EVENT_MOUSE_MOTION:
-        input_feed_motion(in, (input_motion_t){
-            .x = event->motion.x, .y = event->motion.y,
-            .delta_x = event->motion.xrel, .delta_y = event->motion.yrel
-        });
-        break;
-    case SDL_EVENT_MOUSE_WHEEL:
-        input_feed_scroll(in, event->wheel.y);
         break;
     default:
         break;
