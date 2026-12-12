@@ -74,6 +74,9 @@ static void test_camera_ridge(void);
 /* A prop blocks the boom until removed. The target never blocks its own camera. */
 static void test_camera_obstacles(void);
 
+/* A sensor can report an overlap but must never shorten the camera boom. */
+static void test_camera_trigger(void);
+
 /* Terrain inside the body fallback distance still stops the eye, including a buried target. */
 static void test_camera_near_ground(void);
 
@@ -103,6 +106,7 @@ void test_camera_run(void)
     test_camera_errors();
     test_camera_ridge();
     test_camera_obstacles();
+    test_camera_trigger();
 }
 
 static void test_camera_chase(void)
@@ -488,4 +492,33 @@ static void test_camera_replay_hash(void)
                "full-scene hash includes the frame-driven camera");
     test_check(replay_hash_nodes(&rig.world, &hash, simulation, 2) == REPLAY_OK && hash == selected,
                "simulation hash survives camera extension");
+}
+
+static void test_camera_trigger(void)
+{
+    scene_t scene = {0};
+    physics_world_t world = {0};
+    camera_t camera = {0};
+    size_t root = NN_NONE;
+    size_t eye = NN_NONE;
+    size_t prop = NN_NONE;
+    size_t body = NN_NONE;
+    if (!test_check(test_add_root(&scene, &root, vec_zero()) &&
+                    scene_add(&scene, &eye, root) == SCENE_OK &&
+                    test_add_root(&scene, &prop, vec_make(0, 1, 2)) &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK &&
+                    physics_init(&world, &scene) == PHYSICS_OK, "trigger camera"))
+        return;
+    physics_desc_t trigger = {
+        .node = prop, .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1}, .trigger = true
+    };
+    scene_update(&scene);
+    if (!test_check(physics_add(&world, &body, trigger) == PHYSICS_OK &&
+                    camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK,
+                    "camera trigger setup"))
+        return;
+    scene_update(&scene);
+    test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
+               "trigger volumes never obstruct the boom");
 }
