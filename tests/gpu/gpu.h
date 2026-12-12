@@ -2,6 +2,7 @@
 #define NN_TEST_GPU_H
 
 #include "nn3d/game.h"
+#include "nn3d/gltf.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
 #include "nn3d/window.h"
@@ -47,7 +48,8 @@ struct game {
     scene_t scene;
     camera_t camera;
     mesh_t ridge;
-    mesh_t block;
+    gltf_asset_t *block;
+    gltf_gpu_t *block_gpu;
     texture_t white;
     nn_ref_t ground;
     gpu_frame_t baseline;

@@ -83,6 +83,7 @@ int main(int argc, char **argv)
     test_physics_run();
     test_terrain_run(dir);
     test_mesh_run(dir);
+    test_gltf_run(dir);
     if (test_failures() != 0) {
         fprintf(stderr, "%d checks failed\n", test_failures());
         return 1;

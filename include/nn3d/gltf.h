@@ -1,0 +1,78 @@
+#ifndef NN_GLTF_H
+#define NN_GLTF_H
+
+#include "nn3d/scene.h"
+
+typedef enum {
+    GLTF_OK = 0,
+    GLTF_ERR_ARG,
+    GLTF_ERR_FILE,
+    GLTF_ERR_FORMAT,
+    GLTF_ERR_UNSUPPORTED,
+    GLTF_ERR_LIMIT,
+    GLTF_ERR_ALLOC,
+    GLTF_ERR_IMAGE,
+    GLTF_ERR_CAPACITY,
+    GLTF_ERR_SCENE,
+    GLTF_ERR_UPLOAD
+} gltf_status_t;
+
+typedef struct gltf_asset gltf_asset_t;
+typedef struct gltf_gpu gltf_gpu_t;
+
+typedef struct {
+    size_t nodes; /* Transform nodes in the selected scene. */
+    size_t slots; /* Includes extra primitives on a multi-primitive node. */
+    size_t meshes; /* One CPU mesh per triangle primitive. */
+    size_t materials;
+    size_t images;
+} gltf_info_t;
+
+typedef struct {
+    vec3_t direction;
+    float sign;
+} gltf_tangent_t;
+
+typedef struct {
+    mesh_cpu_t cpu;
+    gltf_tangent_t *tangents; /* One tangent per vertex when supplied or generated from UVs. */
+    scene_material_t material;
+    size_t image; /* NN_NONE for an untextured base colour. */
+} gltf_mesh_t;
+
+typedef struct {
+    size_t parent; /* Live slot or NN_NONE. */
+    const gltf_gpu_t *gpu; /* NULL for a headless instance. */
+} gltf_placement_t;
+
+/* Loads a static glTF 2.0 scene. Resolves external files relative to path.
+ * Both constructors set *out to NULL on failure. Release a success with gltf_asset_destroy. */
+gltf_status_t gltf_asset_create(gltf_asset_t **out, const char *path);
+
+/* Loads self-contained JSON or GLB without opening files. The input is borrowed for this call. */
+gltf_status_t gltf_asset_create_memory(gltf_asset_t **out, const uint8_t *bytes, size_t size);
+
+/* Returns the imported counts, or zero counts for NULL. */
+gltf_info_t gltf_asset_info(const gltf_asset_t *asset);
+
+/* Borrows a primitive until asset destruction. NULL for a missing asset or invalid index. */
+const gltf_mesh_t *gltf_asset_mesh(const gltf_asset_t *asset, size_t index);
+
+/* Releases all CPU meshes, images and transforms. Accepts NULL. */
+void gltf_asset_destroy(gltf_asset_t *asset);
+
+/* Adds the default scene (otherwise the first scene) in parent order. Local matrices
+ * preserve glTF's +Z front. Give the parent a half turn about Y to face engine -Z.
+ * Writes the number of new slots needed even on GLTF_ERR_CAPACITY. Failure leaves scene
+ * unchanged. Call scene_update after placement. Uploaded handles must outlive the nodes. */
+gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asset_t *asset,
+                             gltf_placement_t placement);
+
+/* Uploads the asset once in a current graphics context. The asset must outlive the upload.
+ * On failure *out is NULL. */
+gltf_status_t gltf_gpu_create(gltf_gpu_t **out, const gltf_asset_t *asset);
+
+/* Releases GPU resources with their context current. Accepts NULL. */
+void gltf_gpu_destroy(gltf_gpu_t *gpu);
+
+#endif /* NN_GLTF_H */

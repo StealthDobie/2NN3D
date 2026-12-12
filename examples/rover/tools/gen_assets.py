@@ -2,6 +2,7 @@
 """Write the demo meshes and BMP textures. Deterministic, no third-party modules."""
 
 import math
+import shutil
 import struct
 import wave
 from pathlib import Path
@@ -263,6 +264,7 @@ def main():
     assert_outward(*rover)
     write_obj(MESHES / "crate.obj", *crate)
     write_obj(MESHES / "rover.obj", *rover)
+    shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)
     write_bmp(TEXTURES / "terrain_color.bmp", GRID, GRID, albedo_color)
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)
