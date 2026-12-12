@@ -44,6 +44,8 @@ static void test_replay(void);
 static void test_queue(void);
 /* Hold movement through loss while applying a one-shot action only once. */
 static void test_press(void);
+/* Reject invalid output views without changing the destination or reported length. */
+static void test_output(void);
 /* Check byte order, wrap, bounded decoding and packet length rejection. */
 static void test_packet(void);
 /* Preserve first arrivals interleaved with missing ticks at every user width. */
@@ -210,12 +212,32 @@ static void test_press(void)
     CHECK(server.missing == 3 && server.repeats == 2);
 }
 
+static void test_output(void)
+{
+    reset(0, 0);
+    CHECK(prediction_push(&client, command(1)) == PREDICTION_OK);
+    uint8_t packet[PREDICTION_HEADER_BYTES + PREDICTION_COMMAND_BYTES] = {0};
+    const uint8_t untouched[sizeof(packet)] = {0};
+    prediction_output_t output = {.bytes = packet, .capacity = sizeof(packet)};
+    size_t size = sizeof(packet);
+    CHECK(prediction_pack(&client, output, &size, 0) == PREDICTION_INVALID);
+    CHECK(prediction_pack(&client, output, NULL, 1) == PREDICTION_INVALID);
+    CHECK(prediction_pack(NULL, output, &size, 1) == PREDICTION_INVALID);
+    output.bytes = NULL;
+    CHECK(prediction_pack(&client, output, &size, 1) == PREDICTION_INVALID);
+    output.bytes = packet;
+    output.capacity = 0;
+    CHECK(prediction_pack(&client, output, &size, 1) == PREDICTION_FULL);
+    CHECK(size == sizeof(packet) && !memcmp(packet, untouched, sizeof(packet)));
+}
+
 static void test_packet(void)
 {
     uint8_t packet[PREDICTION_HEADER_BYTES + PREDICTION_WINDOW * PREDICTION_COMMAND_BYTES];
+    prediction_output_t view = {.bytes = packet, .capacity = sizeof(packet)};
     size_t size = 9;
     reset(UINT16_MAX - 1, 0);
-    CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &size) == PREDICTION_OK);
+    CHECK(prediction_pack(&client, view, &size, REDUNDANCY) == PREDICTION_OK);
     CHECK(size == 0);
     prediction_command_t input = {.tick = UINT16_MAX, .forward = INT32_MIN, .strafe = INT32_MAX,
         .yaw = INT16_MIN, .pitch = INT16_MAX, .buttons = 0x87654321, .user = {17}};
@@ -223,15 +245,17 @@ static void test_packet(void)
     const uint8_t first[] = {255, 255, 1, 1, 1, 128, 255, 127, 0, 128, 255, 127,
                              33, 67, 101, 135, 17};
     memset(packet, 0xa5, sizeof(packet));
-    CHECK(prediction_pack(&client, 1, packet, sizeof(first) - 1, &size) == PREDICTION_FULL);
+    prediction_output_t prefix = {.bytes = packet, .capacity = sizeof(first) - 1};
+    CHECK(prediction_pack(&client, prefix, &size, 1) == PREDICTION_FULL);
     CHECK(packet[0] == 0xa5 && size == 0);
-    CHECK(prediction_pack(&client, 1, packet, sizeof(first), &size) == PREDICTION_OK);
+    prefix.capacity = sizeof(first);
+    CHECK(prediction_pack(&client, prefix, &size, 1) == PREDICTION_OK);
     CHECK(size == sizeof(first) && !memcmp(first, packet, size));
     CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_OK);
     input.tick = 0;
     input.user[PREDICTION_USER_BYTES - 1] = 9;
     CHECK(prediction_push(&client, input) == PREDICTION_OK);
-    CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &size) == PREDICTION_OK);
+    CHECK(prediction_pack(&client, view, &size, REDUNDANCY) == PREDICTION_OK);
     CHECK(size == PREDICTION_HEADER_BYTES + 2 * PREDICTION_COMMAND_BYTES);
     for (size_t i = 0; i < size; ++i)
         CHECK(prediction_buffer_receive(&server, packet, i) == PREDICTION_INVALID);
@@ -257,7 +281,7 @@ static void test_packet(void)
     reset(0, 0);
     for (uint16_t i = 1; i < PREDICTION_WINDOW; ++i)
         CHECK(prediction_push(&client, (prediction_command_t){.tick = i}) == PREDICTION_OK);
-    CHECK(prediction_pack(&client, PREDICTION_WINDOW, packet, sizeof(packet), &size) ==
+    CHECK(prediction_pack(&client, view, &size, PREDICTION_WINDOW) ==
           PREDICTION_OK);
     CHECK(packet[3] == 0 && size == 4 + 63 * 12);
     CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_OK);
@@ -298,8 +322,9 @@ static void test_holes(void)
             expected[i] = cmd;
         }
         uint8_t packet[PREDICTION_HEADER_BYTES + REDUNDANCY * PREDICTION_COMMAND_BYTES];
+        prediction_output_t view = {.bytes = packet, .capacity = sizeof(packet)};
         size_t size;
-        CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &size) ==
+        CHECK(prediction_pack(&client, view, &size, REDUNDANCY) ==
               PREDICTION_OK);
         CHECK(packet[3] == width);
         /* Force -32768 on the oldest record, bypassing the sender's axis clamp. */
@@ -340,8 +365,9 @@ static void test_loop(uint32_t delay, uint32_t loss, bool impulse)
         }
         if (t <= TICKS + tail) {
             uint8_t packet[PREDICTION_HEADER_BYTES + REDUNDANCY * PREDICTION_COMMAND_BYTES];
+            prediction_output_t view = {.bytes = packet, .capacity = sizeof(packet)};
             size_t bytes;
-            CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &bytes) ==
+            CHECK(prediction_pack(&client, view, &bytes, REDUNDANCY) ==
                   PREDICTION_OK);
             if (t == REDUNDANCY && latency)
                 CHECK(bytes == 56);
@@ -416,6 +442,7 @@ int main(void)
     test_replay();
     test_queue();
     test_press();
+    test_output();
     test_packet();
     test_holes();
     test_loop(0, 0, false);

@@ -1,4 +1,5 @@
 /* Fixed-size local prediction history and ordered server input buffering. */
+#include <assert.h>
 #include <math.h>
 #include <string.h>
 
@@ -22,6 +23,13 @@ static void write_pair(uint8_t *p, uint16_t value);
 static int16_t read_signed(const uint8_t *p);
 /* Locate the input an age in ticks before the latest pending input. */
 static const prediction_command_t *pending(const prediction_t *client, unsigned age);
+/* Measure the nonzero prefix needed by count pending inputs of a borrowed live client. */
+static unsigned prediction_user_width(const prediction_t *client, unsigned count);
+/* Ignore trailing zeros in the required borrowed user bytes down to the running width. */
+static unsigned prediction_trim_tail(const uint8_t *user, unsigned width);
+/* Write a command to borrowed space for one complete record. Both pointers are required. */
+static void prediction_write_record(uint8_t *record, const prediction_command_t *command,
+                                    unsigned width);
 
 static unsigned distance(uint16_t from, uint16_t to)
 {
@@ -210,54 +218,78 @@ static const prediction_command_t *pending(const prediction_t *client, unsigned 
     return &client->entries[tick % PREDICTION_WINDOW].command;
 }
 
-prediction_status_t prediction_pack(const prediction_t *client, unsigned limit, uint8_t *dst,
-                                    size_t capacity, size_t *size)
+prediction_status_t prediction_pack(const prediction_t *client, prediction_output_t output,
+                                    size_t *size, unsigned limit)
 {
-    if (!client || !client->config.step || !limit || !dst || !size)
+    if (!client || !client->config.step || !output.bytes || !size || !limit)
         return PREDICTION_INVALID;
-    unsigned n = distance(client->acknowledged, client->latest);
-    if (!n) {
+    const unsigned available = distance(client->acknowledged, client->latest);
+    if (!available) {
         *size = 0;
         return PREDICTION_OK;
     }
-    if (n > limit)
-        n = limit;
-    unsigned width = 0;
-    for (unsigned i = 0; i < n && width < PREDICTION_USER_BYTES; ++i) {
-        const uint8_t *user = pending(client, i)->user;
-        unsigned end = PREDICTION_USER_BYTES;
-        /* Skip zero tails a word at a time, independent of alignment and byte order. */
-        while (end >= width + sizeof(uint64_t)) {
-            uint64_t tail;
-            memcpy(&tail, user + end - sizeof(tail), sizeof(tail));
-            if (tail)
-                break;
-            end -= (unsigned)sizeof(tail);
-        }
-        while (end > width && !user[end - 1])
-            --end;
-        width = end;
-    }
-    size_t stride = USER + width;
-    size_t bytes = PREDICTION_HEADER_BYTES + n * stride;
-    if (bytes > capacity)
+    const unsigned count = available < limit ? available : limit;
+    const unsigned width = prediction_user_width(client, count);
+    const size_t stride = USER + width;
+    const size_t bytes = PREDICTION_HEADER_BYTES + count * stride;
+    if (bytes > output.capacity)
         return PREDICTION_FULL;
-    write_pair(dst, client->latest);
-    dst[COUNT] = (uint8_t)n;
-    dst[WIDTH] = (uint8_t)width;
-    uint8_t *p = dst + PREDICTION_HEADER_BYTES;
-    for (unsigned i = 0; i < n; ++i, p += stride) {
-        const prediction_command_t *cmd = pending(client, i);
-        write_pair(p, (uint16_t)cmd->forward);
-        write_pair(p + STRAFE, (uint16_t)cmd->strafe);
-        write_pair(p + YAW, (uint16_t)cmd->yaw);
-        write_pair(p + PITCH, (uint16_t)cmd->pitch);
-        write_pair(p + BUTTON_LO, (uint16_t)cmd->buttons);
-        write_pair(p + BUTTON_HI, (uint16_t)(cmd->buttons >> WORD_BITS));
-        memcpy(p + USER, cmd->user, width);
+
+    write_pair(output.bytes, client->latest);
+    output.bytes[COUNT] = (uint8_t)count;
+    output.bytes[WIDTH] = (uint8_t)width;
+    uint8_t *record = output.bytes + PREDICTION_HEADER_BYTES;
+    for (unsigned i = 0; i < count; ++i) {
+        prediction_write_record(record, pending(client, i), width);
+        record += stride;
     }
     *size = bytes;
     return PREDICTION_OK;
+}
+
+static unsigned prediction_user_width(const prediction_t *client, unsigned count)
+{
+    assert(client);
+    assert(count && count < PREDICTION_WINDOW);
+    unsigned width = 0;
+    for (unsigned i = 0; i < count && width < PREDICTION_USER_BYTES; ++i) {
+        const prediction_command_t *command = pending(client, i);
+        width = prediction_trim_tail(command->user, width);
+    }
+    return width;
+}
+
+static unsigned prediction_trim_tail(const uint8_t *user, unsigned width)
+{
+    assert(user);
+    assert(width < PREDICTION_USER_BYTES);
+    unsigned end = PREDICTION_USER_BYTES;
+    /* Skip zero tails a word at a time, independent of alignment and byte order. */
+    while (end >= width + sizeof(uint64_t)) {
+        uint64_t tail = 0;
+        memcpy(&tail, user + end - sizeof(tail), sizeof(tail));
+        if (tail)
+            break;
+        end -= (unsigned)sizeof(tail);
+    }
+    while (end > width && !user[end - 1]) {
+        --end;
+    }
+    return end;
+}
+
+static void prediction_write_record(uint8_t *record, const prediction_command_t *command,
+                                    unsigned width)
+{
+    assert(record && command);
+    assert(width <= PREDICTION_USER_BYTES);
+    write_pair(record, (uint16_t)command->forward);
+    write_pair(record + STRAFE, (uint16_t)command->strafe);
+    write_pair(record + YAW, (uint16_t)command->yaw);
+    write_pair(record + PITCH, (uint16_t)command->pitch);
+    write_pair(record + BUTTON_LO, (uint16_t)command->buttons);
+    write_pair(record + BUTTON_HI, (uint16_t)(command->buttons >> WORD_BITS));
+    memcpy(record + USER, command->user, width);
 }
 
 prediction_status_t prediction_buffer_receive(prediction_buffer_t *buffer,

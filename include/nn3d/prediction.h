@@ -106,16 +106,24 @@ prediction_status_t prediction_buffer_put(prediction_buffer_t *buffer,
  * the previous command for at most hold ticks, then zeroes. Acknowledge out->tick,
  * including synthesized ticks. Late inputs for them are stale. After a successful
  * take, apply one-shot fields only when !buffer->synthesized. Repeated commands
- * preserve every payload byte. Clear any relative deltas before stepping again. */
+ * preserve every payload byte. Clear relative deltas, including yaw or pitch
+ * when used as deltas, before applying a repeated command. */
 prediction_status_t prediction_buffer_take(prediction_buffer_t *buffer, prediction_command_t *out);
+
+/* Borrow capacity writable bytes for one call. Do not overlap client or size. */
+typedef struct {
+    uint8_t *bytes;
+    size_t capacity;
+} prediction_output_t;
 
 /* Encode up to limit pending inputs, newest first. No padding or position data.
  * The little-endian header holds newest tick (u16), count (u8) and user width (u8).
  * Each record holds signed 16-bit axes, yaw and pitch, u32 buttons, then that
  * many user bytes. Omitted trailing bytes are zero. The caller frames the packet.
- * No pending input returns OK with size zero. FULL leaves the destination intact. */
-prediction_status_t prediction_pack(const prediction_t *client, unsigned limit, uint8_t *dst,
-                                    size_t capacity, size_t *size);
+ * Require an initialized client, nonnull output.bytes and size, and a nonzero limit.
+ * No pending input returns OK with size zero. INVALID or FULL preserves both outputs. */
+prediction_status_t prediction_pack(const prediction_t *client, prediction_output_t output,
+                                    size_t *size, unsigned limit);
 
 /* Validate the complete datagram before queuing anything. The newest tick must
  * be in the next window. Old and duplicate records are ignored. STALE means no
