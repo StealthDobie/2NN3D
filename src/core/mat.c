@@ -7,8 +7,15 @@
 
 #include "nn3d/mat.h"
 
-enum { MAT_AXIS = 3, MAT_CLIP_Z = 2, MAT_CLIP_W = 3, MAT_PLANE_SIDES = 2 };
+enum {
+    MAT_AXIS = 3,
+    MAT_CLIP_Z = 2,
+    MAT_CLIP_W = 3,
+    MAT_PLANE_SIDES = 2,
+    MAT_NEAR_PLANE = MAT_CLIP_Z * MAT_PLANE_SIDES
+};
 
+const float MAT_PI = 3.14159265358979323846f;
 static const float MAT_PLANE_SIGNS[MAT_PLANE_SIDES] = {1.0f, -1.0f};
 
 static const float MAT_LENGTH_MIN = 0.000001f;
@@ -64,6 +71,9 @@ static bool mat_is_rigid(mat4_t m);
 
 /* True when the axis has length 1 within MAT_UNIT_EPS. */
 static bool mat_axis_is_unit(vec3_t axis);
+
+/* Test the local sphere against the clip planes used by the vertex shader. */
+static bool mat_is_inside_planes(mat4_t clip, float radius, bool clamp_near);
 
 /* True when the whole sphere lies outside one clip plane. */
 static bool mat_is_outside_plane(mat4_t clip, size_t plane, float radius);
@@ -280,11 +290,12 @@ vec3_t mat_translation(mat4_t m)
 
 bool mat_is_sphere_visible(mat4_t clip, float radius)
 {
-    for (size_t plane = 0; plane < MAT_AXIS * MAT_PLANE_SIDES; plane++) {
-        if (mat_is_outside_plane(clip, plane, radius))
-            return false;
-    }
-    return true;
+    return mat_is_inside_planes(clip, radius, false);
+}
+
+bool mat_is_sphere_visible_near_clamped(mat4_t clip, float radius)
+{
+    return mat_is_inside_planes(clip, radius, true);
 }
 
 mat_status_t mat_normal(float *out_normal, size_t out_len, mat4_t model)
@@ -296,6 +307,17 @@ mat_status_t mat_normal(float *out_normal, size_t out_len, mat4_t model)
         return MAT_ERR_DEGENERATE;
     mat_write_normal(out_normal, linear, det);
     return MAT_OK;
+}
+
+static bool mat_is_inside_planes(mat4_t clip, float radius, bool clamp_near)
+{
+    for (size_t plane = 0; plane < MAT_AXIS * MAT_PLANE_SIDES; plane++) {
+        if (clamp_near && plane == MAT_NEAR_PLANE)
+            continue;
+        if (mat_is_outside_plane(clip, plane, radius))
+            return false;
+    }
+    return true;
 }
 
 static bool mat_is_outside_plane(mat4_t clip, size_t plane, float radius)

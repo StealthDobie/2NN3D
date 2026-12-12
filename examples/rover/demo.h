@@ -24,6 +24,14 @@ typedef enum {
     DEMO_ERR_CAMERA = -6
 } demo_status_t;
 
+/* Shadow coverage cycles independently of the F3 filter selection. */
+typedef enum {
+    DEMO_SHADOW_FIXED = 0,
+    DEMO_SHADOW_FITTED,
+    DEMO_SHADOW_TINT,
+    DEMO_SHADOW_COUNT
+} demo_shadow_mode_t;
+
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
     size_t node;
@@ -78,10 +86,12 @@ typedef struct {
     bool chase;
     bool show_colliders;
     bool filtered_shadows;
+    demo_shadow_mode_t shadow_mode;
+    bool cascade_notice;
     float shadow_notice_s;
 } demo_t;
 
-/* Returns the lighting with the selected shadow filter. NULL selects the defaults. */
+/* Returns the lighting with the selected shadows. NULL selects the defaults. */
 render_env_t demo_env(const demo_t *demo);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
