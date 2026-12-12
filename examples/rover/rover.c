@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "convoy.h"
 #include "nn3d/host.h"
 #include "nn3d/hud.h"
 #include "nn3d/path.h"
@@ -13,7 +14,6 @@
 enum {
     ROVER_WINDOW_W = 1280,
     ROVER_WINDOW_H = 720,
-    ROVER_SIM_HZ = 60,
     ROVER_MAX_STEPS = 5,
     ROVER_TITLE_BYTES = 128,
     ROVER_SETTINGS_BYTES = 4096
@@ -36,14 +36,6 @@ static const char ROVER_GRAYSCALE[] =
     "    float luminance = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));\n"
     "    f_color = vec4(vec3(luminance), scene.a);\n"
     "}\n";
-
-/* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
-#define ROVER_TRY(expr)                       \
-    do {                                      \
-        rover_status_t rover_try_s_ = (expr); \
-        if (rover_try_s_ != ROVER_OK)         \
-            return rover_try_s_;              \
-    } while (0)
 
 /* Labels the shadow selection, gust or camera mode. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
@@ -86,6 +78,9 @@ static float rover_elapsed_s(rover_t *rover);
  * camera pass. Fails with ROVER_ERR_STEP. */
 static rover_status_t rover_simulate(rover_t *rover, float frame_s);
 
+/* Run the selected simulation for one fixed step. Propagate step failures. */
+static rover_status_t rover_step(rover_t *rover);
+
 /* Maps a demo failure onto ROVER_ERR_STEP. */
 static rover_status_t rover_from_demo(demo_status_t status);
 
@@ -106,6 +101,13 @@ rover_status_t rover_init(rover_t *rover, bool interactive)
     return status;
 }
 
+rover_status_t rover_enable_multiplayer(rover_t *rover)
+{
+    if (!rover || rover->convoy)
+        return ROVER_ERR_ARG;
+    return convoy_create(&rover->convoy, &rover->demo, ROVER_STEP_S);
+}
+
 rover_status_t rover_enable_grayscale(rover_t *rover)
 {
     if (rover == NULL || !rover->renderer_ready)
@@ -122,6 +124,8 @@ void rover_deinit(rover_t *rover)
 {
     if (rover == NULL || rover->window == NULL)
         return;
+    convoy_destroy(rover->convoy);
+    rover->convoy = NULL;
     render_post_deinit(&rover->grayscale);
     demo_deinit(&rover->demo);
     if (rover->renderer_ready)
@@ -140,6 +144,7 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
     *out_quit = input_has_quit(in) || input_is_pressed(in, DEMO_ACTION_QUIT);
     if (*out_quit)
         return ROVER_OK;
+    convoy_latch(rover->convoy, in);
     bool chase = demo_is_chasing(&rover->demo);
     ROVER_TRY(rover_simulate(rover, rover_elapsed_s(rover)));
     if (rover->settings_path[0] && chase != demo_is_chasing(&rover->demo)) {
@@ -158,7 +163,7 @@ rover_status_t rover_tick(rover_t *rover)
         return ROVER_ERR_ARG;
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
     rover->render_alpha = 1;
-    ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+    ROVER_TRY(rover_step(rover));
     return rover_from_demo(demo_finish_frame(&rover->demo, ROVER_STEP_S));
 }
 
@@ -189,7 +194,8 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)drawn);
     hud_view_t view = { .width_px = pass.width_px, .height_px = pass.height_px,
                         .scale = window_display_scale(rover->window) };
-    return rover_draw_hud(rover, view);
+    ROVER_TRY(rover_draw_hud(rover, view));
+    return rover->convoy ? convoy_draw(rover->convoy, &rover->renderer, view) : ROVER_OK;
 }
 
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
@@ -381,9 +387,17 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
     for (size_t step = 0; step < steps; step++) {
         if (scene_snapshot(&rover->scene) != SCENE_OK)
             return ROVER_ERR_STEP;
-        ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+        ROVER_TRY(rover_step(rover));
     }
     return rover_from_demo(demo_finish_frame(&rover->demo, frame_s));
+}
+
+static rover_status_t rover_step(rover_t *rover)
+{
+    assert(rover);
+    if (rover->convoy)
+        return convoy_step(rover->convoy);
+    return rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S));
 }
 
 static rover_status_t rover_from_demo(demo_status_t status)
