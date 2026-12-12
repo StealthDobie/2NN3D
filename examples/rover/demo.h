@@ -107,6 +107,9 @@ demo_status_t demo_rebuild(demo_t *demo);
 /* Restores the chase-camera spawn. */
 demo_status_t demo_reset(demo_t *demo);
 
+/* Select the camera and its controls on an initialized demo, without an audio cue. */
+demo_status_t demo_set_chase(demo_t *demo, bool chase);
+
 /* True while the camera is parented to the player. */
 bool demo_is_chasing(const demo_t *demo);
 

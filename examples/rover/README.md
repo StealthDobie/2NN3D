@@ -51,6 +51,18 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
+## Camera settings
+
+Press **C** to switch views. When the title shows **settings persistent**, quit and
+relaunch to return to the same camera mode. **R** restores chase mode and saves it
+if the view changed. Position and orientation always start at the course spawn.
+
+Rover writes `camera=chase` or `camera=free` in `settings.txt` under the per-user
+directory for `nn3d/rover`. The browser title shows **settings session-only** because
+reloading the page clears its files. If storage fails or the settings file is
+malformed or from a newer version, Rover leaves it alone and uses session-only
+settings. `--self-test` skips the user directory entirely.
+
 ## Course
 
 The build copies `assets/` beside the executable. At startup, the rover loads [course.txt](assets/course.txt). Records can appear in any order. Blank

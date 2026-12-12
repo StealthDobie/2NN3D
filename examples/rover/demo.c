@@ -335,6 +335,15 @@ demo_status_t demo_reset(demo_t *demo)
     return demo_from_scene(scene_snapshot(demo->host.scene));
 }
 
+demo_status_t demo_set_chase(demo_t *demo, bool chase)
+{
+    if (!demo || !demo->host.camera)
+        return DEMO_ERR_ARG;
+    if (chase == demo->chase)
+        return DEMO_OK;
+    return chase ? demo_to_chase(demo) : demo_to_free(demo);
+}
+
 bool demo_is_chasing(const demo_t *demo)
 {
     if (demo == NULL)
@@ -643,7 +652,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         audio_status_t status = audio_sound_play(demo->switch_sound);
         if (status != AUDIO_ERR_DEVICE)
             DEMO_TRY(demo_from_audio(status));
-        DEMO_TRY(demo->chase ? demo_to_free(demo) : demo_to_chase(demo));
+        DEMO_TRY(demo_set_chase(demo, !demo->chase));
     }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
