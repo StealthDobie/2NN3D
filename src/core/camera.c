@@ -9,7 +9,6 @@
 #include "physics_ray.h"
 
 static const float CAMERA_ROUNDOFF = 8 * FLT_EPSILON;
-static const float CAMERA_PI = 3.14159265358979323846f;
 static const double CAMERA_TURN_RAD = 6.28318530717958647693;
 static const double CAMERA_CRITICAL_GAIN = 2;
 static const float CAMERA_HALF = 0.5f;
@@ -331,18 +330,26 @@ camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t
     return camera_from_mat(mat_rigid_inverse(out_view, world));
 }
 
-camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection, float aspect)
+camera_status_t camera_frustum(const camera_t *camera, mat_perspective_t *out, float aspect)
 {
-    if (camera == NULL || out_projection == NULL)
+    if (!camera || !out || !isfinite(aspect) || aspect <= 0)
         return CAMERA_ERR_ARG;
-
-    mat_perspective_t frustum = {
+    *out = (mat_perspective_t){
         .fov_y_rad = camera->cfg.lens.fov_y_rad +
                      camera->motion.fov_rad * camera->cfg.motion.motion_scale,
         .aspect = aspect,
         .near_m = camera->cfg.lens.near_m,
         .far_m = camera->cfg.lens.far_m
     };
+    return CAMERA_OK;
+}
+
+camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection, float aspect)
+{
+    if (!out_projection)
+        return CAMERA_ERR_ARG;
+    mat_perspective_t frustum = {0};
+    CAMERA_TRY(camera_frustum(camera, &frustum, aspect));
     return camera_from_mat(mat_perspective(out_projection, frustum));
 }
 
@@ -759,7 +766,7 @@ static bool camera_motion_is_valid(camera_motion_cfg_t motion, float fov_y_rad)
             return false;
     }
     return motion.motion_scale <= 1 && isfinite(fov_y_rad) &&
-           fov_y_rad + motion.speed_fov_rad < CAMERA_PI;
+           fov_y_rad + motion.speed_fov_rad < MAT_PI;
 }
 
 static bool camera_cfg_is_valid(camera_cfg_t cfg)
