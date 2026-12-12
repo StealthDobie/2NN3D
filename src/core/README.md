@@ -1,1 +1,6 @@
-The headless half of the engine: math, scene, physics, terrain, camera, controller, input state, timestep, paths, OBJ parsing. Nothing here includes SDL or OpenGL, so `nn3d_core` links only libm and stb_image and the tests run without a window. `mesh.h` and `texture.h` handles are carried here as plain numbers; `src/gfx` gives them meaning.
+The headless half of the engine covers math, scene, physics, terrain, camera, controller,
+input state, timestep, paths, OBJ parsing and glTF 2.0 import. It uses libm, stb_image
+for image decoding and cgltf for parsing `.gltf` and `.glb` files.
+
+The core tests run without a window. Nothing here includes SDL or OpenGL. Mesh and texture
+handles are plain numbers here. `src/gfx` gives them meaning.

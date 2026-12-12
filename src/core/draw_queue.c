@@ -1,26 +1,63 @@
 /* draw_queue.c: one fixed-capacity view and caster list, ordered without device calls. */
 
+#include <assert.h>
 #include <math.h>
+#include <string.h>
 
 #include "nn3d/draw_queue.h"
 
 enum { DRAW_LAYER_BIT = 63, DRAW_NAME_BITS = 32, DRAW_FOCAL_Y = MAT_ORDER + 1 };
+enum { DRAW_SLOTS = 2 * SCENE_MAX_NODES };
 static const uint64_t DRAW_BLEND = UINT64_C(1) << DRAW_LAYER_BIT;
+/* Multiplication by the fractional golden ratio spreads sequential and strided names. */
+static const uint32_t DRAW_HASH = UINT32_C(2654435769);
 static const float DRAW_HALF = 0.5f;
 static const float DRAW_BAND = 0.05f;
 
-/* Upper bound on the largest scale, exact for perpendicular transformed axes. */
+typedef struct {
+    mat4_t clip;
+    draw_view_t view;
+    float focal_px;
+    const scene_node_t *nodes;
+    uint32_t owners[DRAW_SLOTS];
+} draw_frame_t;
+
+/* All levels share this conservative sphere in view space. */
+typedef struct {
+    vec3_t centre;
+    float radius_m;
+    float focal_px;
+} draw_bounds_t;
+
+/* Append at most one draw to the required list. Reject a malformed borrowed descriptor. */
+static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, size_t index,
+                                 draw_frame_t *frame);
+
+/* Number opaque textures on first use. A layer with equal depth then depends on the
+ * scene instead of the driver's texture allocation order. */
+static uint32_t draw_texture_order(draw_frame_t *frame, size_t index);
+
+/* Bound every mesh of a live node, even levels disabled by a quality cap. */
+static float draw_radius(const scene_node_t *node);
+
+/* Select a shared colour/shadow mesh in live storage. False means culled. */
+static bool draw_select_mesh(draw_history_t *history, mesh_t *mesh, const scene_node_t *node,
+                             draw_bounds_t bounds);
+
+/* Bound the largest scale exactly for perpendicular transformed axes. */
 static float draw_scale(mat4_t world);
 
-/* Picks a shared mesh for colour and shadow, returning false for a culled sphere. */
-static bool draw_detail(mesh_t *mesh, draw_history_t *history, const scene_node_t *node,
-                        vec3_t centre, float radius, float focal);
+/* Refresh history by value. Return the prior level only for the same node and preset. */
+static size_t draw_previous_level(draw_history_t *history, const scene_node_t *node);
 
-/* Orders opaque state first and transparent depth first. */
-static bool draw_before(draw_key_t a, draw_key_t b);
-
-/* Inserts one entry stably, without a second copy of the list. */
+/* Insert one entry stably into required storage with at least one spare slot. */
 static void draw_insert(draw_queue_t *queue, draw_entry_t entry);
+
+/* Locate the first greater key in the required list. Equal keys retain scene order. */
+static size_t draw_upper_bound(const draw_queue_t *queue, draw_key_t key);
+
+/* Order opaque state first, transparent depth first. */
+static bool draw_is_before(draw_key_t a, draw_key_t b);
 
 float draw_radius_px(vec3_t centre, float radius_m, float focal_px)
 {
@@ -34,97 +71,207 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px)
 
 size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px)
 {
-    if (detail == NULL || detail->count >= SCENE_MAX_LODS)
+    if (!detail || detail->count >= SCENE_MAX_LODS || detail->finest > detail->count)
         return 0;
-    bool known = previous <= detail->count;
+    bool known = previous >= detail->finest && previous <= detail->count;
     float band = known ? DRAW_BAND : 0;
-    size_t level = known ? previous : 0;
-    while (level < detail->count && radius_px < detail->levels[level].below_px * (1 - band))
-        level++;
-    while (level > 0 && radius_px > detail->levels[level - 1].below_px * (1 + band))
-        level--;
+    size_t level = known ? previous : detail->finest;
+    while (level < detail->count && radius_px < detail->levels[level].below_px * (1 - band)) {
+        ++level;
+    }
+    while (level > detail->finest && radius_px > detail->levels[level - 1].below_px * (1 + band)) {
+        --level;
+    }
     return level;
 }
 
-bool draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view)
+draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view)
 {
-    if (queue == NULL || scene == NULL || scene->count > SCENE_MAX_NODES || view.height_px <= 0)
-        return false;
+    if (!queue)
+        return DRAW_ERR_ARG;
     queue->count = 0;
-    mat4_t clip = mat_mul(view.projection, view.view);
+    if (!scene || scene->count > SCENE_MAX_NODES || view.height_px <= 0)
+        return DRAW_ERR_ARG;
     float focal = view.projection.m[DRAW_FOCAL_Y] * (float)view.height_px * DRAW_HALF;
-    for (size_t i = 0; i < scene->count; i++) {
-        const scene_node_t *node = &scene->nodes[i];
-        if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) || !node->texture.id)
-            continue;
-        bool blend = node->material.blend == SCENE_BLENDED;
-        if (blend && node->material.opacity == 0)
-            continue;
-        bool caster = view.shadows && !blend && !node->material.no_shadow;
-        mesh_t mesh = node->mesh;
-        float radius = mesh.radius_m;
-        if (node->detail != NULL) {
-            if (node->detail->count >= SCENE_MAX_LODS)
-                return false;
-            for (size_t j = 0; j < node->detail->count; j++)
-                radius = fmaxf(radius, node->detail->levels[j].mesh.radius_m);
+    if (!isfinite(focal) || focal <= 0)
+        return DRAW_ERR_ARG;
+    draw_frame_t frame = {
+        .nodes = scene->nodes,
+        .clip = mat_mul(view.projection, view.view), .view = view, .focal_px = focal
+    };
+    for (size_t i = 0; i < scene->count; ++i) {
+        draw_status_t status = draw_gather(queue, &scene->nodes[i], i, &frame);
+        if (status != DRAW_OK) {
+            queue->count = 0;
+            return status;
         }
-        bool visible = mat_is_sphere_visible(mat_mul(clip, node->world), radius);
-        if (!visible && !caster)
-            continue;
-        vec3_t centre = mat_mul_point(view.view, mat_translation(node->world));
-        if (!draw_detail(&mesh, &queue->history[i], node, centre, radius, focal))
-            continue;
-        draw_key_t key = {
-            .layer_program = (blend ? DRAW_BLEND : 0) | view.program,
-            .texture_mesh = ((uint64_t)node->texture.id << DRAW_NAME_BITS) | mesh.vao,
-            .depth_m = -centre.z
-        };
-        draw_insert(queue, (draw_entry_t){key, i, mesh, visible, caster});
+    }
+    assert(queue->count <= scene->count);
+    return DRAW_OK;
+}
+
+static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, size_t index,
+                                 draw_frame_t *frame)
+{
+    assert(queue && node && frame);
+    assert(index < SCENE_MAX_NODES);
+    if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) || !node->texture.id)
+        return DRAW_OK;
+    bool blend = node->material.blend == SCENE_BLENDED;
+    if (blend && node->material.opacity == 0)
+        return DRAW_OK;
+    const scene_detail_t *detail = node->detail;
+    if (detail && (detail->count >= SCENE_MAX_LODS || detail->finest > detail->count))
+        return DRAW_ERR_ARG;
+    float radius = draw_radius(node);
+    bool caster = frame->view.shadows && !blend && !node->material.no_shadow;
+    bool visible = mat_is_sphere_visible(mat_mul(frame->clip, node->world), radius);
+    if (!visible && !caster)
+        return DRAW_OK;
+    draw_bounds_t bounds = {
+        .centre = mat_mul_point(frame->view.view, mat_translation(node->world)),
+        .radius_m = radius, .focal_px = frame->focal_px
+    };
+    mesh_t mesh = node->mesh;
+    bool keep = draw_select_mesh(&queue->history[index], &mesh, node, bounds);
+    if (!keep)
+        return DRAW_OK;
+    draw_key_t key = {
+        .layer_program = (blend ? DRAW_BLEND : 0) | frame->view.program,
+        .texture_mesh = ((uint64_t)node->texture.id << DRAW_NAME_BITS) | mesh.vao,
+        .texture_order = blend ? 0 : draw_texture_order(frame, index),
+        .depth_m = -bounds.centre.z
+    };
+    draw_entry_t entry = {
+        .key = key, .node = index, .mesh = mesh, .visible = visible, .caster = caster
+    };
+    draw_insert(queue, entry);
+    return DRAW_OK;
+}
+
+static uint32_t draw_texture_order(draw_frame_t *frame, size_t index)
+{
+    assert(frame && index < SCENE_MAX_NODES);
+    const scene_node_t *nodes = frame->nodes;
+    uint32_t id = nodes[index].texture.id;
+    uint32_t mixed = id * DRAW_HASH;
+    size_t slot = (size_t)(((uint64_t)mixed * DRAW_SLOTS) >> DRAW_NAME_BITS);
+    /* At most one entry per node. At least half the slots remain empty. */
+    while (frame->owners[slot]) {
+        uint32_t first = frame->owners[slot] - 1u;
+        if (nodes[first].texture.id == id)
+            return first;
+        slot = (slot + 1) % DRAW_SLOTS;
+    }
+    frame->owners[slot] = (uint32_t)(index + 1);
+    return (uint32_t)index;
+}
+
+static float draw_radius(const scene_node_t *node)
+{
+    assert(node != NULL);
+    const scene_detail_t *detail = node->detail;
+    float radius = node->mesh.radius_m;
+    if (!detail)
+        return radius;
+    assert(detail->count < SCENE_MAX_LODS);
+    for (size_t i = 0; i < detail->count; ++i) {
+        radius = fmaxf(radius, detail->levels[i].mesh.radius_m);
+    }
+    return radius;
+}
+
+static bool draw_select_mesh(draw_history_t *history, mesh_t *mesh, const scene_node_t *node,
+                             draw_bounds_t bounds)
+{
+    assert(history && mesh);
+    assert(node != NULL);
+    const scene_detail_t *detail = node->detail;
+    if (!detail) {
+        history->generation = 0;
+        return true;
+    }
+    if (detail->max_distance_m > 0 && vec_length(bounds.centre) > detail->max_distance_m)
+        return false;
+    float radius = bounds.radius_m * draw_scale(node->world);
+    float pixels = draw_radius_px(bounds.centre, radius, bounds.focal_px);
+    if (pixels < detail->min_radius_px)
+        return false;
+    size_t previous = draw_previous_level(history, node);
+    size_t level = draw_level(detail, previous, pixels);
+    history->level = level;
+    if (level) {
+        *mesh = detail->levels[level - 1].mesh;
     }
     return true;
 }
 
 static float draw_scale(mat4_t world)
 {
-    /* Bound the largest eigenvalue of the Gram matrix by its largest absolute row sum.
-     * Unlike the longest column, this also covers nonuniform scale above a rotated child. */
-    vec3_t x = mat_right(world), y = mat_up_axis(world), z = mat_forward(world);
-    float xy = fabsf(vec_dot(x, y)), xz = fabsf(vec_dot(x, z)), yz = fabsf(vec_dot(y, z));
+    /* Row sums of the Gram matrix bound shear from scaled ancestors. */
+    vec3_t x = mat_right(world);
+    vec3_t y = mat_up_axis(world);
+    vec3_t z = mat_forward(world);
+    float xy = fabsf(vec_dot(x, y));
+    float xz = fabsf(vec_dot(x, z));
+    float yz = fabsf(vec_dot(y, z));
     float bound = fmaxf(vec_dot(x, x) + xy + xz, vec_dot(y, y) + xy + yz);
     return sqrtf(fmaxf(bound, vec_dot(z, z) + xz + yz));
 }
 
-static bool draw_detail(mesh_t *mesh, draw_history_t *history, const scene_node_t *node,
-                        vec3_t centre, float radius, float focal)
+static size_t draw_previous_level(draw_history_t *history, const scene_node_t *node)
 {
+    assert(history && node);
     const scene_detail_t *detail = node->detail;
-    if (detail == NULL) {
-        history->generation = 0;
-        return true;
-    }
-    if (detail->max_distance_m > 0 && vec_length(centre) > detail->max_distance_m)
-        return false;
-    float pixels = draw_radius_px(centre, radius * draw_scale(node->world), focal);
-    if (pixels < detail->min_radius_px)
-        return false;
-    bool known = history->generation == node->generation && history->base_vao == mesh->vao;
-    for (size_t i = 0; i < SCENE_MAX_LODS - 1; i++) {
+    assert(detail && detail->count < SCENE_MAX_LODS);
+    bool known = history->generation == node->generation && history->base_vao == node->mesh.vao &&
+                 history->finest == detail->finest;
+    for (size_t i = 0; i < SCENE_MAX_LODS - 1; ++i) {
         float threshold = i < detail->count ? detail->levels[i].below_px : 0;
-        if (threshold != history->below_px[i])
+        if (threshold != history->below_px[i]) {
             known = false;
+        }
         history->below_px[i] = threshold;
     }
-    size_t level = draw_level(detail, known ? history->level : SCENE_MAX_LODS, pixels);
     history->generation = node->generation;
-    history->base_vao = mesh->vao;
-    history->level = level;
-    if (level)
-        *mesh = detail->levels[level - 1].mesh;
-    return true;
+    history->base_vao = node->mesh.vao;
+    history->finest = detail->finest;
+    return known ? history->level : SCENE_MAX_LODS;
 }
 
-static bool draw_before(draw_key_t a, draw_key_t b)
+static void draw_insert(draw_queue_t *queue, draw_entry_t entry)
+{
+    assert(queue && queue->count < SCENE_MAX_NODES);
+    size_t at = draw_upper_bound(queue, entry.key);
+    draw_entry_t *slot = &queue->entries[at];
+    assert(at <= queue->count);
+    if (at < queue->count) {
+        memmove(slot + 1, slot, (queue->count - at) * sizeof(*slot));
+    }
+    *slot = entry;
+    queue->count++;
+}
+
+static size_t draw_upper_bound(const draw_queue_t *queue, draw_key_t key)
+{
+    assert(queue && queue->count < SCENE_MAX_NODES);
+    size_t high = queue->count;
+    if (high == 0 || !draw_is_before(key, queue->entries[high - 1].key))
+        return high;
+    size_t low = 0;
+    high--;
+    while (low < high) {
+        size_t middle = low + ((high - low) >> 1);
+        if (draw_is_before(key, queue->entries[middle].key)) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return low;
+}
+
+static bool draw_is_before(draw_key_t a, draw_key_t b)
 {
     bool blend = (a.layer_program & DRAW_BLEND) != 0;
     if (blend != ((b.layer_program & DRAW_BLEND) != 0))
@@ -133,18 +280,9 @@ static bool draw_before(draw_key_t a, draw_key_t b)
         return a.depth_m > b.depth_m;
     if (a.layer_program != b.layer_program)
         return a.layer_program < b.layer_program;
+    if (a.texture_order != b.texture_order)
+        return a.texture_order < b.texture_order;
     if (a.texture_mesh != b.texture_mesh)
         return a.texture_mesh < b.texture_mesh;
     return a.depth_m < b.depth_m;
-}
-
-static void draw_insert(draw_queue_t *queue, draw_entry_t entry)
-{
-    size_t at = queue->count;
-    while (at > 0 && draw_before(entry.key, queue->entries[at - 1].key)) {
-        queue->entries[at] = queue->entries[at - 1];
-        at--;
-    }
-    queue->entries[at] = entry;
-    queue->count++;
 }

@@ -3,12 +3,19 @@
 
 #include "nn3d/scene.h"
 
+typedef enum {
+    DRAW_OK = 0,
+    DRAW_ERR_ARG
+} draw_status_t;
+
 /* The high bit selects the blended layer. Full program, texture and mesh names are retained.
+ * Opaque textures group in order of first submission, independent of GL names.
  * Depth is the signed distance along camera forward. Equal keys retain scene order. */
 typedef struct {
     uint64_t layer_program;
     uint64_t texture_mesh;
     float depth_m;
+    uint32_t texture_order;
 } draw_key_t;
 
 typedef struct {
@@ -24,6 +31,7 @@ typedef struct {
     uint64_t generation;
     uint32_t base_vao;
     size_t level;
+    size_t finest;
     /* Store thresholds by value. The old borrowed descriptor may no longer exist. */
     float below_px[SCENE_MAX_LODS - 1];
 } draw_history_t;
@@ -35,8 +43,9 @@ typedef struct {
 } draw_queue_t;
 
 typedef struct {
-    mat4_t view, projection;
-    int32_t height_px;
+    mat4_t view;
+    mat4_t projection;
+    int32_t height_px; /* Actual scene target in drawable pixels, independent of UI density. */
     uint32_t program;
     bool shadows;
 } draw_view_t;
@@ -46,12 +55,14 @@ typedef struct {
 float draw_radius_px(vec3_t centre, float radius_m, float focal_px);
 
 /* A fresh level uses the nominal thresholds. Subsequent samples use a five-percent band.
- * Pass SCENE_MAX_LODS when there is no prior level. NULL detail selects the base mesh. */
+ * Pass SCENE_MAX_LODS when there is no prior level. A NULL descriptor selects the base
+ * mesh. A supplied cap also applies to an earlier level from a finer preset. */
 size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px);
 
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
  * unchanged through submission. Off-camera casters stay in the list when shadows are on.
- * No allocation. A false return indicates an invalid view, scene or queue. */
-bool draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view);
+ * No allocation. DRAW_ERR_ARG indicates an invalid view or missing storage. On failure
+ * an existing queue has no submissions. Its history belongs to that viewport. */
+draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view);
 
 #endif /* NN_DRAW_QUEUE_H */

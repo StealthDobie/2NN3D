@@ -116,6 +116,7 @@ typedef struct {
     int32_t mesh_shadow_map;
     int32_t mesh_shadow_strength;
     int32_t mesh_shadow_bias;
+    int32_t mesh_shadow_filtered;
     int32_t mesh_mvp;
     int32_t mesh_normal;
     int32_t mesh_light;

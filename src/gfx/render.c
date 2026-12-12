@@ -144,6 +144,9 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
 
+/* Keep depth tests, but leave opaque depths intact for every blended surface. */
+static void render_begin_blend(void);
+
 /* Draws the sky cube at the far plane. */
 static void render_sky(renderer_t *renderer, const skybox_t *sky, mat4_t view, mat4_t projection);
 
@@ -247,9 +250,12 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
-    draw_view_t gather = {view, projection, pass->height_px, renderer->mesh.program,
-                          pass->env.shadow.strength > 0};
-    if (!draw_collect(&renderer->queue, pass->scene, gather))
+    draw_view_t gather = {
+        .view = view, .projection = projection, .height_px = pass->height_px,
+        .program = renderer->mesh.program, .shadows = pass->env.shadow.strength > 0
+    };
+    draw_status_t status_queue = draw_collect(&renderer->queue, pass->scene, gather);
+    if (status_queue != DRAW_OK)
         return RENDER_ERR_ARG;
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
@@ -298,6 +304,7 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
+    renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
     renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
@@ -416,10 +423,7 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
         const scene_node_t *node = &scene->nodes[entry->node];
         if (!blending && node->material.blend == SCENE_BLENDED) {
             blending = true;
-            glEnable(GL_BLEND);
-            glBlendEquation(GL_FUNC_ADD);
-            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            glDepthMask(GL_FALSE);
+            render_begin_blend();
         }
         render_node(renderer, view_proj, node, pass->env.shadow.strength > 0);
         render_submit(renderer, &bindings, entry->mesh, node->texture);
@@ -428,6 +432,14 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+}
+
+static void render_begin_blend(void)
+{
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
 }
 
 static void render_colliders(renderer_t *renderer, const render_pass_t *pass)
