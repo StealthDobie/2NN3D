@@ -23,6 +23,10 @@ result to nearby players.
 - **Local input.** Use [client prediction](include/nn3d/prediction.h) to simulate a command
   as soon as the player acts. When the prediction error exceeds your threshold, the client
   restores the server's state and replays pending commands.
+- **Reconciliation.** [Player checkpoints](include/nn3d/control_replay.h) let a client replay
+  one body and smooth the correction on a display graph. The server can query past collider
+  poses in a bounded [physics history](include/nn3d/physics.h). See the
+  [Rover example](examples/rover/README.md#prediction-and-rewind).
 
 ## Requirements
 
@@ -116,10 +120,6 @@ target, smooth its vertical motion or widen the field of view at speed. Call
 `camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
 shake and lens changes while keeping the springs. A zeroed motion configuration
 keeps the original rigid boom.
-
-Launch `rover --camera-motion` for the solo demo. In chase view, accelerate, reverse and
-press jump to feel the shake. Launch without the flag for the rigid camera. Multiplayer
-uses the original camera regardless of flag order.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 

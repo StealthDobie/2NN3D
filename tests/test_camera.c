@@ -15,10 +15,16 @@ static const float CAMERA_TEST_BOOM_MAX_RAD = 1.0f;
 static const float CAMERA_TEST_BOOM_PER_PX = 0.01f;
 static const float CAMERA_TEST_BIG_PX = 10000.0f;
 
+static const float CAMERA_TEST_EPS = 1e-6f;
+static const float CAMERA_TEST_POSE_EPS = 1e-5f;
+static const float CAMERA_TEST_WALL_X_M = 1.15f;
 static const float CAMERA_TEST_TARGET_MPS = 8.0f;
 static const float CAMERA_TEST_STEP_S = 1.0f / 60.0f;
 static const float CAMERA_TEST_EARLY_ALPHA = 0.05f;
 static const float CAMERA_TEST_MIDPOINT = 0.5f;
+static const vec3_t CAMERA_TEST_CLIMB_START = {0, 3, 0};
+static const vec3_t CAMERA_TEST_CLIMB_DELTA = {4, 1, 0};
+static const vec3_t CAMERA_TEST_REVERSE_DELTA = {-16, 0, 0};
 static const vec3_t CAMERA_TEST_DIAGONAL_TARGET = {0.5f, 1.5f, 0};
 
 static const camera_motion_cfg_t CAMERA_TEST_MOTION = {
@@ -53,6 +59,12 @@ typedef struct {
     size_t body;
     physics_desc_t box;
 } camera_test_rig_t;
+
+/* Initializes a fresh scene with an attached camera using the supplied motion settings. */
+static bool test_camera_init_rig(camera_test_rig_t *rig, camera_motion_cfg_t motion);
+
+/* Enable the full motion configuration with a repeatable shake seed. */
+static bool test_camera_motion_rig(camera_test_rig_t *rig, uint32_t seed);
 
 /* Places the target, eye and box. Returns false if any setup call fails. */
 static bool test_camera_build_rig(camera_test_rig_t *rig);
@@ -106,6 +118,15 @@ static void test_camera_timed_cases(void);
 /* Reject invalid motion settings and non-finite trauma before sampling. */
 static void test_camera_motion_errors(void);
 
+/* The noise clock advances in cycles and independent channels repeat for a given seed. */
+static void test_camera_noise(camera_test_rig_t *rig);
+
+/* Compare the displayed orientation with a rotation in the original eye's local frame. */
+static void test_camera_rotation(const camera_test_rig_t *rig, mat4_t base);
+
+/* An obstacle below the nominal boom can block the lagged eye on a jump. */
+static void test_camera_lag_wall(camera_test_rig_t *rig);
+
 /* Trauma decays once per frame. The pose is rebuilt from the unshaken boom. */
 static void test_camera_shake(camera_test_rig_t *rig);
 
@@ -131,6 +152,15 @@ static void test_camera_rates(camera_test_rig_t *rig);
 /* A 60 Hz actor still drives the lens and lead between simulation steps. */
 static void test_camera_fixed_target(camera_test_rig_t *rig);
 
+/* Only a live dynamic body for this target can widen the stationary target's lens. */
+static void test_camera_body_selection(camera_test_rig_t *rig);
+
+/* No usable velocity means no speed effect when the sampled target stands still. */
+static void test_camera_stationary(camera_test_rig_t *rig, const char *label);
+
+/* Check the sampled pose history after a change of binding. */
+static bool test_camera_is_reset(const camera_motion_t *motion);
+
 /* Muting noise still consumes trauma. Detaching preserves the displayed roll. */
 static void test_camera_transition(camera_test_rig_t *rig);
 
@@ -153,17 +183,14 @@ static void test_camera_wall_contact(camera_test_rig_t *rig, float wall_z);
 /* Checks one small yaw increment with constant trauma. */
 static float test_camera_turn_step(camera_test_rig_t *rig, float yaw_rad);
 
-/* Advances the target for a second and checks the parent link during the jump. */
-static void test_camera_climb(camera_test_rig_t *rig, size_t frames);
-
-/* Checks that disabling motion leaves the lead clamped through a reversal. */
-static void test_camera_reverse(camera_test_rig_t *rig, size_t frames);
+/* Move for one second, either climbing from rest or reversing with the existing lead. */
+static void test_camera_travel(camera_test_rig_t *rig, size_t frames, bool reverse);
 
 /* Fits the shaken eye to a sliding obstacle without advancing the camera. */
 static void test_camera_display(camera_test_rig_t *rig, scene_t *view);
 
-/* Uses a second graph outside the WebAssembly test stack for rendering. */
-static void test_camera_display_motion(camera_test_rig_t *rig);
+/* Exercise each presentation correction separately and together on a second graph. */
+static void test_camera_display_motion(camera_test_rig_t *rig, bool shift, bool follow);
 
 void test_camera_run(void)
 {
@@ -324,13 +351,27 @@ static void test_camera_obstacles(void)
 
 static bool test_camera_build_rig(camera_test_rig_t *rig)
 {
+    return test_camera_init_rig(rig, CAMERA_TEST_CFG.motion);
+}
+
+static bool test_camera_motion_rig(camera_test_rig_t *rig, uint32_t seed)
+{
+    camera_motion_cfg_t motion = CAMERA_TEST_MOTION;
+    motion.seed = seed;
+    return test_camera_init_rig(rig, motion);
+}
+
+static bool test_camera_init_rig(camera_test_rig_t *rig, camera_motion_cfg_t motion)
+{
     assert(rig != NULL);
+    camera_cfg_t cfg = CAMERA_TEST_CFG;
+    cfg.motion = motion;
     size_t root = NN_NONE;
     if (scene_init(&rig->scene) != SCENE_OK ||
         !test_add_root(&rig->scene, &root, vec_zero()) ||
         scene_add(&rig->scene, &rig->eye, root) != SCENE_OK ||
         !test_add_root(&rig->scene, &rig->prop, vec_make(0, 1, 2)) ||
-        camera_init(&rig->camera, CAMERA_TEST_CFG) != CAMERA_OK ||
+        camera_init(&rig->camera, cfg) != CAMERA_OK ||
         camera_attach(&rig->camera, &rig->scene, rig->eye, root) != CAMERA_OK ||
         physics_init(&rig->world, &rig->scene) != PHYSICS_OK)
         return false;
@@ -572,16 +613,21 @@ static void test_camera_timed_cases(void)
     if (!test_check(rig != NULL, "allocate the motion fixture"))
         return;
     test_camera_motion_errors();
+    test_camera_noise(rig);
     test_camera_shake(rig);
+    test_camera_lag_wall(rig);
     test_camera_shake_wall(rig);
     test_camera_shake_corner(rig);
     test_camera_shake_contact(rig);
     test_camera_shake_turn(rig);
     test_camera_rates(rig);
     test_camera_fixed_target(rig);
+    test_camera_body_selection(rig);
     test_camera_transition(rig);
     test_camera_reset(rig);
-    test_camera_display_motion(rig);
+    test_camera_display_motion(rig, true, false);
+    test_camera_display_motion(rig, false, true);
+    test_camera_display_motion(rig, true, true);
     test_camera_replay_hash(rig);
     test_camera_extension(rig, 30);
     test_camera_extension(rig, 120);
@@ -594,6 +640,24 @@ static void test_camera_motion_errors(void)
     camera_cfg_t bad = CAMERA_TEST_CFG;
     if (!test_check(camera_init(&camera, bad) == CAMERA_OK, "motion validation setup"))
         return;
+    bad.motion = (camera_motion_cfg_t){
+        .lead_s = CAMERA_TEST_MOTION.lead_s,
+        .lead_max_m = CAMERA_TEST_MOTION.lead_max_m,
+        .lead_hz = CAMERA_TEST_MOTION.lead_hz
+    };
+    test_check(camera_init(&camera, bad) == CAMERA_OK, "lead can be enabled independently");
+    bad.motion = CAMERA_TEST_MOTION;
+    float *const fields[] = {
+        &bad.motion.motion_scale, &bad.motion.decay_s, &bad.motion.shake_hz,
+        &bad.motion.shake_rad, &bad.motion.shake_m, &bad.motion.lead_s,
+        &bad.motion.lead_max_m, &bad.motion.lead_hz, &bad.motion.follow_hz,
+        &bad.motion.speed_fov_rad, &bad.motion.full_speed_mps, &bad.motion.fov_half_life_s
+    };
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        *fields[i] = -1;
+        test_check(camera_init(&camera, bad) == CAMERA_ERR_ARG, "negative motion setting");
+        bad.motion = CAMERA_TEST_MOTION;
+    }
     bad.motion.motion_scale = 1.1f;
     test_check(camera_init(&camera, bad) == CAMERA_ERR_ARG, "motion scale must be in range");
     bad.motion = CAMERA_TEST_MOTION;
@@ -607,14 +671,40 @@ static void test_camera_motion_errors(void)
                camera_add_trauma(NULL, 1) == CAMERA_ERR_ARG, "invalid trauma rejected");
 }
 
+static void test_camera_noise(camera_test_rig_t *rig)
+{
+    const uint32_t seeds[] = {CAMERA_TEST_MOTION.seed, 0, CAMERA_TEST_MOTION.seed};
+    camera_obstacles_t clear = {0};
+    camera_motion_t first = {0};
+    for (size_t i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i) {
+        if (!test_check(test_camera_motion_rig(rig, seeds[i]) &&
+                        camera_add_trauma(&rig->camera, 1) == CAMERA_OK &&
+                        camera_step_chase(&rig->camera, &rig->scene, clear, CAMERA_TEST_STEP_S)
+                            == CAMERA_OK, "sample seeded shake"))
+            return;
+        camera_motion_t current = rig->camera.motion;
+        double cycles = (double)CAMERA_TEST_STEP_S * CAMERA_TEST_MOTION.shake_hz;
+        test_check(fabs(current.phase - cycles) < CAMERA_TEST_EPS, "noise advances at shake_hz");
+        vec3_t angles = current.angles_rad;
+        test_check(angles.x != angles.y && angles.x != angles.z && angles.y != angles.z,
+                   "pitch, yaw and roll use distinct channels");
+        if (i == 0)
+            first = current;
+        bool same = seeds[i] == seeds[0];
+        test_check((angles.x == first.angles_rad.x) == same &&
+                   (angles.y == first.angles_rad.y) == same &&
+                   (angles.z == first.angles_rad.z) == same &&
+                   (current.shift_m == first.shift_m) == same, "seed selects all four channels");
+    }
+}
+
 static void test_camera_shake(camera_test_rig_t *rig)
 {
-    if (!test_check(test_camera_build_rig(rig), "shake setup"))
+    if (!test_check(test_camera_motion_rig(rig, CAMERA_TEST_MOTION.seed), "shake setup"))
         return;
     camera_t *camera = &rig->camera;
     camera_obstacles_t clear = {0};
     mat4_t base = rig->scene.nodes[rig->eye].local;
-    camera->cfg.motion = CAMERA_TEST_MOTION;
     nn_ref_t nodes[] = {camera->follow, rig->world.bodies[rig->body].node};
     uint64_t before = 0;
     test_check(replay_hash_nodes(&rig->world, &before, nodes, 2) == REPLAY_OK &&
@@ -633,8 +723,10 @@ static void test_camera_shake(camera_test_rig_t *rig)
             return;
         scene_update(&rig->scene);
         test_camera_shake_sample(&rotated, &shifted, camera->motion, i);
-        if (i == 2)
+        if (i == 2) {
+            test_camera_rotation(rig, base);
             test_camera_refresh(rig, nodes, before);
+        }
     }
     test_check(rotated && shifted && camera->motion.trauma == 0 &&
                memcmp(&base, &rig->scene.nodes[rig->eye].local, sizeof(base)) == 0,
@@ -647,24 +739,35 @@ static void test_camera_shake_sample(bool *rotated, bool *shifted, camera_motion
     assert(rotated && shifted);
     float trauma = (float)motion.trauma;
     float strength = trauma * trauma;
-    float bound = CAMERA_TEST_MOTION.shake_rad * strength;
+    float bound = CAMERA_TEST_MOTION.shake_rad * strength + CAMERA_TEST_EPS;
     vec3_t angles = motion.angles_rad;
-    test_check(fabsf(trauma - (1 - (float)index / 120)) < 1e-6f &&
-               fabsf(angles.x) <= bound + 1e-6f &&
-               fabsf(angles.y) <= bound + 1e-6f && fabsf(angles.z) <= bound + 1e-6f &&
-               fabsf(motion.shift_m) <= CAMERA_TEST_MOTION.shake_m * strength + 1e-6f,
+    test_check(fabsf(trauma - (1 - (float)index / 120)) < CAMERA_TEST_EPS &&
+               fabsf(angles.x) <= bound &&
+               fabsf(angles.y) <= bound && fabsf(angles.z) <= bound &&
+               fabsf(motion.shift_m) <= CAMERA_TEST_MOTION.shake_m * strength + CAMERA_TEST_EPS,
                "all shake channels respect the quadratic bound");
     *rotated |= angles.x != 0 && angles.y != 0 && angles.z != 0;
     *shifted |= motion.shift_m != 0;
+}
+
+static void test_camera_rotation(const camera_test_rig_t *rig, mat4_t base)
+{
+    assert(rig);
+    mat4_t shake = quat_matrix(quat_from_euler(rig->camera.motion.angles_rad));
+    mat4_t expected = mat_mul(base, shake);
+    mat4_t eye = rig->scene.nodes[rig->eye].world;
+    test_check(vec_near(mat_forward(eye), mat_forward(expected), CAMERA_TEST_POSE_EPS) &&
+               vec_near(mat_right(eye), mat_right(expected), CAMERA_TEST_POSE_EPS),
+               "the displayed eye rotates about its own pitched axes");
 }
 
 static void test_camera_refresh(camera_test_rig_t *rig, const nn_ref_t *nodes, uint64_t before)
 {
     assert(rig && nodes);
     scene_node_t *eye = &rig->scene.nodes[rig->eye];
-    test_check(test_near_vec(eye->previous.position, eye->position) &&
-               test_near_vec(eye->previous.rotation.imaginary, eye->rotation.imaginary) &&
-               test_near(eye->previous.rotation.w, eye->rotation.w),
+    test_check(vec_near(eye->previous.position, eye->position, 0) &&
+               vec_near(eye->previous.rotation.imaginary, eye->rotation.imaginary, 0) &&
+               eye->previous.rotation.w == eye->rotation.w,
                "frame-driven shake updates both pose endpoints");
     mat4_t held = eye->local;
     double trauma = rig->camera.motion.trauma;
@@ -678,25 +781,48 @@ static void test_camera_refresh(camera_test_rig_t *rig, const nn_ref_t *nodes, u
                before == after, "shake does not change the simulation hash");
 }
 
+static void test_camera_lag_wall(camera_test_rig_t *rig)
+{
+    if (!test_check(test_camera_motion_rig(rig, 0), "lagged wall setup"))
+        return;
+    camera_t *camera = &rig->camera;
+    vec3_t wall = vec_make(0, CAMERA_TEST_HEIGHT_M, CAMERA_TEST_DISTANCE_M);
+    vec3_t jump = CAMERA_TEST_CLIMB_START;
+    camera_obstacles_t obstacles = { .world = &rig->world };
+    if (!test_check(camera_update(camera, &rig->scene) == CAMERA_OK &&
+                    scene_set_position(&rig->scene, rig->prop, wall) == SCENE_OK &&
+                    scene_set_position(&rig->scene, camera->follow.slot, jump) == SCENE_OK,
+                    "lift the target clear of a box at the old eye"))
+        return;
+    scene_update(&rig->scene);
+    if (!test_check(camera_step_chase(camera, &rig->scene, obstacles, CAMERA_TEST_STEP_S)
+                        == CAMERA_OK, "cast toward the lagged eye"))
+        return;
+    scene_update(&rig->scene);
+    vec3_t eye = mat_translation(rig->scene.nodes[rig->eye].world);
+    float face = wall.z - rig->box.half_m.z - camera->cfg.chase.clearance_m;
+    test_check(fabsf(eye.z - face) < CAMERA_TEST_POSE_EPS && eye.y < jump.y,
+               "a low wall stops only the lagged arm");
+}
+
 static void test_camera_shake_wall(camera_test_rig_t *rig)
 {
-    if (!test_check(test_camera_build_rig(rig), "shake wall setup"))
+    if (!test_check(test_camera_motion_rig(rig, CAMERA_TEST_MOTION.seed), "shake wall setup"))
         return;
-    rig->camera.cfg.motion = CAMERA_TEST_MOTION;
     rig->camera.cfg.motion.shake_m = 1;
     rig->camera.cfg.motion.decay_s = 60;
-    float face = 1.15f - rig->box.half_m.x - rig->camera.cfg.chase.clearance_m;
+    float face = CAMERA_TEST_WALL_X_M - rig->box.half_m.x - rig->camera.cfg.chase.clearance_m;
     bool blocked = false;
     for (size_t i = 0; i < 90; i++) {
-        vec3_t eye = test_camera_wall_eye(rig, vec_make(1.15f, 2, 5));
-        test_check(eye.x <= face + 1e-6f && test_near(eye.z, 5),
+        vec3_t eye = test_camera_wall_eye(rig, vec_make(CAMERA_TEST_WALL_X_M, 2, 5));
+        test_check(eye.x <= face + CAMERA_TEST_EPS && test_near(eye.z, 5),
                    "side wall clips translation without shortening a clear boom");
-        blocked |= fabsf(eye.x - face) < 1e-6f;
+        blocked |= fabsf(eye.x - face) < CAMERA_TEST_EPS;
     }
     test_check(blocked, "noise reached the inflated side wall");
     for (size_t i = 0; i < 90; i++) {
         vec3_t eye = test_camera_wall_eye(rig, vec_make(0, 1, 2));
-        test_check(eye.z <= 1 - rig->camera.cfg.chase.clearance_m + 1e-6f &&
+        test_check(eye.z <= 1 - rig->camera.cfg.chase.clearance_m + CAMERA_TEST_EPS &&
                    fabsf(eye.x) <= rig->camera.extension,
                    "front wall limits the eye and scales lateral movement");
     }
@@ -717,14 +843,12 @@ static vec3_t test_camera_wall_eye(camera_test_rig_t *rig, vec3_t box)
 
 static void test_camera_shake_corner(camera_test_rig_t *rig)
 {
-    if (!test_check(test_camera_build_rig(rig), "shake corner setup"))
+    if (!test_check(test_camera_motion_rig(rig, 0), "shake corner setup"))
         return;
     camera_obstacles_t obstacles = {.world = &rig->world};
     camera_t *camera = &rig->camera;
-    camera->cfg.motion = CAMERA_TEST_MOTION;
-    camera->cfg.motion.seed = 0;
     camera->cfg.motion.shake_m = 0.3f;
-    vec3_t corner = vec_make(-1.15f, 1, 2);
+    vec3_t corner = vec_make(-CAMERA_TEST_WALL_X_M, 1, 2);
     if (!test_check(scene_set_position(&rig->scene, rig->prop, corner) == SCENE_OK, "corner"))
         return;
     scene_update(&rig->scene);
@@ -752,11 +876,9 @@ static void test_camera_shake_corner(camera_test_rig_t *rig)
 
 static void test_camera_shake_contact(camera_test_rig_t *rig)
 {
-    if (!test_check(test_camera_build_rig(rig), "oblique wall setup"))
+    if (!test_check(test_camera_motion_rig(rig, 0), "oblique wall setup"))
         return;
     camera_t *camera = &rig->camera;
-    camera->cfg.motion = CAMERA_TEST_MOTION;
-    camera->cfg.motion.seed = 0;
     if (!test_check(scene_set_euler_immediate(&rig->scene, camera->follow.slot,
                                              vec_make(0, -0.3f, 0)) == SCENE_OK &&
                     camera_add_trauma(camera, 1) == CAMERA_OK, "prime shake against a wall"))
@@ -784,17 +906,15 @@ static void test_camera_wall_contact(camera_test_rig_t *rig, float wall_z)
     vec3_t eye = mat_translation(rig->scene.nodes[rig->eye].world);
     float face = wall_z - rig->box.half_m.z - camera->cfg.chase.clearance_m;
     float expected = -camera->extension * camera->cfg.motion.shake_m;
-    test_check(eye.z <= face + 1e-6f && camera->motion.shift_m == expected,
+    test_check(eye.z <= face + CAMERA_TEST_EPS && camera->motion.shift_m == expected,
                "shake away from a near wall stays continuous");
 }
 
 static void test_camera_shake_turn(camera_test_rig_t *rig)
 {
-    if (!test_check(test_camera_build_rig(rig), "shake turn setup"))
+    if (!test_check(test_camera_motion_rig(rig, 0), "shake turn setup"))
         return;
     camera_t *camera = &rig->camera;
-    camera->cfg.motion = CAMERA_TEST_MOTION;
-    camera->cfg.motion.seed = 0;
     camera->cfg.chase.extension_s = 0;
     vec3_t wall = vec_make(0, 1, 3.12f);
     if (!test_check(scene_set_position(&rig->scene, rig->prop, wall) == SCENE_OK &&
@@ -833,20 +953,19 @@ static void test_camera_motion(camera_test_rig_t *rig, mat4_t *pose,
                                mat4_t *lens, size_t frames)
 {
     assert(rig && pose && lens && frames);
-    if (!test_check(test_camera_build_rig(rig), "spring camera setup"))
+    if (!test_check(test_camera_motion_rig(rig, CAMERA_TEST_MOTION.seed), "spring camera setup"))
         return;
     camera_t *camera = &rig->camera;
     camera_obstacles_t clear = {0};
-    camera->cfg.motion = CAMERA_TEST_MOTION;
     camera->cfg.motion.decay_s = 2;
     if (!test_check(camera_step_chase(camera, &rig->scene, clear, 0) == CAMERA_OK &&
                     camera_add_trauma(camera, 1) == CAMERA_OK, "prime spring camera"))
         return;
-    test_camera_climb(rig, frames);
+    test_camera_travel(rig, frames, false);
     *pose = rig->scene.nodes[rig->eye].world;
     test_check(vec_near(camera->motion.lead.value, vec_make(2, 0, 0), 1e-4f),
                "lead converges to planar velocity times lead time");
-    test_check(fabsf(camera->motion.fov_rad - 0.15f) < 1e-5f &&
+    test_check(fabsf(camera->motion.fov_rad - 0.15f) < CAMERA_TEST_POSE_EPS &&
                camera_projection(camera, lens, 1) == CAMERA_OK, "two half-lives at half speed");
     camera->cfg.motion.motion_scale = 0;
     mat4_t unscaled = mat_identity();
@@ -859,55 +978,46 @@ static void test_camera_motion(camera_test_rig_t *rig, mat4_t *pose,
     vec3_t look = mat_forward(rig->scene.nodes[rig->eye].world);
     test_check(vec_near(look, vec_normalize(vec_make(2, -2, -5)), 1e-4f),
                "look target leads while shake is disabled");
-    test_camera_reverse(rig, frames);
+    test_camera_travel(rig, frames, true);
 }
 
-static void test_camera_climb(camera_test_rig_t *rig, size_t frames)
-{
-    assert(rig && frames);
-    camera_obstacles_t clear = {0};
-    size_t target = rig->camera.follow.slot;
-    float dt = 1.0f / (float)frames;
-    for (size_t i = 1; i <= frames; i++) {
-        float time = (float)i / (float)frames;
-        vec3_t point = vec_make(4 * time, 3 + time, 0);
-        test_check(scene_set_position(&rig->scene, target, point) == SCENE_OK, "climbing target");
-        scene_update(&rig->scene);
-        test_check(camera_step_chase(&rig->camera, &rig->scene, clear, dt) == CAMERA_OK,
-                   "moving target");
-        scene_update(&rig->scene);
-        float y = mat_translation(rig->scene.nodes[rig->eye].world).y;
-        test_check(i != 1 || (y > 2 && y < 3 && rig->scene.nodes[rig->eye].parent == target),
-                   "height spring damps a jump while retaining the parent link");
-    }
-}
-
-static void test_camera_reverse(camera_test_rig_t *rig, size_t frames)
+static void test_camera_travel(camera_test_rig_t *rig, size_t frames, bool reverse)
 {
     assert(rig && frames);
     camera_t *camera = &rig->camera;
     camera_obstacles_t clear = {0};
     size_t target = camera->follow.slot;
     float dt = 1.0f / (float)frames;
-    for (size_t i = 1; i <= frames; i++) {
-        vec3_t position = vec_make(4 - 16 * (float)i / (float)frames, 4, 0);
-        test_check(scene_set_position(&rig->scene, target, position) == SCENE_OK, "reverse");
+    float limit = camera->cfg.motion.lead_max_m;
+    vec3_t start = CAMERA_TEST_CLIMB_START;
+    if (reverse)
+        start = vec_add(start, CAMERA_TEST_CLIMB_DELTA);
+    vec3_t delta = reverse ? CAMERA_TEST_REVERSE_DELTA : CAMERA_TEST_CLIMB_DELTA;
+    for (size_t i = 1; i <= frames; ++i) {
+        vec3_t position = vec_add(start, vec_scale(delta, (float)i / (float)frames));
+        test_check(scene_set_position(&rig->scene, target, position) == SCENE_OK, "move target");
         scene_update(&rig->scene);
-        test_check(camera_step_chase(camera, &rig->scene, clear, dt) == CAMERA_OK,
-                   "track reversal");
-        test_check(vec_length(camera->motion.lead.value) <= 3.00001f, "lead stays clamped");
-        if (i == 1)
-            test_check(camera->motion.lead.value.x > 0, "reversal does not snap the lead");
+        test_check(camera_step_chase(camera, &rig->scene, clear, dt) == CAMERA_OK, "track target");
+        scene_update(&rig->scene);
+        test_check(vec_length(camera->motion.lead.value) <= limit + CAMERA_TEST_POSE_EPS,
+                   "lead stays clamped");
+        if (i != 1)
+            continue;
+        const scene_node_t *eye = &rig->scene.nodes[rig->eye];
+        float y = mat_translation(eye->world).y;
+        test_check(reverse || (y > CAMERA_TEST_HEIGHT_M && y < start.y && eye->parent == target),
+                   "height spring damps a jump while retaining the parent link");
+        test_check(!reverse || camera->motion.lead.value.x > 0, "reversal does not snap the lead");
     }
-    test_check(test_near(camera->motion.lead.value.x, -3), "fast reverse reaches the lead limit");
+    test_check(!reverse || test_near(camera->motion.lead.value.x, -limit),
+               "fast reverse reaches the lead limit");
 }
 
 static void test_camera_fixed_target(camera_test_rig_t *rig)
 {
-    if (!test_check(test_camera_build_rig(rig), "fixed target setup"))
+    if (!test_check(test_camera_motion_rig(rig, CAMERA_TEST_MOTION.seed), "fixed target setup"))
         return;
     camera_t *camera = &rig->camera;
-    camera->cfg.motion = CAMERA_TEST_MOTION;
     camera_obstacles_t obstacles = {.world = &rig->world};
     physics_desc_t desc = {.node = camera->follow.slot, .radius_m = 0.5f, .inverse_mass = 1};
     size_t body = 0;
@@ -934,12 +1044,68 @@ static void test_camera_fixed_target(camera_test_rig_t *rig)
                "disabled effects clear on an untimed refresh");
 }
 
-static void test_camera_transition(camera_test_rig_t *rig)
+static void test_camera_body_selection(camera_test_rig_t *rig)
 {
-    if (!test_check(test_camera_build_rig(rig), "transition setup"))
+    if (!test_check(test_camera_motion_rig(rig, 0), "follow body setup"))
         return;
     camera_t *camera = &rig->camera;
-    camera->cfg.motion = CAMERA_TEST_MOTION;
+    camera->cfg.motion.lead_s = 0;
+    camera_motion_cfg_t cfg = camera->cfg.motion;
+    /* A trigger is skipped by the obstruction query, even with a stale node reference.
+     * This isolates velocity selection without advancing an inconsistent physics world. */
+    physics_body_t *body = &rig->world.bodies[rig->body];
+    body->trigger = true;
+    body->inverse_mass = 1;
+    body->node = camera->follow;
+    vec3_t fast = vec_make(2 * cfg.full_speed_mps, 0, 0);
+    body->velocity_mps = fast;
+    body->occupied = false;
+    test_camera_stationary(rig, "an empty slot has no velocity");
+    body->occupied = true;
+    body->node.slot = rig->prop;
+    test_camera_stationary(rig, "unrelated body cannot widen the lens");
+    body->node = camera->follow;
+    ++body->node.generation;
+    test_camera_stationary(rig, "stale body cannot widen the lens");
+    body->node = camera->follow;
+    body->inverse_mass = 0;
+    test_camera_stationary(rig, "static body cannot widen the lens");
+    body->inverse_mass = 1;
+    body->velocity_mps.x = INFINITY;
+    test_camera_stationary(rig, "infinite X speed uses displacement");
+    body->velocity_mps = vec_make(0, 0, NAN);
+    test_camera_stationary(rig, "invalid Z speed uses displacement");
+    body->velocity_mps = fast;
+    camera_obstacles_t obstacles = { .world = &rig->world };
+    test_check(camera_step_chase(camera, &rig->scene, obstacles, cfg.fov_half_life_s)
+                   == CAMERA_OK &&
+               fabsf(camera->motion.fov_rad - cfg.speed_fov_rad * CAMERA_TEST_MIDPOINT)
+                   < CAMERA_TEST_EPS, "twice full speed still widens toward the configured cap");
+}
+
+static void test_camera_stationary(camera_test_rig_t *rig, const char *label)
+{
+    assert(rig && label);
+    /* Sample each candidate with a fresh lens so a failure cannot bias the next case. */
+    camera_t camera = rig->camera;
+    camera_obstacles_t obstacles = { .world = &rig->world };
+    test_check(camera_step_chase(&camera, &rig->scene, obstacles, CAMERA_TEST_STEP_S)
+                   == CAMERA_OK && camera.motion.fov_rad == 0, label);
+}
+
+static bool test_camera_is_reset(const camera_motion_t *motion)
+{
+    assert(motion);
+    return !motion->sampled && motion->trauma == 0 && motion->phase == 0 &&
+           vec_near(motion->angles_rad, vec_zero(), 0) && motion->shift_m == 0 &&
+           motion->fov_rad == 0 && vec_near(motion->lead.value, vec_zero(), 0);
+}
+
+static void test_camera_transition(camera_test_rig_t *rig)
+{
+    if (!test_check(test_camera_motion_rig(rig, CAMERA_TEST_MOTION.seed), "transition setup"))
+        return;
+    camera_t *camera = &rig->camera;
     camera->cfg.motion.shake_hz = 0;
     camera_obstacles_t clear = {0};
     test_check(camera_add_trauma(camera, 1) == CAMERA_OK &&
@@ -949,12 +1115,18 @@ static void test_camera_transition(camera_test_rig_t *rig)
     camera->cfg.motion.shake_hz = CAMERA_TEST_MOTION.shake_hz;
     test_check(camera_step_chase(camera, &rig->scene, clear, 0) == CAMERA_OK, "shake on");
     scene_update(&rig->scene);
+    size_t target = camera->follow.slot;
     mat4_t before = rig->scene.nodes[rig->eye].world;
     test_check(camera_detach(camera, &rig->scene) == CAMERA_OK, "detach while shaken");
     scene_update(&rig->scene);
     mat4_t after = rig->scene.nodes[rig->eye].world;
     for (size_t i = 0; i < MAT_FLOATS; ++i)
-        test_check(test_near(before.m[i], after.m[i]), "free camera retains the full pose");
+        test_check(fabsf(before.m[i] - after.m[i]) < CAMERA_TEST_POSE_EPS,
+                   "free camera retains the full pose");
+    test_check(test_camera_is_reset(&camera->motion), "detach resets motion");
+    test_check(camera_add_trauma(camera, 1) == CAMERA_OK &&
+               camera_attach(camera, &rig->scene, rig->eye, target) == CAMERA_OK &&
+               test_camera_is_reset(&camera->motion), "attach resets motion");
 }
 
 static void test_camera_rates(camera_test_rig_t *rig)
@@ -992,23 +1164,25 @@ static void test_camera_reset(camera_test_rig_t *rig)
                     "refresh at the new position while paused"))
         return;
     camera->cfg.motion = CAMERA_TEST_MOTION;
-    test_check(camera_step_chase(camera, &rig->scene, clear, 1.0f / 60) == CAMERA_OK &&
+    test_check(camera_step_chase(camera, &rig->scene, clear, CAMERA_TEST_STEP_S) == CAMERA_OK &&
                camera->motion.height.value == spawn.y &&
                vec_near(camera->motion.lead.value, vec_zero(), 0) && camera->motion.fov_rad == 0,
                "enabling motion on a stationary target cannot replay a paused move");
 }
 
-static void test_camera_display_motion(camera_test_rig_t *rig)
+static void test_camera_display_motion(camera_test_rig_t *rig, bool shift, bool follow)
 {
-    if (!test_check(test_camera_build_rig(rig), "moving display wall setup"))
+    if (!test_check(test_camera_motion_rig(rig, 0), "moving display wall setup"))
         return;
     camera_t *camera = &rig->camera;
-    camera->cfg.motion = CAMERA_TEST_MOTION;
-    camera->cfg.motion.seed = 0;
     camera_obstacles_t obstacles = { .world = &rig->world };
-    vec3_t side = vec_make(-1.15f, 2, 5);
+    if (!follow)
+        camera->cfg.motion.follow_hz = 0;
+    if (!shift)
+        camera->cfg.motion.shake_m = 0;
+    vec3_t side = vec_make(-CAMERA_TEST_WALL_X_M, 2, 5);
     vec3_t clear = vec_make(-3, 2, 5);
-    vec3_t rise = vec_make(0, 0.25f, 0);
+    vec3_t rise = follow ? vec_make(0, 0.25f, 0) : vec_zero();
     if (!test_check(scene_set_position(&rig->scene, rig->prop, side) == SCENE_OK,
                     "place a side wall"))
         return;
@@ -1045,17 +1219,18 @@ static void test_camera_display(camera_test_rig_t *rig, scene_t *view)
     mat4_t original = rig->scene.nodes[rig->eye].world;
     vec3_t simulated = mat_translation(original);
     float shift = camera->motion.shift_m;
-    test_check(simulated.x < face && camera->extension == 1,
-               "the shifted eye alone would clip the previous wall");
+    bool shifted = camera->cfg.motion.shake_m > 0;
+    test_check(camera->extension == 1 && (shifted ? simulated.x < face : simulated.x == 0),
+               "only the lateral offset would clip the previous wall");
     if (!test_check(camera_clamp_chase(camera, view, obstacles) == CAMERA_OK,
                     "fit the shaken eye to the displayed wall"))
         return;
     mat4_t displayed = view->nodes[rig->eye].world;
     vec3_t eye = mat_translation(displayed);
-    test_check(eye.x >= face - 1e-6f && eye.x < 0 && test_near(eye.z, simulated.z),
-               "clip only the unsafe part of the lateral shake");
-    test_check(test_near(eye.y, simulated.y) &&
-               test_near_vec(mat_forward(displayed), mat_forward(original)),
+    test_check(eye.x >= face - CAMERA_TEST_EPS && (shifted ? eye.x < 0 : eye.x == 0) &&
+               eye.z == simulated.z, "clip only the unsafe part of the lateral shake");
+    test_check(fabsf(eye.y - simulated.y) < CAMERA_TEST_POSE_EPS &&
+               vec_near(mat_forward(displayed), mat_forward(original), CAMERA_TEST_POSE_EPS),
                "preserve the filtered world height and angular shake");
     test_check(camera->motion.shift_m == shift && camera->extension == 1 &&
                test_near_vec(mat_translation(rig->scene.nodes[rig->eye].world), simulated),

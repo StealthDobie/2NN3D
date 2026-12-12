@@ -108,6 +108,7 @@ vec3_t camera_euler_from_forward(vec3_t forward);
 camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg);
 
 /* Parents camera_node to follow and switches it to a manual local matrix.
+ * Reattach after teleporting the target to clear the previous position and filters.
  * Fails with CAMERA_ERR_ARG on NULL. Fails with CAMERA_ERR_SCENE on a bad link. */
 camera_status_t camera_attach(camera_t *camera, scene_t *scene, size_t camera_node, size_t follow);
 
@@ -134,7 +135,9 @@ camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
  * clearance has no safe segment: the eye stays on the target with the nominal look direction.
  * Supply frame time. Lead and lens use the dynamic follow body's planar velocity when
  * available in the supplied world. Otherwise they use world displacement after the
- * first position sample. A zero duration samples obstacles and clears disabled effects
+ * first position sample. Pass the physics world for fixed-step followers. Between
+ * steps a displacement estimate can see a stationary target at high display rates.
+ * A zero duration samples obstacles and clears disabled effects
  * without advancing the filters. Use it to prime a freshly attached camera.
  * Applied motion uses immediate local TRS. An unmodified pose keeps the manual matrix.
  * Invalid elapsed time returns CAMERA_ERR_ARG. */
