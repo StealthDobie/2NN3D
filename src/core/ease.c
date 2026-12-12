@@ -12,14 +12,18 @@ typedef struct {
     double vx, vv;
 } spring_step_t;
 
+typedef struct {
+    double keep, approach;
+} ease_weights_t;
+
 /* Evaluates successive parabolic arcs of decreasing height. */
 static float ease_bounce(float t);
 
-/* Fraction of the gap closed during a damper step. */
-static double ease_fraction(float half_life_s, float dt_s);
+/* Fractions retained from the old value and taken from the target. */
+static ease_weights_t ease_weights(float half_life_s, float dt_s);
 
 /* Blends in double precision to preserve the endpoints for large inputs. */
-static float ease_mix(float value, float target, double fraction);
+static float ease_mix(float value, float target, ease_weights_t weights);
 
 /* Computes one transition matrix for all axes of the spring. */
 static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s);
@@ -71,24 +75,26 @@ float ease_eval(ease_kind_t kind, float t)
 
 float ease_damp(float value, float target, float half_life_s, float dt_s)
 {
-    return ease_mix(value, target, ease_fraction(half_life_s, dt_s));
+    return ease_mix(value, target, ease_weights(half_life_s, dt_s));
 }
 
 vec3_t ease_damp_vec(vec3_t value, vec3_t target, float half_life_s, float dt_s)
 {
-    double fraction = ease_fraction(half_life_s, dt_s);
-    return vec_make(ease_mix(value.x, target.x, fraction),
-                    ease_mix(value.y, target.y, fraction),
-                    ease_mix(value.z, target.z, fraction));
+    ease_weights_t weights = ease_weights(half_life_s, dt_s);
+    return vec_make(ease_mix(value.x, target.x, weights),
+                    ease_mix(value.y, target.y, weights),
+                    ease_mix(value.z, target.z, weights));
 }
 
 float ease_damp_angle(float value_rad, float target_rad, float half_life_s, float dt_s)
 {
     if (!(dt_s > 0))
         return value_rad;
+    ease_weights_t weights = ease_weights(half_life_s, dt_s);
     double gap = remainder((double)value_rad - target_rad, EASE_TURN_RAD);
-    double offset = gap * (1 - ease_fraction(half_life_s, dt_s));
-    return (float)remainder(target_rad + offset, EASE_TURN_RAD);
+    double angle = weights.keep < weights.approach ? target_rad + gap * weights.keep
+                                                  : value_rad - gap * weights.approach;
+    return (float)remainder(angle, EASE_TURN_RAD);
 }
 
 ease_spring_t ease_spring(ease_spring_t state, float target, float frequency_hz,
@@ -149,19 +155,26 @@ static float ease_bounce(float t)
     return x * x + last_floor;
 }
 
-static double ease_fraction(float half_life_s, float dt_s)
+static ease_weights_t ease_weights(float half_life_s, float dt_s)
 {
     const double ln_two = 0.69314718055994530942;
     if (!(dt_s > 0))
-        return 0;
+        return (ease_weights_t){ .keep = 1 };
     if (half_life_s <= 0)
-        return 1;
-    return -expm1(-ln_two * dt_s / half_life_s);
+        return (ease_weights_t){ .approach = 1 };
+    /* Compute the smaller weight directly. Subtracting it from one can lose all
+     * of its bits, even when multiplying it by the input would be significant. */
+    if (dt_s >= half_life_s) {
+        double keep = exp2(-(double)dt_s / half_life_s);
+        return (ease_weights_t){ .keep = keep, .approach = 1 - keep };
+    }
+    double approach = -expm1(-ln_two * dt_s / half_life_s);
+    return (ease_weights_t){ .keep = 1 - approach, .approach = approach };
 }
 
-static float ease_mix(float value, float target, double fraction)
+static float ease_mix(float value, float target, ease_weights_t weights)
 {
-    return (float)((1 - fraction) * value + fraction * target);
+    return (float)(weights.keep * value + weights.approach * target);
 }
 
 static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s)

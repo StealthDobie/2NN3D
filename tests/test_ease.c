@@ -80,6 +80,17 @@ static void test_ease_damping(void)
     test_check(ease_damp(-2, 8, 0, 0) == -2, "zero time leaves value alone");
     test_check(ease_damp(-FLT_MAX, 8, HALF_LIFE_S, FLT_MAX) == 8, "long damper step");
 
+    /* After 60 half-lives the residual is representable even if 1 - 2^-60 rounds to 1. */
+    float large = ldexpf(1, 60);
+    float first = ease_damp(large, 0, 1, 30);
+    float tail = ease_damp(large, 0, 1, 60);
+    test_check(fabsf(tail - 1) < DAMP_EPS &&
+               fabsf(tail - ease_damp(first, 0, 1, 30)) < DAMP_EPS,
+               "long split step retains the residual");
+    float tiny = ldexpf(1, -60);
+    test_check(ease_damp(0, 1, 1, tiny) > 0 && ease_damp_angle(0, 1, 1, tiny) > 0,
+               "tiny steps retain the first movement");
+
     vec3_t start = vec_make(-2, 3, 1);
     vec3_t target = vec_make(8, -1, 1);
     vec3_t middle = ease_damp_vec(start, target, HALF_LIFE_S, STEP_S);
