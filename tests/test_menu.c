@@ -109,6 +109,13 @@ static void test_menu_navigation(void)
     menu_status_t status = menu_init(&menu, cfg, &root);
     if (!test_check(status == MENU_OK, "menu setup"))
         return;
+    menu_layout_t collapsed = MENU_TEST_LAYOUT;
+    collapsed.bounds.width = 0;
+    menu_frame_t down = {.direction = MENU_DOWN};
+    menu_event_t event = MENU_NONE;
+    status = menu_step(&menu, &event, down, collapsed);
+    test_check(status == MENU_ERR_ARG && menu.current.focus == 0,
+               "a zero-width menu cannot take input or move focus");
     test_menu_repeat(&menu, &root, &child);
     test_menu_slider(&menu, items);
 }
