@@ -190,7 +190,8 @@ replica_status_t replica_layout(const replica_schema_t *schema, snapshot_layout_
                                 size_t budget, size_t entities);
 
 /* Send one frame on the caller's tick schedule. Pass the original acknowledgment for
- * baseline selection. The queue's scratch space is temporary even on failure. */
+ * baseline selection. Duplicate selected IDs return REPLICA_ERR_ID. The queue's
+ * scratch space is temporary even on failure. */
 replica_status_t replica_send(snapshot_t *history, snapshot_output_t output,
                               replica_queue_t *queue, snapshot_tick_t stamp);
 

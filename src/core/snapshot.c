@@ -1,5 +1,6 @@
 /* Fixed-layout snapshots. A delta replaces whole slots in one acknowledged state. */
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -17,7 +18,6 @@ enum {
     SNAP_COUNT = 4,
     SNAP_TICK = 6,
     SNAP_BASE = 10,
-    SNAP_BYTE_BITS = 8,
     SNAP_HALF_BITS = 16
 };
 
@@ -42,7 +42,7 @@ static const uint8_t *snapshot_base(const snapshot_t *history, uint32_t tick, ui
 static size_t snapshot_delta_size(snapshot_layout_t layout, snapshot_view_t state,
                                   const uint8_t *base);
 
-/* Store the fixed fields after checking total frame capacity. */
+/* Store the fixed fields in a frame whose capacity the caller has checked. */
 static void snapshot_write_header(uint8_t *out, snapshot_layout_t layout, snapshot_header_t header);
 
 /* Store replacements in slot order, one low-bit-first flag per replacement. */
@@ -189,7 +189,7 @@ snapshot_status_t snapshot_rates(snapshot_stats_t *stats, double seconds)
 uint16_t snapshot_read16(const uint8_t *src)
 {
     assert(src);
-    return (uint16_t)(src[0] | (uint16_t)src[1] << SNAP_BYTE_BITS);
+    return (uint16_t)(src[0] | (uint16_t)src[1] << CHAR_BIT);
 }
 
 uint32_t snapshot_read32(const uint8_t *src)
@@ -203,7 +203,7 @@ void snapshot_write16(uint8_t *dst, uint16_t value)
 {
     assert(dst);
     dst[0] = (uint8_t)value;
-    dst[1] = (uint8_t)(value >> SNAP_BYTE_BITS);
+    dst[1] = (uint8_t)(value >> CHAR_BIT);
 }
 
 void snapshot_write32(uint8_t *dst, uint32_t value)
@@ -277,7 +277,7 @@ static void snapshot_delta(uint8_t *mask, snapshot_layout_t layout,
         size_t offset = i * layout.stride;
         if (memcmp(base + offset, state + offset, layout.stride) == 0)
             continue;
-        mask[i / SNAP_BYTE_BITS] |= (uint8_t)(1u << (i % SNAP_BYTE_BITS));
+        mask[i / CHAR_BIT] |= (uint8_t)(1u << (i % CHAR_BIT));
         memcpy(next, state + offset, layout.stride);
         next += layout.stride;
     }
@@ -329,7 +329,7 @@ static snapshot_status_t snapshot_accept(snapshot_t *history, snapshot_scratch_t
 
 static size_t snapshot_mask_bytes(snapshot_layout_t layout)
 {
-    return ((size_t)layout.count + SNAP_BYTE_BITS - 1) / SNAP_BYTE_BITS;
+    return ((size_t)layout.count + CHAR_BIT - 1) / CHAR_BIT;
 }
 
 static snapshot_status_t snapshot_parse(const snapshot_t *history, snapshot_header_t *header,
@@ -374,12 +374,12 @@ static bool snapshot_is_delta(snapshot_layout_t layout, const uint8_t *mask, siz
     size_t bytes = snapshot_mask_bytes(layout);
     if (size < bytes)
         return false;
-    size_t tail = layout.count % SNAP_BYTE_BITS;
+    size_t tail = layout.count % CHAR_BIT;
     if (tail != 0 && (mask[bytes - 1] >> tail) != 0)
         return false;
     size_t expected = bytes;
     for (size_t i = 0; i < layout.count; i++) {
-        if ((mask[i / SNAP_BYTE_BITS] & (1u << (i % SNAP_BYTE_BITS))) != 0)
+        if ((mask[i / CHAR_BIT] & (1u << (i % CHAR_BIT))) != 0)
             expected += layout.stride;
     }
     return expected == size;
@@ -393,8 +393,8 @@ static void snapshot_restore(uint8_t *dst, snapshot_layout_t layout, const uint8
     memcpy(dst, base, (size_t)layout.count * layout.stride);
     const uint8_t *next = mask + snapshot_mask_bytes(layout);
     for (size_t i = 0; i < layout.count; i++) {
-        uint8_t bit = (uint8_t)(1u << (i % SNAP_BYTE_BITS));
-        if (!(mask[i / SNAP_BYTE_BITS] & bit))
+        uint8_t bit = (uint8_t)(1u << (i % CHAR_BIT));
+        if (!(mask[i / CHAR_BIT] & bit))
             continue;
         memcpy(dst + i * layout.stride, next, layout.stride);
         next += layout.stride;

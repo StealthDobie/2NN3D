@@ -17,11 +17,15 @@ enum {
 };
 static const double REPLICA_SAMPLE_MAX = INT16_MAX;
 static const float REPLICA_ROTATION_TOLERANCE = 0.001f;
+/* C11 exception: both static initializers need a constant expression. A const float
+ * object is not one in C, and an enum would discard fractional metres. */
+#define REPLICA_POSE_EXTENT ((float)INT16_MAX / (float)REPLICA_CENTIMETRES_PER_M)
+
 static const replica_field_t REPLICA_POSE_FIELDS[] = {
     {.offset = offsetof(replica_pose_t, position), .kind = REPLICA_VEC3,
-     .extent = (float)INT16_MAX / (float)REPLICA_CENTIMETRES_PER_M},
+     .extent = REPLICA_POSE_EXTENT},
     {.offset = offsetof(replica_pose_t, velocity), .kind = REPLICA_VEC3,
-     .extent = (float)INT16_MAX / (float)REPLICA_CENTIMETRES_PER_M},
+     .extent = REPLICA_POSE_EXTENT},
     {.offset = offsetof(replica_pose_t, rotation), .kind = REPLICA_QUAT, .extent = 1},
     {.offset = offsetof(replica_pose_t, teleport), .kind = REPLICA_FLAG, .extent = 1}
 };
@@ -108,6 +112,9 @@ static void replica_publish(uint8_t *dst, const replica_value_t *value, replica_
 /* Return the local field width or zero for an unknown kind. */
 static size_t replica_local_size(replica_kind_t kind);
 
+/* Use the unit interval for quaternion components and the schema range otherwise. */
+static double replica_extent(const replica_field_t *field);
+
 /* Count components in a validated numeric field. */
 static size_t replica_components(replica_kind_t kind);
 
@@ -118,8 +125,8 @@ static bool replica_confirms(const replica_item_t *item, replica_receipt_t recei
 static size_t replica_choose(const replica_queue_t *queue, size_t previous);
 
 /* Stage one selected row, rejecting any repeated network id. */
-static bool replica_stage(const replica_queue_t *queue, replica_ids_t *seen, size_t slot,
-                          const replica_item_t *item);
+static replica_status_t replica_stage(const replica_queue_t *queue, replica_ids_t *seen,
+                                       size_t slot, const replica_item_t *item);
 
 /* Pack one nonempty record into zero-filled scratch. */
 static bool replica_pack(const replica_schema_t *schema, uint8_t *dst, const replica_item_t *item);
@@ -476,9 +483,9 @@ static replica_status_t replica_prepare(replica_queue_t *queue, size_t *last,
         *last = replica_choose(queue, *last);
         if (*last == queue->count)
             break;
-        bool valid = replica_stage(queue, &seen, slot, &queue->items[*last]);
-        if (!valid)
-            return REPLICA_ERR_ARG;
+        replica_status_t status = replica_stage(queue, &seen, slot, &queue->items[*last]);
+        if (status != REPLICA_OK)
+            return status;
     }
     return REPLICA_OK;
 }
@@ -582,24 +589,9 @@ static void replica_copy_fields(const replica_schema_t *schema, uint8_t *object,
 static void replica_publish(uint8_t *dst, const replica_value_t *value, replica_kind_t kind)
 {
     assert(dst && value);
-    assert(replica_local_size(kind) > 0);
-    switch (kind) {
-    case REPLICA_FLOAT:
-        memcpy(dst, value->bytes, sizeof(float));
-        break;
-    case REPLICA_VEC3:
-        memcpy(dst, value->bytes, sizeof(vec3_t));
-        break;
-    case REPLICA_QUAT:
-        memcpy(dst, value->bytes, sizeof(quat_t));
-        break;
-    case REPLICA_FLAG:
-        *dst = value->bytes[0];
-        break;
-    default:
-        assert(false);
-        break;
-    }
+    size_t bytes = replica_local_size(kind);
+    assert(bytes > 0 && bytes <= sizeof(value->bytes));
+    memcpy(dst, value->bytes, bytes);
 }
 
 static size_t replica_local_size(replica_kind_t kind)
@@ -616,6 +608,12 @@ static size_t replica_local_size(replica_kind_t kind)
     default:
         return 0;
     }
+}
+
+static double replica_extent(const replica_field_t *field)
+{
+    assert(field && field->kind != REPLICA_FLAG);
+    return field->kind == REPLICA_QUAT ? 1 : field->extent;
 }
 
 static size_t replica_components(replica_kind_t kind)
@@ -668,16 +666,17 @@ static size_t replica_choose(const replica_queue_t *queue, size_t previous)
     return replica_prefix(items, previous, best, high);
 }
 
-static bool replica_stage(const replica_queue_t *queue, replica_ids_t *seen, size_t slot,
-                          const replica_item_t *item)
+static replica_status_t replica_stage(const replica_queue_t *queue, replica_ids_t *seen,
+                                       size_t slot, const replica_item_t *item)
 {
     assert(queue && seen && item);
     assert(seen->state == queue->scratch && slot < REPLICA_BATCH);
     uint8_t *record = queue->scratch + slot * seen->stride;
     bool valid = replica_pack(queue->schema, record, item);
     if (!valid)
-        return false;
-    return replica_note_id(seen, slot, item->id);
+        return REPLICA_ERR_ARG;
+    bool unique = replica_note_id(seen, slot, item->id);
+    return unique ? REPLICA_OK : REPLICA_ERR_ID;
 }
 
 static bool replica_pack(const replica_schema_t *schema, uint8_t *dst, const replica_item_t *item)
@@ -801,7 +800,7 @@ static bool replica_unpack_field(uint8_t *dst, const replica_field_t *field, con
             dst[0] = *src;
         return true;
     }
-    double extent = field->kind == REPLICA_QUAT ? 1 : field->extent;
+    double extent = replica_extent(field);
     float components[REPLICA_QUAT_COMPONENTS] = {0};
     size_t count = replica_components(field->kind);
     for (size_t i = 0; i < count; i++) {
@@ -842,7 +841,7 @@ static bool replica_pack_field(uint8_t *out, const replica_field_t *field, const
     bool valid = replica_load(components, field->kind, src);
     if (!valid)
         return false;
-    double extent = field->kind == REPLICA_QUAT ? 1 : field->extent;
+    double extent = replica_extent(field);
     size_t count = replica_components(field->kind);
     for (size_t i = 0; i < count; i++) {
         double value = components[i];

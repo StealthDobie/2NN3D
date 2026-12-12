@@ -6,6 +6,7 @@
 #include "nn3d/net.h"
 #include "nn3d/replica.h"
 #include "nn3d/scene.h"
+#include "../../src/core/snapshot_wire.h"
 #include "snapshot_check.h"
 
 enum {
@@ -964,7 +965,7 @@ static void test_collisions(void)
     items[2].id = items[1].id;
     size_t bytes = 33;
     snapshot_tick_t stamp = {.tick = 1};
-    CHECK(test_write(&bytes, &queue, stamp, BUDGET) == REPLICA_ERR_ARG);
+    CHECK(test_write(&bytes, &queue, stamp, BUDGET) == REPLICA_ERR_ID);
     CHECK(bytes == 33 && !queue.retained && !snapshot_latest(&sender, NULL));
     items[2].id = UINT32_C(0x10000);
     bytes = test_emit(&queue, 1, NULL, BUDGET);
@@ -1153,8 +1154,9 @@ static void test_acks(test_client_t *client)
         net_status_t status = net_poll(client->link.pair[0], &event);
         if (status == NET_EMPTY)
             return;
-        CHECK(status == NET_OK && event.kind == NET_DATAGRAM && event.size == 2);
-        uint32_t tick = event.bytes[0] | ((uint32_t)event.bytes[1] << 8);
+        CHECK(status == NET_OK && event.kind == NET_DATAGRAM);
+        CHECK(event.size == sizeof(uint16_t));
+        uint32_t tick = snapshot_read16(event.bytes);
         if (tick > client->ack)
             client->ack = tick;
     }
@@ -1184,7 +1186,9 @@ static void test_observe(test_client_t *client, snapshot_view_t frame)
         test_track(client, records + i * receiver.layout.stride);
     size_t depth = client->tracks[0].count;
     CHECK(snapshot_count(&client->stats, frame, false, depth) == SNAPSHOT_OK);
-    uint8_t feedback[] = {(uint8_t)tick, (uint8_t)(tick >> 8)};
+    CHECK(tick <= UINT16_MAX);
+    uint8_t feedback[sizeof(uint16_t)] = {0};
+    snapshot_write16(feedback, (uint16_t)tick);
     test_link_t *link = &client->link;
     CHECK(net_send(link->pair[1], link->peers[1], feedback, sizeof(feedback)) == NET_OK);
 }
