@@ -1,258 +1,346 @@
 /* Stateless admission followed by a fixed-size session at each end. */
+#include <assert.h>
+
 #include "nn3d/handshake.h"
 
 enum {
-    BYTE_BITS = 8,
-    SHORT_BITS = 16,
-    WORD_BITS = 32,
     CONTROL_TAG = 0xC1
 };
 
 _Static_assert(HANDSHAKE_BYTES <= sizeof(((net_event_t *)0)->bytes), "One frame per datagram");
 
-/* Serialize the low word first with the same checked operations as packet_frame. */
+/* Peer and arrival time are properties of the transport, never supplied by the payload. */
+typedef struct {
+    net_peer_t peer;
+    uint64_t now_ms;
+    handshake_message_t message;
+} handshake_arrival_t;
+
+/* Transfer a 64-bit field low word first. */
 static bool handshake_wide(packet_stream_t *stream, uint64_t *value);
-/* Fold the server cookie into the nonzero salt used by packet_identity_t. */
+
+/* Fold the cookie into the nonzero packet identity salt. */
 static uint32_t handshake_salt(uint64_t cookie);
-/* Check the required and reserved fields for each wire kind. */
-static bool handshake_canonical(const handshake_message_t *msg);
-/* Compare build identifiers before considering a salt or a challenge. */
-static bool handshake_game(packet_identity_t a, packet_identity_t b);
-/* Construct one complete control datagram for a previously validated session. */
-static bool handshake_emit(const handshake_t *s, handshake_kind_t kind, uint8_t *out);
-/* Handle an unknown address without touching the slot until a valid challenge echo. */
-static bool handshake_admit(handshake_t *s, const handshake_server_t *server, net_peer_t peer,
-                            uint64_t now, const handshake_message_t *msg, uint8_t *out);
-/* Expire attempts and live sessions, even if the application receives before polling. */
-static bool handshake_live(handshake_t *s, uint64_t now);
+
+/* Validate required and reserved fields for each kind. */
+static bool handshake_is_canonical(const handshake_message_t *message);
+
+/* Compare protocol and build before considering a session salt. */
+static bool handshake_is_same_game(packet_identity_t a, packet_identity_t b);
+
+/* Build a complete control datagram from the session fields. */
+static handshake_status_t handshake_emit(const handshake_t *session, uint8_t *out,
+                                          handshake_kind_t kind);
+
+/* Start the next retry interval after a successful send. */
+static void handshake_sent(handshake_t *session, uint64_t now_ms);
+
+/* Admit an unknown address only after the challenge echo succeeds. */
+static handshake_status_t handshake_admit(handshake_t *session, uint8_t *out,
+                                           const handshake_server_t *server,
+                                           const handshake_arrival_t *arrival);
+
+/* Expire attempts or sessions even if the application receives before polling. */
+static bool handshake_is_live(handshake_t *session, uint64_t now_ms);
+
+/* Keep the first challenge when retries produce several offers. */
+static handshake_status_t handshake_client(handshake_t *session, uint8_t *out,
+                                            const handshake_arrival_t *arrival);
+
+/* Reissue a lost confirmation without extending the lifetime on unsalted traffic. */
+static handshake_status_t handshake_refresh(handshake_t *session, uint8_t *out,
+                                             const handshake_arrival_t *arrival);
+
+handshake_status_t handshake_message(packet_stream_t *stream, handshake_message_t *message)
+{
+    if (stream == NULL || message == NULL || stream->position)
+        return HANDSHAKE_ERR_ARG;
+    bool reading = stream->mode == PACKET_READ;
+    if ((reading && stream->input == NULL) ||
+        (stream->mode == PACKET_WRITE && stream->output == NULL) ||
+        (!reading && stream->mode != PACKET_WRITE && stream->mode != PACKET_MEASURE))
+        return HANDSHAKE_ERR_ARG;
+    if (reading && stream->limit != HANDSHAKE_BYTES * PACKET_BYTE_BITS)
+        return HANDSHAKE_ERR_FORMAT;
+    if (!reading && stream->limit < HANDSHAKE_BYTES * PACKET_BYTE_BITS)
+        return HANDSHAKE_ERR_SPACE;
+    handshake_message_t wire = reading ? (handshake_message_t){0} : *message;
+    uint32_t tag = CONTROL_TAG;
+    uint32_t kind = (uint32_t)wire.kind;
+    uint32_t version = wire.identity.version;
+    /* The tag occupies the same byte as packet_frame's boolean ack flag. */
+    if (packet_bits(stream, &wire.identity.protocol, PACKET_WORD_BITS) != PACKET_OK ||
+        !handshake_wide(stream, &wire.nonce) ||
+        packet_bits(stream, &tag, PACKET_BYTE_BITS) != PACKET_OK || tag != CONTROL_TAG ||
+        packet_bits(stream, &kind, PACKET_BYTE_BITS) != PACKET_OK ||
+        packet_bits(stream, &version, PACKET_SHORT_BITS) != PACKET_OK ||
+        packet_bits(stream, &wire.identity.salt, PACKET_WORD_BITS) != PACKET_OK ||
+        !handshake_wide(stream, &wire.issued_ms) || !handshake_wide(stream, &wire.cookie))
+        return HANDSHAKE_ERR_FORMAT;
+    wire.kind = (handshake_kind_t)kind;
+    wire.identity.version = (uint16_t)version;
+    if (!handshake_is_canonical(&wire))
+        return HANDSHAKE_ERR_FORMAT;
+    if (reading)
+        *message = wire;
+    return HANDSHAKE_OK;
+}
+
+handshake_status_t handshake_init(handshake_t *client, handshake_connect_t connect,
+                                  uint64_t now_ms)
+{
+    if (client == NULL || !connect.peer.id || !connect.nonce || connect.game.salt)
+        return HANDSHAKE_ERR_ARG;
+    *client = (handshake_t){
+        .phase = HANDSHAKE_REQUESTING, .identity = connect.game, .peer = connect.peer,
+        .nonce = connect.nonce, .heard_ms = now_ms
+    };
+    return HANDSHAKE_OK;
+}
+
+handshake_status_t handshake_receive(handshake_t *session, uint8_t out[HANDSHAKE_BYTES],
+                                     const handshake_server_t *server,
+                                     handshake_datagram_t datagram)
+{
+    if (session == NULL || out == NULL || !datagram.peer.id || datagram.data == NULL)
+        return HANDSHAKE_ERR_ARG;
+    handshake_arrival_t arrival = {.peer = datagram.peer, .now_ms = datagram.now_ms};
+    packet_stream_t stream = packet_reader(datagram.data, datagram.size);
+    handshake_status_t status = handshake_message(&stream, &arrival.message);
+    if (status != HANDSHAKE_OK)
+        return status;
+    if (session->phase == HANDSHAKE_IDLE)
+        return handshake_admit(session, out, server, &arrival);
+    const handshake_message_t *message = &arrival.message;
+    if (arrival.peer.id != session->peer.id || session->nonce != message->nonce ||
+        !handshake_is_same_game(session->identity, message->identity))
+        return HANDSHAKE_IGNORED;
+    if (!handshake_is_live(session, arrival.now_ms))
+        return HANDSHAKE_IGNORED;
+    if (session->phase == HANDSHAKE_OPEN)
+        return handshake_refresh(session, out, &arrival);
+    return handshake_client(session, out, &arrival);
+}
+
+bool handshake_poll(handshake_t *session, uint8_t out[HANDSHAKE_BYTES], uint64_t now_ms)
+{
+    if (session == NULL || out == NULL || (session->sent && now_ms < session->sent_ms))
+        return false;
+    if (session->phase != HANDSHAKE_CLOSING && !handshake_is_live(session, now_ms))
+        return false;
+    uint64_t interval = session->phase == HANDSHAKE_OPEN ? HANDSHAKE_KEEPALIVE_MS
+                                                         : HANDSHAKE_RETRY_MS;
+    if (session->sent && now_ms - session->sent_ms < interval)
+        return false;
+    handshake_kind_t kind = HANDSHAKE_REQUEST;
+    switch (session->phase) {
+    case HANDSHAKE_REQUESTING:
+        break;
+    case HANDSHAKE_RESPONDING:
+        kind = HANDSHAKE_RESPONSE;
+        break;
+    case HANDSHAKE_OPEN:
+        kind = HANDSHAKE_KEEPALIVE;
+        break;
+    case HANDSHAKE_CLOSING:
+        kind = HANDSHAKE_DISCONNECT;
+        break;
+    default:
+        return false;
+    }
+    handshake_status_t status = handshake_emit(session, out, kind);
+    if (status != HANDSHAKE_REPLY)
+        return false;
+    handshake_sent(session, now_ms);
+    if (kind == HANDSHAKE_DISCONNECT) {
+        ++session->notices;
+        if (session->notices == HANDSHAKE_NOTICES)
+            session->phase = HANDSHAKE_CLOSED;
+    }
+    return true;
+}
+
+bool handshake_activity(handshake_t *session, net_peer_t peer, packet_identity_t identity,
+                        uint64_t now_ms)
+{
+    if (!session || session->phase != HANDSHAKE_OPEN || session->peer.id != peer.id ||
+        !handshake_is_same_game(session->identity, identity) ||
+        session->identity.salt != identity.salt || !handshake_is_live(session, now_ms))
+        return false;
+    session->heard_ms = now_ms;
+    return true;
+}
+
+void handshake_disconnect(handshake_t *session)
+{
+    if (!session)
+        return;
+    if (session->phase == HANDSHAKE_OPEN) {
+        session->phase = HANDSHAKE_CLOSING;
+        session->sent = false;
+    } else if (session->phase == HANDSHAKE_REQUESTING || session->phase == HANDSHAKE_RESPONDING) {
+        session->phase = HANDSHAKE_CLOSED;
+    }
+}
 
 static bool handshake_wide(packet_stream_t *stream, uint64_t *value)
 {
-    uint32_t low = (uint32_t)*value, high = (uint32_t)(*value >> WORD_BITS);
-    if (!packet_bits(stream, &low, WORD_BITS) || !packet_bits(stream, &high, WORD_BITS))
+    assert(stream != NULL && value != NULL);
+    uint32_t low = (uint32_t)*value;
+    uint32_t high = (uint32_t)(*value >> PACKET_WORD_BITS);
+    if (packet_bits(stream, &low, PACKET_WORD_BITS) != PACKET_OK ||
+        packet_bits(stream, &high, PACKET_WORD_BITS) != PACKET_OK)
         return false;
-    *value = low | ((uint64_t)high << WORD_BITS);
+    *value = low | ((uint64_t)high << PACKET_WORD_BITS);
     return true;
 }
 
 static uint32_t handshake_salt(uint64_t cookie)
 {
-    uint32_t salt = (uint32_t)(cookie ^ (cookie >> WORD_BITS));
+    uint32_t salt = (uint32_t)(cookie ^ (cookie >> PACKET_WORD_BITS));
     return salt ? salt : 1;
 }
 
-static bool handshake_canonical(const handshake_message_t *msg)
+static bool handshake_is_canonical(const handshake_message_t *message)
 {
-    if (!msg->nonce)
+    assert(message != NULL);
+    if (!message->nonce)
         return false;
-    uint32_t salt = msg->identity.salt;
-    switch (msg->kind) {
+    uint32_t salt = message->identity.salt;
+    switch (message->kind) {
     case HANDSHAKE_REQUEST:
-        return !salt && !msg->cookie && !msg->issued_ms;
+        return !salt && !message->cookie && !message->issued_ms;
     case HANDSHAKE_CHALLENGE:
+        /* fallthrough */
     case HANDSHAKE_RESPONSE:
-        return !salt && msg->cookie;
+        return !salt && message->cookie;
     case HANDSHAKE_CONNECTED:
-        return msg->cookie && salt == handshake_salt(msg->cookie);
+        return message->cookie && salt == handshake_salt(message->cookie);
     case HANDSHAKE_KEEPALIVE:
+        /* fallthrough */
     case HANDSHAKE_DISCONNECT:
-        return salt && !msg->cookie && !msg->issued_ms;
+        return salt && !message->cookie && !message->issued_ms;
     default:
         return false;
     }
 }
 
-bool handshake_message(packet_stream_t *stream, handshake_message_t *message)
-{
-    if (stream == NULL || message == NULL || stream->position)
-        return false;
-    bool reading = stream->mode == PACKET_READ;
-    if (reading && stream->limit != HANDSHAKE_BYTES * BYTE_BITS)
-        return false;
-    handshake_message_t msg = reading ? (handshake_message_t){0} : *message;
-    uint32_t tag = CONTROL_TAG, kind = (uint32_t)msg.kind, version = msg.identity.version;
-    /* At byte 12 packet_frame requires a boolean ack flag. The formats are disjoint. */
-    if (!packet_bits(stream, &msg.identity.protocol, WORD_BITS) ||
-        !handshake_wide(stream, &msg.nonce) ||
-        !packet_bits(stream, &tag, BYTE_BITS) || tag != CONTROL_TAG ||
-        !packet_bits(stream, &kind, BYTE_BITS) ||
-        !packet_bits(stream, &version, SHORT_BITS) ||
-        !packet_bits(stream, &msg.identity.salt, WORD_BITS) ||
-        !handshake_wide(stream, &msg.issued_ms) ||
-        !handshake_wide(stream, &msg.cookie))
-        return false;
-    msg.kind = (handshake_kind_t)kind;
-    msg.identity.version = (uint16_t)version;
-    if (!handshake_canonical(&msg))
-        return false;
-    if (reading)
-        *message = msg;
-    return true;
-}
-
-static bool handshake_game(packet_identity_t a, packet_identity_t b)
+static bool handshake_is_same_game(packet_identity_t a, packet_identity_t b)
 {
     return a.protocol == b.protocol && a.version == b.version;
 }
 
-static bool handshake_emit(const handshake_t *s, handshake_kind_t kind, uint8_t *out)
+static handshake_status_t handshake_emit(const handshake_t *session, uint8_t *out,
+                                          handshake_kind_t kind)
 {
-    handshake_message_t msg = {.identity = s->identity, .kind = kind, .nonce = s->nonce};
+    assert(session != NULL && out != NULL);
+    handshake_message_t message = {
+        .identity = session->identity, .kind = kind, .nonce = session->nonce
+    };
     if (kind == HANDSHAKE_CHALLENGE || kind == HANDSHAKE_RESPONSE ||
         kind == HANDSHAKE_CONNECTED) {
-        msg.issued_ms = s->issued_ms;
-        msg.cookie = s->cookie;
+        message.issued_ms = session->issued_ms;
+        message.cookie = session->cookie;
     }
     packet_stream_t stream = packet_writer(out, HANDSHAKE_BYTES);
-    return handshake_message(&stream, &msg);
+    handshake_status_t status = handshake_message(&stream, &message);
+    return status == HANDSHAKE_OK ? HANDSHAKE_REPLY : status;
 }
 
-handshake_status_t handshake_init(handshake_t *client, packet_identity_t game,
-                                  net_peer_t peer, uint64_t nonce, uint64_t now_ms)
+static void handshake_sent(handshake_t *session, uint64_t now_ms)
 {
-    if (!client || !peer.id || !nonce || game.salt)
-        return HANDSHAKE_INVALID;
-    *client = (handshake_t){.phase = HANDSHAKE_REQUESTING, .identity = game, .peer = peer,
-                            .nonce = nonce, .heard_ms = now_ms};
+    assert(session != NULL);
+    session->sent_ms = now_ms;
+    session->sent = true;
+}
+
+static handshake_status_t handshake_admit(handshake_t *session, uint8_t *out,
+                                           const handshake_server_t *server,
+                                           const handshake_arrival_t *arrival)
+{
+    assert(session != NULL && session->phase == HANDSHAKE_IDLE);
+    assert(out != NULL && arrival != NULL);
+    if (server == NULL || server->cookie == NULL || server->game.salt)
+        return HANDSHAKE_ERR_ARG;
+    const handshake_message_t *message = &arrival->message;
+    if (!handshake_is_same_game(server->game, message->identity))
+        return HANDSHAKE_IGNORED;
+    bool request = message->kind == HANDSHAKE_REQUEST;
+    uint64_t now_ms = arrival->now_ms;
+    if (!request && (message->kind != HANDSHAKE_RESPONSE || now_ms < message->issued_ms ||
+                     now_ms - message->issued_ms >= HANDSHAKE_TIMEOUT_MS))
+        return HANDSHAKE_IGNORED;
+    uint64_t issued = request ? now_ms : message->issued_ms;
+    uint64_t cookie = server->cookie(server->context, arrival->peer, message->nonce, issued);
+    if (!cookie || (!request && cookie != message->cookie))
+        return HANDSHAKE_ERR_COOKIE;
+    handshake_t pending = {
+        .identity = server->game, .nonce = message->nonce, .cookie = cookie, .issued_ms = issued
+    };
+    if (request)
+        return handshake_emit(&pending, out, HANDSHAKE_CHALLENGE);
+    pending.phase = HANDSHAKE_OPEN;
+    pending.identity.salt = handshake_salt(cookie);
+    pending.peer = arrival->peer;
+    pending.server = true;
+    pending.heard_ms = now_ms;
+    handshake_sent(&pending, now_ms);
+    *session = pending;
+    return handshake_emit(session, out, HANDSHAKE_CONNECTED);
+}
+
+static bool handshake_is_live(handshake_t *session, uint64_t now_ms)
+{
+    assert(session != NULL);
+    if (session->phase != HANDSHAKE_OPEN && session->phase != HANDSHAKE_REQUESTING &&
+        session->phase != HANDSHAKE_RESPONDING)
+        return false;
+    if (now_ms < session->heard_ms || (session->sent && now_ms < session->sent_ms))
+        return false;
+    if (now_ms - session->heard_ms >= HANDSHAKE_TIMEOUT_MS) {
+        session->phase = HANDSHAKE_TIMED_OUT;
+        return false;
+    }
+    return true;
+}
+
+static handshake_status_t handshake_client(handshake_t *session, uint8_t *out,
+                                            const handshake_arrival_t *arrival)
+{
+    assert(session != NULL && out != NULL && arrival != NULL);
+    const handshake_message_t *message = &arrival->message;
+    if (session->phase == HANDSHAKE_REQUESTING && message->kind == HANDSHAKE_CHALLENGE) {
+        session->phase = HANDSHAKE_RESPONDING;
+        session->cookie = message->cookie;
+        session->issued_ms = message->issued_ms;
+        handshake_sent(session, arrival->now_ms);
+        return handshake_emit(session, out, HANDSHAKE_RESPONSE);
+    }
+    if (session->phase != HANDSHAKE_RESPONDING || message->kind != HANDSHAKE_CONNECTED ||
+        message->cookie != session->cookie || message->issued_ms != session->issued_ms)
+        return HANDSHAKE_IGNORED;
+    session->identity = message->identity;
+    session->phase = HANDSHAKE_OPEN;
+    session->heard_ms = arrival->now_ms;
     return HANDSHAKE_OK;
 }
 
-static bool handshake_admit(handshake_t *s, const handshake_server_t *server, net_peer_t peer,
-                            uint64_t now, const handshake_message_t *msg, uint8_t *out)
+static handshake_status_t handshake_refresh(handshake_t *session, uint8_t *out,
+                                             const handshake_arrival_t *arrival)
 {
-    if (!server || !server->cookie || server->game.salt ||
-        !handshake_game(server->game, msg->identity))
-        return false;
-    bool request = msg->kind == HANDSHAKE_REQUEST;
-    if (!request && (msg->kind != HANDSHAKE_RESPONSE || now < msg->issued_ms ||
-                     now - msg->issued_ms >= HANDSHAKE_TIMEOUT_MS))
-        return false;
-    uint64_t issued = request ? now : msg->issued_ms;
-    uint64_t cookie = server->cookie(server->context, peer, msg->nonce, issued);
-    if (!cookie)
-        return false;
-    handshake_t pending = {.identity = server->game, .nonce = msg->nonce,
-                           .cookie = cookie, .issued_ms = issued};
-    if (request)
-        return handshake_emit(&pending, HANDSHAKE_CHALLENGE, out);
-    if (cookie != msg->cookie)
-        return false;
-
-    pending.phase = HANDSHAKE_OPEN;
-    pending.identity.salt = handshake_salt(cookie);
-    pending.peer = peer;
-    pending.server = true;
-    pending.heard_ms = pending.sent_ms = now;
-    pending.sent = true;
-    *s = pending;
-    return handshake_emit(s, HANDSHAKE_CONNECTED, out);
-}
-
-static bool handshake_live(handshake_t *s, uint64_t now)
-{
-    if (s->phase != HANDSHAKE_OPEN && s->phase != HANDSHAKE_REQUESTING &&
-        s->phase != HANDSHAKE_RESPONDING)
-        return false;
-    if (now < s->heard_ms || (s->sent && now < s->sent_ms))
-        return false;
-    if (now - s->heard_ms >= HANDSHAKE_TIMEOUT_MS) {
-        s->phase = HANDSHAKE_TIMED_OUT;
-        return false;
-    }
-    return true;
-}
-
-bool handshake_activity(handshake_t *s, net_peer_t peer, packet_identity_t identity,
-                        uint64_t now_ms)
-{
-    if (!s || s->phase != HANDSHAKE_OPEN || s->peer.id != peer.id ||
-        !handshake_game(s->identity, identity) || s->identity.salt != identity.salt ||
-        !handshake_live(s, now_ms))
-        return false;
-    s->heard_ms = now_ms;
-    return true;
-}
-
-bool handshake_receive(handshake_t *s, const handshake_server_t *server, net_peer_t peer,
-                       uint64_t now_ms, const uint8_t *data, size_t size,
-                       uint8_t out[HANDSHAKE_BYTES])
-{
-    handshake_message_t msg;
-    packet_stream_t stream = packet_reader(data, size);
-    if (!s || !out || !peer.id || !handshake_message(&stream, &msg))
-        return false;
-    if (s->phase == HANDSHAKE_IDLE)
-        return handshake_admit(s, server, peer, now_ms, &msg, out);
-    if (peer.id != s->peer.id || s->nonce != msg.nonce ||
-        !handshake_game(s->identity, msg.identity) || !handshake_live(s, now_ms))
-        return false;
-    if (s->phase == HANDSHAKE_REQUESTING && msg.kind == HANDSHAKE_CHALLENGE) {
-        /* Stick to the first challenge. Reordered requests may have generated others. */
-        s->phase = HANDSHAKE_RESPONDING;
-        s->cookie = msg.cookie;
-        s->issued_ms = msg.issued_ms;
-        s->sent = true;
-        s->sent_ms = now_ms;
-        return handshake_emit(s, HANDSHAKE_RESPONSE, out);
-    }
-    bool same = msg.cookie == s->cookie && msg.issued_ms == s->issued_ms;
-    if (s->phase == HANDSHAKE_RESPONDING && msg.kind == HANDSHAKE_CONNECTED && same) {
-        s->identity = msg.identity;
-        s->phase = HANDSHAKE_OPEN;
-        s->heard_ms = now_ms;
-        return false;
-    }
-    if (s->phase != HANDSHAKE_OPEN)
-        return false;
-    /* A lost CONNECTED triggers another response. Reissue the confirmation without
-     * reopening the slot or extending the lifetime on an unsalted packet. */
-    if (s->server && msg.kind == HANDSHAKE_RESPONSE && same &&
-        now_ms - s->issued_ms < HANDSHAKE_TIMEOUT_MS)
-        return handshake_emit(s, HANDSHAKE_CONNECTED, out);
-    if (msg.kind != HANDSHAKE_KEEPALIVE && msg.kind != HANDSHAKE_DISCONNECT)
-        return false;
-    if (!handshake_activity(s, peer, msg.identity, now_ms))
-        return false;
-    if (msg.kind == HANDSHAKE_DISCONNECT)
-        s->phase = HANDSHAKE_CLOSED;
-    return false;
-}
-
-bool handshake_poll(handshake_t *s, uint64_t now_ms, uint8_t out[HANDSHAKE_BYTES])
-{
-    if (!s || !out || (s->sent && now_ms < s->sent_ms))
-        return false;
-    if (s->phase != HANDSHAKE_CLOSING && !handshake_live(s, now_ms))
-        return false;
-    uint64_t interval = s->phase == HANDSHAKE_OPEN ? HANDSHAKE_KEEPALIVE_MS
-                                                   : HANDSHAKE_RETRY_MS;
-    if (s->sent && now_ms - s->sent_ms < interval)
-        return false;
-    handshake_kind_t kind;
-    switch (s->phase) {
-    case HANDSHAKE_REQUESTING: kind = HANDSHAKE_REQUEST; break;
-    case HANDSHAKE_RESPONDING: kind = HANDSHAKE_RESPONSE; break;
-    case HANDSHAKE_OPEN: kind = HANDSHAKE_KEEPALIVE; break;
-    case HANDSHAKE_CLOSING: kind = HANDSHAKE_DISCONNECT; break;
-    default: return false;
-    }
-    if (!handshake_emit(s, kind, out))
-        return false;
-    s->sent_ms = now_ms;
-    s->sent = true;
-    if (kind == HANDSHAKE_DISCONNECT && ++s->notices == HANDSHAKE_NOTICES)
-        s->phase = HANDSHAKE_CLOSED;
-    return true;
-}
-
-void handshake_disconnect(handshake_t *s)
-{
-    if (!s)
-        return;
-    if (s->phase == HANDSHAKE_OPEN) {
-        s->phase = HANDSHAKE_CLOSING;
-        s->sent = false;
-    } else if (s->phase == HANDSHAKE_REQUESTING || s->phase == HANDSHAKE_RESPONDING) {
-        s->phase = HANDSHAKE_CLOSED;
-    }
+    assert(session != NULL && session->phase == HANDSHAKE_OPEN);
+    assert(out != NULL && arrival != NULL);
+    const handshake_message_t *message = &arrival->message;
+    bool same = message->cookie == session->cookie && message->issued_ms == session->issued_ms;
+    if (session->server && message->kind == HANDSHAKE_RESPONSE && same &&
+        arrival->now_ms - session->issued_ms < HANDSHAKE_TIMEOUT_MS)
+        return handshake_emit(session, out, HANDSHAKE_CONNECTED);
+    if (message->kind != HANDSHAKE_KEEPALIVE && message->kind != HANDSHAKE_DISCONNECT)
+        return HANDSHAKE_IGNORED;
+    if (session->identity.salt != message->identity.salt)
+        return HANDSHAKE_IGNORED;
+    session->heard_ms = arrival->now_ms;
+    if (message->kind == HANDSHAKE_DISCONNECT)
+        session->phase = HANDSHAKE_CLOSED;
+    return HANDSHAKE_OK;
 }

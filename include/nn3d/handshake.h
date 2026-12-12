@@ -24,12 +24,10 @@ typedef enum {
 typedef struct {
     handshake_kind_t kind;
     packet_identity_t identity;
-    uint64_t nonce, issued_ms, cookie;
+    uint64_t nonce;
+    uint64_t issued_ms;
+    uint64_t cookie;
 } handshake_message_t;
-
-/* One control datagram per stream. Pass the exact received size. A failed read leaves
- * message unchanged. Identity and peer checks belong to handshake_receive. */
-bool handshake_message(packet_stream_t *stream, handshake_message_t *message);
 
 /* Supply a deterministic, secret-keyed function over all arguments, scoped to this game
  * and build. Zero means failure. Use a stable transport handle bound to the source address.
@@ -39,6 +37,7 @@ typedef uint64_t (*handshake_cookie_fn)(void *context, net_peer_t peer, uint64_t
                                         uint64_t issued_ms);
 typedef struct {
     packet_identity_t game; /* Protocol and version, salt zero. */
+    /* Deviation from static dispatch. Only the application knows its secret key and MAC. */
     handshake_cookie_fn cookie;
     void *context;
 } handshake_server_t;
@@ -57,18 +56,48 @@ typedef struct {
     handshake_phase_t phase;
     packet_identity_t identity; /* Once OPEN pass this identity to packet_frame. */
     net_peer_t peer;
-    uint64_t nonce, issued_ms, cookie;
-    uint64_t heard_ms, sent_ms;
-    unsigned notices;
-    bool server, sent;
+    uint64_t nonce;
+    uint64_t issued_ms;
+    uint64_t cookie;
+    uint64_t heard_ms;
+    uint64_t sent_ms;
+    size_t notices;
+    bool server;
+    bool sent;
 } handshake_t;
 
-typedef enum { HANDSHAKE_OK = 0, HANDSHAKE_INVALID } handshake_status_t;
+typedef enum {
+    HANDSHAKE_OK = 0,      /* Accepted without a reply. */
+    HANDSHAKE_REPLY,       /* out contains one complete control datagram. */
+    HANDSHAKE_IGNORED,     /* Unexpected peer, stale request or inapplicable phase. */
+    HANDSHAKE_ERR_ARG = -1,
+    HANDSHAKE_ERR_FORMAT = -2,
+    HANDSHAKE_ERR_COOKIE = -3,
+    HANDSHAKE_ERR_SPACE = -4
+} handshake_status_t;
+
+typedef struct {
+    packet_identity_t game;
+    net_peer_t peer;
+    uint64_t nonce;
+} handshake_connect_t;
+
+/* The payload remains borrowed until handshake_receive returns. */
+typedef struct {
+    net_peer_t peer;
+    uint64_t now_ms;
+    const uint8_t *data;
+    size_t size;
+} handshake_datagram_t;
+
+/* One control datagram per stream. Pass the exact received size. A failed read leaves
+ * message unchanged. Identity and peer checks belong to handshake_receive. */
+handshake_status_t handshake_message(packet_stream_t *stream, handshake_message_t *message);
 
 /* Use monotonic milliseconds throughout. Start a client with a fresh unpredictable nonzero
  * nonce and game.salt = 0. No allocations or teardown. Poll immediately for the request. */
-handshake_status_t handshake_init(handshake_t *client, packet_identity_t game,
-                                  net_peer_t peer, uint64_t nonce, uint64_t now_ms);
+handshake_status_t handshake_init(handshake_t *client, handshake_connect_t connect,
+                                  uint64_t now_ms);
 
 /* Route known peers to their own session. For all unknown peers, pass a shared zeroed
  * scratch session and server settings. Only a valid response changes the scratch session
@@ -78,12 +107,15 @@ handshake_status_t handshake_init(handshake_t *client, packet_identity_t game,
  * not an open session. Wait for OPEN before joining a player or accepting game traffic.
  * Bound and expire unadmitted transport slots separately. Use a fresh handle on reconnect.
  *
- * Receive and poll return true only when out holds one HANDSHAKE_BYTES datagram to send.
- * Check phase even on false. Each incoming datagram permits at most one equal-sized reply. */
-bool handshake_receive(handshake_t *session, const handshake_server_t *server, net_peer_t peer,
-                       uint64_t now_ms, const uint8_t *data, size_t size,
-                       uint8_t out[HANDSHAKE_BYTES]);
-bool handshake_poll(handshake_t *session, uint64_t now_ms, uint8_t out[HANDSHAKE_BYTES]);
+ * Send out only on HANDSHAKE_REPLY. An accepted CONNECTED, KEEPALIVE or DISCONNECT
+ * returns HANDSHAKE_OK. Check phase after every call, even if no reply was produced.
+ * Each incoming datagram permits at most one equal-sized reply. */
+handshake_status_t handshake_receive(handshake_t *session, uint8_t out[HANDSHAKE_BYTES],
+                                     const handshake_server_t *server,
+                                     handshake_datagram_t datagram);
+
+/* True if one outgoing datagram is ready. Poll may time out a silent session. */
+bool handshake_poll(handshake_t *session, uint8_t out[HANDSHAKE_BYTES], uint64_t now_ms);
 
 /* Call after successfully decoding a data frame, before delivering its payload. Only a
  * matching live session refreshes the timeout. Discard the payload if this returns false. */
