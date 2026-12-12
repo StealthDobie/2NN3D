@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "demo.h"
+#include "nn3d/id.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
 #include "nn3d/timestep.h"
@@ -31,8 +32,9 @@ typedef struct {
     scene_t presentation;
     float render_alpha;
     bool show_impacts;
-    size_t gate_node; /* The preview owns both slots only while enabled. */
-    size_t gate_body;
+    nn_ref_t gate_node; /* The preview owns this root and its trigger while enabled. */
+    nn_ref_t gate_body;
+    nn_ref_t gate_player; /* Borrowed for matching this player's crossings and impacts. */
     const char *gate_event; /* Latest player crossing since reset. */
     const char *impact_label; /* A static label for the latest held contact. */
     float impact_notice_s;
