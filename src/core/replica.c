@@ -45,7 +45,9 @@ static bool replica_check(const uint8_t *state, snapshot_layout_t layout, void *
 static bool replica_before(const replica_queue_t *queue, size_t a, size_t b);
 /* Select the next item strictly after the previous item in priority order. */
 static size_t replica_choose(const replica_queue_t *queue, size_t previous);
-/* Remember an event only if its item occupied a transmitted slot. */
+/* Outside the exact frame window, only accept a verified periodic tick or an anchor. */
+static bool replica_confirms(const replica_item_t *item, replica_receipt_t receipt);
+/* Extend the regular run of transmitted ticks, retaining its first tick on a gap. */
 static void replica_mark(replica_item_t *item, uint32_t tick);
 /* Advance wait counters only for items that did not fit a successful send. */
 static void replica_advance(replica_queue_t *queue, size_t last, uint32_t tick);
@@ -136,29 +138,46 @@ replica_op_t replica_deliver(replica_op_t op, bool *visible)
     return next ? REPLICA_SPAWN : REPLICA_DESPAWN;
 }
 
+replica_receipt_t replica_receipt(const replica_queue_t *queue, const uint32_t *ack)
+{
+    replica_receipt_t receipt = {0};
+    if (queue == NULL || ack == NULL)
+        return receipt;
+    if (queue->retained == 0)
+        return receipt;
+    unsigned latest = (queue->next + REPLICA_SEND_HISTORY - 1) % REPLICA_SEND_HISTORY;
+    if (queue->ticks[latest] - *ack > INT32_MAX)
+        return receipt;
+    receipt.valid = true;
+    receipt.tick = *ack;
+    for (unsigned age = 0; age < queue->retained; age++) {
+        unsigned slot = (queue->next + REPLICA_SEND_HISTORY - age - 1) % REPLICA_SEND_HISTORY;
+        if (queue->ticks[slot] == *ack) {
+            receipt.bit = UINT64_C(1) << age;
+            break;
+        }
+    }
+    return receipt;
+}
+
 void replica_watch(replica_item_t *item, const replica_view_t *view, vec3_t position,
-                   const uint32_t *ack)
+                   replica_receipt_t receipt)
 {
     if (item == NULL || view == NULL)
         return;
     replica_op_t next = replica_interest(view, item->id, position, &item->visible);
     if (next == REPLICA_SPAWN || next == REPLICA_DESPAWN) {
-        item->event_ticks = 0;
+        item->has_run = false;
+        item->events = 0;
     } else if (item->op == REPLICA_SPAWN || item->op == REPLICA_DESPAWN) {
-        if (ack == NULL || item->event_ticks == 0)
-            return;
-        uint32_t age = item->last_event - *ack;
-        bool recent = age < SNAPSHOT_HISTORY && (item->event_ticks & (UINT32_C(1) << age));
-        /* A slow send rate can put even the previous packet outside the bitmap.
-         * Only accept exact transmissions, never an intervening simulation tick. */
-        uint32_t span = item->last_event - item->first_event;
-        bool regular = item->event_period && age <= span && age % item->event_period == 0;
-        if (!recent && !regular && *ack != item->first_event) {
-            if (!item->event_period && *ack - item->first_event <= INT32_MAX)
+        if (!replica_confirms(item, receipt)) {
+            /* A late reply beyond the last irregular anchor starts a new run. */
+            if (receipt.valid && item->has_run && !item->event_period &&
+                receipt.tick - item->first_event <= INT32_MAX)
                 item->first_event = item->last_event;
             return;
         }
-        item->event_ticks = 0;
+        item->has_run = false;
     }
     item->op = next;
 }
@@ -440,35 +459,68 @@ static size_t replica_choose(const replica_queue_t *queue, size_t previous)
     return best;
 }
 
+static bool replica_confirms(const replica_item_t *item, replica_receipt_t receipt)
+{
+    if (!receipt.valid)
+        return false;
+    if (receipt.bit)
+        return (item->events & receipt.bit) != 0;
+    if (!item->has_run)
+        return false;
+    if (receipt.tick == item->first_event)
+        return true;
+    uint32_t age = item->last_event - receipt.tick;
+    uint32_t span = item->last_event - item->first_event;
+    return item->event_period && age <= span && age % item->event_period == 0;
+}
+
 static void replica_mark(replica_item_t *item, uint32_t tick)
 {
     item->skipped = 0;
-    if (item->op == REPLICA_SPAWN || item->op == REPLICA_DESPAWN) {
-        uint32_t age = tick - item->last_event;
-        if (!item->event_ticks || tick - item->first_event > INT32_MAX) {
-            item->first_event = tick;
-            item->event_period = 0;
-        } else if (item->last_event == item->first_event) {
-            item->event_period = age;
-        } else if (item->event_period != age) {
-            item->event_period = 0;
-        }
-        item->event_ticks = age < SNAPSHOT_HISTORY ? item->event_ticks << age : 0;
-        item->event_ticks |= 1;
-        item->last_event = tick;
+    if (item->op != REPLICA_SPAWN && item->op != REPLICA_DESPAWN)
+        return;
+    uint32_t interval = tick - item->last_event;
+    if (!item->has_run || tick - item->first_event > INT32_MAX) {
+        item->first_event = tick;
+        item->event_period = 0;
+    } else if (item->last_event == item->first_event) {
+        item->event_period = interval;
+    } else if (item->event_period != interval) {
+        item->event_period = 0;
     }
+    item->events = (item->events << 1) | 1;
+    item->last_event = tick;
+    item->has_run = true;
 }
 
 static void replica_advance(replica_queue_t *queue, size_t last, uint32_t tick)
 {
+    queue->ticks[queue->next] = tick;
+    queue->next = (queue->next + 1) % REPLICA_SEND_HISTORY;
+    if (queue->retained < REPLICA_SEND_HISTORY)
+        queue->retained++;
+    /* Each step advances by less than half a wrap. Evict old entries before their
+     * 32-bit tick can alias a later transmission, even across large gaps. */
+    while (queue->retained > 1) {
+        unsigned tail = queue->next + REPLICA_SEND_HISTORY - queue->retained;
+        if (tick - queue->ticks[tail % REPLICA_SEND_HISTORY] <= INT32_MAX)
+            break;
+        queue->retained--;
+    }
+
     for (size_t i = 0; i < queue->count; i++) {
         if (i == last)
             continue;
         replica_item_t *item = &queue->items[i];
-        if (item->op == REPLICA_SKIP || last == queue->count || replica_before(queue, i, last))
+        if (item->op == REPLICA_SKIP || last == queue->count || replica_before(queue, i, last)) {
             replica_mark(item, tick);
-        else if (item->skipped < UINT32_MAX)
-            item->skipped++;
+        } else {
+            if (item->has_run && tick - item->first_event > INT32_MAX)
+                item->has_run = false;
+            item->events <<= 1;
+            if (item->skipped < UINT32_MAX)
+                item->skipped++;
+        }
     }
     if (last < queue->count)
         replica_mark(&queue->items[last], tick);

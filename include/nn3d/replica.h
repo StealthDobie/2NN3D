@@ -8,6 +8,8 @@
 /* A stream carries one agreed type. Its slots are interchangeable because each record carries
  * a network id. The five prefix bytes contain the operation and little-endian id. */
 enum { REPLICA_PREFIX = 5, REPLICA_FIELDS = 16, REPLICA_BATCH = 256 };
+/* One bit per successful send, independent of the simulation tick interval. */
+enum { REPLICA_SEND_HISTORY = 64 };
 
 typedef enum {
     REPLICA_OK = 0,
@@ -83,29 +85,49 @@ typedef struct {
     replica_op_t op;
     const void *object;
     uint32_t skipped;
-    uint32_t last_event, event_ticks;
-    bool visible;
-    uint32_t first_event, event_period; /* Run of equally spaced event sends, or one tick. */
+    bool visible, has_run;
+    uint32_t first_event, last_event, event_period;
+    uint64_t events;
 } replica_item_t;
 
-/* Refresh an item's interest before each send. Spawn and despawn persist until an ack for
- * a frame carrying that event, or until the opposite transition supersedes it. Recent
- * sends and a run of regularly spaced sends are tracked independently of delta history.
- * Irregular sends outside the bitmap can require extra retries. */
+/* Resolve feedback once per peer before updating interest. A zero receipt means no
+ * feedback. Use it only on this queue and before the next successful send. The valid
+ * flag checks tick age only. A zero bit can mean an unsent tick or an older reply.
+ * Let replica_watch check delivery against the pending event. */
+typedef struct {
+    uint64_t bit;
+    uint32_t tick;
+    bool valid;
+} replica_receipt_t;
+
+/* Refresh interest before each send. Pending events persist until a frame containing
+ * this exact transition is acknowledged, or an opposite transition supersedes it. */
 void replica_watch(replica_item_t *item, const replica_view_t *view, vec3_t position,
-                   const uint32_t *ack);
+                   replica_receipt_t receipt);
 
 /* Client-side transition for a decoded nonempty record. Repeated spawns update an existing
  * instance and repeated despawns do nothing. Keep one flag per network id. */
 replica_op_t replica_deliver(replica_op_t op, bool *visible);
 
+/* Zero-initialize and retain one queue per sending peer and stream for the session.
+ * Keep pending items in that queue even on sends where they do not fit. Reset an
+ * item when reusing it for a new identity. Reset the queue, its items and the snapshot
+ * history together at the start of a new session. */
 typedef struct {
     const replica_schema_t *schema;
     replica_item_t *items;
     size_t count;
     uint8_t *scratch;
     size_t capacity;
+    uint32_t ticks[REPLICA_SEND_HISTORY];
+    unsigned next, retained;
 } replica_queue_t;
+
+/* Match a decoded 32-bit tick against the last REPLICA_SEND_HISTORY successful sends.
+ * For an older reply, the watch can still recognize an exact periodic run. Feedback
+ * outside both histories can leave an event pending. Stay within half a tick wrap.
+ * Pass the original tick to replica_send separately for delta selection. */
+replica_receipt_t replica_receipt(const replica_queue_t *queue, const uint32_t *ack);
 
 /* Use this layout for both ends and retain the same packet budget. The caller chooses which
  * simulation ticks to send. Schedule enough room for at least one record and the header. */

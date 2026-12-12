@@ -28,7 +28,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t size)
         abort();
     replica_pose_t pose = {.rotation = {.w = 1}};
     replica_item_t item = {.id = 1, .op = REPLICA_SKIP, .object = &pose};
-    replica_queue_t queue = {&REPLICA_POSE, &item, 1, scratch, sizeof(scratch)};
+    replica_queue_t queue = {
+        .schema = &REPLICA_POSE, .items = &item, .count = 1,
+        .scratch = scratch, .capacity = sizeof(scratch)
+    };
     size_t length;
     uint32_t tick = 0;
     if (replica_send(&history, tick, NULL, &queue, frame, sizeof(frame), &length) != SNAPSHOT_OK)
