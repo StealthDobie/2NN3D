@@ -1,6 +1,7 @@
 /* timestep.c: owns the fixed-step accumulator that paces the simulation. */
 
 #include <assert.h>
+#include <math.h>
 
 #include "nn3d/timestep.h"
 #include "nn3d/vec.h"
@@ -15,7 +16,8 @@ timestep_status_t timestep_init(timestep_t *timestep, timestep_cfg_t cfg)
 {
     if (timestep == NULL || cfg.max_steps == 0)
         return TIMESTEP_ERR_ARG;
-    if (cfg.step_s <= 0.0f || cfg.max_frame_s <= 0.0f)
+    if (!isfinite(cfg.step_s) || !isfinite(cfg.max_frame_s) ||
+        cfg.step_s <= 0.0f || cfg.max_frame_s <= 0.0f)
         return TIMESTEP_ERR_ARG;
 
     timestep->cfg = cfg;
@@ -25,7 +27,7 @@ timestep_status_t timestep_init(timestep_t *timestep, timestep_cfg_t cfg)
 
 timestep_status_t timestep_advance(timestep_t *timestep, size_t *out_steps, float frame_s)
 {
-    if (timestep == NULL || out_steps == NULL)
+    if (timestep == NULL || out_steps == NULL || !isfinite(frame_s))
         return TIMESTEP_ERR_ARG;
 
     timestep->accumulator_s += vec_clampf(frame_s, 0.0f, timestep->cfg.max_frame_s);

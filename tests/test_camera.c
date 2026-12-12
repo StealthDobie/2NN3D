@@ -11,6 +11,11 @@ static const float CAMERA_TEST_HEIGHT_M = 2.0f;
 static const float CAMERA_TEST_BOOM_MAX_RAD = 1.0f;
 static const float CAMERA_TEST_BOOM_PER_PX = 0.01f;
 static const float CAMERA_TEST_BIG_PX = 10000.0f;
+static const float CAMERA_TEST_TARGET_MPS = 8.0f;
+static const float CAMERA_TEST_STEP_S = 1.0f / 60.0f;
+static const float CAMERA_TEST_EARLY_ALPHA = 0.05f;
+static const float CAMERA_TEST_MIDPOINT = 0.5f;
+static const vec3_t CAMERA_TEST_DIAGONAL_TARGET = {0.5f, 1.5f, 0};
 
 static const camera_cfg_t CAMERA_TEST_CFG = {
     .lens = { .fov_y_rad = 1.0f, .near_m = 0.1f, .far_m = 100.0f },
@@ -45,6 +50,15 @@ static bool test_camera_build_rig(camera_test_rig_t *rig);
 /* Checks that a newly encountered wall can shorten the boom below its overlap fallback. */
 static void test_camera_near_wall(void);
 
+/* The displayed eye must stop at the displayed wall when the target moves away. */
+static void test_camera_interpolated_wall(float wall_motion_m);
+
+/* A raised mesh diagonal obstructs the boom above the bilinear surface. */
+static void test_camera_diagonal(void);
+
+/* A shortened eye can be under the mesh between two full-boom samples. */
+static void test_camera_partial_boom(void);
+
 /* A chase camera sits on the boom behind its target and survives detach. */
 static void test_camera_chase(void);
 
@@ -78,6 +92,10 @@ void test_camera_run(void)
     test_camera_extension(30);
     test_camera_extension(120);
     test_camera_near_wall();
+    test_camera_interpolated_wall(0);
+    test_camera_interpolated_wall(1);
+    test_camera_diagonal();
+    test_camera_partial_boom();
     test_camera_near_ground();
     test_camera_stale_binding();
     test_camera_chase();
@@ -230,7 +248,8 @@ static bool test_camera_build_rig(camera_test_rig_t *rig)
 {
     assert(rig != NULL);
     size_t root = NN_NONE;
-    if (!test_add_root(&rig->scene, &root, vec_zero()) ||
+    if (scene_init(&rig->scene) != SCENE_OK ||
+        !test_add_root(&rig->scene, &root, vec_zero()) ||
         scene_add(&rig->scene, &rig->eye, root) != SCENE_OK ||
         !test_add_root(&rig->scene, &rig->prop, vec_make(0, 1, 2)) ||
         camera_init(&rig->camera, CAMERA_TEST_CFG) != CAMERA_OK ||
@@ -286,6 +305,113 @@ static void test_camera_near_wall(void)
     vec3_t eye = mat_translation(rig.scene.nodes[rig.eye].local);
     test_check(eye.z > 0 && eye.z <= 0.35f && vec_length(eye) < CAMERA_TEST_CFG.chase.min_length_m,
                "near obstacle takes precedence over the overlap fallback");
+}
+
+static void test_camera_interpolated_wall(float wall_motion_m)
+{
+    /* Keep both graphs off the WebAssembly stack. Setup resets the rig for each case. */
+    static camera_test_rig_t rig;
+    static scene_t presentation;
+    if (!test_check(test_camera_build_rig(&rig), "interpolated wall setup"))
+        return;
+    vec3_t wall = vec_make(0, 1, rig.camera.cfg.chase.distance_m * CAMERA_TEST_MIDPOINT);
+    vec3_t target = vec_make(0, 0, -CAMERA_TEST_TARGET_MPS * CAMERA_TEST_STEP_S);
+    if (!test_check(scene_set_position(&rig.scene, rig.prop, wall) == SCENE_OK &&
+                    scene_snapshot(&rig.scene) == SCENE_OK &&
+                    scene_set_position(&rig.scene, rig.camera.follow.slot, target) == SCENE_OK,
+                    "move target one tick away from wall"))
+        return;
+    wall.z += wall_motion_m;
+    if (!test_check(scene_set_position(&rig.scene, rig.prop, wall) == SCENE_OK, "wall motion"))
+        return;
+    scene_update(&rig.scene);
+    camera_obstacles_t obstacles = { .world = &rig.world };
+    if (!test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK,
+                    "fit boom to simulation"))
+        return;
+    scene_update(&rig.scene);
+    float extension = rig.camera.extension;
+    vec3_t simulated = mat_translation(rig.scene.nodes[rig.eye].world);
+    if (!test_check(scene_interpolate(&rig.scene, &presentation, CAMERA_TEST_EARLY_ALPHA)
+                    == SCENE_OK, "interpolate near start of tick"))
+        return;
+    float front = mat_translation(presentation.nodes[rig.prop].world).z - rig.box.half_m.z;
+    test_check(mat_translation(presentation.nodes[rig.eye].world).z > front,
+               "unadjusted eye intersects the wall");
+    test_check(camera_clamp_chase(&rig.camera, &presentation, obstacles) == CAMERA_OK,
+               "fit boom to displayed poses");
+    vec3_t eye = mat_translation(presentation.nodes[rig.eye].world);
+    test_check(test_near(eye.z, front - rig.camera.cfg.chase.clearance_m),
+               "displayed eye keeps its clearance from the displayed wall");
+    test_check(rig.camera.extension == extension &&
+               test_near_vec(mat_translation(rig.scene.nodes[rig.eye].world), simulated),
+               "display adjustment leaves simulation and extension unchanged");
+}
+
+static void test_camera_diagonal(void)
+{
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "mesh diagonal setup"))
+        return;
+    float heights[] = {0, 0, 0, 0, 0, 0, 0, 0, 4};
+    terrain_t terrain = { .height_m = heights, .grid = 3, .cell_m = 1 };
+    camera_obstacles_t obstacles = { .terrain = &terrain };
+    size_t target = rig.camera.follow.slot;
+    vec3_t start = CAMERA_TEST_DIAGONAL_TARGET;
+    if (!test_check(scene_set_position(&rig.scene, target, start) == SCENE_OK,
+                    "aim across raised diagonal"))
+        return;
+    scene_update(&rig.scene);
+    test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK,
+               "probe raised diagonal");
+    scene_update(&rig.scene);
+    vec3_t eye = mat_translation(rig.scene.nodes[rig.eye].world);
+    test_check(eye.z > 0 && eye.z < 0.5f && eye.y > 4 * eye.z + rig.camera.cfg.chase.clearance_m,
+               "eye remains above the near triangle");
+    /* At this midpoint, the mesh is at 2 m and the bilinear surface is at 1 m. */
+    start.z = start.x;
+    test_check(scene_set_position(&rig.scene, target, start) == SCENE_OK,
+               "place target under the diagonal");
+    scene_update(&rig.scene);
+    test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK &&
+               rig.camera.extension == 0, "diagonal above target leaves no clear segment");
+}
+
+static void test_camera_partial_boom(void)
+{
+    /* The two scene graphs together exceed the WebAssembly test stack. */
+    static camera_test_rig_t rig;
+    static scene_t view;
+    if (!test_check(test_camera_build_rig(&rig), "partial boom setup"))
+        return;
+    /* Full-boom samples are 1.25 m apart. A wall places the eye on the 0.5 m diagonal,
+     * where the ground is at 2 m and the uncorrected eye would be at 1.7 m. */
+    rig.camera.cfg.chase.terrain_samples = 4;
+    float heights[] = {0, 0, 0, 0, 0, 0, 0, 0, 4};
+    terrain_t terrain = { .height_m = heights, .grid = 3, .cell_m = 1 };
+    size_t target = rig.camera.follow.slot;
+    camera_obstacles_t obstacles = { .world = &rig.world };
+    vec3_t start = CAMERA_TEST_DIAGONAL_TARGET;
+    float wall_z_m = start.x + rig.box.half_m.z + rig.camera.cfg.chase.clearance_m;
+    vec3_t wall = vec_make(0, 1, wall_z_m);
+    if (!test_check(scene_set_position(&rig.scene, target, start) == SCENE_OK &&
+                    scene_set_position(&rig.scene, rig.prop, wall) == SCENE_OK,
+                    "set partial boom endpoints"))
+        return;
+    scene_update(&rig.scene);
+    if (!test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK &&
+                    test_near(rig.camera.extension, 0.1f), "wall alone shortens the boom"))
+        return;
+    obstacles = (camera_obstacles_t){ .terrain = &terrain };
+    test_check(scene_interpolate(&rig.scene, &view, 1) == SCENE_OK &&
+               camera_clamp_chase(&rig.camera, &view, obstacles) == CAMERA_OK &&
+               test_near(mat_translation(view.nodes[rig.eye].world).z, 0) &&
+               test_near(rig.camera.extension, 0.1f), "displayed eye checks its actual endpoint");
+    test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK &&
+               rig.camera.extension == 0, "recovering eye checks its actual endpoint");
+    obstacles.world = &rig.world;
+    test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 1) == CAMERA_OK &&
+               rig.camera.extension == 0, "wall-limited eye also respects terrain");
 }
 
 static void test_camera_stale_binding(void)
