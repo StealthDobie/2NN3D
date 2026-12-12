@@ -1,5 +1,7 @@
 /* test_frame.c: pins the coordinate frame: -Z forward, +Y up, CCW yaw. */
 
+#include <math.h>
+
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
 #include "nn3d/path.h"
@@ -11,6 +13,9 @@ static const float FRAME_FAR_M = 100.0f;
 static const float FRAME_EYE_Z = 6.0f;
 static const float FRAME_BOOM_DISTANCE_M = 6.5f;
 static const float FRAME_BOOM_HEIGHT_M = 1.8f;
+
+/* Checks the inclusive component bounds used by the frame comparisons. */
+static void test_frame_vector_tolerance(void);
 
 /* Yaw, the right-hand cross product, and the euler round trip. */
 static void test_frame_axes(void);
@@ -29,11 +34,27 @@ static void test_frame_culling(void);
 
 void test_frame_run(void)
 {
+    test_frame_vector_tolerance();
     test_frame_axes();
     test_frame_motion();
     test_frame_view();
     test_frame_paths();
     test_frame_culling();
+}
+
+static void test_frame_vector_tolerance(void)
+{
+    vec3_t zero = vec_zero();
+    vec3_t edge = vec_make(-1, 1, -1);
+    vec3_t infinite = vec_make(INFINITY, 0, 0);
+
+    test_check(vec_near(edge, zero, 1), "each component may equal the tolerance");
+    test_check(!vec_near(zero, vec_up(), 0), "zero tolerance rejects a difference");
+    test_check(!vec_near(vec_make(NAN, 0, 0), zero, 1), "reject NaN in x");
+    test_check(!vec_near(zero, vec_make(0, NAN, 0), 1), "reject NaN in y");
+    test_check(!vec_near(vec_make(0, 0, NAN), zero, 1), "reject NaN in z");
+    test_check(!vec_near(infinite, infinite, 1), "reject an undefined difference");
+    test_check(!vec_near(zero, zero, NAN), "reject NaN tolerance");
 }
 
 static void test_frame_axes(void)
