@@ -81,6 +81,7 @@ add_library(nn3d_core STATIC
     src/core/physics.c
     src/core/camera.c
     src/core/control.c
+    src/core/control_replay.c
     src/core/hud.c
 )
 target_include_directories(nn3d_core PUBLIC include)

@@ -176,6 +176,10 @@ static void test_queue_culls(scene_t *scene, draw_queue_t *queue, draw_view_t vi
     scene_detail_t distant = {.max_distance_m = 9};
     test_check(scene_set_detail(scene, 0, &distant) == SCENE_OK &&
                draw_collect(queue, scene, view) == DRAW_OK && queue->count == 0, "distance cull");
+    scene_detail_t boundary = {.max_distance_m = 10};
+    test_check(scene_set_detail(scene, 0, &boundary) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].mesh.vao == UINT32_MAX, "keep base mesh at the exact limit");
     test_check(scene_set_detail(scene, 0, detail) == SCENE_OK, "apply scene_set_detail");
 }
 

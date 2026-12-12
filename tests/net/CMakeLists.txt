@@ -38,6 +38,11 @@ target_link_libraries(nn3d_prediction_test PRIVATE nn3d_core)
 target_compile_options(nn3d_prediction_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 add_test(NAME nn3d_prediction_test COMMAND nn3d_prediction_test)
 
+add_executable(nn3d_player_replay_test prediction_player.c)
+target_link_libraries(nn3d_player_replay_test PRIVATE nn3d_core)
+target_compile_options(nn3d_player_replay_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_player_replay_test COMMAND nn3d_player_replay_test)
+
 add_executable(nn3d_snapshot_test snapshot.c)
 target_link_libraries(nn3d_snapshot_test PRIVATE nn3d_core)
 target_compile_options(nn3d_snapshot_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)

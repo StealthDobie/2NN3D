@@ -84,6 +84,15 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
+## Chase camera motion
+
+Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
+Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
+and jump with **Space**. The view leads the rover, widens at speed and follows
+height changes smoothly. A hard landing on the terrain adds a short shake.
+Start without the flag to keep the rigid camera. Multiplayer and scripted tests
+always use the rigid camera, regardless of flag order.
+
 ## Camera settings
 
 Press **C** to switch views. When the title shows **settings persistent**, quit and
@@ -119,7 +128,9 @@ See the shipped course for all action names. To change the default course, follo
 ## Draw queue and mesh detail
 
 Press **Y** to see through the push crate. It still collides, receives shadows and no
-longer casts one. The fixed crates and the step change mesh as you drive or fly in **C** mode.
+longer casts one. Look for gaps between the boards of the fixed crates and the step.
+The same alpha cutoff removes those gaps from the shadow map. Their meshes change
+as you drive or fly in **C** mode.
 Press **Y** again for ordinary rendering. The simulation always uses the same boxes.
 The HUD lists scene draws, texture binds and visible crates at each level in the order
 fine / trim / box. Gust, shadow and impact notices take priority.
@@ -137,7 +148,7 @@ in a complete package. Lean skips the fine mesh upload and drops trim sooner.
 Use either preset in local play or with `--multiplayer`. For example,
 `rover --multiplayer --lod=lean` or `?multiplayer=1&lod=lean` keeps the convoy
 rows below the mesh counts. Tab still switches seats. The scripted camera tour
-is a separate solo run. Start it without `--multiplayer` or `--self-test`.
+is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
 
 ### Compare the two presets
 
@@ -208,3 +219,20 @@ route. The deterministic handshake cookies are for this isolated simulation only
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
 a display or an offscreen GL driver to exercise both views and draw the HUD.
+
+## Prediction and rewind
+
+Run `./build/examples/rover/rover --rewind` or open `rover.html?rewind=1` to watch a
+repeating solo example. It scripts a short drive and adds a small prediction error.
+
+- Rover saves the player at tick 40, restores that checkpoint and replays 12 steps for that
+  player alone. The HUD counts the steps.
+- A spring smooths the correction on a separate display graph. Watch the remaining error in
+  centimetres fall to zero while the corrected simulation stays still.
+- A downward probe through the checkpoint reports `HISTORY 40 HIT` alongside `LIVE 52 CLEAR`.
+  The HUD uses the tick that the stored physics history actually sampled.
+
+This scripted run repeats without input. Press Escape to quit. It uses the solo course
+and does not load camera settings. Run it separately from `--multiplayer`. For a
+one-frame check at the correction, run `rover --rewind --self-test`. To save that same
+checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.

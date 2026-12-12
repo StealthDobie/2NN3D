@@ -7,8 +7,8 @@
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
 The GPU checks expect two albedo binds for 20 alternating draws, matching pixels after
-reversing two blended layers, opaque depth rejection, and one selected triangle in
-both the cutout colour and shadow passes. See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
+reversing two blended layers, opaque depth rejection and a visible gap in a cutout.
+Both the colour and shadow passes submit the same selected triangle. See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
 
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
