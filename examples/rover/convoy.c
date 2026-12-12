@@ -104,6 +104,9 @@ static rover_status_t convoy_show(const convoy_t *convoy, bool switched);
 /* Project onto the terrain. Replace both endpoints on a seat change or teleport. */
 static rover_status_t convoy_place(const demo_t *demo, size_t node, replica_pose_t pose,
                                    bool switched);
+/* Move and turn one node. A snap replaces both interpolation endpoints. */
+static scene_status_t convoy_set_pose(scene_t *scene, size_t node, replica_pose_t pose,
+                                      bool snap);
 /* Lift a planar position in place. A failed terrain sample leaves it unchanged. */
 static rover_status_t convoy_project(const demo_t *demo, vec3_t *position);
 /* Refresh per-second counters on one link. */
@@ -542,19 +545,24 @@ static rover_status_t convoy_place(const demo_t *demo, size_t node, replica_pose
     scene_t *scene = demo->host.scene;
     ROVER_TRY(convoy_project(demo, &pose.position));
     const bool snap = switched || pose.teleport;
-    scene_status_t moved;
-    if (snap)
-        moved = scene_set_position_immediate(scene, node, pose.position);
-    else
-        moved = scene_set_position(scene, node, pose.position);
+    scene_status_t placed = convoy_set_pose(scene, node, pose, snap);
+    return placed == SCENE_OK ? ROVER_OK : ROVER_ERR_STEP;
+}
+
+static scene_status_t convoy_set_pose(scene_t *scene, size_t node, replica_pose_t pose,
+                                      bool snap)
+{
+    assert(scene);
+    if (snap) {
+        scene_status_t moved = scene_set_position_immediate(scene, node, pose.position);
+        if (moved != SCENE_OK)
+            return moved;
+        return scene_set_rotation_immediate(scene, node, pose.rotation);
+    }
+    scene_status_t moved = scene_set_position(scene, node, pose.position);
     if (moved != SCENE_OK)
-        return ROVER_ERR_STEP;
-    scene_status_t turned;
-    if (snap)
-        turned = scene_set_rotation_immediate(scene, node, pose.rotation);
-    else
-        turned = scene_set_rotation(scene, node, pose.rotation);
-    return turned == SCENE_OK ? ROVER_OK : ROVER_ERR_STEP;
+        return moved;
+    return scene_set_rotation(scene, node, pose.rotation);
 }
 
 static rover_status_t convoy_project(const demo_t *demo, vec3_t *position)
