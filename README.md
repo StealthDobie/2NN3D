@@ -24,9 +24,6 @@ result to nearby players.
   as soon as the player acts. When the prediction error exceeds your threshold, the client
   restores the server's state and replays pending commands.
 
-The [roadmap](https://github.com/StealthDobie/2NN3D/issues/64) includes a dedicated server
-host with player sessions and rooms, plus lag compensation for hit detection.
-
 ## Requirements
 
 - CMake 3.16 or newer and a C11 compiler
