@@ -112,8 +112,9 @@ physics_status_t physics_velocity(const physics_world_t *world, vec3_t *out_velo
 /* Copies the ground flag from the last step. */
 physics_status_t physics_grounded(const physics_world_t *world, bool *out_grounded, size_t body);
 
-/* Integrates, solves terrain, then solves body pairs.
- * terrain NULL skips the heightfield. Bodies must be scene roots.
+/* Integrates and solves body pairs. Dynamic bodies use the mesh height below their
+ * centre, including after pair separation. Static bodies keep their placed positions.
+ * A NULL terrain skips the heightfield. Bodies must be scene roots.
  * Writes local positions back to those roots. */
 physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, float dt_s);
 

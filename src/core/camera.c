@@ -5,6 +5,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/id.h"
+#include "physics_ray.h"
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define CAMERA_TRY(expr)                        \
@@ -155,6 +156,24 @@ camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obsta
     return camera_write_chase(camera, scene, fminf(safe, extended));
 }
 
+camera_status_t camera_clamp_chase(const camera_t *camera, scene_t *presentation,
+                                   camera_obstacles_t obstacles)
+{
+    if (camera == NULL || presentation == NULL)
+        return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, presentation));
+    if (nn_ref_is_none(camera->follow))
+        return CAMERA_OK;
+    float safe = 1;
+    CAMERA_TRY(camera_find_limit(camera, &safe, presentation, obstacles));
+    if (safe < camera->extension) {
+        camera_t displayed = *camera;
+        CAMERA_TRY(camera_write_chase(&displayed, presentation, safe));
+        scene_update(presentation);
+    }
+    return CAMERA_OK;
+}
+
 camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view)
 {
     mat4_t world = mat_identity();
@@ -197,7 +216,7 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, con
         CAMERA_TRY(camera_probe_ground(&ground, ray, obstacles.terrain, chase.terrain_samples));
     float bodies = 1;
     if (obstacles.world != NULL) {
-        physics_status_t status = physics_cast_segment(&bodies, obstacles.world, ray);
+        physics_status_t status = physics_cast_segment_at(&bodies, obstacles.world, scene, ray);
         if (status != PHYSICS_OK)
             return CAMERA_ERR_SCENE;
     }
@@ -275,7 +294,8 @@ static camera_status_t camera_probe_ground(float *out_fraction, physics_ray_t ra
 {
     assert(out_fraction != NULL && terrain != NULL && samples > 0);
     float start_height = 0;
-    terrain_status_t start = terrain_height(terrain, &start_height, ray.start.x, ray.start.z);
+    terrain_status_t start = terrain_surface_height(terrain, &start_height, ray.start.x,
+                                                     ray.start.z);
     if (start != TERRAIN_OK)
         return CAMERA_ERR_ARG;
     if (ray.start.y <= start_height + ray.clearance_m) {
@@ -287,7 +307,7 @@ static camera_status_t camera_probe_ground(float *out_fraction, physics_ray_t ra
         float fraction = (float)(idx + 1) / (float)samples;
         vec3_t point = vec_add(ray.start, vec_scale(ray.delta, fraction));
         float height = 0;
-        terrain_status_t status = terrain_height(terrain, &height, point.x, point.z);
+        terrain_status_t status = terrain_surface_height(terrain, &height, point.x, point.z);
         if (status != TERRAIN_OK)
             return CAMERA_ERR_ARG;
         if (point.y <= height + ray.clearance_m) {

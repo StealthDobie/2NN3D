@@ -1,5 +1,6 @@
 /* test_terrain.c: heightfield sampling, limits, the grid mesh, and image load. */
 
+#include <math.h>
 #include <stdio.h>
 
 #include "nn3d/path.h"
@@ -26,6 +27,9 @@ static void test_terrain_flat(void);
 /* A single raised sample interpolates linearly toward its neighbours. */
 static void test_terrain_bilinear(void);
 
+/* Compare both triangle interiors and the shared diagonal with the emitted mesh. */
+static void test_terrain_surface(void);
+
 /* The grid mesh has the expected size and winds upward. */
 static void test_terrain_mesh(void);
 
@@ -42,6 +46,7 @@ void test_terrain_run(const char *dir)
 {
     test_terrain_flat();
     test_terrain_bilinear();
+    test_terrain_surface();
     test_terrain_mesh();
     test_terrain_errors();
     test_terrain_image(dir);
@@ -84,6 +89,41 @@ static void test_terrain_bilinear(void)
     terrain_height(&terrain, &height_m, TERRAIN_TEST_CELL_M, TERRAIN_TEST_CELL_M);
     test_check(test_near(height_m, 0.0f), "corner sample");
     terrain_deinit(&terrain);
+}
+
+static void test_terrain_surface(void)
+{
+    float heights[] = { 0, 4, 8, 2 };
+    terrain_t terrain = { .height_m = heights, .grid = 2, .cell_m = 2, .outside_m = -1 };
+    mesh_cpu_t mesh = {0};
+    float h = 0;
+
+    if (!test_check(terrain_build_mesh(&terrain, &mesh) == TERRAIN_OK, "saddle mesh"))
+        return;
+    for (size_t i = 0; i < mesh.index_count; i += 3) {
+        mesh_vertex_t a = mesh.vertices[mesh.indices[i]];
+        mesh_vertex_t b = mesh.vertices[mesh.indices[i + 1]];
+        mesh_vertex_t c = mesh.vertices[mesh.indices[i + 2]];
+        float x = (a.px + b.px + c.px) / 3;
+        float z = (a.pz + b.pz + c.pz) / 3;
+        test_check(terrain_surface_height(&terrain, &h, x, z) == TERRAIN_OK &&
+                   test_near(h, (a.py + b.py + c.py) / 3), "height at triangle centroid");
+    }
+    mesh_cpu_deinit(&mesh);
+    test_check(terrain_surface_height(&terrain, &h, 0, 0) == TERRAIN_OK && h == 1,
+               "shared diagonal uses two mesh vertices");
+    test_check(terrain_height(&terrain, &h, 0, 0) == TERRAIN_OK && h == 3.5f,
+               "bilinear query still blends four corners");
+    test_check(terrain_surface_height(&terrain, &h, 1, 0) == TERRAIN_OK && h == 3 &&
+               terrain_surface_height(&terrain, &h, 0, 1) == TERRAIN_OK && h == 5 &&
+               terrain_surface_height(&terrain, &h, 1, 1) == TERRAIN_OK && h == 2,
+               "positive edges and final corner");
+    test_check(terrain_surface_height(&terrain, &h, 2, 0) == TERRAIN_OK && h == -1,
+               "outside the mesh");
+    test_check(terrain_surface_height(&terrain, &h, NAN, 0) == TERRAIN_ERR_ARG &&
+               terrain_surface_height(&terrain, NULL, 0, 0) == TERRAIN_ERR_ARG &&
+               terrain_height(&terrain, &h, 0, INFINITY) == TERRAIN_ERR_ARG && h == -1,
+               "invalid queries preserve output");
 }
 
 static void test_terrain_mesh(void)

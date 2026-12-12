@@ -549,7 +549,7 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m)
 {
     float ground_m = 0.0f;
 
-    if (terrain_height(&demo->terrain, &ground_m, x_m, z_m) != TERRAIN_OK)
+    if (terrain_surface_height(&demo->terrain, &ground_m, x_m, z_m) != TERRAIN_OK)
         ground_m = 0.0f;
     return vec_make(x_m, ground_m + lift_m, z_m);
 }

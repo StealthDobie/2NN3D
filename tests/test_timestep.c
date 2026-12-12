@@ -1,5 +1,7 @@
 /* test_timestep.c: the fixed-step accumulator that paces the simulation. */
 
+#include <math.h>
+
 #include "nn3d/timestep.h"
 #include "test.h"
 
@@ -88,4 +90,21 @@ static void test_timestep_errors(void)
     test_check(timestep_init(NULL, bad) == TIMESTEP_ERR_ARG, "init null");
     test_check(timestep_advance(NULL, &steps, 0.0f) == TIMESTEP_ERR_ARG, "advance null");
     test_check(timestep_advance(&timestep, NULL, 0.0f) == TIMESTEP_ERR_ARG, "advance null out");
+
+    bad = timestep.cfg;
+    bad.step_s = INFINITY;
+    test_check(timestep_init(&timestep, bad) == TIMESTEP_ERR_ARG, "infinite step rejected");
+    bad = timestep.cfg;
+    bad.max_frame_s = NAN;
+    test_check(timestep_init(&timestep, bad) == TIMESTEP_ERR_ARG, "NaN frame cap rejected");
+    timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S);
+    steps = 1;
+    test_check(timestep_advance(&timestep, &steps, NAN) == TIMESTEP_ERR_ARG &&
+               timestep_advance(&timestep, &steps, INFINITY) == TIMESTEP_ERR_ARG &&
+               timestep_advance(&timestep, &steps, -INFINITY) == TIMESTEP_ERR_ARG,
+               "nonfinite frames rejected");
+    test_check(steps == 1 && timestep.accumulator_s == TIMESTEP_TEST_HALF_STEP_S,
+               "rejected frame preserves output and remainder");
+    test_check(timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S) == TIMESTEP_OK &&
+               steps == 1 && timestep_alpha(&timestep) == 0, "valid timing resumes");
 }

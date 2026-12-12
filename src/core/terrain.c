@@ -1,6 +1,7 @@
 /* terrain.c: owns the heightfield samples and the grid mesh built from them. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,8 +51,9 @@ static float terrain_half_m(const terrain_t *terrain);
 /* True when the point lies inside the heightfield span. */
 static bool terrain_contains(const terrain_t *terrain, float x_m, float z_m);
 
-/* Bilinear height. The point is inside the span. */
-static float terrain_bilinear(const terrain_t *terrain, float x_m, float z_m);
+/* Reads one grid cell. Match its mesh triangles or blend all four corners. */
+static terrain_status_t terrain_query(const terrain_t *terrain, float *out_height_m,
+                                      float x_m, float z_m, bool surface);
 
 /* Grid coordinate for a world axis, clamped to the grid. 0 is the -half edge. */
 static float terrain_grid_coord(const terrain_t *terrain, float meters);
@@ -78,7 +80,7 @@ static float terrain_first_normal_y(const mesh_cpu_t *cpu);
 terrain_status_t terrain_init_flat(terrain_t *terrain, size_t grid, float cell_m,
                                    float height_m)
 {
-    if (terrain == NULL || cell_m <= 0.0f)
+    if (terrain == NULL || !isfinite(cell_m) || cell_m <= 0.0f)
         return TERRAIN_ERR_ARG;
     TERRAIN_TRY(terrain_alloc(terrain, grid, cell_m));
 
@@ -95,7 +97,7 @@ terrain_status_t terrain_init_image(terrain_t *terrain, const char *path, float 
 
     if (terrain == NULL || path == NULL)
         return TERRAIN_ERR_ARG;
-    if (cell_m <= 0.0f || height_scale_m <= 0.0f)
+    if (!isfinite(cell_m) || cell_m <= 0.0f || height_scale_m <= 0.0f)
         return TERRAIN_ERR_ARG;
     *terrain = (terrain_t){ .height_m = NULL };
     TERRAIN_TRY(terrain_decode(&image, path));
@@ -122,14 +124,13 @@ void terrain_deinit(terrain_t *terrain)
 terrain_status_t terrain_height(const terrain_t *terrain, float *out_height_m, float x_m,
                                 float z_m)
 {
-    if (out_height_m == NULL || !terrain_is_ready(terrain))
-        return TERRAIN_ERR_ARG;
-    if (!terrain_contains(terrain, x_m, z_m)) {
-        *out_height_m = terrain->outside_m;
-        return TERRAIN_OK;
-    }
-    *out_height_m = terrain_bilinear(terrain, x_m, z_m);
-    return TERRAIN_OK;
+    return terrain_query(terrain, out_height_m, x_m, z_m, false);
+}
+
+terrain_status_t terrain_surface_height(const terrain_t *terrain, float *out_height_m,
+                                        float x_m, float z_m)
+{
+    return terrain_query(terrain, out_height_m, x_m, z_m, true);
 }
 
 terrain_status_t terrain_normal(const terrain_t *terrain, vec3_t *out_normal, float x_m,
@@ -239,8 +240,16 @@ static bool terrain_contains(const terrain_t *terrain, float x_m, float z_m)
     return z_m >= -half && z_m <= half;
 }
 
-static float terrain_bilinear(const terrain_t *terrain, float x_m, float z_m)
+static terrain_status_t terrain_query(const terrain_t *terrain, float *out_height_m,
+                                      float x_m, float z_m, bool surface)
 {
+    if (out_height_m == NULL || !terrain_is_ready(terrain) || !isfinite(x_m) || !isfinite(z_m))
+        return TERRAIN_ERR_ARG;
+    if (!terrain_contains(terrain, x_m, z_m)) {
+        *out_height_m = terrain->outside_m;
+        return TERRAIN_OK;
+    }
+
     size_t last = terrain_cells(terrain);
     float gx = terrain_grid_coord(terrain, x_m);
     float gz = terrain_grid_coord(terrain, z_m);
@@ -250,12 +259,25 @@ static float terrain_bilinear(const terrain_t *terrain, float x_m, float z_m)
     size_t z1 = z0 < last ? z0 + 1 : z0;
     float tx = gx - (float)x0;
     float tz = gz - (float)z0;
-    float near_m = terrain_sample(terrain, x0, z0) * (1.0f - tx)
-                 + terrain_sample(terrain, x1, z0) * tx;
-    float far_m = terrain_sample(terrain, x0, z1) * (1.0f - tx)
-                + terrain_sample(terrain, x1, z1) * tx;
+    float h00 = terrain_sample(terrain, x0, z0);
+    float h11 = terrain_sample(terrain, x1, z1);
 
-    return near_m * (1.0f - tz) + far_m * tz;
+    if (surface) {
+        /* terrain_write_cell joins 00 to 11. Only one off-diagonal corner
+         * contributes. Differences keep a constant surface exactly flat. */
+        if (tx > tz) {
+            float h10 = terrain_sample(terrain, x1, z0);
+            *out_height_m = h00 + (h10 - h00) * (tx - tz) + (h11 - h00) * tz;
+        } else {
+            float h01 = terrain_sample(terrain, x0, z1);
+            *out_height_m = h00 + (h01 - h00) * (tz - tx) + (h11 - h00) * tx;
+        }
+    } else {
+        float near_m = h00 * (1.0f - tx) + terrain_sample(terrain, x1, z0) * tx;
+        float far_m = terrain_sample(terrain, x0, z1) * (1.0f - tx) + h11 * tx;
+        *out_height_m = near_m * (1.0f - tz) + far_m * tz;
+    }
+    return TERRAIN_OK;
 }
 
 static float terrain_grid_coord(const terrain_t *terrain, float meters)

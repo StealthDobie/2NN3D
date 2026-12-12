@@ -45,6 +45,12 @@ static bool test_camera_build_rig(camera_test_rig_t *rig);
 /* Checks that a newly encountered wall can shorten the boom below its overlap fallback. */
 static void test_camera_near_wall(void);
 
+/* The displayed eye must stop at the displayed wall when the target moves away. */
+static void test_camera_interpolated_wall(float wall_motion_m);
+
+/* A raised mesh diagonal obstructs the boom above the bilinear surface. */
+static void test_camera_diagonal(void);
+
 /* A chase camera sits on the boom behind its target and survives detach. */
 static void test_camera_chase(void);
 
@@ -78,6 +84,9 @@ void test_camera_run(void)
     test_camera_extension(30);
     test_camera_extension(120);
     test_camera_near_wall();
+    test_camera_interpolated_wall(0);
+    test_camera_interpolated_wall(1);
+    test_camera_diagonal();
     test_camera_near_ground();
     test_camera_stale_binding();
     test_camera_chase();
@@ -286,6 +295,73 @@ static void test_camera_near_wall(void)
     vec3_t eye = mat_translation(rig.scene.nodes[rig.eye].local);
     test_check(eye.z > 0 && eye.z <= 0.35f && vec_length(eye) < CAMERA_TEST_CFG.chase.min_length_m,
                "near obstacle takes precedence over the overlap fallback");
+}
+
+static void test_camera_interpolated_wall(float wall_motion_m)
+{
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "interpolated wall setup"))
+        return;
+    vec3_t wall = vec_make(0, 1, 2.5f);
+    vec3_t target = vec_make(0, 0, -8.0f / 60.0f);
+    if (!test_check(scene_set_position(&rig.scene, rig.prop, wall) == SCENE_OK &&
+                    scene_snapshot(&rig.scene) == SCENE_OK &&
+                    scene_set_position(&rig.scene, rig.camera.follow.slot, target) == SCENE_OK,
+                    "move target one tick away from wall"))
+        return;
+    wall.z += wall_motion_m;
+    if (!test_check(scene_set_position(&rig.scene, rig.prop, wall) == SCENE_OK, "wall motion"))
+        return;
+    scene_update(&rig.scene);
+    camera_obstacles_t obstacles = { .world = &rig.world };
+    if (!test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK,
+                    "fit boom to simulation"))
+        return;
+    scene_update(&rig.scene);
+    float extension = rig.camera.extension;
+    vec3_t simulated = mat_translation(rig.scene.nodes[rig.eye].world);
+    scene_t presentation = {0};
+    if (!test_check(scene_interpolate(&rig.scene, &presentation, 0.05f) == SCENE_OK,
+                    "interpolate near start of tick"))
+        return;
+    float front = mat_translation(presentation.nodes[rig.prop].world).z - rig.box.half_m.z;
+    test_check(mat_translation(presentation.nodes[rig.eye].world).z > front,
+               "unadjusted eye intersects the wall");
+    test_check(camera_clamp_chase(&rig.camera, &presentation, obstacles) == CAMERA_OK,
+               "fit boom to displayed poses");
+    vec3_t eye = mat_translation(presentation.nodes[rig.eye].world);
+    test_check(test_near(eye.z, front - rig.camera.cfg.chase.clearance_m),
+               "displayed eye keeps its clearance from the displayed wall");
+    test_check(rig.camera.extension == extension &&
+               test_near_vec(mat_translation(rig.scene.nodes[rig.eye].world), simulated),
+               "display adjustment leaves simulation and extension unchanged");
+}
+
+static void test_camera_diagonal(void)
+{
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "mesh diagonal setup"))
+        return;
+    float heights[] = {0, 0, 0, 0, 0, 0, 0, 0, 4};
+    terrain_t terrain = { .height_m = heights, .grid = 3, .cell_m = 1 };
+    camera_obstacles_t obstacles = { .terrain = &terrain };
+    size_t target = rig.camera.follow.slot;
+    if (!test_check(scene_set_position(&rig.scene, target, vec_make(0.5f, 1.5f, 0)) == SCENE_OK,
+                    "aim across raised diagonal"))
+        return;
+    scene_update(&rig.scene);
+    test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK,
+               "probe raised diagonal");
+    scene_update(&rig.scene);
+    vec3_t eye = mat_translation(rig.scene.nodes[rig.eye].world);
+    test_check(eye.z > 0 && eye.z < 0.5f && eye.y > 4 * eye.z + rig.camera.cfg.chase.clearance_m,
+               "eye remains above the near triangle");
+    /* At this midpoint, the mesh is at 2 m and the bilinear surface is at 1 m. */
+    test_check(scene_set_position(&rig.scene, target, vec_make(0.5f, 1.5f, 0.5f)) == SCENE_OK,
+               "place target under the diagonal");
+    scene_update(&rig.scene);
+    test_check(camera_step_chase(&rig.camera, &rig.scene, obstacles, 0) == CAMERA_OK &&
+               rig.camera.extension == 0, "diagonal above target leaves no clear segment");
 }
 
 static void test_camera_stale_binding(void)
