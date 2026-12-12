@@ -5,6 +5,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/id.h"
+#include "physics_ray.h"
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define CAMERA_TRY(expr)                        \
@@ -14,8 +15,8 @@
             return camera_try_s_;               \
     } while (0)
 
-/* Samples the safe fraction along the attached camera's world-space boom. */
-static camera_status_t camera_find_limit(const camera_t *camera, float *out, const scene_t *scene,
+/* Shortens the requested fraction of the world-space boom for bodies and terrain. */
+static camera_status_t camera_find_limit(const camera_t *camera, float *limit, const scene_t *scene,
                                          camera_obstacles_t obstacles);
 
 /* Rejects a removed camera or follow node before accessing its slot. */
@@ -30,8 +31,8 @@ static camera_status_t camera_from_mat(mat_status_t status);
 /* Writes the chase local matrix from the boom. */
 static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, float fraction);
 
-/* Returns the last unobstructed terrain fraction in out_fraction. */
-static camera_status_t camera_probe_ground(float *out_fraction, physics_ray_t ray,
+/* Checks the terrain up to and including the eye at the requested fraction. */
+static camera_status_t camera_probe_ground(float *limit, physics_ray_t ray,
                                           const terrain_t *terrain, size_t samples);
 
 /* True when the lens and the boom limits describe a usable camera. */
@@ -148,11 +149,29 @@ camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obsta
         return CAMERA_ERR_ARG;
     if (nn_ref_is_none(camera->follow))
         return CAMERA_OK;
-    float safe = 1;
-    CAMERA_TRY(camera_find_limit(camera, &safe, scene, obstacles));
     float duration = camera->cfg.chase.extension_s;
     float extended = duration > 0 ? camera->extension + elapsed_s / duration : 1;
-    return camera_write_chase(camera, scene, fminf(safe, extended));
+    float safe = fminf(1, extended);
+    CAMERA_TRY(camera_find_limit(camera, &safe, scene, obstacles));
+    return camera_write_chase(camera, scene, safe);
+}
+
+camera_status_t camera_clamp_chase(const camera_t *camera, scene_t *presentation,
+                                   camera_obstacles_t obstacles)
+{
+    if (camera == NULL || presentation == NULL)
+        return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, presentation));
+    if (nn_ref_is_none(camera->follow))
+        return CAMERA_OK;
+    float safe = camera->extension;
+    CAMERA_TRY(camera_find_limit(camera, &safe, presentation, obstacles));
+    if (safe < camera->extension) {
+        camera_t displayed = *camera;
+        CAMERA_TRY(camera_write_chase(&displayed, presentation, safe));
+        scene_update(presentation);
+    }
+    return CAMERA_OK;
 }
 
 camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view)
@@ -180,10 +199,10 @@ camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection
     return camera_from_mat(mat_perspective(out_projection, frustum));
 }
 
-static camera_status_t camera_find_limit(const camera_t *camera, float *out, const scene_t *scene,
+static camera_status_t camera_find_limit(const camera_t *camera, float *limit, const scene_t *scene,
                                          camera_obstacles_t obstacles)
 {
-    assert(camera != NULL && out != NULL && scene != NULL);
+    assert(camera != NULL && limit != NULL && scene != NULL);
     mat4_t parent = mat_identity();
     CAMERA_TRY(camera_from_scene(scene_world(scene, &parent, camera->follow.slot)));
     camera_chase_t chase = camera->cfg.chase;
@@ -192,12 +211,9 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, con
     physics_ray_t ray = { .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot,
                           .start = mat_mul_point(parent, target),
                          .delta = mat_mul_dir(parent, vec_sub(boom, target)) };
-    float ground = 1;
-    if (obstacles.terrain != NULL)
-        CAMERA_TRY(camera_probe_ground(&ground, ray, obstacles.terrain, chase.terrain_samples));
     float bodies = 1;
     if (obstacles.world != NULL) {
-        physics_status_t status = physics_cast_segment(&bodies, obstacles.world, ray);
+        physics_status_t status = physics_cast_segment_at(&bodies, obstacles.world, scene, ray);
         if (status != PHYSICS_OK)
             return CAMERA_ERR_SCENE;
     }
@@ -208,7 +224,9 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, con
     /* When already inside a body there is no clear segment. Otherwise even a wall
      * closer than min_length_m must stop the eye on its near side. */
     float body_limit = bodies == 0 ? minimum : bodies;
-    *out = fminf(ground, body_limit);
+    *limit = fminf(*limit, body_limit);
+    if (obstacles.terrain != NULL)
+        CAMERA_TRY(camera_probe_ground(limit, ray, obstacles.terrain, chase.terrain_samples));
     return CAMERA_OK;
 }
 
@@ -270,30 +288,33 @@ static bool camera_cfg_is_valid(camera_cfg_t cfg)
     return cfg.chase.terrain_samples > 0 && cfg.chase.boom_min_rad <= cfg.chase.boom_max_rad;
 }
 
-static camera_status_t camera_probe_ground(float *out_fraction, physics_ray_t ray,
+static camera_status_t camera_probe_ground(float *limit, physics_ray_t ray,
                                           const terrain_t *terrain, size_t samples)
 {
-    assert(out_fraction != NULL && terrain != NULL && samples > 0);
+    assert(limit != NULL && terrain != NULL && samples > 0);
     float start_height = 0;
-    terrain_status_t start = terrain_height(terrain, &start_height, ray.start.x, ray.start.z);
+    terrain_status_t start = terrain_surface_height(terrain, &start_height, ray.start.x,
+                                                     ray.start.z);
     if (start != TERRAIN_OK)
         return CAMERA_ERR_ARG;
     if (ray.start.y <= start_height + ray.clearance_m) {
-        *out_fraction = 0;
+        *limit = 0;
         return CAMERA_OK;
     }
-    *out_fraction = 1;
     for (size_t idx = 0; idx < samples; idx++) {
-        float fraction = (float)(idx + 1) / (float)samples;
+        /* A wall or a recovering boom can put the eye between full-length probes. */
+        float fraction = fminf(*limit, (float)(idx + 1) / (float)samples);
         vec3_t point = vec_add(ray.start, vec_scale(ray.delta, fraction));
         float height = 0;
-        terrain_status_t status = terrain_height(terrain, &height, point.x, point.z);
+        terrain_status_t status = terrain_surface_height(terrain, &height, point.x, point.z);
         if (status != TERRAIN_OK)
             return CAMERA_ERR_ARG;
         if (point.y <= height + ray.clearance_m) {
-            *out_fraction = (float)idx / (float)samples;
+            *limit = (float)idx / (float)samples;
             break;
         }
+        if (fraction >= *limit)
+            break;
     }
     return CAMERA_OK;
 }
