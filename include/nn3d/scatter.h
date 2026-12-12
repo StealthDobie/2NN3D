@@ -80,6 +80,6 @@ scatter_status_t scatter_generate(scatter_buffer_t *out, const terrain_t *terrai
                                   scatter_kind_t kind);
 
 /* Test one nonempty cell conservatively. A missing view or empty cell returns false. */
-bool scatter_visible(const scatter_view_t *view, instance_cell_t cell);
+bool scatter_is_visible(const scatter_view_t *view, instance_cell_t cell);
 
 #endif /* NN_SCATTER_H */

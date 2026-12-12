@@ -11,6 +11,12 @@ reversing two blended layers, opaque depth rejection, and one selected triangle 
 both the cutout colour and shadow passes. See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
 
+The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
+motion, repeatable captures, shadow reception and fully culled batches. Compare the
+`Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
+the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
+in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
+
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
 At each viewport size the harness checks that only filtered edges contain partially shaded

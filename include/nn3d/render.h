@@ -107,10 +107,27 @@ typedef struct {
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
     shader_t shader;
-    uint32_t vao, vbo;
-    int32_t view_proj, eye, wind, time, distance, grass;
-    int32_t light, ambient, albedo, tint, cutoff, coverage, fog_color, fog_density;
-    int32_t shadow_clip, shadow_map, shadow_strength, shadow_bias, shadow_filtered;
+    uint32_t vao;
+    uint32_t vbo;
+    int32_t view_proj;
+    int32_t eye;
+    int32_t wind;
+    int32_t time;
+    int32_t distance;
+    int32_t grass;
+    int32_t light;
+    int32_t ambient;
+    int32_t albedo;
+    int32_t tint;
+    int32_t cutoff;
+    int32_t coverage;
+    int32_t fog_color;
+    int32_t fog_density;
+    int32_t shadow_clip;
+    int32_t shadow_map;
+    int32_t shadow_strength;
+    int32_t shadow_bias;
+    int32_t shadow_filtered;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;

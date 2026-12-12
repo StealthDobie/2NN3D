@@ -255,8 +255,11 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     mat4_t camera = mat_identity();
-    if (pass->batch_count && mat_rigid_inverse(&camera, view) != MAT_OK)
-        return RENDER_ERR_CAMERA;
+    if (pass->batch_count) {
+        mat_status_t inverse = mat_rigid_inverse(&camera, view);
+        if (inverse != MAT_OK)
+            return RENDER_ERR_CAMERA;
+    }
     draw_view_t gather = {
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = renderer->mesh.program, .shadows = pass->env.shadow.strength > 0
@@ -279,7 +282,7 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     render_scene(renderer, pass, view_proj);
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
-        render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
+        render_flush_lines(renderer, view_proj, pass->env.line_color);
     }
     if (pass->post != NULL)
         render_post_present(renderer, pass->post, destination);

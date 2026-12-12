@@ -7,7 +7,15 @@
 #include "nn3d/scatter.h"
 #include "test.h"
 
-enum { TEST_SCATTER_SIDE = 17, TEST_SCATTER_SAMPLES = 256, TEST_SCATTER_CELLS = 16 };
+enum {
+    TEST_SCATTER_SIDE = 17,
+    TEST_SCATTER_SAMPLES = 256,
+    TEST_SCATTER_CELLS = 16
+};
+
+/* Regenerate into the same storage, first with the same seed, then a changed seed. */
+static void test_scatter_seed(scatter_buffer_t *out, const terrain_t *terrain,
+                              scatter_kind_t kind);
 
 /* Confirm a twisted terrain cell uses the rendered diagonal for placement. */
 static void test_scatter_triangle(void);
@@ -39,8 +47,8 @@ static void test_scatter_view(void);
 void test_scatter_run(void)
 {
     terrain_t surface = {0};
-    if (!test_check(terrain_init_flat(&surface, TEST_SCATTER_SIDE, 1, 0) == TERRAIN_OK,
-                    "scatter surface"))
+    terrain_status_t init = terrain_init_flat(&surface, TEST_SCATTER_SIDE, 1, 0);
+    if (!test_check(init == TERRAIN_OK, "scatter surface"))
         return;
     for (size_t i = 0; i < surface.grid * surface.grid; i++) {
         float x = (float)(i % surface.grid);
@@ -59,22 +67,31 @@ void test_scatter_run(void)
         .instances = samples, .capacity = TEST_SCATTER_SAMPLES,
         .cells = cells, .cell_capacity = TEST_SCATTER_CELLS
     };
-    if (test_check(scatter_generate(&out, &surface, kind) == SCATTER_OK &&
+    scatter_status_t status = scatter_generate(&out, &surface, kind);
+    if (test_check(status == SCATTER_OK &&
                    out.count > 32 && out.count < 200 && out.cell_count > 1, "filter terrain")) {
         test_scatter_check(&surface, kind, &out);
-        uint32_t hash = test_scatter_hash(&out);
-        printf("Scatter %zu samples %zu cells hash %08" PRIx32 "\n", out.count,
-               out.cell_count, hash);
-        test_check(scatter_generate(&out, &surface, kind) == SCATTER_OK &&
-                   test_scatter_hash(&out) == hash, "same seed gives the same instance hash");
-        kind.seed++;
-        test_check(scatter_generate(&out, &surface, kind) == SCATTER_OK &&
-                   test_scatter_hash(&out) != hash, "different seed changes scatter");
+        test_scatter_seed(&out, &surface, kind);
     }
     test_scatter_limits(&out, &surface, kind);
     test_scatter_triangle();
     terrain_deinit(&surface);
     test_scatter_view();
+}
+
+static void test_scatter_seed(scatter_buffer_t *out, const terrain_t *terrain,
+                              scatter_kind_t kind)
+{
+    uint32_t hash = test_scatter_hash(out);
+    printf("Scatter %zu samples %zu cells hash %08" PRIx32 "\n", out->count,
+           out->cell_count, hash);
+    scatter_status_t status = scatter_generate(out, terrain, kind);
+    test_check(status == SCATTER_OK && test_scatter_hash(out) == hash,
+               "same seed gives the same instance hash");
+    kind.seed++;
+    status = scatter_generate(out, terrain, kind);
+    test_check(status == SCATTER_OK && test_scatter_hash(out) != hash,
+               "different seed changes scatter");
 }
 
 static void test_scatter_triangle(void)
@@ -114,6 +131,10 @@ static void test_scatter_limits(scatter_buffer_t *out, const terrain_t *terrain,
     test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_LIMIT, "bounded grid");
     kind.density_m2 = NAN;
     test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_ARG, "reject NaN density");
+    kind.density_m2 = 1;
+    kind.exclusion_count = SIZE_MAX;
+    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_ARG,
+               "reject overflowing exclusion span");
 }
 
 static uint32_t test_scatter_hash(const scatter_buffer_t *buffer)
@@ -182,19 +203,28 @@ static void test_scatter_view(void)
 {
     scatter_view_t view = { .extent_m = 1, .max_distance_m = 20 };
     mat_perspective_t lens = {1.57079633f, 1, 0.1f, 100};
-    if (!test_check(mat_perspective(&view.view_proj, lens) == MAT_OK, "cell camera"))
+    mat_status_t projected = mat_perspective(&view.view_proj, lens);
+    if (!test_check(projected == MAT_OK, "cell camera"))
         return;
     instance_cell_t cell = { .count = 1, .centre = {0, 0, 5}, .radius_m = 1, .max_scale = 2 };
-    test_check(!scatter_visible(&view, cell), "behind camera");
+    test_check(!scatter_is_visible(&view, cell), "behind camera");
     cell.centre.z = -22;
-    test_check(!scatter_visible(&view, cell), "maximum distance");
+    test_check(!scatter_is_visible(&view, cell), "maximum distance");
     view.max_distance_m = 0;
-    test_check(scatter_visible(&view, cell), "distance bypass");
+    test_check(scatter_is_visible(&view, cell), "distance bypass");
     view.max_distance_m = 20;
     cell.centre.z = -20.5f;
-    test_check(scatter_visible(&view, cell), "distance intersects cell");
+    test_check(scatter_is_visible(&view, cell), "distance intersects cell");
     cell.centre = vec_make(8, 0, -5);
-    test_check(scatter_visible(&view, cell), "scaled wind extent");
+    test_check(scatter_is_visible(&view, cell), "scaled wind extent");
     view.extent_m = 0;
-    test_check(!scatter_visible(&view, cell), "extent is needed at the edge of the frustum");
+    test_check(!scatter_is_visible(&view, cell), "extent is needed at the edge of the frustum");
+    view.eye = vec_make(8, 0, 0);
+    view.view_proj = mat_mul(view.view_proj, mat_translate(vec_make(-8, 0, 0)));
+    test_check(scatter_is_visible(&view, cell), "translated camera centres the cell");
+    view.max_distance_m = 0;
+    cell.centre.z = -102;
+    test_check(!scatter_is_visible(&view, cell), "beyond projection far plane");
+    cell.centre.z = -100.5f;
+    test_check(scatter_is_visible(&view, cell), "intersects projection far plane");
 }

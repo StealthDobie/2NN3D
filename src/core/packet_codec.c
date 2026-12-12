@@ -154,8 +154,11 @@ static packet_status_t packet_codec_field(packet_stream_t *stream, packet_value_
     packet_stream_t trial = *stream;
     uint32_t word = 0;
     if (trial.mode != PACKET_READ) {
-        bool valid = vector ? packet_codec_direction(&word, *value.direction)
-                            : packet_codec_rotation(&word, *value.rotation);
+        bool valid = false;
+        if (vector)
+            valid = packet_codec_direction(&word, *value.direction);
+        else
+            valid = packet_codec_rotation(&word, *value.rotation);
         if (!valid)
             return PACKET_ERR_RANGE;
     }
@@ -163,8 +166,11 @@ static packet_status_t packet_codec_field(packet_stream_t *stream, packet_value_
     if (status != PACKET_OK)
         return status;
     if (trial.mode == PACKET_READ) {
-        bool valid = vector ? packet_codec_unfold(value.direction, word)
-                            : packet_codec_restore(value.rotation, word);
+        bool valid = false;
+        if (vector)
+            valid = packet_codec_unfold(value.direction, word);
+        else
+            valid = packet_codec_restore(value.rotation, word);
         if (!valid)
             return PACKET_ERR_FORMAT;
     }

@@ -6,7 +6,10 @@
 
 #include "nn3d/scatter.h"
 
-enum { SCATTER_SIDE_LIMIT = 4096, SCATTER_DROP_BITS = 8 };
+enum {
+    SCATTER_SIDE_LIMIT = 4096,
+    SCATTER_DROP_BITS = 8
+};
 static const uint32_t SCATTER_MULTIPLIER = UINT32_C(1664525);
 static const uint32_t SCATTER_INCREMENT = UINT32_C(1013904223);
 static const float SCATTER_UNIT = 1.0f / 16777216.0f;
@@ -33,10 +36,10 @@ typedef struct {
 } scatter_bounds_t;
 
 /* Rejects invalid ranges and missing storage before walking a terrain. */
-static bool scatter_valid(const terrain_t *terrain, const scatter_kind_t *kind);
+static bool scatter_is_valid(const terrain_t *terrain, const scatter_kind_t *kind);
 
 /* Check adjacent rounded centres when the requested gap leaves no room for jitter. */
-static bool scatter_fits(const scatter_grid_t *grid);
+static bool scatter_is_spaced(const scatter_grid_t *grid);
 
 /* Visit each cell in row order. False signals insufficient output space. */
 static bool scatter_fill(scatter_grid_t *grid, scatter_buffer_t *out);
@@ -48,7 +51,7 @@ static float scatter_random(scatter_grid_t *grid);
 static float scatter_coordinate(scatter_grid_t *grid, size_t index);
 
 /* Tests slope, height and the caller's list of horizontal exclusions. */
-static bool scatter_allowed(const terrain_t *terrain, const scatter_kind_t *kind, vec3_t *p);
+static bool scatter_place(vec3_t *p, const terrain_t *terrain, const scatter_kind_t *kind);
 
 /* Store a nonempty cell in borrowed output, returning false on capacity exhaustion. */
 static bool scatter_cell(scatter_grid_t *grid, scatter_buffer_t *out, size_t x, size_t z);
@@ -70,7 +73,7 @@ scatter_status_t scatter_generate(scatter_buffer_t *out, const terrain_t *terrai
         return SCATTER_ERR_ARG;
     out->count = 0;
     out->cell_count = 0;
-    if (out->instances == NULL || out->cells == NULL || !scatter_valid(terrain, &kind))
+    if (out->instances == NULL || out->cells == NULL || !scatter_is_valid(terrain, &kind))
         return SCATTER_ERR_ARG;
     double width = (double)(terrain->grid - 1) * terrain->cell_m;
     double side = floor(width * sqrt(kind.density_m2));
@@ -88,28 +91,31 @@ scatter_status_t scatter_generate(scatter_buffer_t *out, const terrain_t *terrai
         .side = (size_t)side, .step = step, .jitter = jitter,
         .terrain = terrain, .kind = &kind, .state = kind.seed
     };
-    if (jitter == 0 && !scatter_fits(&grid))
+    if (jitter == 0 && !scatter_is_spaced(&grid))
         return SCATTER_ERR_ARG;
     scatter_buffer_t result = *out;
-    if (!scatter_fill(&grid, &result))
+    bool filled = scatter_fill(&grid, &result);
+    if (!filled)
         return SCATTER_ERR_LIMIT;
     *out = result;
     return SCATTER_OK;
 }
 
-bool scatter_visible(const scatter_view_t *view, instance_cell_t cell)
+bool scatter_is_visible(const scatter_view_t *view, instance_cell_t cell)
 {
     if (view == NULL || cell.count == 0)
         return false;
-    float limit = view->max_distance_m + cell.radius_m;
-    if (view->max_distance_m > 0 && vec_length(vec_sub(cell.centre, view->eye)) > limit)
-        return false;
+    if (view->max_distance_m > 0) {
+        float limit = view->max_distance_m + cell.radius_m;
+        vec3_t offset = vec_sub(cell.centre, view->eye);
+        if (vec_dot(offset, offset) > limit * limit)
+            return false;
+    }
     float radius = cell.radius_m + cell.max_scale * view->extent_m;
-    mat4_t transform = mat_mul(view->view_proj, mat_translate(cell.centre));
-    return mat_is_sphere_visible(transform, radius);
+    return mat_is_sphere_visible_at(view->view_proj, cell.centre, radius);
 }
 
-static bool scatter_valid(const terrain_t *terrain, const scatter_kind_t *kind)
+static bool scatter_is_valid(const terrain_t *terrain, const scatter_kind_t *kind)
 {
     assert(kind != NULL);
     if (terrain == NULL || terrain->height_m == NULL || terrain->grid < TERRAIN_MIN_GRID ||
@@ -123,7 +129,8 @@ static bool scatter_valid(const terrain_t *terrain, const scatter_kind_t *kind)
         !(kind->min_up >= 0 && kind->min_up <= kind->max_up && kind->max_up <= 1) ||
         !(kind->min_scale > 0 && kind->min_scale <= kind->max_scale) ||
         !isfinite(kind->max_scale) || !isfinite(kind->tint.x) || !isfinite(kind->tint.y) ||
-        !isfinite(kind->tint.z) || (kind->exclusion_count > 0 && kind->exclusions == NULL))
+        !isfinite(kind->tint.z) || kind->exclusion_count > SIZE_MAX / sizeof(scatter_exclusion_t) ||
+        (kind->exclusion_count > 0 && kind->exclusions == NULL))
         return false;
     for (size_t i = 0; i < kind->exclusion_count; i++) {
         scatter_exclusion_t e = kind->exclusions[i];
@@ -133,7 +140,7 @@ static bool scatter_valid(const terrain_t *terrain, const scatter_kind_t *kind)
     return true;
 }
 
-static bool scatter_fits(const scatter_grid_t *grid)
+static bool scatter_is_spaced(const scatter_grid_t *grid)
 {
     assert(grid && grid->kind && grid->jitter == 0);
     double offset = SCATTER_HALF - (double)grid->side * SCATTER_HALF;
@@ -154,7 +161,8 @@ static bool scatter_fill(scatter_grid_t *grid, scatter_buffer_t *out)
     size_t span = grid->kind->cell_side;
     size_t across = (grid->side - 1) / span + 1;
     for (size_t i = 0; i < across * across; i++) {
-        if (!scatter_cell(grid, out, (i % across) * span, (i / across) * span))
+        bool filled = scatter_cell(grid, out, (i % across) * span, (i / across) * span);
+        if (!filled)
             return false;
     }
     return true;
@@ -174,11 +182,11 @@ static float scatter_coordinate(scatter_grid_t *grid, size_t index)
     return (float)(centre * grid->step + (scatter_random(grid) - SCATTER_HALF) * grid->jitter);
 }
 
-static bool scatter_allowed(const terrain_t *terrain, const scatter_kind_t *kind, vec3_t *p)
+static bool scatter_place(vec3_t *p, const terrain_t *terrain, const scatter_kind_t *kind)
 {
     assert(terrain && kind && p);
-    if (terrain_surface_height(terrain, &p->y, p->x, p->z) != TERRAIN_OK ||
-        !isfinite(p->y) ||
+    terrain_status_t surface = terrain_surface_height(terrain, &p->y, p->x, p->z);
+    if (surface != TERRAIN_OK || !isfinite(p->y) ||
         p->y < kind->min_height_m || p->y > kind->max_height_m)
         return false;
     for (size_t i = 0; i < kind->exclusion_count; i++) {
@@ -189,7 +197,8 @@ static bool scatter_allowed(const terrain_t *terrain, const scatter_kind_t *kind
             return false;
     }
     vec3_t normal = vec_zero();
-    return terrain_normal(terrain, &normal, p->x, p->z) == TERRAIN_OK &&
+    terrain_status_t slope = terrain_normal(terrain, &normal, p->x, p->z);
+    return slope == TERRAIN_OK &&
            normal.y >= kind->min_up && normal.y <= kind->max_up;
 }
 
@@ -200,7 +209,8 @@ static bool scatter_cell(scatter_grid_t *grid, scatter_buffer_t *out, size_t x, 
     size_t end_z = z + kind->cell_side;
     scatter_bounds_t bounds = { .first = out->count, .x = x };
     for (size_t j = z; j < end_z && j < grid->side; j++) {
-        if (!scatter_row(grid, out, &bounds, j))
+        bool filled = scatter_row(grid, out, &bounds, j);
+        if (!filled)
             return false;
     }
     if (out->count == bounds.first)
@@ -209,14 +219,14 @@ static bool scatter_cell(scatter_grid_t *grid, scatter_buffer_t *out, size_t x, 
         return false;
     vec3_t low = vec_scale(bounds.low, (float)SCATTER_HALF);
     vec3_t centre = vec_add(low, vec_scale(bounds.high, (float)SCATTER_HALF));
-    float radius = 0;
+    float radius_squared = 0;
     for (size_t i = bounds.first; i < out->count; i++) {
         vec3_t offset = vec_sub(out->instances[i].position, centre);
-        radius = fmaxf(radius, vec_length(offset));
+        radius_squared = fmaxf(radius_squared, vec_dot(offset, offset));
     }
     out->cells[out->cell_count++] = (instance_cell_t){
         .first = bounds.first, .count = out->count - bounds.first, .centre = centre,
-        .radius_m = radius, .max_scale = bounds.largest
+        .radius_m = sqrtf(radius_squared), .max_scale = bounds.largest
     };
     return true;
 }
@@ -229,9 +239,11 @@ static bool scatter_row(scatter_grid_t *grid, scatter_buffer_t *out, scatter_bou
     size_t end_x = bounds->x + kind->cell_side;
     for (size_t i = bounds->x; i < end_x && i < grid->side; i++) {
         instance_t item = scatter_sample(grid, i, z);
-        if (!scatter_allowed(grid->terrain, kind, &item.position))
+        bool admitted = scatter_place(&item.position, grid->terrain, kind);
+        if (!admitted)
             continue;
-        if (!scatter_store(out, bounds, item))
+        bool stored = scatter_store(out, bounds, item);
+        if (!stored)
             return false;
     }
     return true;

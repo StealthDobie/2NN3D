@@ -7,7 +7,11 @@
 #include "nn3d/grass.h"
 #include "nn3d/mesh_gpu.h"
 
-enum { GRASS_SIDE = 8, GRASS_RGBA = 4, GRASS_ALPHA = 3 };
+enum {
+    GRASS_SIDE = 8,
+    GRASS_RGBA = 4,
+    GRASS_ALPHA = GRASS_RGBA - 1
+};
 
 /* Creates a clamped texture with mipmaps. The first row meets ground level. */
 static bool grass_texture(texture_t *out);
@@ -18,19 +22,30 @@ render_status_t grass_init(grass_t *grass)
         return RENDER_ERR_ARG;
     *grass = (grass_t){0};
     mesh_vertex_t vertices[] = {
-        {-0.5f,0,0, 0,0,1, 0,0}, {0.5f,0,0, 0,0,1, 1,0},
-        {0.5f,1,0, 0,0,1, 1,1}, {-0.5f,1,0, 0,0,1, 0,1},
-        {-0.25f,0,-0.433f, -0.866f,0,0.5f, 0,0}, {0.25f,0,0.433f, -0.866f,0,0.5f, 1,0},
-        {0.25f,1,0.433f, -0.866f,0,0.5f, 1,1}, {-0.25f,1,-0.433f, -0.866f,0,0.5f, 0,1},
-        {-0.25f,0,0.433f, 0.866f,0,0.5f, 0,0}, {0.25f,0,-0.433f, 0.866f,0,0.5f, 1,0},
-        {0.25f,1,-0.433f, 0.866f,0,0.5f, 1,1}, {-0.25f,1,0.433f, 0.866f,0,0.5f, 0,1}
+        {.px = -0.5f, .nz = 1},
+        {.px = 0.5f, .nz = 1, .u = 1},
+        {.px = 0.5f, .py = 1, .nz = 1, .u = 1, .v = 1},
+        {.px = -0.5f, .py = 1, .nz = 1, .v = 1},
+        {.px = -0.25f, .pz = -0.433f, .nx = -0.866f, .nz = 0.5f},
+        {.px = 0.25f, .pz = 0.433f, .nx = -0.866f, .nz = 0.5f, .u = 1},
+        {.px = 0.25f, .py = 1, .pz = 0.433f, .nx = -0.866f, .nz = 0.5f, .u = 1, .v = 1},
+        {.px = -0.25f, .py = 1, .pz = -0.433f, .nx = -0.866f, .nz = 0.5f, .v = 1},
+        {.px = -0.25f, .pz = 0.433f, .nx = 0.866f, .nz = 0.5f},
+        {.px = 0.25f, .pz = -0.433f, .nx = 0.866f, .nz = 0.5f, .u = 1},
+        {.px = 0.25f, .py = 1, .pz = -0.433f, .nx = 0.866f, .nz = 0.5f, .u = 1, .v = 1},
+        {.px = -0.25f, .py = 1, .pz = 0.433f, .nx = 0.866f, .nz = 0.5f, .v = 1}
     };
     uint32_t indices[] = {0,1,2, 0,2,3, 4,5,6, 4,6,7, 8,9,10, 8,10,11};
     mesh_cpu_t cpu = {
-        vertices, indices, sizeof(vertices) / sizeof(vertices[0]),
-        sizeof(indices) / sizeof(indices[0])
+        .vertices = vertices, .indices = indices,
+        .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
+        .index_count = sizeof(indices) / sizeof(indices[0])
     };
-    if (mesh_upload(&grass->mesh, &cpu) != MESH_OK || !grass_texture(&grass->texture)) {
+    mesh_status_t uploaded = mesh_upload(&grass->mesh, &cpu);
+    if (uploaded != MESH_OK)
+        return RENDER_ERR_GL;
+    bool textured = grass_texture(&grass->texture);
+    if (!textured) {
         grass_deinit(grass);
         return RENDER_ERR_GL;
     }
@@ -58,24 +73,19 @@ static bool grass_texture(texture_t *out)
         { 0,  0,  0,205, 70,  0,  0, 0},
         { 0,  0,  0, 85,  0,  0,  0, 0}
     };
+    /* Bake the darker roots into the same sample used for alpha testing. */
+    static const uint8_t shade[GRASS_SIDE] = {102, 128, 154, 188, 210, 229, 245, 255};
     uint8_t rgba[GRASS_SIDE][GRASS_SIDE][GRASS_RGBA];
-    memset(rgba, UINT8_MAX, sizeof(rgba));
     for (size_t y = 0; y < GRASS_SIDE; y++) {
+        memset(rgba[y], shade[y], sizeof(rgba[y]));
         for (size_t x = 0; x < GRASS_SIDE; x++)
             rgba[y][x][GRASS_ALPHA] = mask[y][x];
     }
-    GLuint name = 0;
-    glGenTextures(1, &name);
-    if (name == 0)
+    texture_status_t status = texture_upload_rgba(out, &rgba[0][0][0], GRASS_SIDE, GRASS_SIDE);
+    if (status != TEXTURE_OK)
         return false;
-    glBindTexture(GL_TEXTURE_2D, name);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, GRASS_SIDE, GRASS_SIDE, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, rgba);
-    glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)out->id);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    *out = (texture_t){name, GRASS_SIDE, GRASS_SIDE};
     return true;
 }

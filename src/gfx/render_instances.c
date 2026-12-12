@@ -34,7 +34,7 @@ typedef struct {
 } render_field_t;
 
 /* Checks finite coordinates before computing a conservative bound. */
-static bool render_finite(vec3_t v);
+static bool render_is_finite(vec3_t v);
 
 /* Validates a nonempty batch and each instance span without scanning individual blades. */
 static render_status_t render_check_batch(const render_batch_t *batch);
@@ -65,7 +65,8 @@ render_status_t render_instances_init(render_instances_t *state)
 {
     if (state == NULL)
         return RENDER_ERR_ARG;
-    if (shader_build(&state->shader, GLSL_INSTANCE_VERT, GLSL_INSTANCE_FRAG) != SHADER_OK)
+    shader_status_t built = shader_build(&state->shader, GLSL_INSTANCE_VERT, GLSL_INSTANCE_FRAG);
+    if (built != SHADER_OK)
         return RENDER_ERR_SHADER;
     glGenVertexArrays(1, &state->vao);
     glGenBuffers(1, &state->vbo);
@@ -118,7 +119,7 @@ render_status_t render_instances_validate(const render_pass_t *pass)
         return RENDER_OK;
     if (pass->batch_count > SIZE_MAX / sizeof(render_batch_t))
         return RENDER_ERR_LIMIT;
-    if (pass->batches == NULL || !render_finite(pass->env.wind_dir) ||
+    if (pass->batches == NULL || !render_is_finite(pass->env.wind_dir) ||
         !isfinite(pass->env.wind_time_s) || !isfinite(pass->env.wind_strength_m) ||
         pass->env.wind_strength_m < 0)
         return RENDER_ERR_ARG;
@@ -153,7 +154,7 @@ void render_instances_draw(renderer_t *renderer, const render_pass_t *pass, mat4
     glBindVertexArray(0);
 }
 
-static bool render_finite(vec3_t v)
+static bool render_is_finite(vec3_t v)
 {
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
 }
@@ -170,14 +171,14 @@ static render_status_t render_check_batch(const render_batch_t *batch)
         mesh.index_count <= 0 || !isfinite(mesh.radius_m) || mesh.radius_m < 0 ||
         !batch->texture.id || !isfinite(batch->max_distance_m) || batch->max_distance_m < 0 ||
         (mat.blend != SCENE_OPAQUE && mat.blend != SCENE_CUTOUT) ||
-        !(mat.cutoff >= 0 && mat.cutoff <= 1) || !render_finite(mat.tint) ||
+        !(mat.cutoff >= 0 && mat.cutoff <= 1) || !render_is_finite(mat.tint) ||
         !isfinite(mat.fog_per_m) || mat.fog_per_m < 0)
         return RENDER_ERR_ARG;
     size_t end = 0;
     for (size_t i = 0; i < batch->cell_count; i++) {
         instance_cell_t cell = batch->cells[i];
         if (cell.first < end || cell.first >= batch->count || cell.count == 0 ||
-            cell.count > batch->count - cell.first || !render_finite(cell.centre) ||
+            cell.count > batch->count - cell.first || !render_is_finite(cell.centre) ||
             !isfinite(cell.radius_m) || cell.radius_m < 0 ||
             !isfinite(cell.max_scale) || cell.max_scale <= 0)
             return RENDER_ERR_ARG;
@@ -239,7 +240,7 @@ static void render_batch(renderer_t *renderer, render_field_t *field, const rend
     view->extent_m = batch->mesh.radius_m + (batch->grass ? field->bend_m : 0);
     view->max_distance_m = batch->max_distance_m;
     size_t start = 0;
-    while (start < batch->cell_count && !scatter_visible(view, batch->cells[start]))
+    while (start < batch->cell_count && !scatter_is_visible(view, batch->cells[start]))
         start++;
     if (start == batch->cell_count)
         return;
@@ -288,7 +289,7 @@ static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
     renderer->stats.cells_visible++;
     for (size_t i = start + 1; i < batch->cell_count; i++) {
         instance_cell_t cell = batch->cells[i];
-        if (!scatter_visible(view, cell))
+        if (!scatter_is_visible(view, cell))
             continue;
         if (first + count != cell.first) {
             render_run(renderer, batch, first, count);

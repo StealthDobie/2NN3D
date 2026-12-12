@@ -21,7 +21,7 @@ static const float TURF_WIND_M = 0.3f;
 static const scatter_kind_t TURF_KIND = {
     .seed = 2026, .cell_side = TURF_CELL_SIDE, .density_m2 = 6.25f, .min_gap_m = 0.2f,
     .min_height_m = 0, .max_height_m = 6, .min_up = 0.9f, .max_up = 1,
-    .min_scale = 0.15f, .max_scale = 0.4f, .tint = {0.64f, 0.9f, 0.4f}
+    .min_scale = 0.15f, .max_scale = 0.4f, .tint = {.x = 0.55f, .y = 0.84f, .z = 0.35f}
 };
 
 struct turf {
@@ -44,11 +44,13 @@ turf_status_t turf_create(turf_t **out, const course_t *course, const terrain_t 
     turf_t *turf = calloc(1, sizeof(*turf));
     if (turf == NULL)
         return TURF_ERR_ALLOC;
-    if (!turf_fill(turf, course, terrain)) {
+    bool filled = turf_fill(turf, course, terrain);
+    if (!filled) {
         free(turf);
         return TURF_ERR_SCATTER;
     }
-    if (grass_init(&turf->tuft) != RENDER_OK) {
+    render_status_t uploaded = grass_init(&turf->tuft);
+    if (uploaded != RENDER_OK) {
         free(turf);
         return TURF_ERR_UPLOAD;
     }
@@ -56,34 +58,6 @@ turf_status_t turf_create(turf_t **out, const course_t *course, const terrain_t 
     turf->batch.texture = turf->tuft.texture;
     *out = turf;
     return TURF_OK;
-}
-
-static bool turf_fill(turf_t *turf, const course_t *course, const terrain_t *terrain)
-{
-    assert(turf && course && terrain);
-    scatter_exclusion_t avoid[COURSE_MAX_PROPS + 1];
-    avoid[0] = (scatter_exclusion_t){{course->player_x, 0, course->player_z}, TURF_SPAWN_M};
-    for (size_t i = 0; i < course->prop_count; ++i) {
-        const course_prop_t *p = &course->props[i];
-        float radius = TURF_HALF * hypotf(p->size_m.x, p->size_m.z);
-        avoid[i + 1] = (scatter_exclusion_t){{p->x_m, 0, p->z_m}, radius};
-    }
-    scatter_kind_t kind = TURF_KIND;
-    kind.exclusions = avoid;
-    kind.exclusion_count = course->prop_count + 1;
-    scatter_buffer_t buf = {
-        .instances = turf->items, .capacity = TURF_SIDE * TURF_SIDE,
-        .cells = turf->cells, .cell_capacity = TURF_CELLS * TURF_CELLS
-    };
-    if (scatter_generate(&buf, terrain, kind) != SCATTER_OK)
-        return false;
-    turf->batch = (render_batch_t){
-        .instances = buf.instances, .count = buf.count,
-        .cells = buf.cells, .cell_count = buf.cell_count,
-        .material = {.tint = {1, 1, 1}, .blend = SCENE_CUTOUT, .cutoff = TURF_CUTOFF},
-        .grass = true, .max_distance_m = TURF_DISTANCE_M
-    };
-    return true;
 }
 
 void turf_apply(const turf_t *turf, render_pass_t *pass, float elapsed_s)
@@ -102,4 +76,39 @@ void turf_destroy(turf_t *turf)
         return;
     grass_deinit(&turf->tuft);
     free(turf);
+}
+
+static bool turf_fill(turf_t *turf, const course_t *course, const terrain_t *terrain)
+{
+    assert(turf && course && terrain);
+    scatter_exclusion_t avoid[COURSE_MAX_PROPS + 1];
+    avoid[0] = (scatter_exclusion_t){
+        .point = {.x = course->player_x, .z = course->player_z}, .radius_m = TURF_SPAWN_M
+    };
+    for (size_t i = 0; i < course->prop_count; ++i) {
+        const course_prop_t *p = &course->props[i];
+        float radius = TURF_HALF * hypotf(p->size_m.x, p->size_m.z);
+        avoid[i + 1] = (scatter_exclusion_t){
+            .point = {.x = p->x_m, .z = p->z_m}, .radius_m = radius
+        };
+    }
+    scatter_kind_t kind = TURF_KIND;
+    kind.exclusions = avoid;
+    kind.exclusion_count = course->prop_count + 1;
+    scatter_buffer_t buf = {
+        .instances = turf->items, .capacity = TURF_SIDE * TURF_SIDE,
+        .cells = turf->cells, .cell_capacity = TURF_CELLS * TURF_CELLS
+    };
+    scatter_status_t status = scatter_generate(&buf, terrain, kind);
+    if (status != SCATTER_OK)
+        return false;
+    turf->batch = (render_batch_t){
+        .instances = buf.instances, .count = buf.count,
+        .cells = buf.cells, .cell_count = buf.cell_count,
+        .material = {
+            .tint = {.x = 1, .y = 1, .z = 1}, .blend = SCENE_CUTOUT, .cutoff = TURF_CUTOFF
+        },
+        .grass = true, .max_distance_m = TURF_DISTANCE_M
+    };
+    return true;
 }

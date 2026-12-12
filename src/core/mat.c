@@ -287,6 +287,16 @@ bool mat_is_sphere_visible(mat4_t clip, float radius)
     return true;
 }
 
+bool mat_is_sphere_visible_at(mat4_t clip, vec3_t centre, float radius)
+{
+    /* Translating a sphere changes only the last column, including the perspective W. */
+    for (size_t row = 0; row < MAT_ORDER; row++) {
+        float offset = mat_row_point(clip, row, centre);
+        mat_put(&clip, row, MAT_CLIP_W, offset);
+    }
+    return mat_is_sphere_visible(clip, radius);
+}
+
 mat_status_t mat_normal(float *out_normal, size_t out_len, mat4_t model)
 {
     MAT_TRY(mat_validate_normal(out_normal, out_len));

@@ -5,12 +5,12 @@
 #include <stdint.h>
 
 #include "demo.h"
-#include "turf.h"
 #include "nn3d/id.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
 #include "nn3d/timestep.h"
 #include "nn3d/window.h"
+#include "turf.h"
 
 enum { ROVER_SIM_HZ = 60 };
 
@@ -68,13 +68,19 @@ typedef struct {
     bool titled_colliders;
 } rover_t;
 
+/* Startup choices for the game. A zeroed configuration runs a rigid scripted view. */
+typedef struct {
+    bool interactive;
+    bool camera_motion;
+} rover_options_t;
+
 /* Opens the window and loads the demo. Interactive play captures the mouse and
  * restores camera settings. Scripted runs never access the user directory.
  * Reports the cause on stderr when it fails.
  * Fails with ROVER_ERR_ARG on NULL, ROVER_ERR_WINDOW when the window will
  * not open, ROVER_ERR_BOOT when the engine or the demo fails to start.
  * A failure releases everything it acquired. Pair with rover_deinit. */
-rover_status_t rover_init(rover_t *rover, bool interactive);
+rover_status_t rover_init(rover_t *rover, rover_options_t options);
 
 /* Enable a two-driver session once after boot. Discard the game on failure. */
 rover_status_t rover_enable_multiplayer(rover_t *rover);
@@ -100,5 +106,8 @@ rover_status_t rover_tick(rover_t *rover);
 /* Draws the scene to the back buffer without presenting it.
  * Fails with ROVER_ERR_ARG on NULL and ROVER_ERR_DRAW when it fails. */
 rover_status_t rover_draw(rover_t *rover, bool colliders);
+
+/* Seconds since the previous frame. Updates the clock sample. */
+float rover_elapsed_s(rover_t *rover);
 
 #endif /* ROVER_ROVER_H */
