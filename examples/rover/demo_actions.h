@@ -13,7 +13,8 @@ typedef enum {
     DEMO_ACTION_RESET = 7,
     DEMO_ACTION_DEBUG = 8,
     DEMO_ACTION_QUIT = 9,
-    DEMO_ACTION_COUNT = 10
+    DEMO_ACTION_GUST = 10,
+    DEMO_ACTION_COUNT = 11
 } demo_action_t;
 
 #endif /* ROVER_DEMO_ACTIONS_H */
