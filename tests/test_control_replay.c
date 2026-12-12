@@ -1,5 +1,6 @@
 /* test_control_replay.c: compare the authoritative trace with isolated player steps. */
 
+#include <assert.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,10 @@ static const vec3_t CONTROL_TEST_LEFT_M = {.x = -0.8f, .y = 0.5f, .z = -0.6f};
 static const vec3_t CONTROL_TEST_RIGHT_M = {.x = 0.8f, .y = 0.5f, .z = -0.6f};
 static const vec3_t CONTROL_TEST_DROP_M = {.y = 0.6f};
 static const vec3_t CONTROL_TEST_FALL_MPS = {.y = -3};
+static const vec3_t CONTROL_TEST_OFFSET_M = {.x = 0.5f};
+static const float CONTROL_TEST_CORRECTION_HZ = 3;
+static const vec3_t CONTROL_TEST_ROTATION_RAD = {.y = 1};
+static const vec3_t CONTROL_TEST_SCALE = {.x = 2, .y = 3, .z = 4};
 
 /* Keep both the rig and the replay scratch off the WebAssembly stack. */
 typedef struct {
@@ -197,21 +202,26 @@ static void test_control_resimulate(control_rig_t *rig, physics_world_t *scratch
 
 static void test_control_draw(const control_rig_t *rig, scene_t *display)
 {
-    if (!test_check(scene_interpolate(&rig->scene, display, 1) == SCENE_OK, "display pose"))
+    assert(rig && display && display != &rig->scene);
+    scene_status_t status = scene_interpolate(&rig->scene, display, 1);
+    if (!test_check(status == SCENE_OK, "display pose"))
         return;
     const control_t *control = &rig->control;
     size_t slot = rig->node;
     vec3_t position = display->nodes[slot].position;
-    vec3_t before = vec_add(position, vec_make(0.5f, 0, 0));
+    vec3_t before = vec_add(position, CONTROL_TEST_OFFSET_M);
     control_frame_t frame = {
-        .position = position, .frequency_hz = 3, .dt_s = CONTROL_TEST_STEP_S
+        .position = position,
+        .frequency_hz = CONTROL_TEST_CORRECTION_HZ,
+        .dt_s = CONTROL_TEST_STEP_S
     };
     ease_spring_vec_t error = {0};
     test_check(control_correct(&error, before, position, 1) == CONTROL_OK &&
                control_present(control, display, &error, frame) == CONTROL_OK &&
-               error.value.x > 0 && error.value.x < 0.5f, "smooth a small correction");
+               error.value.x > 0 && error.value.x < CONTROL_TEST_OFFSET_M.x,
+               "smooth a small correction");
     vec3_t cached = display->nodes[slot].position;
-    mat4_t local = mat_from_trs(position, vec_make(0, 1, 0), vec_make(2, 3, 4));
+    mat4_t local = mat_from_trs(position, CONTROL_TEST_ROTATION_RAD, CONTROL_TEST_SCALE);
     test_check(scene_set_local(display, slot, local) == SCENE_OK &&
                control_present(control, display, &error, frame) == CONTROL_OK,
                "display the next correction on a manual root");
@@ -283,17 +293,32 @@ static void test_control_handoff(control_rig_t *rig, physics_world_t *scratch)
 static void test_control_stale(control_rig_t *rig, const control_state_t *saved,
                                physics_world_t *scratch)
 {
+    assert(rig && saved && scratch);
     physics_desc_t desc = {.node = rig->node, .radius_m = CONTROL_TEST_RADIUS_M, .inverse_mass = 1};
     physics_world_t *world = &rig->physics;
-    if (!test_check(physics_remove(world, rig->body) == PHYSICS_OK &&
-                    physics_add(world, &rig->body, desc) == PHYSICS_OK &&
-                    rig->body == saved->ref.slot, "recycle the player slot"))
+    physics_status_t removed = physics_remove(world, rig->body);
+    if (!test_check(removed == PHYSICS_OK, "remove the player"))
+        return;
+    physics_status_t added = physics_add(world, &rig->body, desc);
+    if (!test_check(added == PHYSICS_OK && rig->body == saved->ref.slot, "recycle the player slot"))
         return;
     physics_step_context_t step = {.scratch = scratch};
-    test_check(physics_step_single(world, saved->ref, step, CONTROL_TEST_STEP_S) ==
-                   PHYSICS_ERR_STALE &&
-               control_attach(&rig->control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS) ==
-                   CONTROL_OK &&
-               control_restore(&rig->control, saved) == CONTROL_ERR_ARG,
+    physics_status_t status = physics_step_single(world, saved->ref, step, CONTROL_TEST_STEP_S);
+    test_check(status == PHYSICS_ERR_STALE, "replaying a recycled body fails");
+    control_t *control = &rig->control;
+    control_status_t bound = control_attach(control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS);
+    if (!test_check(bound == CONTROL_OK, "bind the replacement body"))
+        return;
+    test_check(control_restore(control, saved) == CONTROL_ERR_ARG,
                "a new lifetime cannot use the old checkpoint");
+
+    /* The reference selects the destination. The copied body would overwrite its generation. */
+    control_state_t mixed = *saved;
+    mixed.body.generation = control->body.generation;
+    test_check(control_restore(control, &mixed) == CONTROL_ERR_ARG,
+               "a matching body cannot authorize a stale reference");
+    mixed.ref = control->body;
+    mixed.body.generation = saved->body.generation;
+    test_check(control_restore(control, &mixed) == CONTROL_ERR_ARG,
+               "a matching reference cannot restore a stale body");
 }
