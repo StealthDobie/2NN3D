@@ -11,6 +11,7 @@
 
 #include "demo_actions.h"
 #include "course.h"
+#include "windsock.h"
 
 typedef enum {
     DEMO_OK = 0,
@@ -62,7 +63,8 @@ typedef struct {
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
-    size_t mast;
+    windsock_t windsock;
+    nn_ref_t wind_nodes[WINDSOCK_BANDS];
     size_t camera_node;
     demo_slot_t player;
     demo_slot_t props[COURSE_MAX_PROPS];

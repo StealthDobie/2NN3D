@@ -22,9 +22,13 @@ static const float DEMO_HEIGHT_SCALE_M = 6.0f;
 static const float DEMO_FRICTION = 0.45f;
 static const float DEMO_PUSH_RESTITUTION = 0.05f;
 static const float DEMO_UNIT_MASS = 1.0f;
-static const float DEMO_MAST_Y = 0.31f;
-static const float DEMO_MAST_Z = -0.45f;
-static const float DEMO_MAST_SCALE = 0.12f;
+static const vec3_t DEMO_MAST_TIP = { .x = -0.29f, .y = 1.14f, .z = 0.32f };
+static const float DEMO_ROOF_Y = 0.25f;
+static const float DEMO_MAST_WIDTH_M = 0.045f;
+static const float DEMO_HALF = 0.5f;
+static const vec3_t DEMO_STRIPES[WINDSOCK_BANDS] = {
+    { 3.8f, 0.85f, 0.18f }, { 3.1f, 3.2f, 3.4f }, { 3.8f, 0.85f, 0.18f }
+};
 
 static const camera_cfg_t DEMO_CAMERA = {
     .lens = { .fov_y_rad = 1.0f, .near_m = 0.1f, .far_m = 250.0f },
@@ -100,7 +104,7 @@ typedef struct {
 static demo_status_t demo_init_dust(demo_t *demo);
 
 /* Emits behind a moving rover. */
-static demo_status_t demo_emit_dust(demo_t *demo, float dt_s);
+static demo_status_t demo_emit_dust(demo_t *demo, vec3_t velocity, float dt_s);
 
 /* Copies active particles to their scene drawables. */
 static demo_status_t demo_sync_dust(demo_t *demo);
@@ -147,8 +151,14 @@ static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_
 /* Spawns the rover sphere. */
 static demo_status_t demo_add_player(demo_t *demo);
 
-/* Spawns the mast child. It has no physics body. */
+/* Adds the roof mast to a live demo. Propagates scene allocation or setup failures. */
 static demo_status_t demo_add_mast(demo_t *demo);
+
+/* Advances the windsock on a live demo. Propagates scene lookup or write failures. */
+static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_s);
+
+/* Applies the cloth pose to a live demo. Returns DEMO_ERR_SCENE on a failed write. */
+static demo_status_t demo_sync_windsock(demo_t *demo);
 
 /* Appends a node under parent with a scale and a drawable. */
 static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t parent,
@@ -160,7 +170,7 @@ static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin);
 /* World position on the ground at x, z with the bottom lifted by lift_m. */
 static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
 
-/* Handles toggle, reset, and the collider key. */
+/* Consumes the live demo's frame edges. Propagates audio, camera or reset failures. */
 static demo_status_t demo_apply_edges(demo_t *demo);
 
 /* Parents the camera to the player and binds driving input to the rover. */
@@ -263,7 +273,10 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
     DEMO_TRY(demo_from_physics(physics_step(demo->host.physics, &demo->terrain, dt_s)));
-    DEMO_TRY(demo_emit_dust(demo, dt_s));
+    vec3_t velocity = vec_zero();
+    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
+    DEMO_TRY(demo_step_windsock(demo, velocity, dt_s));
+    DEMO_TRY(demo_emit_dust(demo, velocity, dt_s));
     DEMO_TRY(demo_from_particle(particle_step(&demo->dust, dt_s)));
     DEMO_TRY(demo_sync_dust(demo));
     scene_update(demo->host.scene);
@@ -302,6 +315,8 @@ demo_status_t demo_reset(demo_t *demo)
     DEMO_TRY(demo_to_chase(demo));
     DEMO_TRY(demo_reset_dust(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
+    demo->windsock = (windsock_t){0};
+    DEMO_TRY(demo_sync_windsock(demo));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
@@ -515,15 +530,58 @@ static demo_status_t demo_add_player(demo_t *demo)
 
 static demo_status_t demo_add_mast(demo_t *demo)
 {
-    vec3_t local = vec_make(0.0f, DEMO_MAST_Y, DEMO_MAST_Z);
+    assert(demo != NULL);
+    float height = DEMO_MAST_TIP.y - DEMO_ROOF_Y;
     demo_look_t look = {
-        .scale = vec_make(DEMO_MAST_SCALE, DEMO_MAST_SCALE, DEMO_MAST_SCALE),
+        .scale = vec_make(DEMO_MAST_WIDTH_M, height, DEMO_MAST_WIDTH_M),
         .mesh = demo->crate_mesh,
-        .texture = demo->rover_tex
+        .texture = demo->rock_tex
     };
+    size_t mast = NN_NONE;
+    DEMO_TRY(demo_add_drawn(demo, &mast, demo->player.node, look));
+    vec3_t centre = DEMO_MAST_TIP;
+    centre.y -= height * DEMO_HALF;
+    scene_t *scene = demo->host.scene;
+    DEMO_TRY(demo_from_scene(scene_set_position(scene, mast, centre)));
+    /* Siblings share the rover frame without inheriting the pole's nonuniform scale. */
+    for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
+        size_t node = NN_NONE;
+        DEMO_TRY(demo_add_drawn(demo, &node, demo->player.node, look));
+        scene_material_t cloth = DEMO_OUTDOOR;
+        cloth.tint = DEMO_STRIPES[i];
+        DEMO_TRY(demo_from_scene(scene_set_material(scene, node, cloth)));
+        DEMO_TRY(demo_from_scene(scene_capture_ref(scene, &demo->wind_nodes[i], node)));
+    }
+    return DEMO_OK;
+}
 
-    DEMO_TRY(demo_add_drawn(demo, &demo->mast, demo->player.node, look));
-    return demo_from_scene(scene_set_position(demo->host.scene, demo->mast, local));
+static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_s)
+{
+    assert(demo != NULL && dt_s > 0);
+    /* The air is still in world space. Project its relative velocity onto the rover axes. */
+    mat4_t world = mat_identity();
+    DEMO_TRY(demo_from_scene(scene_world(demo->host.scene, &world, demo->player.node)));
+    vec3_t wind = vec_make(-vec_dot(velocity, mat_right(world)),
+                           -vec_dot(velocity, mat_up_axis(world)),
+                            vec_dot(velocity, mat_forward(world)));
+    demo->windsock = windsock_step(demo->windsock, wind, dt_s);
+    return demo_sync_windsock(demo);
+}
+
+static demo_status_t demo_sync_windsock(demo_t *demo)
+{
+    assert(demo != NULL);
+    windsock_pose_t pose = windsock_pose(demo->windsock, DEMO_MAST_TIP);
+    scene_t *scene = demo->host.scene;
+    for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
+        size_t node = NN_NONE;
+        DEMO_TRY(demo_from_scene(scene_resolve_ref(scene, &node, demo->wind_nodes[i])));
+        windsock_transform_t band = pose.bands[i];
+        DEMO_TRY(demo_from_scene(scene_set_position(scene, node, band.position)));
+        DEMO_TRY(demo_from_scene(scene_set_rotation(scene, node, band.rotation)));
+        DEMO_TRY(demo_from_scene(scene_set_scale(scene, node, band.scale)));
+    }
+    return DEMO_OK;
 }
 
 static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t parent,
@@ -570,6 +628,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         return demo_reset(demo);
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
+    if (input_is_pressed(in, DEMO_ACTION_GUST))
+        demo->windsock = windsock_gust(demo->windsock);
     return DEMO_OK;
 }
 
@@ -652,14 +712,12 @@ static demo_status_t demo_init_dust(demo_t *demo)
     return DEMO_OK;
 }
 
-static demo_status_t demo_emit_dust(demo_t *demo, float dt_s)
+static demo_status_t demo_emit_dust(demo_t *demo, vec3_t velocity, float dt_s)
 {
     assert(demo != NULL);
     demo->dust_delay_s -= dt_s;
     if (demo->dust_delay_s > 0)
         return DEMO_OK;
-    vec3_t velocity = vec_zero();
-    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
     velocity.y = 0;
     if (vec_length(velocity) < DEMO_DUST_SPEED_MIN)
         return DEMO_OK;

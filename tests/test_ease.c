@@ -28,6 +28,9 @@ static void test_ease_steps(float ratio);
 /* Check frequency units, critical damping and overshoot from rest. */
 static void test_ease_response(void);
 
+/* Inactive springs preserve every component, including unwrapped angles. */
+static void test_ease_inactive(void);
+
 /* Test the first nonzero displacement and phase after many complete periods. */
 static void test_ease_limits(void);
 
@@ -42,6 +45,7 @@ void test_ease_run(void)
     for (size_t i = 0; i < sizeof(ratios) / sizeof(ratios[0]); i++)
         test_ease_steps(ratios[i]);
     test_ease_response();
+    test_ease_inactive();
     test_ease_limits();
     test_ease_angles();
 }
@@ -150,6 +154,28 @@ static void test_ease_response(void)
     ease_spring_t paused = ease_spring(opposite, 1, CRITICAL, 0);
     test_check(paused.value == opposite.value && paused.velocity == opposite.velocity,
                "zero time preserves spring state");
+}
+
+static void test_ease_inactive(void)
+{
+    const ease_spring_tuning_t inactive[] = {
+        { .frequency_hz = 0, .damping_ratio = 1 },
+        { .frequency_hz = -1, .damping_ratio = 1 },
+        { .frequency_hz = 1, .damping_ratio = -1 }
+    };
+    ease_spring_t start = { .value = 7, .velocity = -2 };
+    ease_spring_vec_t initial = { .value = {1, 2, 3}, .velocity = {-3, 2, -1} };
+    for (size_t i = 0; i < sizeof(inactive) / sizeof(inactive[0]); i++) {
+        ease_spring_t scalar = ease_spring(start, 0, inactive[i], STEP_S);
+        ease_spring_t angle = ease_spring_angle(start, 0, inactive[i], STEP_S);
+        ease_spring_vec_t vector = ease_spring_vec(initial, vec_zero(), inactive[i], STEP_S);
+        test_check(scalar.value == start.value && scalar.velocity == start.velocity,
+                   "inactive scalar spring");
+        test_check(angle.value == start.value && angle.velocity == start.velocity,
+                   "inactive angular spring skips wrapping");
+        test_check(vec_near(vector.value, initial.value, 0) &&
+                   vec_near(vector.velocity, initial.velocity, 0), "inactive vector spring");
+    }
 }
 
 static void test_ease_limits(void)

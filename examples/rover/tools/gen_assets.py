@@ -225,6 +225,7 @@ edge jump space
 edge toggle c
 edge reset r
 edge debug f1
+edge gust f2
 edge quit escape
 """
 

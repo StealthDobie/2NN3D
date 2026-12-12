@@ -30,6 +30,7 @@ enum {
 static const float SELFTEST_MOVE_M = 1.0f;
 static const float SELFTEST_PUSH_M = 0.2f;
 static const float SELFTEST_BEHIND_M = 2.0f;
+static const float SELFTEST_WINDSOCK_SPAN_M = 0.25f;
 
 /* One frame read back from the device. pixels is owned, RGBA, with a
  * bottom-left origin. */
@@ -74,6 +75,9 @@ static void selftest_release_all(rover_t *rover);
 
 /* Restores the spawn. Fails with SELFTEST_ERR_RUN. */
 static selftest_status_t selftest_reset(rover_t *rover);
+
+/* Checks the visible tip against the mouth on a live rover. Missing nodes fail the check. */
+static bool selftest_windsock(const rover_t *rover, vec3_t direction);
 
 /* World position of a node, or the origin when the node is gone. */
 static vec3_t selftest_position(const rover_t *rover, size_t node);
@@ -153,7 +157,7 @@ static selftest_status_t selftest_strafe(rover_t *rover)
 
     vec3_t delta = vec_sub(selftest_position(rover, player), start);
     selftest_log("strafe delta", delta);
-    if (delta.x <= SELFTEST_MOVE_M)
+    if (delta.x <= SELFTEST_MOVE_M || !selftest_windsock(rover, vec_make(-1, 0, 0)))
         return SELFTEST_ERR_MOTION;
     return SELFTEST_OK;
 }
@@ -226,12 +230,30 @@ static selftest_status_t selftest_reset(rover_t *rover)
     demo_status_t reset = demo_reset(&rover->demo);
     if (reset != DEMO_OK)
         return SELFTEST_ERR_RUN;
+    if (!selftest_windsock(rover, vec_make(0, -1, 0)))
+        return SELFTEST_ERR_MOTION;
     for (size_t i = 0; i < PARTICLE_CAPACITY; i++) {
         size_t node = rover->demo.dust_nodes[i];
         if (rover->demo.dust.slots[i].remaining_s != 0 || rover->scene.nodes[node].visible)
             return SELFTEST_ERR_RUN;
     }
     return SELFTEST_OK;
+}
+
+static bool selftest_windsock(const rover_t *rover, vec3_t direction)
+{
+    const scene_t *scene = &rover->scene;
+    const nn_ref_t *bands = rover->demo.wind_nodes;
+    size_t mouth = NN_NONE;
+    size_t tail = NN_NONE;
+    if (scene_resolve_ref(scene, &mouth, bands[0]) != SCENE_OK ||
+        scene_resolve_ref(scene, &tail, bands[WINDSOCK_BANDS - 1]) != SCENE_OK)
+        return false;
+    if (!scene->nodes[mouth].visible || !scene->nodes[tail].visible)
+        return false;
+    vec3_t span = vec_sub(scene->nodes[tail].position, scene->nodes[mouth].position);
+    selftest_log("windsock span", span);
+    return vec_dot(span, direction) > SELFTEST_WINDSOCK_SPAN_M;
 }
 
 static vec3_t selftest_position(const rover_t *rover, size_t node)
