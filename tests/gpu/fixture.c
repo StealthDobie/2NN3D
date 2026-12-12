@@ -7,6 +7,10 @@
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 
+enum { GPU_TILE_PX = 512 };
+static const float GPU_SHADOW_DISTANCE_M = 30;
+static const float GPU_CASTER_HEIGHT_M = 200;
+static const float GPU_SPLIT_BLEND = 0.5f;
 static const window_cfg_t GPU_WINDOW = {
     .title = "nn3d renderer checks", .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT
 };
@@ -52,6 +56,7 @@ gpu_status_t gpu_fixture_init(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
+    game->cascade_count = SHADOW_MAX_CASCADES;
     if (window_create(&game->window, GPU_WINDOW) != WINDOW_OK)
         return GPU_ERR_WINDOW;
     int32_t width = 0;
@@ -122,12 +127,40 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
         .post = (effects & GPU_POST) ? &game->post : NULL,
         .width_px = GPU_WIDTH / (int32_t)divisor, .height_px = GPU_HEIGHT / (int32_t)divisor
     };
+    if (effects & GPU_CASCADES) {
+        pass.env.shadow.cascades = game->cascade_count;
+        pass.env.shadow.size_px = (effects & GPU_DEFAULT_TILE) ? 0 : GPU_TILE_PX;
+        pass.env.shadow.distance_m = GPU_SHADOW_DISTANCE_M;
+        pass.env.shadow.split_blend = GPU_SPLIT_BLEND;
+        pass.env.shadow.debug_cascades = (effects & GPU_CASCADE_TINT) != 0;
+    }
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
     pass.env.shadow.filtered = (effects & GPU_FILTER) != 0;
     if (render_draw(&game->renderer, &pass) != RENDER_OK)
         return GPU_ERR_RENDER;
     return GPU_OK;
+}
+
+gpu_status_t gpu_raise_block(game_t *game)
+{
+    if (game == NULL)
+        return GPU_ERR_ARG;
+    size_t ground = NN_NONE;
+    scene_t *scene = &game->scene;
+    scene_status_t status = scene_resolve_ref(scene, &ground, game->ground);
+    if (status != SCENE_OK)
+        return GPU_ERR_SCENE;
+    vec3_t shift = vec_scale(vec_normalize(GPU_ENV.light_dir), -GPU_CASTER_HEIGHT_M);
+    /* The block is the only drawable besides the ridge. Keep its projected footprint. */
+    for (size_t i = 0; i < scene->count; i++) {
+        scene_node_t *node = &scene->nodes[i];
+        if (i == ground || !node->occupied || !mesh_is_live(node->mesh))
+            continue;
+        node->world = mat_mul(mat_translate(shift), node->world);
+        return GPU_OK;
+    }
+    return GPU_ERR_SCENE;
 }
 
 static gpu_status_t gpu_load_assets(game_t *game)

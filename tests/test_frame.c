@@ -134,6 +134,8 @@ static void test_frame_culling(void)
     for (size_t idx = 0; idx < sizeof(outside) / sizeof(outside[0]); idx++) {
         clip = mat_translate(outside[idx]);
         test_check(!mat_is_sphere_visible(clip, 0.5f), "sphere beyond clip plane");
+        bool clamped = mat_is_sphere_visible_near_clamped(clip, 0.5f);
+        test_check(clamped == (outside[idx].z < 0), "clamp skips only the near plane");
         test_check(mat_is_sphere_visible(clip, 1.0f), "tangent sphere touches clip plane");
         test_check(mat_is_sphere_visible(clip, 1.5f), "sphere straddles clip plane");
         clip = mat_translate(vec_scale(outside[idx], 0.5f));
