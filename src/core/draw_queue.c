@@ -44,6 +44,9 @@ static float draw_radius(const scene_node_t *node);
 static bool draw_select_mesh(draw_history_t *history, mesh_t *mesh, const scene_node_t *node,
                              draw_bounds_t bounds);
 
+/* Test a finite positive cutoff in view space without taking a square root. */
+static bool draw_is_distant(vec3_t centre, float limit_m);
+
 /* Bound the largest scale exactly for perpendicular transformed axes. */
 static float draw_scale(mat4_t world);
 
@@ -157,12 +160,13 @@ static uint32_t draw_texture_order(draw_frame_t *frame, size_t index)
     uint32_t mixed = id * DRAW_HASH;
     size_t slot = (size_t)(((uint64_t)mixed * DRAW_SLOTS) >> DRAW_NAME_BITS);
     /* At most one entry per node. At least half the slots remain empty. */
-    while (frame->owners[slot]) {
+    for (size_t i = 0; i < DRAW_SLOTS && frame->owners[slot]; ++i) {
         uint32_t first = frame->owners[slot] - 1u;
         if (nodes[first].texture.id == id)
             return first;
         slot = (slot + 1) % DRAW_SLOTS;
     }
+    assert(!frame->owners[slot]);
     frame->owners[slot] = (uint32_t)(index + 1);
     return (uint32_t)index;
 }
@@ -187,12 +191,13 @@ static bool draw_select_mesh(draw_history_t *history, mesh_t *mesh, const scene_
     assert(history && mesh);
     assert(node != NULL);
     const scene_detail_t *detail = node->detail;
-    if (!detail) {
+    if (detail && detail->max_distance_m > 0 &&
+        draw_is_distant(bounds.centre, detail->max_distance_m))
+        return false;
+    if (!detail || (detail->count == 0 && detail->min_radius_px == 0)) {
         history->generation = 0;
         return true;
     }
-    if (detail->max_distance_m > 0 && vec_length(bounds.centre) > detail->max_distance_m)
-        return false;
     float radius = bounds.radius_m * draw_scale(node->world);
     float pixels = draw_radius_px(bounds.centre, radius, bounds.focal_px);
     if (pixels < detail->min_radius_px)
@@ -204,6 +209,15 @@ static bool draw_select_mesh(draw_history_t *history, mesh_t *mesh, const scene_
         *mesh = detail->levels[level - 1].mesh;
     }
     return true;
+}
+
+static bool draw_is_distant(vec3_t centre, float limit_m)
+{
+    assert(limit_m > 0);
+    double x = centre.x;
+    double y = centre.y;
+    double z = centre.z;
+    return x * x + y * y + z * z > (double)limit_m * limit_m;
 }
 
 static float draw_scale(mat4_t world)

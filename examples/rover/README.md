@@ -138,7 +138,9 @@ preview takes precedence while both previews are active.
 ## Draw queue and mesh detail
 
 Press **Y** to see through the push crate. It still collides, receives shadows and no
-longer casts one. The fixed crates and the step change mesh as you drive or fly in **C** mode.
+longer casts one. Look for gaps between the boards of the fixed crates and the step.
+The same alpha cutoff removes those gaps from the shadow map. Their meshes change
+as you drive or fly in **C** mode.
 Press **Y** again for ordinary rendering. The simulation always uses the same boxes.
 The HUD lists scene draws, texture binds and visible crates at each level in the order
 fine / trim / box. Gust, shadow and impact notices take priority.
@@ -156,7 +158,7 @@ in a complete package. Lean skips the fine mesh upload and drops trim sooner.
 Use either preset in local play or with `--multiplayer`. For example,
 `rover --multiplayer --lod=lean` or `?multiplayer=1&lod=lean` keeps the convoy
 rows below the mesh counts. Tab still switches seats. The scripted camera tour
-is a separate solo run. Start it without `--multiplayer` or `--self-test`.
+is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
 
 ### Compare the two presets
 

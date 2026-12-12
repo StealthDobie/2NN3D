@@ -66,6 +66,7 @@ typedef struct {
     mesh_t terrain_mesh;
     texture_t rover_tex;
     texture_t crate_tex;
+    texture_t crate_slats;
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
@@ -100,7 +101,7 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host);
 /* Releases the assets owned by the demo. Safe on a zeroed demo. */
 void demo_deinit(demo_t *demo);
 
-/* Loads the optional box meshes once, on demand. A thin package omits the finest mesh.
+/* Loads the preview meshes and cutout texture once. A thin package omits the finest mesh.
  * An initialized demo owns all uploads until demo_deinit, including on load errors.
  * Fails with DEMO_ERR_ARG for missing state, DEMO_ERR_IO or DEMO_ERR_LIMIT for assets. */
 demo_status_t demo_load_detail(demo_t *demo, bool fine);

@@ -29,6 +29,8 @@ static void render_timer_poll(render_timer_t *timer);
 void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                    texture_t texture)
 {
+    assert(renderer && bindings);
+    assert(mesh_is_live(mesh));
     if (texture.id != 0 && bindings->texture != texture.id) {
         texture_bind(texture, RENDER_UNIT_ALBEDO);
         renderer->stats.texture_binds++;

@@ -35,6 +35,7 @@ static const float ROVER_TRIM_PX = 32;
 static const float ROVER_LEAN_PX = 60;
 static const float ROVER_CULL_M = 38;
 static const float ROVER_CULL_PX = 3;
+static const float ROVER_SLAT_CUTOFF = 0.5f;
 static const float ROVER_CRATE_OPACITY = 0.42f;
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
 static const float ROVER_FRAME_MAX_S = 0.25f;
@@ -78,7 +79,7 @@ static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass);
 /* Apply the queue preview only to this frame's interpolated drawables. */
 static rover_status_t rover_queue_preview(rover_t *rover);
 
-/* Replace a visible, stationary crate's mesh in presentation. The simulation is untouched. */
+/* Give a visible, stationary crate slatted sides and mesh levels in presentation. */
 static rover_status_t rover_set_crate(rover_t *rover, size_t node);
 
 /* Count visible crates by submitted level. Requires ROVER_LOD_BOX + 1 zeroed counters. */
@@ -366,10 +367,14 @@ static rover_status_t rover_set_crate(rover_t *rover, size_t node)
         return ROVER_OK;
     const demo_t *demo = &rover->demo;
     mesh_t base = rover->crate_detail.finest ? demo->crate_trim : demo->crate_fine;
-    scene_status_t status = scene_set_drawable(scene, node, base, scene->nodes[node].texture);
-    if (status != SCENE_OK)
-        return ROVER_ERR_DRAW;
-    status = scene_set_detail(scene, node, &rover->crate_detail);
+    scene_material_t slats = scene->nodes[node].material;
+    slats.blend = SCENE_CUTOUT;
+    slats.cutoff = ROVER_SLAT_CUTOFF;
+    scene_status_t status = scene_set_drawable(scene, node, base, demo->crate_slats);
+    if (status == SCENE_OK)
+        status = scene_set_material(scene, node, slats);
+    if (status == SCENE_OK)
+        status = scene_set_detail(scene, node, &rover->crate_detail);
     return status == SCENE_OK ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
