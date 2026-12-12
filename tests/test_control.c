@@ -103,6 +103,8 @@ static bool test_control_play(control_rig_t *rig, const control_test_recording_t
 static void test_control_speed(void);
 /* Traverse a ramp or crest under constant input. */
 static void test_control_ramp(float grade, bool crest);
+/* Leaving support must allow vertical launches and air steering over steep terrain. */
+static void test_control_departure(void);
 /* Latch one scripted edge with a separately recorded held state. */
 static void test_control_press(control_rig_t *rig, bool held);
 /* Try the edge on the given airborne step after walking off a support. */
@@ -127,6 +129,7 @@ void test_control_run(const char *dir)
     test_control_ramp(0.5f, false);
     test_control_ramp(1.5f, false);
     test_control_ramp(0.5f, true);
+    test_control_departure();
     for (unsigned delay = 1; delay <= 5; ++delay)
         test_control_coyote(delay);
     test_control_buffer(3);
@@ -192,6 +195,39 @@ static void test_control_speed(void)
     input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
     test_check(test_control_step(&rig, 1) && test_near(body->velocity_mps.x, 8.7f),
                "external momentum above the target decays under input");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_departure(void)
+{
+    control_rig_t rig;
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    control_tuning_t *t = &rig.control.cfg.tuning;
+    t->snap_m = 0.12f;
+    t->slope_limit_rad = 0.8f;
+    t->max_speed_mps = 4;
+    t->air_accel_mps2 = 12;
+    physics_body_t *body = &rig.physics.bodies[rig.body];
+    test_check(test_control_step(&rig, 1) && body->on_ground, "snap to flat ground");
+    test_check(physics_set_velocity(&rig.physics, rig.body, vec_make(0, 3, 0)) == PHYSICS_OK &&
+               test_control_step(&rig, 1) && !body->on_ground && body->velocity_mps.y > 0,
+               "ground following releases an upward launch");
+
+    terrain_deinit(&rig.terrain);
+    if (!test_check(terrain_init_flat(&rig.terrain, 5, 1, 0) == TERRAIN_OK, "ledge"))
+        return;
+    for (size_t i = 0; i < rig.terrain.grid * rig.terrain.grid; ++i)
+        rig.terrain.height_m[i] = 2 * ((float)(i % rig.terrain.grid) - 2);
+    body->on_ground = true;
+    body->velocity_mps = vec_zero();
+    test_check(test_control_step(&rig, 1) && !body->on_ground &&
+               test_near(vec_length(body->ground_normal), 0), "reject a steep snap across a gap");
+    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
+    test_check(test_control_step(&rig, 1) && test_near(body->velocity_mps.x, 0.2f),
+               "a rejected snap does not block uphill steering in midair");
     test_control_rig_deinit(&rig);
 }
 

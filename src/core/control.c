@@ -156,11 +156,19 @@ control_status_t control_drive(control_t *control, float dt_s)
     vec3_t wish = control_wish_dir(forward, input_axis(cfg->input, cfg->actions.forward),
                                    input_axis(cfg->input, cfg->actions.strafe));
     physics_body_t *body = &cfg->physics->bodies[control->body.slot];
+    /* A launch can follow the previous step's contact. A tangent ascent is still walking. */
+    bool follow = body->on_ground;
+    if (follow && body->velocity_mps.y > 0 &&
+        (t->snap_m > 0 || t->step_height_m > 0 || t->slope_limit_rad > 0)) {
+        vec3_t n = body->ground_normal.y > 0 ? body->ground_normal : vec_up();
+        float tolerance = CONTROL_DIR_MIN * fmaxf(1, vec_length(body->velocity_mps));
+        follow = vec_dot(body->velocity_mps, n) <= tolerance;
+    }
     body->motion = (physics_motion_t){
         .own_friction = t->max_speed_mps > 0,
         .snap_m = t->snap_m,
         .step_height_m = t->step_height_m,
-        .follow_ground = body->on_ground,
+        .follow_ground = follow,
         .walkable_y = t->slope_limit_rad > 0 ? fmaxf(cosf(t->slope_limit_rad), CONTROL_DIR_MIN)
                                               : 0
     };
@@ -237,7 +245,7 @@ static vec3_t control_tangent(vec3_t v, vec3_t normal)
 static void control_walk(physics_body_t *body, const control_tuning_t *t, vec3_t wish,
                          float dt_s)
 {
-    bool air = !body->on_ground;
+    bool air = !body->motion.follow_ground;
     vec3_t normal = body->ground_normal;
     bool slope = body->motion.walkable_y > 0 && normal.y > 0;
     vec3_t v = body->velocity_mps;

@@ -109,13 +109,18 @@ static void test_physics_stair(physics_shape_t shape, float height, bool ceiling
     if (!test_check(ready, "stair setup"))
         return;
     physics_body_t *body = &world.bodies[id];
-    body->velocity_mps.x = 3;
+    body->velocity_mps = vec_make(3, 0, 2);
     body->on_ground = true;
-    body->motion = (physics_motion_t){.step_height_m = 0.25f, .follow_ground = true};
+    body->motion = (physics_motion_t){
+        .step_height_m = 0.25f, .follow_ground = true, .own_friction = true
+    };
     test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "stair motion");
     vec3_t p = scene.nodes[node].position;
+    test_check(test_near(p.z, 2 * PHYSICS_TEST_STEP_S) && test_near(body->velocity_mps.z, 2),
+               "step rejection preserves movement along the side");
     if (height > 0.25f || ceiling)
-        test_check(test_near(p.y, 0.5f) && p.x < 0.01f, "high step or low ceiling blocks");
+        test_check(test_near(p.y, 0.5f) && p.x < 0.01f && !body->on_ground,
+                   "a high step or low ceiling blocks without granting support");
     else
         test_check(test_near(p.y, 0.7f) && p.x > 0.01f && body->on_ground, "climb low step");
 }

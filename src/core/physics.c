@@ -77,9 +77,12 @@ static void physics_integrate_all(physics_world_t *world, vec3_t *positions, flo
 /* Test the horizontal footprint against a box at the candidate position. */
 static bool physics_over_box(const physics_body_t *body, vec3_t centre, vec3_t half,
                              vec3_t box);
-/* Try a supported move up, forward and down without crossing a ceiling. */
+/* Retry a rejected diagonal along the larger component first, breaking ties on X. */
 static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
                                vec3_t *positions, vec3_t before, vec3_t *after);
+/* Check the footprint and headroom. A blocked move leaves the body and endpoint intact. */
+static bool physics_try_step(const physics_world_t *world, physics_body_t *body,
+                             const vec3_t *positions, vec3_t before, vec3_t *after);
 /* Follow nearby walkable ground or resolve only the inward velocity on a steep slope. */
 static void physics_walk_ground(physics_body_t *body, vec3_t *position,
                                 const terrain_t *terrain, float sink);
@@ -364,6 +367,33 @@ static bool physics_over_box(const physics_body_t *body, vec3_t centre, vec3_t h
 static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
                                vec3_t *positions, vec3_t before, vec3_t *after)
 {
+    if (physics_try_step(world, body, positions, before, after))
+        return;
+    vec3_t delta = vec_sub(*after, before);
+    if (delta.x != 0 && delta.z != 0) {
+        bool along_x = fabsf(delta.x) >= fabsf(delta.z);
+        vec3_t x = vec_make(after->x, before.y, before.z);
+        vec3_t z = vec_make(before.x, before.y, after->z);
+        vec3_t slides[] = {along_x ? x : z, along_x ? z : x};
+        for (size_t i = 0; i < sizeof(slides) / sizeof(slides[0]); ++i) {
+            if (!physics_try_step(world, body, positions, before, &slides[i]))
+                continue;
+            *after = slides[i];
+            vec3_t v = body->velocity_mps;
+            body->velocity_mps = after->x == before.x ? vec_make(0, 0, v.z)
+                                                       : vec_make(v.x, 0, 0);
+            return;
+        }
+    }
+    /* A blocked side is not a floor. Require support under the original footprint. */
+    *after = before;
+    body->velocity_mps = vec_zero();
+    (void)physics_try_step(world, body, positions, before, after);
+}
+
+static bool physics_try_step(const physics_world_t *world, physics_body_t *body,
+                             const vec3_t *positions, vec3_t before, vec3_t *after)
+{
     float foot = physics_bottom(before, body);
     float head = before.y + (before.y - foot);
     float floor = foot - fmaxf(body->motion.snap_m, PHYSICS_GAP_MIN);
@@ -390,17 +420,15 @@ static void physics_step_boxes(const physics_world_t *world, physics_body_t *bod
             }
         }
     }
-    if (blocked || (supported && head + (floor - foot) > ceiling + PHYSICS_GAP_MIN)) {
-        *after = before;
-        body->velocity_mps = vec_zero();
-    } else if (supported) {
+    if (blocked || (supported && head + (floor - foot) > ceiling + PHYSICS_GAP_MIN))
+        return false;
+    if (supported) {
         after->y = floor + (before.y - foot);
         body->velocity_mps.y = 0;
-    } else {
-        return;
+        body->on_ground = true;
+        body->ground_normal = vec_up();
     }
-    body->on_ground = true;
-    body->ground_normal = vec_up();
+    return true;
 }
 
 static void physics_walk_ground(physics_body_t *body, vec3_t *position,
@@ -413,10 +441,10 @@ static void physics_walk_ground(physics_body_t *body, vec3_t *position,
     vec3_t normal;
     if (terrain_normal(terrain, &normal, position->x, position->z) != TERRAIN_OK)
         return;
-    body->ground_normal = normal;
     bool steep = normal.y < body->motion.walkable_y;
     if (steep && sink < -PHYSICS_SLOP_M)
         return;
+    body->ground_normal = normal;
     body->on_ground = !steep;
     position->y += sink;
     vec3_t v = body->velocity_mps;
