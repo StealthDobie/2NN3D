@@ -113,15 +113,21 @@ shadow_status_t shadow_fit(shadow_fit_t *out, shadow_cfg_t cfg, vec3_t light_dir
     float pixels = (float)(cfg.size_px ? cfg.size_px : SHADOW_DEFAULT_SIZE);
     float half_y = tanf(lens.fov_y_rad * HALF);
     float diagonal_sq = half_y * half_y * (1 + lens.aspect * lens.aspect);
+    /* Logarithmic splits form a geometric progression. Compute the ratio once.
+     * Blend the two positive contributions without subtracting the larger span. */
+    double step = ((double)cfg.distance_m - lens.near_m) / cfg.cascades;
+    double geometric = lens.near_m;
+    double ratio = 1;
+    if (cfg.split_blend > 0)
+        ratio = pow((double)cfg.distance_m / lens.near_m, 1.0 / cfg.cascades);
     float start = lens.near_m;
     shadow_fit_t fit = {0};
     for (unsigned i = 0; i < cfg.cascades; ++i) {
         float end = cfg.distance_m;
         if (i + 1 < cfg.cascades) {
-            float t = (float)(i + 1) / (float)cfg.cascades;
-            float linear = lens.near_m + t * (cfg.distance_m - lens.near_m);
-            float log_split = lens.near_m * powf(cfg.distance_m / lens.near_m, t);
-            end = linear + cfg.split_blend * (log_split - linear);
+            double linear = lens.near_m + (i + 1) * step;
+            geometric *= ratio;
+            end = (float)((1.0 - cfg.split_blend) * linear + cfg.split_blend * geometric);
         }
         shadow_slice_t *s = &fit.slices[i];
         s->near_m = start;

@@ -7,6 +7,8 @@
 
 /* Exercise every slice corner at arbitrary camera headings, plus scale and grid stability. */
 static void test_fit(void);
+/* Check small logarithmic splits when the uniform interval is much larger. */
+static void test_long_range(void);
 
 static void test_fit(void)
 {
@@ -81,9 +83,26 @@ static void test_fit(void)
 }
 
 
+static void test_long_range(void)
+{
+    shadow_cfg_t cfg = {.cascades = 4, .distance_m = 100000, .split_blend = 1};
+    mat_perspective_t lens = {.near_m = 0.1f, .far_m = cfg.distance_m,
+                              .aspect = 1, .fov_y_rad = 1};
+    shadow_fit_t fit;
+    if (!test_check(shadow_fit(&fit, cfg, vec_up(), lens, mat_identity()) == SHADOW_OK,
+                    "long logarithmic shadow range"))
+        return;
+    /* A million-to-one range advances by sqrt(1000) per split. */
+    const float epsilon = 1e-6f;
+    test_check(fabsf(fit.slices[0].far_m - sqrtf(10)) < epsilon, "near logarithmic split");
+    test_check(fabsf(fit.slices[1].far_m - 100) < epsilon, "middle logarithmic split");
+    test_check(fit.slices[3].far_m == cfg.distance_m, "exact shadow distance");
+}
+
 void test_shadow_run(void)
 {
     test_fit();
+    test_long_range();
     shadow_cfg_t cfg = { .center = {3, 5, 7}, .radius_m = 2, .strength = 1 };
     vec3_t down = vec_make(0, -4, 0);
     mat4_t clip = mat_identity();
