@@ -65,11 +65,19 @@ static physics_status_t physics_validate_body(const physics_world_t *world, size
 /* Rejects a step that cannot run. */
 static physics_status_t physics_validate_step(const physics_world_t *world, float dt_s);
 
-/* Copies root positions out of the scene. Fails when a body is not a root. */
+/* Fills the position array from a borrowed world. Invalid roots fail before integration. */
 static physics_status_t physics_pull(const physics_world_t *world, vec3_t *positions);
 
-/* Writes positions back onto root nodes. */
+/* Reads the current centre from a borrowed scene into a required output.
+ * Returns PHYSICS_ERR_SCENE for a stale reference or a parented node. */
+static physics_status_t physics_read_root(const scene_t *scene, vec3_t *out, nn_ref_t ref);
+
+/* Applies the required solved positions to a borrowed world. Propagates scene write errors. */
 static physics_status_t physics_push(physics_world_t *world, const vec3_t *positions);
+
+/* Writes the centre of a resolved root in the borrowed scene, preserving its pose mode.
+ * Returns PHYSICS_ERR_SCENE if the scene rejects the write. */
+static physics_status_t physics_write_root(scene_t *scene, size_t slot, vec3_t position);
 
 /* Integrates every body. */
 static void physics_integrate_all(physics_world_t *world, vec3_t *positions, float dt_s);
@@ -307,21 +315,29 @@ static physics_status_t physics_validate_step(const physics_world_t *world, floa
 
 static physics_status_t physics_pull(const physics_world_t *world, vec3_t *positions)
 {
-    assert(positions != NULL);
+    assert(world != NULL && positions != NULL);
+    assert(world->count <= PHYSICS_MAX_BODIES);
     for (size_t idx = 0; idx < world->count; idx++) {
-        const scene_t *scene = world->scene;
         const physics_body_t *body = &world->bodies[idx];
-
         if (!body->occupied)
             continue;
-        size_t slot = NN_NONE;
-        if (scene_resolve_ref(scene, &slot, body->node) != SCENE_OK)
-            return PHYSICS_ERR_SCENE;
-        const scene_node_t *node = &scene->nodes[slot];
-        if (!nn_is_none(node->parent))
-            return PHYSICS_ERR_SCENE;
-        positions[idx] = node->position;
+        PHYSICS_TRY(physics_read_root(world->scene, &positions[idx], body->node));
     }
+    return PHYSICS_OK;
+}
+
+static physics_status_t physics_read_root(const scene_t *scene, vec3_t *out, nn_ref_t ref)
+{
+    assert(scene != NULL && out != NULL);
+    size_t slot = NN_NONE;
+    scene_status_t status = scene_resolve_ref(scene, &slot, ref);
+    if (status != SCENE_OK)
+        return PHYSICS_ERR_SCENE;
+    const scene_node_t *node = &scene->nodes[slot];
+    if (!nn_is_none(node->parent))
+        return PHYSICS_ERR_SCENE;
+    /* A frame may run several fixed steps before rebuilding world matrices. */
+    *out = node->pose == SCENE_POSE_MANUAL ? mat_translation(node->local) : node->position;
     return PHYSICS_OK;
 }
 
@@ -352,19 +368,33 @@ static void physics_solve_all(physics_world_t *world, vec3_t *positions)
 
 static physics_status_t physics_push(physics_world_t *world, const vec3_t *positions)
 {
+    assert(world != NULL && positions != NULL);
+    assert(world->count <= PHYSICS_MAX_BODIES);
     for (size_t idx = 0; idx < world->count; idx++) {
         if (!world->bodies[idx].occupied)
             continue;
         /* Sloped terrain and pair impulses can add horizontal speed after integration. */
         physics_clamp_horizontal(&world->bodies[idx]);
         /* physics_pull resolved every live reference. No step phase changes membership. */
-        scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node.slot,
-                                                   positions[idx]);
-
-        if (status != SCENE_OK)
-            return PHYSICS_ERR_SCENE;
+        size_t slot = world->bodies[idx].node.slot;
+        PHYSICS_TRY(physics_write_root(world->scene, slot, positions[idx]));
     }
     return PHYSICS_OK;
+}
+
+static physics_status_t physics_write_root(scene_t *scene, size_t slot, vec3_t position)
+{
+    assert(scene != NULL && slot < scene->count);
+    const scene_node_t *node = &scene->nodes[slot];
+    assert(node->occupied && nn_is_none(node->parent));
+    scene_status_t status = SCENE_OK;
+    if (node->pose == SCENE_POSE_MANUAL) {
+        mat4_t local = mat_replace_translation(node->local, position);
+        status = scene_set_local(scene, slot, local);
+    } else {
+        status = scene_set_position(scene, slot, position);
+    }
+    return status == SCENE_OK ? PHYSICS_OK : PHYSICS_ERR_SCENE;
 }
 
 static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_t gravity,

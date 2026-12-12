@@ -30,6 +30,8 @@ typedef enum {
 } physics_shape_t;
 
 /* node is a scene root. inverse_mass is 0 for a static body.
+ * The centre follows the root's active translation (TRS or manual matrix).
+ * Radii and axis-aligned half extents are world distances, independent of rotation and scale.
  * max_horizontal_mps is 0 when horizontal speed is unlimited.
  * on_ground is set by the last step. */
 typedef struct {
