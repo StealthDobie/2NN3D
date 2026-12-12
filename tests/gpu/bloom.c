@@ -39,6 +39,10 @@ static bool bloom_halo(game_t *game, renderer_t *renderer, render_pass_t pass, b
 static bool bloom_chain(game_t *game, renderer_t *renderer, render_pass_t pass,
                         const render_post_t *vignette);
 
+/* Resolve the bright scene, run FXAA and fill every game slot including pass.post. */
+static bool bloom_antialias(game_t *game, renderer_t *renderer, render_pass_t pass,
+                            const render_post_t *vignette);
+
 gpu_status_t gpu_check_bloom(game_t *game)
 {
     /* Keep the renderer and scene off the WebAssembly stack. */
@@ -59,7 +63,8 @@ gpu_status_t gpu_check_bloom(game_t *game)
               bloom_scene(&scene, &camera, &quad, game->white) &&
               bloom_halo(game, &renderer, pass, true) &&
               bloom_halo(game, &renderer, pass, false) &&
-              bloom_chain(game, &renderer, pass, &vignette);
+              bloom_chain(game, &renderer, pass, &vignette) &&
+              bloom_antialias(game, &renderer, pass, &vignette);
     mesh_deinit(&quad);
     render_post_deinit(&vignette);
     render_deinit(&renderer);
@@ -182,5 +187,52 @@ static bool bloom_chain(game_t *game, renderer_t *renderer, render_pass_t pass,
         return false;
     printf("PASS two resizes, %zu target objects, vignette center %d corner %d\n",
            live, center, corner);
+    return true;
+}
+
+static bool bloom_antialias(game_t *game, renderer_t *renderer, render_pass_t pass,
+                            const render_post_t *vignette)
+{
+    pass.samples = 3;
+    if (render_draw(renderer, &pass) != RENDER_ERR_ARG)
+        return false;
+    pass.force_rgba8 = true;
+    pass.samples = RENDER_MSAA_4X;
+    if (!bloom_read(renderer, &pass, &game->baseline) ||
+        (renderer->max_samples >= RENDER_MSAA_4X && renderer->scene_samples != RENDER_MSAA_4X))
+        return false;
+    printf("RGBA8 MSAA request 4, GL_SAMPLES %d, GL error none\n", (int)renderer->scene_samples);
+
+    pass.force_rgba8 = false;
+    pass.samples = RENDER_MSAA_2X;
+    pass.fxaa = true;
+    pass.env.bloom_strength = 0.1f;
+    if (!bloom_read(renderer, &pass, &game->baseline) ||
+        game->baseline.pixels[CENTER][0] < 225 ||
+        (renderer->scene_target.floating && !game->baseline.pixels[OUTSIDE][0]))
+        return false;
+    int32_t samples = renderer->scene_samples;
+    if (samples > renderer->max_samples || (samples && samples < RENDER_MSAA_2X))
+        return false;
+
+    /* The last stage discards earlier vignette passes and reads the filtered display
+     * image. Both grayscale draws must preserve this achromatic scene byte for byte. */
+    render_stage_t stages[RENDER_GAME_STAGES];
+    for (size_t i = 0; i < RENDER_GAME_STAGES; i++)
+        stages[i] = (render_stage_t){vignette, RENDER_PREVIOUS, 2};
+    stages[RENDER_GAME_STAGES - 1] = (render_stage_t){&game->post, RENDER_DISPLAY, 1};
+    pass.stages = stages;
+    pass.stage_count = RENDER_GAME_STAGES;
+    pass.post = &game->post;
+    pass.time_s = HALF_PERIOD;
+    size_t expected = RENDER_GAME_STAGES + 1;
+    if (renderer->scene_target.floating)
+        expected += 2 * RENDER_BLOOM_LEVELS;
+    if (!bloom_read(renderer, &pass, &game->candidate) || renderer->pool_used != expected ||
+        renderer->scene_samples != samples ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
+        return false;
+    printf("PASS MSAA request 2, GL_SAMPLES %d, FXAA before all game stages, %zu slots\n",
+           (int)samples, renderer->pool_used);
     return true;
 }

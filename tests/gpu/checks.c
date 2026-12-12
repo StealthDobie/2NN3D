@@ -15,7 +15,8 @@ typedef struct {
 
 /* Each row enables just one feature. GPU_OFF is their common bypass. */
 static const gpu_switch_t GPU_SWITCHES[] = {
-    { "shadows", GPU_SHADOW }, { "fog", GPU_FOG }, { "post-processing", GPU_POST }
+    { "shadows", GPU_SHADOW }, { "fog", GPU_FOG }, { "post-processing", GPU_POST },
+    { "MSAA", GPU_MSAA }, { "FXAA", GPU_FXAA }, { "anisotropy", GPU_ANISOTROPY }
 };
 
 typedef struct {
@@ -28,6 +29,8 @@ typedef struct {
 /* Bottom-left coordinates. The crest patch straddles the terrain silhouette. */
 static const gpu_patch_t GPU_SLOPE = { .x = 65, .y = 63, .width = 28, .height = 12 };
 static const gpu_patch_t GPU_CREST = { .x = 52, .y = 99, .width = 42, .height = 36 };
+static const gpu_patch_t GPU_SKY = { .x = 16, .y = 154, .width = 50, .height = 16 };
+static const gpu_patch_t GPU_BOX_EDGE = { .x = 144, .y = 86, .width = 10, .height = 22 };
 static const vec3_t GPU_LUMA = { 0.2126f, 0.7152f, 0.0722f };
 
 /* Exercises every switch, then restores bypass at this viewport size. */
@@ -41,6 +44,12 @@ static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expect
 
 /* Checks one independent enabled capture against the previously captured bypass. */
 static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigned divisor);
+
+/* Compare the block's left silhouette with the two solid colours on either side. */
+static bool gpu_check_msaa(const game_t *game, unsigned divisor);
+
+/* Set, clamp and read back anisotropy on the fixture's mipmapped white texture. */
+static bool gpu_check_anisotropy(texture_t texture);
 
 /* Checks that a named metric meets its condition. Logs the measured count on every platform. */
 static bool gpu_report(const char *label, bool passed, size_t count);
@@ -127,12 +136,26 @@ static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expect
 static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigned divisor)
 {
     assert(game != NULL && divisor > 0);
+    bool anisotropy = feature.effect == GPU_ANISOTROPY;
+    bool passed = !anisotropy || gpu_check_anisotropy(game->white);
     gpu_status_t status = gpu_capture(game, &game->candidate, feature.effect, divisor);
+    if (anisotropy && (texture_set_anisotropy(game->white, 0) != TEXTURE_OK ||
+                       texture_anisotropy(game->white) != 1))
+        return GPU_ERR_RENDER;
     if (status != GPU_OK)
         return status;
     size_t pixels = GPU_PIXELS / (divisor * divisor);
     size_t changed = gpu_changed(&game->baseline, &game->candidate, pixels);
-    bool passed = gpu_report(feature.name, changed > 0, changed);
+    /* The white texture is constant. Filtering it must not change the image. */
+    bool same = anisotropy || (feature.effect == GPU_MSAA && !game->renderer.scene_samples);
+    passed = gpu_report(feature.name, same ? changed == 0 : changed > 0, changed) && passed;
+    if (feature.effect == GPU_MSAA)
+        passed = gpu_check_msaa(game, divisor) && passed;
+    if (feature.effect == GPU_FXAA) {
+        size_t flat = gpu_patch_changes(game, GPU_SKY, divisor);
+        passed = gpu_report("FXAA changes below 10%", changed < pixels / 10, changed) && passed;
+        passed = gpu_report("FXAA flat sky changes", flat == 0, flat) && passed;
+    }
     if (feature.effect == GPU_SHADOW)
         passed = gpu_check_shadow(game, divisor) && passed;
     if (feature.effect == GPU_POST) {
@@ -144,7 +167,68 @@ static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigne
         return status;
     size_t residual = gpu_changed(&game->baseline, &game->candidate, pixels);
     bool restored = gpu_report("repeat after bypass", residual == 0, residual);
+    if (game->renderer.scene_samples || !render_device_ok())
+        return GPU_ERR_RENDER;
     return passed && restored ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_check_msaa(const game_t *game, unsigned divisor)
+{
+    int32_t samples = game->renderer.scene_samples;
+    int32_t limit = game->renderer.max_samples;
+    bool clean = render_device_ok();
+    printf("MSAA request 4, GL_SAMPLES %d, GL_MAX_SAMPLES %d, GL error %s\n",
+           (int)samples, (int)limit, clean ? "none" : "present");
+    if (!clean || samples > limit)
+        return false;
+    if (limit < RENDER_MSAA_2X)
+        return samples == 0;
+    if (!samples) {
+        printf("SKIP MSAA silhouette, no compatible sample count for scene format\n");
+        return game->renderer.scene_target.floating;
+    }
+    if (limit >= RENDER_MSAA_4X && samples != RENDER_MSAA_4X &&
+        !game->renderer.scene_target.floating)
+        return false;
+    size_t off = 0, on = 0;
+    size_t left = GPU_BOX_EDGE.x / divisor;
+    size_t right = (GPU_BOX_EDGE.x + GPU_BOX_EDGE.width) / divisor;
+    size_t bottom = GPU_BOX_EDGE.y / divisor;
+    size_t top = (GPU_BOX_EDGE.y + GPU_BOX_EDGE.height) / divisor;
+    for (size_t y = bottom; y < top; y++) {
+        size_t row = y * (GPU_WIDTH / divisor);
+        /* The ground is green, the block red. Leave margin for display dither. */
+        int hi = game->baseline.pixels[row + left][1] - 2;
+        int lo = game->baseline.pixels[row + right][1] + 2;
+        if (hi <= lo)
+            return false;
+        for (size_t x = left; x < right; x++) {
+            int a = game->baseline.pixels[row + x][1];
+            int b = game->candidate.pixels[row + x][1];
+            off += a > lo && a < hi;
+            on += b > lo && b < hi;
+        }
+    }
+    bool hard = gpu_report("intermediate box pixels off", off == 0, off);
+    bool mixed = gpu_report("intermediate box pixels on", on > 0, on);
+    return hard && mixed;
+}
+
+static bool gpu_check_anisotropy(texture_t texture)
+{
+    float limit = texture_anisotropy_limit();
+    if (texture_anisotropy(texture) != 1 ||
+        texture_set_anisotropy(texture, -1) != TEXTURE_ERR_ARG ||
+        texture_set_anisotropy(texture, NAN) != TEXTURE_ERR_ARG ||
+        texture_set_anisotropy(texture_empty(), 1) != TEXTURE_ERR_ARG ||
+        texture_set_anisotropy(texture, limit + 1) != TEXTURE_OK ||
+        texture_anisotropy(texture) != limit ||
+        texture_set_anisotropy(texture, 8) != TEXTURE_OK)
+        return false;
+    float actual = texture_anisotropy(texture);
+    printf("anisotropy request 8, limit %.1f, readback %.1f%s\n", limit, actual,
+           limit == 1 ? " (extension unavailable)" : "");
+    return actual == fminf(8, limit) && render_device_ok();
 }
 
 static bool gpu_report(const char *label, bool passed, size_t count)

@@ -120,6 +120,8 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
         return GPU_ERR_SCENE;
     render_pass_t pass = {
         .scene = &game->scene, .camera = &game->camera, .env = GPU_ENV,
+        .samples = (effects & GPU_MSAA) ? RENDER_MSAA_4X : 0,
+        .fxaa = (effects & GPU_FXAA) != 0,
         .measure_gpu = (effects & GPU_TIMER) != 0,
         .measure_stages = (effects & GPU_STAGE_TIMES) != 0,
         .post = (effects & GPU_POST) ? &game->post : NULL,

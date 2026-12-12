@@ -10,6 +10,7 @@
 #include "gl.h"
 #include "glsl.h"
 #include "render_post.h"
+#include "render_aa.h"
 #include "render_metrics.h"
 #include "render_units.h"
 
@@ -119,6 +120,7 @@ render_status_t render_output_init(renderer_t *renderer)
     render_status_t status = render_post_init(output, RENDER_OUTPUT_FRAGMENT);
     if (status != RENDER_OK)
         return status;
+    glGetIntegerv(GL_MAX_SAMPLES, &renderer->max_samples);
     renderer->output_exposure = shader_uniform(output->shader, "u_exposure");
     renderer->output_tone = shader_uniform(output->shader, "u_tone");
 #ifdef __EMSCRIPTEN__
@@ -174,11 +176,12 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     }
     if (status == RENDER_OK)
         status = render_prepare(renderer, pass);
+    if (status == RENDER_OK)
+        status = render_aa_begin(renderer, pass);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)*out_destination);
         return status;
     }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene->framebuffer);
     return RENDER_OK;
 }
 
@@ -227,8 +230,11 @@ static render_status_t render_prepare(renderer_t *renderer, const render_pass_t 
             status = render_pool_take(renderer, pass, 1u << level, true);
         }
     }
-    if (status == RENDER_OK && (pass->post != NULL || pass->stage_count != 0))
+    bool game = pass->post != NULL || pass->stage_count != 0;
+    if (status == RENDER_OK && (game || pass->fxaa))
         status = render_target_fit(renderer, &renderer->post_target, pass, false, false);
+    if (status == RENDER_OK && game && pass->fxaa)
+        status = render_pool_take(renderer, pass, 1, false);
     for (size_t i = 0; i < pass->stage_count && status == RENDER_OK; i++) {
         if (i + 1 < pass->stage_count || pass->post != NULL)
             status = render_pool_take(renderer, pass, pass->stages[i].divisor, false);
@@ -327,6 +333,7 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
                          int32_t destination)
 {
     assert(renderer != NULL && pass != NULL && renderer->scene_target.color != 0);
+    render_aa_resolve(renderer);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     renderer->stats.stages_requested = pass->measure_stages;
@@ -342,18 +349,28 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
 
     size_t count = pass->stage_count + (pass->post != NULL);
     bool timing = render_group_begin(renderer, PERF_OUTPUT);
-    GLuint target = count ? renderer->post_target.framebuffer : (GLuint)destination;
+    GLuint target = count || pass->fxaa ? renderer->post_target.framebuffer : (GLuint)destination;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
     render_bind_program(renderer, renderer->output.shader);
     glUniform1f(renderer->output_exposure, pass->env.exposure);
     glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
     render_triangle(renderer, &renderer->output, scene);
+    GLuint display = renderer->post_target.color;
+    if (pass->fxaa) {
+        render_link_t aa = {
+            .program = &renderer->fxaa,
+            .source = display,
+            .target = count ? &renderer->pool[next++] : NULL
+        };
+        render_game_link(renderer, pass, aa, (GLuint)destination);
+        if (aa.target != NULL)
+            display = aa.target->color;
+    }
     if (timing)
         render_timer_end(&renderer->stage_timers[PERF_OUTPUT]);
 
     if (count > 0) {
         timing = render_group_begin(renderer, PERF_EFFECTS);
-        GLuint display = renderer->post_target.color;
         GLuint previous = display;
         for (size_t i = 0; i < count; i++) {
             render_stage_t stage = i < pass->stage_count ? pass->stages[i] :
@@ -399,6 +416,7 @@ void render_output_deinit(renderer_t *renderer)
     render_target_deinit(renderer, &renderer->scene_target);
     render_post_deinit(&renderer->downsample);
     render_post_deinit(&renderer->upsample);
+    render_aa_deinit(renderer);
     render_post_deinit(&renderer->output);
     renderer->pool_used = 0;
     assert(renderer->target_objects == 0);

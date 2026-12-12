@@ -14,9 +14,12 @@
 #include "nn3d/skybox.h"
 
 enum {
+    RENDER_MSAA_2X = 2,
+    RENDER_MSAA_4X = 4,
     RENDER_BLOOM_LEVELS = 5,
     RENDER_GAME_STAGES = 4,
-    RENDER_POOL_TARGETS = 2 * RENDER_BLOOM_LEVELS + RENDER_GAME_STAGES,
+    /* One additional display image when FXAA precedes a game stage. */
+    RENDER_POOL_TARGETS = 2 * RENDER_BLOOM_LEVELS + RENDER_GAME_STAGES + 1,
     RENDER_CIRCLE_SEGMENTS = 16,
     RENDER_RINGS = 3,
     RENDER_RING_VERTS = RENDER_CIRCLE_SEGMENTS * 2,
@@ -88,6 +91,18 @@ typedef struct {
     int32_t height_px;
 } render_target_t;
 
+/* Independent multisample renderbuffers. Resolve colour only into the scene texture. */
+typedef struct {
+    uint32_t framebuffer;
+    uint32_t color;
+    uint32_t depth;
+    bool floating;
+    int32_t width_px;
+    int32_t height_px;
+    int32_t requested;
+    int32_t actual;
+} render_msaa_t;
+
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
  * there is none. draw_colliders adds the body wireframe after the meshes. */
@@ -108,6 +123,8 @@ typedef struct {
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
+    uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
+    bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
@@ -137,6 +154,10 @@ typedef struct {
     int32_t first_level;
     int32_t detail_sampler;
     int32_t blend_weight;
+    int32_t max_samples; /* Device limit. Some formats support fewer counts. */
+    int32_t scene_samples; /* Active draw sample count. Zero when bypassed. */
+    render_msaa_t msaa;
+    render_post_t fxaa;
     render_target_t scene_target;
     render_target_t post_target;
     render_post_t output;
@@ -197,7 +218,7 @@ void render_post_deinit(render_post_t *post);
 
 /* Draws the sky when the pass has one, then visible scene meshes, then
  * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, or an empty or oversized viewport.
+ * pass, scene, or camera, an invalid sample count, or an empty or oversized viewport.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

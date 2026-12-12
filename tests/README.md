@@ -4,6 +4,15 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
+display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
+intermediate colours. FXAA must change some pixels, fewer than 10% of the image, and preserve
+the flat sky patch byte for byte. The texture stays white at all filter settings, so this
+check reads the parameter back, including a request beyond the reported limit and a reset.
+The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
+reports supported counts separately for each colour and depth format. A request for two
+samples may be rounded up to four. A format with no shared count bypasses multisampling.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel

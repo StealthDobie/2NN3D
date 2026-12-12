@@ -1,12 +1,21 @@
 /* texture.c: owns image-file decoding and GPU texture objects. */
 
+#include <math.h>
 #include <stdlib.h>
+#include <string.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5_webgl.h>
+#endif
 
 #include "gl.h"
 #include "stb_image.h"
 #include "nn3d/texture.h"
 
 enum {
+    /* Shared EXT and ARB tokens, absent from some core headers. */
+    TEXTURE_ANISOTROPY = 0x84FE,
+    TEXTURE_ANISOTROPY_LIMIT = 0x84FF,
     TEXTURE_MAX_DIM_PX = 4096,
     TEXTURE_CHANNELS = 4
 };
@@ -24,6 +33,9 @@ typedef struct {
     int32_t width_px;
     int32_t height_px;
 } texture_image_t;
+
+/* Check the current context on asset setup. Never cache support across contexts. */
+static bool texture_has_anisotropy(void);
 
 /* Decodes an image to owned RGBA pixels. The caller frees pixels. */
 static texture_status_t texture_decode(const char *path, texture_image_t *out_image);
@@ -108,6 +120,63 @@ texture_status_t texture_load_cube(texture_t *out_texture, const char *const *pa
     glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
     texture_set_clamp(GL_TEXTURE_CUBE_MAP);
     return TEXTURE_OK;
+}
+
+static bool texture_has_anisotropy(void)
+{
+#ifdef __EMSCRIPTEN__
+    return emscripten_webgl_enable_extension(emscripten_webgl_get_current_context(),
+                                             "EXT_texture_filter_anisotropic");
+#else
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; i++) {
+        const char *name = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (name && (strcmp(name, "GL_EXT_texture_filter_anisotropic") == 0 ||
+                     strcmp(name, "GL_ARB_texture_filter_anisotropic") == 0))
+            return true;
+    }
+    return false;
+#endif
+}
+
+float texture_anisotropy_limit(void)
+{
+    float limit = 1;
+    if (texture_has_anisotropy())
+        glGetFloatv(TEXTURE_ANISOTROPY_LIMIT, &limit);
+    return limit;
+}
+
+texture_status_t texture_set_anisotropy(texture_t texture, float requested)
+{
+    if (!texture_is_live(texture) || texture.width_px <= 0 || texture.height_px <= 0 ||
+        !isfinite(requested) || requested < 0)
+        return TEXTURE_ERR_ARG;
+    float limit = texture_anisotropy_limit();
+    if (limit <= 1)
+        return TEXTURE_OK;
+    GLint previous = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+    glBindTexture(GL_TEXTURE_2D, texture.id);
+    glTexParameterf(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, fminf(limit, fmaxf(1, requested)));
+    glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
+    return TEXTURE_OK;
+}
+
+float texture_anisotropy(texture_t texture)
+{
+    if (!texture_is_live(texture) || texture.width_px <= 0 || texture.height_px <= 0)
+        return 0;
+    if (!texture_has_anisotropy())
+        return 1;
+    GLint previous = 0;
+    float value = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+    glBindTexture(GL_TEXTURE_2D, texture.id);
+    glGetTexParameterfv(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, &value);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
+    return value;
 }
 
 void texture_bind(texture_t texture, uint32_t unit)

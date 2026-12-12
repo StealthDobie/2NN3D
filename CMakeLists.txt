@@ -120,6 +120,7 @@ add_library(nn3d STATIC
     src/gfx/render_metrics.c
     src/gfx/render.c
     src/gfx/render_post.c
+    src/gfx/render_aa.c
     src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )

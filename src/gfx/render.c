@@ -347,6 +347,8 @@ static render_status_t render_validate(const render_pass_t *pass)
         !isfinite(env->sky_intensity) || env->sky_intensity < 0 ||
         !isfinite(env->ambient) || env->ambient < 0 ||
         !isfinite(env->bloom_strength) || env->bloom_strength < 0 || env->bloom_strength > 1 ||
+        (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
+         pass->samples != RENDER_MSAA_4X) ||
         !isfinite(pass->time_s) || pass->stage_count > RENDER_GAME_STAGES ||
         (pass->stage_count != 0 && pass->stages == NULL) ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
