@@ -6,6 +6,9 @@
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 
+enum { GPU_TILE_PX = 512 };
+static const float GPU_SHADOW_DISTANCE_M = 30;
+static const float GPU_SPLIT_BLEND = 0.5f;
 static const window_cfg_t GPU_WINDOW = {
     .title = "nn3d renderer checks", .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT
 };
@@ -123,13 +126,14 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     };
     if (effects & GPU_CASCADES) {
         pass.env.shadow.cascades = SHADOW_MAX_CASCADES;
-        pass.env.shadow.size_px = 512;
-        pass.env.shadow.distance_m = 30;
-        pass.env.shadow.split_blend = 0.5f;
+        pass.env.shadow.size_px = GPU_TILE_PX;
+        pass.env.shadow.distance_m = GPU_SHADOW_DISTANCE_M;
+        pass.env.shadow.split_blend = GPU_SPLIT_BLEND;
         pass.env.shadow.debug_cascades = (effects & GPU_CASCADE_TINT) != 0;
     }
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
+    pass.env.shadow.filtered = (effects & GPU_FILTER) != 0;
     if (render_draw(&game->renderer, &pass) != RENDER_OK)
         return GPU_ERR_RENDER;
     return GPU_OK;

@@ -11,6 +11,7 @@
 
 #include "demo_actions.h"
 #include "course.h"
+#include "windsock.h"
 
 typedef enum {
     DEMO_OK = 0,
@@ -21,6 +22,14 @@ typedef enum {
     DEMO_ERR_PHYSICS = -5,
     DEMO_ERR_CAMERA = -6
 } demo_status_t;
+
+/* F5 cycles independent of the F3 filter selection. */
+typedef enum {
+    DEMO_SHADOW_FIXED = 0,
+    DEMO_SHADOW_FITTED,
+    DEMO_SHADOW_TINT,
+    DEMO_SHADOW_COUNT
+} demo_shadow_mode_t;
 
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
@@ -62,7 +71,8 @@ typedef struct {
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
-    size_t mast;
+    windsock_t windsock;
+    nn_ref_t wind_nodes[WINDSOCK_BANDS];
     size_t camera_node;
     demo_slot_t player;
     demo_slot_t props[COURSE_MAX_PROPS];
@@ -71,10 +81,14 @@ typedef struct {
     float dust_delay_s;
     bool chase;
     bool show_colliders;
+    bool filtered_shadows;
+    demo_shadow_mode_t shadow_mode;
+    bool cascade_notice;
+    float shadow_notice_s;
 } demo_t;
 
-/* Sky colour, sun direction, and collider line colour for the demo. */
-render_env_t demo_env(void);
+/* Returns the lighting with the selected shadows. NULL selects the defaults. */
+render_env_t demo_env(const demo_t *demo);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
  * Fails with DEMO_ERR_ARG when a host pointer is NULL.
@@ -102,6 +116,9 @@ demo_status_t demo_rebuild(demo_t *demo);
 
 /* Restores the chase-camera spawn. */
 demo_status_t demo_reset(demo_t *demo);
+
+/* Select the camera and its controls on an initialized demo, without an audio cue. */
+demo_status_t demo_set_chase(demo_t *demo, bool chase);
 
 /* True while the camera is parented to the player. */
 bool demo_is_chasing(const demo_t *demo);

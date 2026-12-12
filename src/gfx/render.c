@@ -289,6 +289,7 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_debug = shader_uniform(renderer->mesh, "u_shadow_debug");
     renderer->mesh_shadow_transform = shader_uniform(renderer->mesh, "u_shadow_transform[0]");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
+    renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
     renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");

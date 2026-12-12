@@ -1,118 +1,258 @@
 /* test_shadow.c: checks the light-space volume without a graphics context. */
 
+#include <assert.h>
 #include <math.h>
 
 #include "nn3d/shadow.h"
 #include "test.h"
 
-/* Exercise every slice corner at arbitrary camera headings, plus scale and grid stability. */
-static void test_fit(void);
+enum {
+    TEST_SHADOW_STEPS = 32,
+    TEST_SHADOW_NEAR = 1,
+    TEST_SHADOW_RIGHT = 2,
+    TEST_SHADOW_TOP = 4,
+    TEST_SHADOW_CORNERS = 8
+};
+static const float TEST_SHADOW_HALF = 0.5f;
+static const float TEST_SHADOW_MOVE = 0.8f;
+static const float TEST_SHADOW_PITCH = 0.1f;
+static const float TEST_SHADOW_ROLL = -0.5f;
+static const float TEST_SHADOW_TEXEL_EPS = 0.001f;
+static const double TEST_SHADOW_SPLIT_EPS = 1e-6;
+static const vec3_t TEST_SHADOW_EYE = {.x = -200, .y = 40, .z = 300};
+static const shadow_cfg_t TEST_SHADOW_LONG_RANGE = {
+    .cascades = SHADOW_MAX_CASCADES, .distance_m = 100000, .split_blend = 1
+};
+static const mat_perspective_t TEST_SHADOW_LONG_LENS = {
+    .near_m = 0.1f, .aspect = 1, .fov_y_rad = 1
+};
+static const shadow_cfg_t TEST_SHADOW_CASCADES = {
+    .cascades = SHADOW_MAX_CASCADES, .distance_m = 150, .split_blend = 0.65f,
+    .size_px = SHADOW_DEFAULT_SIZE
+};
+static const mat_perspective_t TEST_SHADOW_LENS = {
+    .near_m = 0.1f, .far_m = 500, .aspect = 1.8f, .fov_y_rad = 1.2f
+};
+static const vec3_t TEST_SHADOW_SUN = {.x = 1, .y = -4, .z = 1};
+
+/* Project all near and far corners into the fitted light volume. */
+static void test_shadow_corners(const shadow_slice_t *slice, shadow_camera_t camera);
+
+/* Calculate one blended split directly, independent of the geometric progression. */
+static double test_shadow_expected(shadow_cfg_t cfg, float near_m, size_t edge);
+
+/* Check the intervals for one view and a given number of cascades. */
+static void test_shadow_range(shadow_cfg_t cfg, shadow_camera_t camera);
+
+/* A turn leaves extents fixed and a sub-texel move crosses at most one grid cell. */
+static void test_shadow_grid(void);
+
+/* Verify one displacement in units of the original cascade's texel. */
+static void test_shadow_move(const shadow_slice_t *slice, size_t index);
+
+/* A snapped coordinate stays put or advances one texel in either direction. */
+static bool test_shadow_is_step(float texels);
+
+/* Space between the receiver bound and the light plane can hold a tall caster. */
+static void test_shadow_extension(const shadow_slice_t *slice);
+
+/* Invalid inputs fail without changing the caller's last successful fit. */
+static void test_shadow_invalid_fit(void);
+
 /* Check small logarithmic splits when the uniform interval is much larger. */
-static void test_long_range(void);
+static void test_shadow_long_range(void);
 
-static void test_fit(void)
-{
-    shadow_cfg_t cfg = {
-        .cascades = 4, .distance_m = 150, .split_blend = 0.65f, .size_px = 1024
-    };
-    mat_perspective_t lens = { .near_m = 0.1f, .far_m = 500, .aspect = 1.8f, .fov_y_rad = 1.2f };
-    vec3_t sun = vec_make(1, -4, 1);
-    mat4_t base = mat_identity();
-    shadow_fit_t ref = {0};
-    if (!test_check(shadow_fit(&ref, cfg, sun, lens, base) == SHADOW_OK, "fit cascade range"))
-        return;
-    shadow_fit_t f;
-    for (unsigned n = 2; n <= 4; ++n) {
-        cfg.cascades = n;
-        for (unsigned j = 0; j <= 32; ++j) {
-            cfg.split_blend = (float)j / 32;
-            mat4_t cam = mat_from_trs(vec_make(-200, 40, 300), vec_make(0.1f * (float)j,
-                                      (float)j, -0.5f), vec_make(1, 1, 1));
-            if (!test_check(shadow_fit(&f, cfg, sun, lens, cam) == SHADOW_OK, "turning view"))
-                return;
-            float prev = lens.near_m;
-            for (unsigned i = 0; i < n; ++i) {
-                const shadow_slice_t *s = &f.slices[i];
-                test_check(s->near_m == prev && s->far_m > prev, "ordered cascade splits");
-                prev = s->far_m;
-                for (unsigned k = 0; k < 8; ++k) {
-                    float d = k & 1 ? s->near_m : s->far_m;
-                    float y = d * tanf(lens.fov_y_rad * 0.5f);
-                    float x = lens.aspect * y;
-                    vec3_t local = vec_make(k & 2 ? x : -x, k & 4 ? y : -y, -d);
-                    vec3_t uv = mat_mul_point(s->clip, mat_mul_point(cam, local));
-                    test_check(fabsf(uv.x) <= 1 && fabsf(uv.y) <= 1 && fabsf(uv.z) <= 1,
-                               "frustum corner inside cascade");
-                }
-            }
-            test_check(prev == cfg.distance_m, "exact far coverage");
-        }
-    }
-    cfg.split_blend = 0.65f;
-    if (!test_check(shadow_fit(&f, cfg, sun, lens, mat_rotate_y(1)) == SHADOW_OK, "yaw"))
-        return;
-    for (unsigned i = 0; i < cfg.cascades; ++i) {
-        const shadow_slice_t *r = &ref.slices[i];
-        test_check(f.slices[i].radius_m == r->radius_m, "fixed extent under rotation");
-        shadow_fit_t moved;
-        mat4_t shift = mat_translate(vec_make(r->texel_m * 0.8f, 0, 0));
-        if (!test_check(shadow_fit(&moved, cfg, sun, lens, shift) == SHADOW_OK, "grid move"))
-            return;
-        vec3_t p = mat_mul_point(moved.slices[i].clip, r->center);
-        float x = p.x * 0.5f * (float)cfg.size_px;
-        float y = p.y * 0.5f * (float)cfg.size_px;
-        test_check(fabsf(roundf(x) - x) < 0.001f && fabsf(roundf(y) - y) < 0.001f &&
-                   fabsf(x) < 1.001f && fabsf(y) < 1.001f, "whole shadow texel shift");
-    }
-    mat4_t broken = base;
-    broken.m[8] = 1;
-    broken.m[10] = 0;
-    test_check(shadow_fit(&ref, cfg, sun, lens, broken) == SHADOW_ERR_ARG, "invalid camera");
-    cfg.size_px = 1;
-    test_check(shadow_fit(&ref, cfg, sun, lens, base) == SHADOW_ERR_ARG, "no snapping margin");
-    cfg.size_px = 0;
-    cfg.cascades = 1;
-    test_check(shadow_fit(&ref, cfg, sun, lens, base) == SHADOW_ERR_ARG, "invalid count");
-    cfg.cascades = 3;
-    cfg.distance_m = 501;
-    test_check(shadow_fit(&ref, cfg, sun, lens, base) == SHADOW_ERR_ARG, "beyond camera");
-    cfg.distance_m = 150;
-    cfg.split_blend = NAN;
-    test_check(shadow_fit(&ref, cfg, sun, lens, base) == SHADOW_ERR_ARG, "invalid blend");
-    test_check(ref.slices[3].far_m == 150, "failed fit leaves prior output intact");
-}
-
-
-static void test_long_range(void)
-{
-    shadow_cfg_t cfg = {.cascades = 4, .distance_m = 100000, .split_blend = 1};
-    mat_perspective_t lens = {.near_m = 0.1f, .far_m = cfg.distance_m,
-                              .aspect = 1, .fov_y_rad = 1};
-    shadow_fit_t fit;
-    if (!test_check(shadow_fit(&fit, cfg, vec_up(), lens, mat_identity()) == SHADOW_OK,
-                    "long logarithmic shadow range"))
-        return;
-    /* A million-to-one range advances by sqrt(1000) per split. */
-    const float epsilon = 1e-6f;
-    test_check(fabsf(fit.slices[0].far_m - sqrtf(10)) < epsilon, "near logarithmic split");
-    test_check(fabsf(fit.slices[1].far_m - 100) < epsilon, "middle logarithmic split");
-    test_check(fit.slices[3].far_m == cfg.distance_m, "exact shadow distance");
-}
+/* Original fixed-cube behaviour and validation remain available. */
+static void test_shadow_fixed(void);
 
 void test_shadow_run(void)
 {
-    test_fit();
-    test_long_range();
-    shadow_cfg_t cfg = { .center = {3, 5, 7}, .radius_m = 2, .strength = 1 };
-    vec3_t down = vec_make(0, -4, 0);
+    shadow_cfg_t cascades = TEST_SHADOW_CASCADES;
+    for (uint32_t count = SHADOW_MIN_CASCADES; count <= SHADOW_MAX_CASCADES; ++count) {
+        cascades.cascades = count;
+        for (size_t i = 0; i <= TEST_SHADOW_STEPS; ++i) {
+            cascades.split_blend = (float)i / (float)TEST_SHADOW_STEPS;
+            vec3_t rotation = vec_make(TEST_SHADOW_PITCH * (float)i, (float)i,
+                                       TEST_SHADOW_ROLL);
+            mat4_t world = mat_from_trs(TEST_SHADOW_EYE, rotation, vec_make(1, 1, 1));
+            shadow_camera_t camera = {.lens = TEST_SHADOW_LENS, .world = world};
+            test_shadow_range(cascades, camera);
+        }
+    }
+    test_shadow_grid();
+    test_shadow_invalid_fit();
+    test_shadow_long_range();
+    test_shadow_fixed();
+}
+
+static void test_shadow_corners(const shadow_slice_t *slice, shadow_camera_t camera)
+{
+    assert(slice != NULL);
+    for (uint32_t k = 0; k < TEST_SHADOW_CORNERS; ++k) {
+        float depth = k & TEST_SHADOW_NEAR ? slice->near_m : slice->far_m;
+        float y = depth * tanf(camera.lens.fov_y_rad * TEST_SHADOW_HALF);
+        float x = camera.lens.aspect * y;
+        vec3_t local = vec_make(k & TEST_SHADOW_RIGHT ? x : -x,
+                                k & TEST_SHADOW_TOP ? y : -y, -depth);
+        vec3_t clip = mat_mul_point(slice->clip, mat_mul_point(camera.world, local));
+        test_check(fabsf(clip.x) <= 1 && fabsf(clip.y) <= 1 && fabsf(clip.z) <= 1,
+                   "frustum corner inside cascade");
+    }
+}
+
+static void test_shadow_range(shadow_cfg_t cfg, shadow_camera_t camera)
+{
+    shadow_fit_t fit = {0};
+    shadow_status_t status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    if (!test_check(status == SHADOW_OK, "turning view"))
+        return;
+    float previous = camera.lens.near_m;
+    for (size_t i = 0; i < cfg.cascades; ++i) {
+        const shadow_slice_t *slice = &fit.slices[i];
+        test_check(slice->near_m == previous && slice->far_m > previous, "ordered splits");
+        double expected = test_shadow_expected(cfg, camera.lens.near_m, i + 1);
+        test_check(fabs(slice->far_m / expected - 1) < TEST_SHADOW_SPLIT_EPS,
+                   "uniform to logarithmic blend");
+        test_shadow_corners(slice, camera);
+        previous = slice->far_m;
+    }
+    test_check(previous == cfg.distance_m, "exact far coverage");
+}
+
+static double test_shadow_expected(shadow_cfg_t cfg, float near_m, size_t edge)
+{
+    assert(edge > 0 && edge <= cfg.cascades && near_m > 0);
+    double fraction = (double)edge / cfg.cascades;
+    double linear = near_m + fraction * ((double)cfg.distance_m - near_m);
+    double log_end = near_m * pow((double)cfg.distance_m / near_m, fraction);
+    return linear + cfg.split_blend * (log_end - linear);
+}
+
+static void test_shadow_grid(void)
+{
+    shadow_camera_t camera = { .lens = TEST_SHADOW_LENS, .world = mat_identity() };
+    shadow_fit_t original = {0};
+    shadow_fit_t rotated = {0};
+    shadow_cfg_t cfg = TEST_SHADOW_CASCADES;
+    shadow_status_t status = shadow_fit(&original, cfg, TEST_SHADOW_SUN, camera);
+    if (!test_check(status == SHADOW_OK, "fit range"))
+        return;
+    camera.world = mat_rotate_y(1);
+    status = shadow_fit(&rotated, cfg, TEST_SHADOW_SUN, camera);
+    if (!test_check(status == SHADOW_OK, "yaw"))
+        return;
+    for (size_t i = 0; i < TEST_SHADOW_CASCADES.cascades; ++i) {
+        const shadow_slice_t *slice = &original.slices[i];
+        test_check(rotated.slices[i].radius_m == slice->radius_m, "fixed extent under rotation");
+        test_shadow_move(slice, i);
+        test_shadow_extension(slice);
+    }
+}
+
+static void test_shadow_move(const shadow_slice_t *slice, size_t index)
+{
+    assert(slice != NULL && index < TEST_SHADOW_CASCADES.cascades);
+    shadow_fit_t moved = {0};
+    shadow_camera_t camera = {
+        .lens = TEST_SHADOW_LENS,
+        .world = mat_translate(vec_make(slice->texel_m * TEST_SHADOW_MOVE, 0, 0))
+    };
+    shadow_status_t status = shadow_fit(&moved, TEST_SHADOW_CASCADES, TEST_SHADOW_SUN, camera);
+    if (!test_check(status == SHADOW_OK, "grid move"))
+        return;
+    vec3_t p = mat_mul_point(moved.slices[index].clip, slice->center);
+    float x = p.x * TEST_SHADOW_HALF * (float)TEST_SHADOW_CASCADES.size_px;
+    float y = p.y * TEST_SHADOW_HALF * (float)TEST_SHADOW_CASCADES.size_px;
+    test_check(test_shadow_is_step(x) && test_shadow_is_step(y), "whole shadow texel shift");
+}
+
+static bool test_shadow_is_step(float texels)
+{
+    float closest = roundf(texels);
+    return fabsf(closest) <= 1 && fabsf(closest - texels) < TEST_SHADOW_TEXEL_EPS;
+}
+
+static void test_shadow_extension(const shadow_slice_t *slice)
+{
+    assert(slice != NULL);
+    /* Receiver sphere ends at center on the light-facing side. */
+    vec3_t radius = vec_scale(vec_normalize(TEST_SHADOW_SUN), slice->radius_m);
+    vec3_t caster = vec_sub(slice->center, radius);
+    vec3_t clip = mat_mul_point(slice->clip, caster);
+    test_check(test_near(clip.z, -0.5f), "one radius behind receivers remains inside");
+    vec3_t beyond = vec_sub(caster, vec_add(radius, radius));
+    test_check(mat_mul_point(slice->clip, beyond).z < -1, "caster extension is bounded");
+}
+
+static void test_shadow_invalid_fit(void)
+{
+    shadow_cfg_t cfg = TEST_SHADOW_CASCADES;
+    shadow_camera_t camera = { .lens = TEST_SHADOW_LENS, .world = mat_identity() };
+    shadow_fit_t fit = {0};
+    shadow_status_t status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    if (!test_check(status == SHADOW_OK, "valid reference fit"))
+        return;
+    camera.world.m[8] = 1;
+    camera.world.m[10] = 0;
+    status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    test_check(status == SHADOW_ERR_ARG, "invalid camera");
+    camera.world = mat_identity();
+    camera.world.m[MAT_ORDER - 1] = 1;
+    status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    test_check(status == SHADOW_ERR_ARG, "projective camera");
+    camera.world = mat_identity();
+    cfg.size_px = 1;
+    status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    test_check(status == SHADOW_ERR_ARG, "no snapping margin");
+    cfg.size_px = 0;
+    cfg.cascades = 1;
+    status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    test_check(status == SHADOW_ERR_ARG, "invalid count");
+    cfg.cascades = SHADOW_MAX_CASCADES;
+    cfg.distance_m = TEST_SHADOW_LENS.far_m + 1;
+    status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    test_check(status == SHADOW_ERR_ARG, "beyond camera");
+    cfg.distance_m = nextafterf(TEST_SHADOW_LENS.near_m, TEST_SHADOW_LENS.far_m);
+    status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    test_check(status == SHADOW_ERR_ARG, "collapsed intervals");
+    cfg.distance_m = TEST_SHADOW_CASCADES.distance_m;
+    cfg.split_blend = NAN;
+    status = shadow_fit(&fit, cfg, TEST_SHADOW_SUN, camera);
+    test_check(status == SHADOW_ERR_ARG, "invalid blend");
+    test_check(fit.slices[3].far_m == TEST_SHADOW_CASCADES.distance_m, "failure preserves fit");
+}
+
+static void test_shadow_long_range(void)
+{
+    shadow_cfg_t cfg = TEST_SHADOW_LONG_RANGE;
+    mat_perspective_t lens = TEST_SHADOW_LONG_LENS;
+    lens.far_m = cfg.distance_m;
+    shadow_fit_t fit = {0};
+    shadow_camera_t camera = { .lens = lens, .world = mat_identity() };
+    shadow_status_t status = shadow_fit(&fit, cfg, vec_up(), camera);
+    if (!test_check(status == SHADOW_OK, "long logarithmic shadow range"))
+        return;
+    /* A million-to-one range advances by sqrt(1000) per split. */
+    test_check(fabsf(fit.slices[0].far_m - sqrtf(10)) < TEST_SHADOW_SPLIT_EPS,
+               "near logarithmic split");
+    test_check(fabsf(fit.slices[1].far_m - 100) < TEST_SHADOW_SPLIT_EPS,
+               "middle logarithmic split");
+    test_check(fit.slices[3].far_m == cfg.distance_m, "exact shadow distance");
+}
+
+static void test_shadow_fixed(void)
+{
+    shadow_cfg_t cfg = { .center = {.x = 3, .y = 5, .z = 7}, .radius_m = 2, .strength = 1 };
+    const vec3_t down = {.y = -4};
     mat4_t clip = mat_identity();
-    if (!test_check(shadow_projection(&clip, cfg, down) == SHADOW_OK, "vertical light basis"))
+    shadow_status_t status = shadow_projection(&clip, cfg, down);
+    if (!test_check(status == SHADOW_OK, "vertical light basis"))
         return;
     test_check(test_near_vec(mat_mul_point(clip, cfg.center), vec_zero()),
                "world centre maps to 0");
-    vec3_t far = vec_add(cfg.center, vec_make(0, -2, 0));
+    vec3_t far = vec_add(cfg.center, vec_make(0, -cfg.radius_m, 0));
     test_check(test_near_vec(mat_mul_point(clip, far), vec_make(0, 0, 1)), "far light plane");
-    vec3_t side = mat_mul_dir(clip, vec_make(0, 0, 2));
+    vec3_t side = mat_mul_dir(clip, vec_make(0, 0, cfg.radius_m));
     test_check(test_near(vec_length(side), 1) && test_near(side.z, 0), "light-space side plane");
     test_check(!shadow_is_valid(cfg, vec_zero()), "light needs a direction");
     cfg.bias = NAN;
