@@ -26,6 +26,7 @@ enum {
     SMALL_MAX = 16,
     FIELD_BITS = 12,
     PASSES = 2,
+    ACK_FLAG_OFFSET = 12,
     WINDOW_RETRY_MS = 50
 };
 
@@ -242,6 +243,14 @@ static void packet_test_errors(void)
     packet_quantization_t field = {.low = -1, .high = 1, .width = PACKET_SHORT_BITS};
     float bad = NAN;
     CHECK(packet_quantize(&in, &bad, field) == PACKET_ERR_RANGE);
+    got = UINT32_MAX;
+    CHECK(packet_bits(&in, &got, 1) == PACKET_ERR_RANGE);
+    CHECK(packet_range(&in, &got, 1, 0) == PACKET_ERR_ARG);
+    CHECK(packet_range(&in, &got, 0, 1) == PACKET_ERR_RANGE);
+    CHECK(packet_varuint(&in, NULL) == PACKET_ERR_ARG);
+    field.width = 0;
+    CHECK(packet_quantize(&in, &bad, field) == PACKET_ERR_ARG);
+    CHECK(in.position == 0 && got == UINT32_MAX);
 }
 
 static void packet_test_wire(void)
@@ -327,13 +336,29 @@ static void packet_test_frames(void)
     for (message.size = 0; message.size <= PACKET_PAYLOAD; message.size++) {
         packet_test_frame(buf, message, sent);
     }
-    const size_t offsets[] = {0, 4, 6, 12, 20};
-    for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
-        buf[offsets[i]] ^= 2;
-        packet_stream_t r = packet_reader(buf, PACKET_BYTES);
-        CHECK(packet_frame(&r, &message, &sent, ID) != PACKET_OK);
-        buf[offsets[i]] ^= 2;
+    static const struct {
+        size_t offset;
+        packet_status_t expected;
+    } cases[] = {
+        {.offset = 0, .expected = PACKET_ERR_IDENTITY},
+        {.offset = 4, .expected = PACKET_ERR_IDENTITY},
+        {.offset = 6, .expected = PACKET_ERR_IDENTITY},
+        {.offset = ACK_FLAG_OFFSET, .expected = PACKET_ERR_FORMAT},
+        {.offset = PACKET_HEADER_BYTES - 1, .expected = PACKET_ERR_FORMAT}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        buf[cases[i].offset] ^= 2;
+        packet_stream_t reader = packet_reader(buf, PACKET_BYTES);
+        CHECK(packet_frame(&reader, &message, &sent, ID) == cases[i].expected);
+        buf[cases[i].offset] ^= 2;
     }
+    /* A cleared flag must not hide a nonzero receipt map. */
+    buf[ACK_FLAG_OFFSET] = 0;
+    packet_stream_t input = packet_reader(buf, PACKET_BYTES);
+    CHECK(packet_frame(&input, &message, &sent, ID) == PACKET_ERR_FORMAT);
+    packet_stream_t measure = packet_measure();
+    CHECK(packet_frame(&measure, NULL, &sent, ID) == PACKET_ERR_ARG);
+    CHECK(packet_frame(&measure, &message, &sent, ID) == PACKET_ERR_RANGE);
 }
 
 static void packet_test_window(void)

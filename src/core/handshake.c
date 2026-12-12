@@ -2,6 +2,7 @@
 #include <assert.h>
 
 #include "nn3d/handshake.h"
+#include "packet_stream.h"
 
 enum {
     CONTROL_TAG = 0xC1
@@ -15,6 +16,9 @@ typedef struct {
     uint64_t now_ms;
     handshake_message_t message;
 } handshake_arrival_t;
+
+/* Transfer fixed-width fields in wire order using a private message copy. */
+static bool handshake_fields(packet_stream_t *stream, handshake_message_t *wire);
 
 /* Transfer a 64-bit field low word first. */
 static bool handshake_wide(packet_stream_t *stream, uint64_t *value);
@@ -40,8 +44,8 @@ static handshake_status_t handshake_admit(handshake_t *session, uint8_t *out,
                                            const handshake_server_t *server,
                                            const handshake_arrival_t *arrival);
 
-/* Expire attempts or sessions even if the application receives before polling. */
-static bool handshake_is_live(handshake_t *session, uint64_t now_ms);
+/* Expire a stale attempt or session. Return true if this tick can still use it. */
+static bool handshake_check_timeout(handshake_t *session, uint64_t now_ms);
 
 /* Keep the first challenge when retries produce several offers. */
 static handshake_status_t handshake_client(handshake_t *session, uint8_t *out,
@@ -53,33 +57,16 @@ static handshake_status_t handshake_refresh(handshake_t *session, uint8_t *out,
 
 handshake_status_t handshake_message(packet_stream_t *stream, handshake_message_t *message)
 {
-    if (stream == NULL || message == NULL || stream->position)
+    if (message == NULL || !packet_is_valid_stream(stream) || stream->position)
         return HANDSHAKE_ERR_ARG;
     bool reading = stream->mode == PACKET_READ;
-    if ((reading && stream->input == NULL) ||
-        (stream->mode == PACKET_WRITE && stream->output == NULL) ||
-        (!reading && stream->mode != PACKET_WRITE && stream->mode != PACKET_MEASURE))
-        return HANDSHAKE_ERR_ARG;
     if (reading && stream->limit != HANDSHAKE_BYTES * PACKET_BYTE_BITS)
         return HANDSHAKE_ERR_FORMAT;
     if (!reading && stream->limit < HANDSHAKE_BYTES * PACKET_BYTE_BITS)
         return HANDSHAKE_ERR_SPACE;
     handshake_message_t wire = reading ? (handshake_message_t){0} : *message;
-    uint32_t tag = CONTROL_TAG;
-    uint32_t kind = (uint32_t)wire.kind;
-    uint32_t version = wire.identity.version;
-    /* The tag occupies the same byte as packet_frame's boolean ack flag. */
-    if (packet_bits(stream, &wire.identity.protocol, PACKET_WORD_BITS) != PACKET_OK ||
-        !handshake_wide(stream, &wire.nonce) ||
-        packet_bits(stream, &tag, PACKET_BYTE_BITS) != PACKET_OK || tag != CONTROL_TAG ||
-        packet_bits(stream, &kind, PACKET_BYTE_BITS) != PACKET_OK ||
-        packet_bits(stream, &version, PACKET_SHORT_BITS) != PACKET_OK ||
-        packet_bits(stream, &wire.identity.salt, PACKET_WORD_BITS) != PACKET_OK ||
-        !handshake_wide(stream, &wire.issued_ms) || !handshake_wide(stream, &wire.cookie))
-        return HANDSHAKE_ERR_FORMAT;
-    wire.kind = (handshake_kind_t)kind;
-    wire.identity.version = (uint16_t)version;
-    if (!handshake_is_canonical(&wire))
+    bool complete = handshake_fields(stream, &wire);
+    if (!complete || !handshake_is_canonical(&wire))
         return HANDSHAKE_ERR_FORMAT;
     if (reading)
         *message = wire;
@@ -115,7 +102,8 @@ handshake_status_t handshake_receive(handshake_t *session, uint8_t out[HANDSHAKE
     if (arrival.peer.id != session->peer.id || session->nonce != message->nonce ||
         !handshake_is_same_game(session->identity, message->identity))
         return HANDSHAKE_IGNORED;
-    if (!handshake_is_live(session, arrival.now_ms))
+    bool active = handshake_check_timeout(session, arrival.now_ms);
+    if (!active)
         return HANDSHAKE_IGNORED;
     if (session->phase == HANDSHAKE_OPEN)
         return handshake_refresh(session, out, &arrival);
@@ -126,8 +114,11 @@ bool handshake_poll(handshake_t *session, uint8_t out[HANDSHAKE_BYTES], uint64_t
 {
     if (session == NULL || out == NULL || (session->sent && now_ms < session->sent_ms))
         return false;
-    if (session->phase != HANDSHAKE_CLOSING && !handshake_is_live(session, now_ms))
-        return false;
+    if (session->phase != HANDSHAKE_CLOSING) {
+        bool active = handshake_check_timeout(session, now_ms);
+        if (!active)
+            return false;
+    }
     uint64_t interval = session->phase == HANDSHAKE_OPEN ? HANDSHAKE_KEEPALIVE_MS
                                                          : HANDSHAKE_RETRY_MS;
     if (session->sent && now_ms - session->sent_ms < interval)
@@ -165,7 +156,10 @@ bool handshake_activity(handshake_t *session, net_peer_t peer, packet_identity_t
 {
     if (!session || session->phase != HANDSHAKE_OPEN || session->peer.id != peer.id ||
         !handshake_is_same_game(session->identity, identity) ||
-        session->identity.salt != identity.salt || !handshake_is_live(session, now_ms))
+        session->identity.salt != identity.salt)
+        return false;
+    bool active = handshake_check_timeout(session, now_ms);
+    if (!active)
         return false;
     session->heard_ms = now_ms;
     return true;
@@ -181,6 +175,27 @@ void handshake_disconnect(handshake_t *session)
     } else if (session->phase == HANDSHAKE_REQUESTING || session->phase == HANDSHAKE_RESPONDING) {
         session->phase = HANDSHAKE_CLOSED;
     }
+}
+
+static bool handshake_fields(packet_stream_t *stream, handshake_message_t *wire)
+{
+    assert(packet_is_valid_stream(stream) && wire);
+    assert(stream->position == 0 && stream->limit >= HANDSHAKE_BYTES * PACKET_BYTE_BITS);
+    uint32_t tag = CONTROL_TAG;
+    uint32_t kind = (uint32_t)wire->kind;
+    uint32_t version = wire->identity.version;
+    /* The tag occupies the same byte as packet_frame's boolean ack flag. */
+    if (packet_bits(stream, &wire->identity.protocol, PACKET_WORD_BITS) != PACKET_OK ||
+        !handshake_wide(stream, &wire->nonce) ||
+        packet_bits(stream, &tag, PACKET_BYTE_BITS) != PACKET_OK || tag != CONTROL_TAG ||
+        packet_bits(stream, &kind, PACKET_BYTE_BITS) != PACKET_OK ||
+        packet_bits(stream, &version, PACKET_SHORT_BITS) != PACKET_OK ||
+        packet_bits(stream, &wire->identity.salt, PACKET_WORD_BITS) != PACKET_OK ||
+        !handshake_wide(stream, &wire->issued_ms) || !handshake_wide(stream, &wire->cookie))
+        return false;
+    wire->kind = (handshake_kind_t)kind;
+    wire->identity.version = (uint16_t)version;
+    return true;
 }
 
 static bool handshake_wide(packet_stream_t *stream, uint64_t *value)
@@ -289,7 +304,7 @@ static handshake_status_t handshake_admit(handshake_t *session, uint8_t *out,
     return handshake_emit(session, out, HANDSHAKE_CONNECTED);
 }
 
-static bool handshake_is_live(handshake_t *session, uint64_t now_ms)
+static bool handshake_check_timeout(handshake_t *session, uint64_t now_ms)
 {
     assert(session != NULL);
     if (session->phase != HANDSHAKE_OPEN && session->phase != HANDSHAKE_REQUESTING &&

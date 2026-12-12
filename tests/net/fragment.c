@@ -18,6 +18,9 @@ enum {
     INDEX_LO = 4,
     INDEX_HI = 5,
     BOUNDARY_PARTS = 2,
+    SEED_SECOND = 275,
+    SEED_THIRD = 939,
+    SEED_HEAVY_LOSS = 911,
     TRANSFER_ID = 42
 };
 
@@ -95,9 +98,9 @@ int main(void)
     puts("PASS all wire lengths and indices, duplicates, deadlines and slot reuse");
     fragment_test_delivery(1, 0);
     fragment_test_delivery(TEST_SEED, TEST_LOSS_20);
-    fragment_test_delivery(275, TEST_LOSS_20);
-    fragment_test_delivery(939, TEST_LOSS_20);
-    fragment_test_delivery(911, TEST_LOSS_50);
+    fragment_test_delivery(SEED_SECOND, TEST_LOSS_20);
+    fragment_test_delivery(SEED_THIRD, TEST_LOSS_20);
+    fragment_test_delivery(SEED_HEAVY_LOSS, TEST_LOSS_50);
     return EXIT_SUCCESS;
 }
 
@@ -123,6 +126,7 @@ static void fragment_test_wire(void)
 {
     fragment_tx_t cursor = {0};
     fragment_rx_t receiver = {0};
+    CHECK(fragment_receive(&receiver, source, 1, 0) == FRAGMENT_ERR_ARG);
     CHECK(fragment_tx_init(&cursor, 0, source, 0) == FRAGMENT_ERR_ARG);
     CHECK(fragment_tx_init(&cursor, 0, source, SIZE_MAX) == FRAGMENT_ERR_ARG);
     CHECK(fragment_tx_init(&cursor, 0, NULL, 1) == FRAGMENT_ERR_ARG);

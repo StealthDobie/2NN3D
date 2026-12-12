@@ -170,11 +170,11 @@ static void codec_test_wire(void)
         vec3_t vector;
         uint8_t bytes[DIRECTION_BYTES];
     } directions[] = {
-        {{0, 0, 1}, {0xff, 0xfd, 0x07}},
-        {{0, 0, -1}, {0xfe, 0xfb, 0x0f}},
-        {{1, 0, 0}, {0xfe, 0xff, 0x07}},
-        {{-1, 0, 0}, {0x00, 0xfc, 0x07}},
-        {{0, 1, 0}, {0xff, 0xf9, 0x0f}}
+        {.vector = {.x = 0, .y = 0, .z = 1}, .bytes = {0xff, 0xfd, 0x07}},
+        {.vector = {.x = 0, .y = 0, .z = -1}, .bytes = {0xfe, 0xfb, 0x0f}},
+        {.vector = {.x = 1, .y = 0, .z = 0}, .bytes = {0xfe, 0xff, 0x07}},
+        {.vector = {.x = -1, .y = 0, .z = 0}, .bytes = {0x00, 0xfc, 0x07}},
+        {.vector = {.x = 0, .y = 1, .z = 0}, .bytes = {0xff, 0xf9, 0x0f}},
     };
     for (size_t i = 0; i < sizeof(directions) / sizeof(directions[0]); i++) {
         uint8_t buf[DIRECTION_BYTES] = {0xff, 0xff, 0xff};
@@ -195,10 +195,14 @@ static void codec_rotations(void)
         quat_t rotation;
         uint8_t bytes[ROTATION_BYTES];
     } rotations[] = {
-        {{{0, 0, 0}, 1}, {0xff, 0xf7, 0xdf, 0x7f}},
-        {{{0.5f, 0.5f, -0.5f}, 0.5f}, {0xa0, 0x6d, 0x09, 0xda}},
-        {{{0.70710678f, 0.70710678f, 0}, 0}, {0xf8, 0xff, 0xdf, 0x7f}},
-        {{{0.70710678f, 0, -0.70710678f}, 0}, {0xfc, 0x07, 0xc0, 0x7f}}
+        {.rotation = {.imaginary = {.x = 0, .y = 0, .z = 0},
+                      .w = 1}, .bytes = {0xff, 0xf7, 0xdf, 0x7f}},
+        {.rotation = {.imaginary = {.x = 0.5f, .y = 0.5f, .z = -0.5f},
+                      .w = 0.5f}, .bytes = {0xa0, 0x6d, 0x09, 0xda}},
+        {.rotation = {.imaginary = {.x = 0.70710678f, .y = 0.70710678f, .z = 0},
+                      .w = 0}, .bytes = {0xf8, 0xff, 0xdf, 0x7f}},
+        {.rotation = {.imaginary = {.x = 0.70710678f, .y = 0, .z = -0.70710678f},
+                      .w = 0}, .bytes = {0xfc, 0x07, 0xc0, 0x7f}},
     };
     for (size_t i = 0; i < sizeof(rotations) / sizeof(rotations[0]); i++) {
         uint8_t buf[ROTATION_BYTES] = {0};

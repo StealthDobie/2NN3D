@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "nn3d/packet.h"
+#include "packet_stream.h"
 
 enum {
     SEQUENCE_HALF = 32768,
@@ -31,9 +32,6 @@ static void packet_retire(packet_loss_t *loss, size_t retired);
 
 /* Convert a byte capacity to bits without wrapping. */
 static size_t packet_capacity(size_t bytes);
-
-/* Validate the cursor and the backing buffer required by this mode. */
-static bool packet_is_valid_stream(const packet_stream_t *stream);
 
 /* Transfer a whole number of bytes in little-endian order, even from an odd address. */
 static void packet_bytes(const packet_stream_t *stream, uint32_t *value, size_t count);
@@ -152,9 +150,7 @@ packet_stream_t packet_reader(const uint8_t *input, size_t limit)
 
 packet_status_t packet_bits(packet_stream_t *stream, uint32_t *value, size_t width)
 {
-    if (stream == NULL || value == NULL || width > PACKET_WORD_BITS)
-        return PACKET_ERR_ARG;
-    if (!packet_is_valid_stream(stream))
+    if (!packet_is_valid_stream(stream) || value == NULL || width > PACKET_WORD_BITS)
         return PACKET_ERR_ARG;
     if (width > stream->limit - stream->position)
         return stream->mode == PACKET_READ ? PACKET_ERR_FORMAT : PACKET_ERR_SPACE;
@@ -343,7 +339,10 @@ bool packet_accept(packet_rx_t *rx, const packet_message_t *message)
         (uint16_t)(message->sequence - rx->next) >= PACKET_WINDOW)
         return false;
     packet_message_t *slot = &rx->slots[message->sequence % PACKET_WINDOW];
-    if (slot->size || !packet_record(&rx->ack, message->sequence))
+    if (slot->size)
+        return false;
+    bool fresh = packet_record(&rx->ack, message->sequence);
+    if (!fresh)
         return false;
     *slot = *message;
     return true;
@@ -360,6 +359,17 @@ bool packet_pop(packet_rx_t *rx, packet_message_t *out)
     slot->size = 0;
     rx->next++;
     return true;
+}
+
+bool packet_is_valid_stream(const packet_stream_t *stream)
+{
+    if (stream == NULL || stream->position > stream->limit)
+        return false;
+    if (stream->mode == PACKET_READ)
+        return stream->input != NULL;
+    if (stream->mode == PACKET_WRITE)
+        return stream->output != NULL;
+    return stream->mode == PACKET_MEASURE;
 }
 
 static void packet_retire(packet_loss_t *loss, size_t retired)
@@ -379,18 +389,6 @@ static void packet_retire(packet_loss_t *loss, size_t retired)
 static size_t packet_capacity(size_t bytes)
 {
     return bytes <= SIZE_MAX / PACKET_BYTE_BITS ? bytes * PACKET_BYTE_BITS : 0;
-}
-
-static bool packet_is_valid_stream(const packet_stream_t *stream)
-{
-    assert(stream != NULL);
-    if (stream->position > stream->limit)
-        return false;
-    if (stream->mode == PACKET_READ)
-        return stream->input != NULL;
-    if (stream->mode == PACKET_WRITE)
-        return stream->output != NULL;
-    return stream->mode == PACKET_MEASURE;
 }
 
 static void packet_bytes(const packet_stream_t *stream, uint32_t *value, size_t count)

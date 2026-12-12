@@ -160,6 +160,11 @@ static void handshake_test_challenge(handshake_t *server, uint8_t *out,
     uint8_t reply[HANDSHAKE_BYTES] = {0};
     memcpy(buf, bytes, HANDSHAKE_BYTES);
     handshake_datagram_t input = handshake_test_arrival(buf, START);
+    CHECK(handshake_receive(NULL, reply, config, input) == HANDSHAKE_ERR_ARG);
+    CHECK(handshake_receive(server, reply, NULL, input) == HANDSHAKE_ERR_ARG);
+    handshake_server_t other = *config;
+    other.game.version ^= 1;
+    CHECK(handshake_receive(server, reply, &other, input) == HANDSHAKE_IGNORED);
     input.peer = OTHER;
     for (size_t n = 0; n <= sizeof(buf); n++) {
         input.size = n;
@@ -217,6 +222,7 @@ static void handshake_test_confirm(handshake_t *client, handshake_t *server, uin
     input = handshake_test_arrival(reply, 400);
     CHECK(handshake_receive(client, buf, NULL, input) == HANDSHAKE_OK);
     CHECK(client->phase == HANDSHAKE_OPEN && client->identity.salt == server->identity.salt);
+    CHECK(handshake_receive(client, buf, NULL, input) == HANDSHAKE_IGNORED);
 }
 
 static void handshake_test_establish(handshake_t *client, handshake_t *server)

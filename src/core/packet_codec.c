@@ -60,12 +60,12 @@ static void packet_codec_accumulate(packet_bounds_t *bounds, int32_t code);
 /* Check that some point in the quantization bins permits this omitted component. */
 static bool packet_codec_restore(quat_t *unit, uint32_t word);
 
-/* Reject uninitialized budgets and time moving backwards before inspecting buckets. */
-static packet_status_t packet_budget_validate(const packet_budget_t *budget, uint64_t now_ms);
+/* Compute current spend without changing the budget. Reject clocks moving backwards. */
+static packet_status_t packet_budget_current(const packet_budget_t *budget, uint32_t *used,
+                                             uint64_t now_ms);
 
-/* Compute the remaining spend. Clear expired slots only when committing a charge. */
-static uint32_t packet_budget_current(const packet_budget_t *budget, uint32_t *clear,
-                                      uint64_t now_ms);
+/* Clear the expired interval only once the charge has been accepted. */
+static void packet_budget_expire(packet_budget_t *budget, uint64_t now_ms);
 
 /* Sort by decreasing priority, retaining caller order on ties. */
 static void packet_budget_order(uint8_t *order, const packet_cost_t *items, size_t count);
@@ -101,12 +101,10 @@ packet_status_t packet_budget_plan(const packet_budget_t *budget, packet_plan_t 
 {
     if (out == NULL || !packet_budget_is_valid_offer(offer))
         return PACKET_ERR_ARG;
-    packet_status_t status = packet_budget_validate(budget, now_ms);
+    uint32_t used = 0;
+    packet_status_t status = packet_budget_current(budget, &used, now_ms);
     if (status != PACKET_OK)
         return status;
-    uint32_t used = packet_budget_current(budget, NULL, now_ms);
-    if (used > budget->second_bytes)
-        return PACKET_ERR_ARG;
     uint32_t available = budget->second_bytes - used;
     if (available > budget->packet_bytes)
         available = budget->packet_bytes;
@@ -135,15 +133,13 @@ packet_status_t packet_budget_charge(packet_budget_t *budget, uint64_t now_ms, s
 {
     if (bytes == 0)
         return PACKET_ERR_ARG;
-    packet_status_t status = packet_budget_validate(budget, now_ms);
+    uint32_t used = 0;
+    packet_status_t status = packet_budget_current(budget, &used, now_ms);
     if (status != PACKET_OK)
         return status;
-    uint32_t used = packet_budget_current(budget, NULL, now_ms);
-    if (used > budget->second_bytes)
-        return PACKET_ERR_ARG;
     if (bytes > budget->packet_bytes || bytes > budget->second_bytes - used)
         return PACKET_FULL;
-    used = packet_budget_current(budget, budget->spent, now_ms);
+    packet_budget_expire(budget, now_ms);
     budget->spent[now_ms % PACKET_BUDGET_MS] += (uint32_t)bytes;
     budget->used = used + (uint32_t)bytes;
     budget->last_ms = now_ms;
@@ -294,32 +290,48 @@ static bool packet_codec_restore(quat_t *unit, uint32_t word)
     return true;
 }
 
-static packet_status_t packet_budget_validate(const packet_budget_t *budget, uint64_t now_ms)
+static packet_status_t packet_budget_current(const packet_budget_t *budget, uint32_t *used,
+                                             uint64_t now_ms)
 {
-    if (budget == NULL || budget->packet_bytes == 0 || budget->second_bytes == 0)
+    assert(used != NULL);
+    if (!budget || !budget->packet_bytes || !budget->second_bytes)
         return PACKET_ERR_ARG;
-    return now_ms < budget->last_ms ? PACKET_ERR_TIME : PACKET_OK;
+    if (now_ms < budget->last_ms)
+        return PACKET_ERR_TIME;
+    uint64_t elapsed = now_ms - budget->last_ms;
+    uint32_t total = 0;
+    if (elapsed < PACKET_BUDGET_MS) {
+        total = budget->used;
+        for (uint64_t ago = 0; ago < elapsed; ++ago) {
+            size_t slot = (size_t)((now_ms - ago) % PACKET_BUDGET_MS);
+            total -= budget->spent[slot];
+        }
+    }
+    if (total > budget->second_bytes)
+        return PACKET_ERR_ARG;
+    *used = total;
+    return PACKET_OK;
 }
 
-static uint32_t packet_budget_current(const packet_budget_t *budget, uint32_t *clear,
-                                      uint64_t now_ms)
+static void packet_budget_expire(packet_budget_t *budget, uint64_t now_ms)
 {
-    assert(budget != NULL && now_ms >= budget->last_ms);
-    assert(budget->packet_bytes > 0 && budget->second_bytes > 0);
+    assert(budget && now_ms >= budget->last_ms);
     uint64_t elapsed = now_ms - budget->last_ms;
+    if (!elapsed)
+        return;
     if (elapsed >= PACKET_BUDGET_MS) {
-        if (clear != NULL)
-            memset(clear, 0, sizeof(budget->spent));
-        return 0;
+        memset(budget->spent, 0, sizeof(budget->spent));
+        return;
     }
-    uint32_t used = budget->used;
-    for (uint64_t ago = 0; ago < elapsed; ++ago) {
-        size_t slot = (size_t)((now_ms - ago) % PACKET_BUDGET_MS);
-        used -= budget->spent[slot];
-        if (clear != NULL)
-            clear[slot] = 0;
-    }
-    return used;
+    size_t start = (size_t)(budget->last_ms % PACKET_BUDGET_MS) + 1;
+    size_t count = (size_t)elapsed;
+    size_t tail = PACKET_BUDGET_MS - start;
+    if (tail > count)
+        tail = count;
+    if (tail)
+        memset(budget->spent + start, 0, tail * sizeof(budget->spent[0]));
+    if (count > tail)
+        memset(budget->spent, 0, (count - tail) * sizeof(budget->spent[0]));
 }
 
 static void packet_budget_order(uint8_t *order, const packet_cost_t *items, size_t count)
