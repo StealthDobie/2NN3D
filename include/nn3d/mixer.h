@@ -75,6 +75,7 @@ typedef struct {
     unsigned event, priority;
     mixer_bus_t bus;
     bool loop, positioned, bed;
+    double fade_step; /* Signed gain per output frame of the current ramp. */
 } mixer_voice_t;
 
 typedef struct {
@@ -108,8 +109,10 @@ bool mixer_stop(mixer_t *mixer, uint64_t id);
 bool mixer_move(mixer_t *mixer, uint64_t id, vec3_t position_m, vec3_t velocity_mps);
 size_t mixer_active(const mixer_t *mixer);
 
-/* Loop a non-positional ambience bed, fading out prior beds over the same duration.
- * Zero frames switches immediately. Ordinary looping effects are unaffected. */
+/* Loop a non-positional ambience bed. Fade linearly from the current gains over
+ * the requested frame count. An instant switch can reuse any outgoing bed slot.
+ * Retiring beds do not count towards the instance cap on an instant switch.
+ * Rejected requests leave the old beds and other voices unchanged. */
 mixer_status_t mixer_crossfade(mixer_t *mixer, const mixer_request_t *request,
                                uint32_t frames, uint64_t *id);
 

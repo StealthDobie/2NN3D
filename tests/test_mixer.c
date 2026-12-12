@@ -25,6 +25,10 @@ static void test_pool(mixer_t *m);
 static void test_events(mixer_t *m);
 /* Crossfade beds without changing the independent effects bus. */
 static void test_beds(mixer_t *m);
+/* Instant bed replacement can reuse an outgoing slot without stealing an effect. */
+static void test_bed_cut(mixer_t *m);
+/* Check linear weights and the final sample after a muted half-second. */
+static void test_bed_ramp(mixer_t *m);
 
 void test_mixer_run(void)
 {
@@ -36,6 +40,8 @@ void test_mixer_run(void)
     test_pool(&m);
     test_events(&m);
     test_beds(&m);
+    test_bed_cut(&m);
+    test_bed_ramp(&m);
 }
 
 static void test_samples(mixer_t *m)
@@ -251,4 +257,67 @@ static void test_beds(mixer_t *m)
     mixer_volume(m, MIXER_EFFECTS, 0.25f);
     mixer_render(m, out, 1);
     test_check(out[0] == 0.125f && out[1] == 0.25f, "independent bus gains");
+}
+
+static void test_bed_cut(mixer_t *m)
+{
+    mixer_init(m, 1);
+    mixer_request_t r = mixer_request(UNIT);
+    r.loop = true;
+    uint64_t effects[MIXER_VOICES - 1] = {0};
+    for (unsigned i = 0; i < MIXER_VOICES - 1; ++i)
+        test_check(mixer_play(m, &r, &effects[i]) == MIXER_OK, "reserve looping effect");
+    r.event = 1;
+    r.priority = 1;
+    uint64_t first = 0, second = 0;
+    test_check(mixer_crossfade(m, &r, 0, &first) == MIXER_OK &&
+               mixer_crossfade(m, &r, 0, &second) == MIXER_OK &&
+               mixer_active(m) == MIXER_VOICES && !mixer_stop(m, first),
+               "bed switch reuses the last slot");
+    bool survived = true;
+    for (unsigned i = 0; i < MIXER_VOICES - 1; ++i)
+        if (!mixer_stop(m, effects[i]))
+            survived = false;
+    test_check(survived && mixer_active(m) == 1, "instant switch preserves every effect");
+
+    r.max_instances = 1;
+    r.retrigger_frames = 1;
+    r.pitch_max = 2;
+    uint32_t random = m->random;
+    float out[MIXER_CHANNELS];
+    test_check(mixer_crossfade(m, &r, 0, NULL) == MIXER_LIMIT &&
+               mixer_render(m, out, 1) == MIXER_OK &&
+               mixer_crossfade(m, &r, 1, NULL) == MIXER_LIMIT &&
+               m->random == random && mixer_active(m) == 1,
+               "early cut and overlapping fade respect event limits");
+    test_check(mixer_crossfade(m, &r, 0, NULL) == MIXER_OK &&
+               mixer_active(m) == 1 && !mixer_stop(m, second),
+               "an instant replacement never overlaps the same event");
+}
+
+static void test_bed_ramp(mixer_t *m)
+{
+    enum { BLOCK = 240 };
+    float out[BLOCK * MIXER_CHANNELS];
+    mixer_init(m, 1);
+    mixer_request_t r = mixer_request(UNIT);
+    r.pan = -1;
+    mixer_crossfade(m, &r, 0, NULL);
+    r.pan = 1;
+    mixer_crossfade(m, &r, MIXER_RATE, NULL);
+    mixer_volume(m, MIXER_MASTER, 0);
+    bool linear = true;
+    for (unsigned i = 0; i < MIXER_RATE; i += BLOCK) {
+        if (i == MIXER_RATE / 2)
+            mixer_volume(m, MIXER_MASTER, 1);
+        if (!test_check(mixer_render(m, out, BLOCK) == MIXER_OK, "render fade block"))
+            return;
+        if (i >= MIXER_RATE / 2) {
+            float t = (float)(i + 1) / (float)MIXER_RATE;
+            linear = linear && fabsf(out[0] - (1 - t)) < EPS && fabsf(out[1] - t) < EPS;
+        }
+    }
+    test_check(linear, "muted ramp resumes at the expected sample gain");
+    test_check(out[BLOCK * MIXER_CHANNELS - 2] == 0 && out[BLOCK * MIXER_CHANNELS - 1] == 1 &&
+               mixer_active(m) == 1, "outgoing bed stops on the last fade frame");
 }

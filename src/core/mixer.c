@@ -30,8 +30,11 @@ static float mixer_vary(mixer_t *m, float low, float high);
 static bool mixer_spatial(const mixer_t *m, const mixer_source_t *source, mixer_levels_t *out);
 /* Combine spatial and bus gains independently of the per-sample fade. */
 static mixer_levels_t mixer_levels(const mixer_t *m, const mixer_voice_t *voice);
-/* Pick a free slot, or the quietest among the lowest-priority voices. */
-static mixer_voice_t *mixer_slot(mixer_t *m);
+/* Pick a free or retiring slot, otherwise the quietest among the lowest priorities. */
+static mixer_voice_t *mixer_slot(mixer_t *m, bool cut_beds);
+/* Admit a request before replacing anything. An instant cut ends all prior beds. */
+static mixer_status_t mixer_start(mixer_t *m, const mixer_request_t *r, bool cut_beds,
+                                  uint64_t *id);
 /* Resolve a live identifier, ignoring stale stop and move commands. */
 static mixer_voice_t *mixer_find(mixer_t *m, uint64_t id);
 /* Advance one pending gain ramp. Return false when an outgoing bed becomes silent. */
@@ -167,12 +170,12 @@ static mixer_levels_t mixer_levels(const mixer_t *m, const mixer_voice_t *v)
     return levels;
 }
 
-static mixer_voice_t *mixer_slot(mixer_t *m)
+static mixer_voice_t *mixer_slot(mixer_t *m, bool cut_beds)
 {
     mixer_voice_t *best = &m->voices[0];
     for (unsigned i = 0; i < MIXER_VOICES; ++i) {
         mixer_voice_t *v = &m->voices[i];
-        if (!v->id)
+        if (!v->id || (cut_beds && v->bed))
             return v;
         if (v->priority < best->priority ||
             (v->priority == best->priority &&
@@ -184,6 +187,12 @@ static mixer_voice_t *mixer_slot(mixer_t *m)
 
 mixer_status_t mixer_play(mixer_t *m, const mixer_request_t *r, uint64_t *id)
 {
+    return mixer_start(m, r, false, id);
+}
+
+static mixer_status_t mixer_start(mixer_t *m, const mixer_request_t *r, bool cut_beds,
+                                  uint64_t *id)
+{
     if (!m || !mixer_valid(r))
         return MIXER_ERR_ARG;
     mixer_event_t *history = &m->history[r->event];
@@ -193,6 +202,8 @@ mixer_status_t mixer_play(mixer_t *m, const mixer_request_t *r, uint64_t *id)
         unsigned count = 0;
         for (unsigned i = 0; i < MIXER_VOICES; ++i) {
             const mixer_voice_t *v = &m->voices[i];
+            if (cut_beds && v->bed)
+                continue;
             if (v->id && v->event == r->event && ++count >= r->max_instances)
                 return MIXER_LIMIT;
         }
@@ -210,7 +221,7 @@ mixer_status_t mixer_play(mixer_t *m, const mixer_request_t *r, uint64_t *id)
     }
     float gain = mixer_vary(m, r->gain, r->gain_max);
     float pitch = mixer_vary(m, r->pitch, r->pitch_max);
-    mixer_voice_t *v = mixer_slot(m);
+    mixer_voice_t *v = mixer_slot(m, cut_beds);
     if (++m->next_id == 0)
         ++m->next_id;
     *v = (mixer_voice_t){
@@ -272,7 +283,7 @@ mixer_status_t mixer_crossfade(mixer_t *m, const mixer_request_t *request, uint3
     r.positioned = false;
     r.bus = MIXER_AMBIENCE;
     uint64_t next;
-    mixer_status_t result = mixer_play(m, &r, &next);
+    mixer_status_t result = mixer_start(m, &r, frames == 0, &next);
     if (result != MIXER_OK)
         return result;
     for (unsigned i = 0; i < MIXER_VOICES; ++i) {
@@ -281,13 +292,16 @@ mixer_status_t mixer_crossfade(mixer_t *m, const mixer_request_t *request, uint3
             v->bed = true;
             v->target = 1;
             v->envelope = frames ? 0.0f : 1.0f;
-            v->fade_left = frames;
         } else if (v->id && v->bed) {
             v->target = 0;
-            v->fade_left = frames;
             if (!frames)
                 v->id = 0;
+        } else {
+            continue;
         }
+        v->fade_left = frames;
+        if (frames)
+            v->fade_step = ((double)v->target - v->envelope) / frames;
     }
     if (id)
         *id = next;
@@ -296,13 +310,12 @@ mixer_status_t mixer_crossfade(mixer_t *m, const mixer_request_t *request, uint3
 
 static bool mixer_fade(mixer_voice_t *v)
 {
-    v->envelope += (v->target - v->envelope) / (float)v->fade_left;
-    if (--v->fade_left == 0) {
-        v->envelope = v->target;
-        if (v->target == 0) {
-            v->id = 0;
-            return false;
-        }
+    /* Count down from the endpoint so rounding at one frame cannot skew the next. */
+    --v->fade_left;
+    v->envelope = (float)(v->target - v->fade_left * v->fade_step);
+    if (!v->fade_left && v->target == 0) {
+        v->id = 0;
+        return false;
     }
     return true;
 }
