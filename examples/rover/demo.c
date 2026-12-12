@@ -17,7 +17,6 @@ static const float DEMO_DUST_LIFE_S = 0.65f;
 static const float DEMO_DUST_GRAVITY = -2.0f;
 static const float DEMO_DUST_SPEED_MIN = 0.6f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
-static const float DEMO_CRATE_HALF_M = 0.5f;
 static const float DEMO_MAX_SPEED_MPS = 8.0f;
 static const float DEMO_TERRAIN_CELL_M = 1.0f;
 static const float DEMO_HEIGHT_SCALE_M = 6.0f;
@@ -63,7 +62,24 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
     .fly_mps = 8.0f,
     .yaw_per_px = 0.003f,
     .pitch_per_px = 0.003f,
-    .pitch_limit_rad = 1.2f
+    .pitch_limit_rad = 1.2f,
+    .max_speed_mps = 7.5f,
+    .friction = 6.0f,
+    .stop_speed_mps = 2.0f,
+    .air_max_speed_mps = 7.5f,
+    .air_accel_mps2 = 7.0f,
+    .air_friction = 0.4f,
+    .air_stop_speed_mps = 1.0f,
+    .slope_limit_rad = 0.8f,
+    .snap_m = 0.12f,
+    .step_height_m = 0.25f,
+    .coyote_steps = 5,
+    .jump_buffer_steps = 6,
+    .jump_cut = 0.55f,
+    .rise_gravity = 1.1f,
+    .fall_gravity = 1.7f,
+    .apex_gravity = 0.5f,
+    .apex_speed_mps = 1.0f
 };
 
 static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
@@ -496,28 +512,28 @@ static demo_status_t demo_add_terrain(demo_t *demo)
 
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)
 {
-    float half = DEMO_CRATE_HALF_M * prop.scale;
+    vec3_t half = vec_scale(prop.size_m, DEMO_HALF);
     demo_look_t look = {
-        .scale = vec_make(prop.scale, prop.scale, prop.scale),
+        .scale = prop.size_m,
         .mesh = demo->crate_mesh,
         .texture = course_skin_texture(demo, prop.skin)
     };
 
     assert(slot != NULL);
-    assert(prop.scale > 0.0f);
+    assert(half.x > 0 && half.y > 0 && half.z > 0);
     DEMO_TRY(demo_add_drawn(demo, &slot->node, NN_NONE, look));
 
     physics_desc_t desc = {
         .node = slot->node,
         .shape = PHYSICS_SHAPE_AABB,
-        .half_m = vec_make(half, half, half),
+        .half_m = half,
         .inverse_mass = prop.dynamic ? DEMO_UNIT_MASS : 0.0f,
         .restitution = prop.dynamic ? DEMO_PUSH_RESTITUTION : 0.0f,
         .friction = DEMO_FRICTION
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &slot->body, desc)));
     slot->rotation = prop.rotation;
-    slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half);
+    slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half.y);
     return demo_from_scene(scene_set_position(demo->host.scene, slot->node, slot->spawn));
 }
 

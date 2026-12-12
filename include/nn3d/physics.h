@@ -29,6 +29,19 @@ typedef enum {
     PHYSICS_SHAPE_AABB = 1
 } physics_shape_t;
 
+/* Optional per-step movement requests, cleared by physics_step. A zero gravity
+ * scale means ordinary gravity. walkable_y is the minimum support normal Y.
+ * A positive landing_mps requests one lift on the next landing this step. */
+typedef struct {
+    float gravity_scale;
+    float walkable_y;
+    float snap_m;
+    float step_height_m;
+    float landing_mps;
+    bool own_friction;
+    bool follow_ground;
+} physics_motion_t;
+
 /* node is a scene root. inverse_mass is 0 for a static body.
  * The centre follows the root's active translation (TRS or manual matrix).
  * Radii and axis-aligned half extents are world distances, independent of rotation and scale.
@@ -48,6 +61,9 @@ typedef struct {
     uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
     bool on_ground;
+    vec3_t ground_normal; /* Zero away from terrain or a support. */
+    bool landing_jump; /* The last step spent a queued landing impulse. */
+    physics_motion_t motion;
 } physics_body_t;
 
 typedef struct {
