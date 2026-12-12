@@ -88,6 +88,11 @@ typedef struct {
     size_t steps;
 } control_test_frame_t;
 
+/* Controller cases run serially and initialize the rig on each use. Keep its
+ * scene and physics world off the WebAssembly test stack. */
+static control_rig_t test_control_fixture;
+static scene_t test_control_view;
+
 /* Builds the rig with scripted input and lets the sphere settle.
  * False when setup fails; the caller still calls test_control_rig_deinit. */
 static bool test_control_rig_init(control_rig_t *rig);
@@ -186,18 +191,18 @@ void test_control_run(const char *dir)
 
 static void test_control_speed(void)
 {
-    control_rig_t rig = {0};
-    if (test_control_rig_init(&rig)) {
-        control_tuning_t *t = &rig.control.cfg.tuning;
+    control_rig_t *rig = &test_control_fixture;
+    if (test_control_rig_init(rig)) {
+        control_tuning_t *t = &rig->control.cfg.tuning;
         t->max_speed_mps = 6;
         t->accel_mps2 = 12;
         t->friction = 2;
         t->stop_speed_mps = 3;
-        test_control_turn(&rig);
-        test_control_coast(&rig);
-        test_control_air(&rig);
+        test_control_turn(rig);
+        test_control_coast(rig);
+        test_control_air(rig);
     }
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_turn(control_rig_t *rig)
@@ -281,34 +286,34 @@ static void test_control_pending(void)
 
 static void test_control_departure(void)
 {
-    control_rig_t rig = {0};
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    control_rig_t *rig = &test_control_fixture;
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
-    control_tuning_t *t = &rig.control.cfg.tuning;
+    control_tuning_t *t = &rig->control.cfg.tuning;
     t->snap_m = 0.12f;
     t->slope_limit_rad = CONTROL_TEST_SLOPE_LIMIT_RAD;
     t->max_speed_mps = CONTROL_TEST_RAMP_SPEED_MPS;
     t->air_accel_mps2 = 12;
-    physics_body_t *body = &rig.physics.bodies[rig.body];
-    test_check(test_control_step(&rig, 1) && body->on_ground, "snap to flat ground");
-    test_check(physics_set_velocity(&rig.physics, rig.body, vec_make(0, 3, 0)) == PHYSICS_OK &&
-               test_control_step(&rig, 1) && !body->on_ground && body->velocity_mps.y > 0,
+    physics_body_t *body = &rig->physics.bodies[rig->body];
+    test_check(test_control_step(rig, 1) && body->on_ground, "snap to flat ground");
+    test_check(physics_set_velocity(&rig->physics, rig->body, vec_make(0, 3, 0)) == PHYSICS_OK &&
+               test_control_step(rig, 1) && !body->on_ground && body->velocity_mps.y > 0,
                "ground following releases an upward launch");
 
-    terrain_status_t status = test_control_terrain(&rig, CONTROL_TEST_LEDGE_GRID,
+    terrain_status_t status = test_control_terrain(rig, CONTROL_TEST_LEDGE_GRID,
                                                     CONTROL_TEST_LEDGE_GRADE, false);
     if (!test_check(status == TERRAIN_OK, "ledge"))
         return;
     body->on_ground = true;
     body->velocity_mps = vec_zero();
-    test_check(test_control_step(&rig, 1) && !body->on_ground &&
+    test_check(test_control_step(rig, 1) && !body->on_ground &&
                test_near(vec_length(body->ground_normal), 0), "reject a steep snap across a gap");
-    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
-    test_check(test_control_step(&rig, 1) && test_near(body->velocity_mps.x, 0.2f),
+    input_script_axis(&rig->input, CONTROL_TEST_STRAFE, 1);
+    test_check(test_control_step(rig, 1) && test_near(body->velocity_mps.x, 0.2f),
                "a rejected snap does not block uphill steering in midair");
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static terrain_status_t test_control_terrain(control_rig_t *rig, size_t grid, float grade,
@@ -329,40 +334,40 @@ static terrain_status_t test_control_terrain(control_rig_t *rig, size_t grid, fl
 
 static void test_control_ramp(float grade, bool crest)
 {
-    control_rig_t rig = {0};
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    control_rig_t *rig = &test_control_fixture;
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
-    terrain_status_t status = test_control_terrain(&rig, CONTROL_TEST_RAMP_GRID, grade, crest);
+    terrain_status_t status = test_control_terrain(rig, CONTROL_TEST_RAMP_GRID, grade, crest);
     if (!test_check(status == TERRAIN_OK, "ramp"))
         return;
     float start = crest ? CONTROL_TEST_CREST_START_M : 0;
     vec3_t p = vec_make(start, start * grade + CONTROL_TEST_RADIUS_M, 0);
-    test_check(scene_set_position(&rig.scene, rig.node, p) == SCENE_OK, "start on slope");
-    control_tuning_t *t = &rig.control.cfg.tuning;
+    test_check(scene_set_position(&rig->scene, rig->node, p) == SCENE_OK, "start on slope");
+    control_tuning_t *t = &rig->control.cfg.tuning;
     t->max_speed_mps = CONTROL_TEST_RAMP_SPEED_MPS;
     t->air_accel_mps2 = 20;
     t->slope_limit_rad = CONTROL_TEST_SLOPE_LIMIT_RAD;
     t->snap_m = 0.15f;
-    test_check(test_control_step(&rig, 1), "sample ground normal");
-    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
-    physics_body_t *body = &rig.physics.bodies[rig.body];
+    test_check(test_control_step(rig, 1), "sample ground normal");
+    input_script_axis(&rig->input, CONTROL_TEST_STRAFE, 1);
+    physics_body_t *body = &rig->physics.bodies[rig->body];
     for (size_t i = 0; i < CONTROL_TEST_RAMP_STEPS; ++i) {
-        test_check(test_control_step(&rig, 1), "walk slope");
+        test_check(test_control_step(rig, 1), "walk slope");
         if (grade == CONTROL_TEST_STEEP_GRADE)
-            test_check(rig.scene.nodes[rig.node].position.x <= start, "no uphill acceleration");
+            test_check(rig->scene.nodes[rig->node].position.x <= start, "no uphill acceleration");
         else
             test_check(body->on_ground, "stay grounded across crest");
     }
-    float end = rig.scene.nodes[rig.node].position.x;
+    float end = rig->scene.nodes[rig->node].position.x;
     float relative = vec_length(body->velocity_mps) / t->max_speed_mps;
     if (grade == CONTROL_TEST_STEEP_GRADE)
         test_check(end < start && !body->on_ground, "steep terrain slides");
     else
         test_check(end > 0 && fabsf(relative - 1) < CONTROL_TEST_RELATIVE_ERROR,
                    "walkable uphill and downhill speeds match flat within five percent");
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_press(control_rig_t *rig, bool held)
@@ -379,9 +384,9 @@ static void test_control_jump_replay(void)
     input_map_t map = {
         .axes = &CONTROL_TEST_HELD, .axis_count = 1, .edges = &CONTROL_TEST_EDGE, .edge_count = 1
     };
-    control_rig_t rig = {0};
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    control_rig_t *rig = &test_control_fixture;
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
     control_tuning_t t = CONTROL_TEST_TUNING;
@@ -390,94 +395,94 @@ static void test_control_jump_replay(void)
     t.apex_speed_mps = 6;
     t.apex_gravity = 0.5f;
     t.snap_m = 0.2f;
-    rig.control.cfg.tuning = t;
+    rig->control.cfg.tuning = t;
     replay_config_t config = {.step_s = CONTROL_TEST_STEP_S, .actions = CONTROL_TEST_ACTIONS};
     control_test_recording_t take = {0};
-    bool recorded = input_init(&rig.input, map) == INPUT_OK &&
+    bool recorded = input_init(&rig->input, map) == INPUT_OK &&
                     replay_init(&take.replay, take.storage, CONTROL_TEST_LIVE_STEPS, config)
                     == REPLAY_OK &&
-                    test_control_record_frame(&rig, &take, (control_test_frame_t){0, true, 2});
-    float delta = rig.physics.gravity_mps2.y * CONTROL_TEST_STEP_S;
+                    test_control_record_frame(rig, &take, (control_test_frame_t){0, true, 2});
+    float delta = rig->physics.gravity_mps2.y * CONTROL_TEST_STEP_S;
     float vy = t.jump_mps + t.apex_gravity * delta;
-    test_check(recorded && test_near(rig.physics.bodies[rig.body].velocity_mps.y, vy),
+    test_check(recorded && test_near(rig->physics.bodies[rig->body].velocity_mps.y, vy),
                "held jump uses apex scale without snapping");
     recorded = recorded &&
-               test_control_record_frame(&rig, &take, (control_test_frame_t){0, false, 2});
+               test_control_record_frame(rig, &take, (control_test_frame_t){0, false, 2});
     vy = vy * t.jump_cut + 2 * t.rise_gravity * delta;
-    test_check(recorded && test_near(rig.physics.bodies[rig.body].velocity_mps.y, vy),
+    test_check(recorded && test_near(rig->physics.bodies[rig->body].velocity_mps.y, vy),
                "release cuts once, then rise gravity applies");
-    test_control_rig_deinit(&rig);
-    if (test_control_rig_init(&rig)) {
-        rig.control.cfg.tuning = t;
-        test_check(recorded && test_control_play(&rig, &take), "held jump replay per tick");
+    test_control_rig_deinit(rig);
+    if (test_control_rig_init(rig)) {
+        rig->control.cfg.tuning = t;
+        test_check(recorded && test_control_play(rig, &take), "held jump replay per tick");
     }
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_coyote(size_t delay)
 {
-    control_rig_t rig = {0};
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    control_rig_t *rig = &test_control_fixture;
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
-    rig.control.cfg.tuning.coyote_steps = CONTROL_TEST_COYOTE_STEPS;
-    rig.control.cfg.tuning.jump_buffer_steps = CONTROL_TEST_BUFFER_STEPS;
-    physics_body_t *body = &rig.physics.bodies[rig.body];
-    test_check(scene_set_position(&rig.scene, rig.node, vec_make(0, 5, 0)) == SCENE_OK &&
-               test_control_step(&rig, delay) && !body->on_ground, "leave support");
-    test_control_press(&rig, true);
-    test_check(test_control_step(&rig, 1) &&
+    rig->control.cfg.tuning.coyote_steps = CONTROL_TEST_COYOTE_STEPS;
+    rig->control.cfg.tuning.jump_buffer_steps = CONTROL_TEST_BUFFER_STEPS;
+    physics_body_t *body = &rig->physics.bodies[rig->body];
+    test_check(scene_set_position(&rig->scene, rig->node, vec_make(0, 5, 0)) == SCENE_OK &&
+               test_control_step(rig, delay) && !body->on_ground, "leave support");
+    test_control_press(rig, true);
+    test_check(test_control_step(rig, 1) &&
                (body->velocity_mps.y > 0) == (delay <= CONTROL_TEST_COYOTE_STEPS),
                "coyote boundary counts fixed steps");
     float vy = body->velocity_mps.y;
-    test_control_press(&rig, true);
-    test_check(test_control_step(&rig, 1) && body->velocity_mps.y < vy, "no second jump");
-    test_control_rig_deinit(&rig);
+    test_control_press(rig, true);
+    test_check(test_control_step(rig, 1) && body->velocity_mps.y < vy, "no second jump");
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_buffer(size_t delay)
 {
-    control_rig_t rig = {0};
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    control_rig_t *rig = &test_control_fixture;
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
-    rig.control.cfg.tuning.jump_buffer_steps = CONTROL_TEST_BUFFER_STEPS;
-    physics_body_t *body = &rig.physics.bodies[rig.body];
+    rig->control.cfg.tuning.jump_buffer_steps = CONTROL_TEST_BUFFER_STEPS;
+    physics_body_t *body = &rig->physics.bodies[rig->body];
     body->on_ground = false;
     body->velocity_mps.y = -1;
-    rig.physics.gravity_mps2 = vec_zero();
+    rig->physics.gravity_mps2 = vec_zero();
     float y = CONTROL_TEST_RADIUS_M + (float)(delay + 1) * CONTROL_TEST_STEP_S;
-    test_check(scene_set_position(&rig.scene, rig.node, vec_make(0, y, 0)) == SCENE_OK,
+    test_check(scene_set_position(&rig->scene, rig->node, vec_make(0, y, 0)) == SCENE_OK,
                "set approach height");
-    test_control_press(&rig, true);
-    test_check(test_control_step(&rig, delay) && body->velocity_mps.y < 0, "wait in flight");
-    test_check(test_control_step(&rig, 1) &&
+    test_control_press(rig, true);
+    test_check(test_control_step(rig, delay) && body->velocity_mps.y < 0, "wait in flight");
+    test_check(test_control_step(rig, 1) &&
                (body->velocity_mps.y > 0) == (delay == CONTROL_TEST_BUFFER_STEPS),
                "buffer fires at landing through the last eligible step");
-    test_check(test_control_step(&rig, 1) && !rig.control.jump_buffer.remaining,
+    test_check(test_control_step(rig, 1) && !rig->control.jump_buffer.remaining,
                "clear spent or expired press");
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static float test_control_arc(bool held)
 {
-    control_rig_t rig = {0};
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    control_rig_t *rig = &test_control_fixture;
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return 0;
     }
-    rig.control.cfg.tuning.jump_cut = CONTROL_TEST_JUMP_CUT;
-    rig.control.cfg.tuning.fall_gravity = 2;
-    physics_body_t *body = &rig.physics.bodies[rig.body];
-    test_control_press(&rig, held);
+    rig->control.cfg.tuning.jump_cut = CONTROL_TEST_JUMP_CUT;
+    rig->control.cfg.tuning.fall_gravity = 2;
+    physics_body_t *body = &rig->physics.bodies[rig->body];
+    test_control_press(rig, held);
     float height = 0;
     size_t up = 0;
     size_t down = 0;
     for (size_t i = 0; i < CONTROL_TEST_FLIGHT_STEPS; ++i) {
-        test_check(test_control_step(&rig, 1), "jump simulation");
-        float y = rig.scene.nodes[rig.node].position.y - CONTROL_TEST_RADIUS_M;
+        test_check(test_control_step(rig, 1), "jump simulation");
+        float y = rig->scene.nodes[rig->node].position.y - CONTROL_TEST_RADIUS_M;
         height = fmaxf(height, y);
         if (body->velocity_mps.y > 0)
             ++up;
@@ -487,7 +492,7 @@ static float test_control_arc(bool held)
             break;
     }
     test_check(body->on_ground && down < up, "fast fall shortens descent");
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
     return height;
 }
 
@@ -552,69 +557,69 @@ static bool test_control_step(control_rig_t *rig, size_t steps)
 
 static void test_control_jump_latch(void)
 {
-    control_rig_t rig;
+    control_rig_t *rig = &test_control_fixture;
     vec3_t velocity = vec_zero();
     bool grounded = false;
 
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
-    physics_grounded(&rig.physics, &grounded, rig.body);
+    physics_grounded(&rig->physics, &grounded, rig->body);
     test_check(grounded, "sphere rests before the jump");
 
     /* Frame one: the press arrives but the frame is too short to step. */
-    input_script_press(&rig.input, CONTROL_TEST_JUMP, true);
-    test_check(control_latch(&rig.control) == CONTROL_OK, "latch");
-    input_script_press(&rig.input, CONTROL_TEST_JUMP, false);
+    input_script_press(&rig->input, CONTROL_TEST_JUMP, true);
+    test_check(control_latch(&rig->control) == CONTROL_OK, "latch");
+    input_script_press(&rig->input, CONTROL_TEST_JUMP, false);
 
     /* Frame two: no press this frame, one step runs. */
-    test_check(control_latch(&rig.control) == CONTROL_OK, "latch again");
-    test_check(test_control_step(&rig, 1), "step after latch");
-    physics_velocity(&rig.physics, &velocity, rig.body);
+    test_check(control_latch(&rig->control) == CONTROL_OK, "latch again");
+    test_check(test_control_step(rig, 1), "step after latch");
+    physics_velocity(&rig->physics, &velocity, rig->body);
     test_check(velocity.y > 0.0f, "jump survives a frame with no step");
-    test_check(!rig.control.jump_latched, "latch is spent by the step");
+    test_check(!rig->control.jump_latched, "latch is spent by the step");
 
     /* In the air a second press is spent without a second lift. */
-    input_script_press(&rig.input, CONTROL_TEST_JUMP, true);
-    control_latch(&rig.control);
-    input_script_press(&rig.input, CONTROL_TEST_JUMP, false);
-    test_check(test_control_step(&rig, 1), "step in the air");
-    test_check(!rig.control.jump_latched, "airborne press does not queue a jump");
-    test_control_rig_deinit(&rig);
+    input_script_press(&rig->input, CONTROL_TEST_JUMP, true);
+    control_latch(&rig->control);
+    input_script_press(&rig->input, CONTROL_TEST_JUMP, false);
+    test_check(test_control_step(rig, 1), "step in the air");
+    test_check(!rig->control.jump_latched, "airborne press does not queue a jump");
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_look(void)
 {
-    control_rig_t rig;
+    control_rig_t *rig = &test_control_fixture;
     vec3_t euler = vec_zero();
 
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
-    input_script_axis(&rig.input, CONTROL_TEST_LOOK_X, CONTROL_TEST_LOOK_PX);
-    input_script_axis(&rig.input, CONTROL_TEST_LOOK_Y, CONTROL_TEST_LOOK_PX);
-    test_check(control_look(&rig.control) == CONTROL_OK, "look");
-    scene_euler(&rig.scene, &euler, rig.node);
+    input_script_axis(&rig->input, CONTROL_TEST_LOOK_X, CONTROL_TEST_LOOK_PX);
+    input_script_axis(&rig->input, CONTROL_TEST_LOOK_Y, CONTROL_TEST_LOOK_PX);
+    test_check(control_look(&rig->control) == CONTROL_OK, "look");
+    scene_euler(&rig->scene, &euler, rig->node);
     test_check(test_near(euler.y, -CONTROL_TEST_LOOK_PX * CONTROL_TEST_TUNING.yaw_per_px),
                "mouse right decreases yaw");
     test_check(test_near(euler.x, 0.0f), "a driven body does not pitch");
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_between_steps(void)
 {
-    control_rig_t rig = {0};
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    control_rig_t *rig = &test_control_fixture;
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
     input_axis_bind_t mouse = { .action = CONTROL_TEST_LOOK_X, .source = INPUT_SOURCE_MOUSE_X };
     input_map_t map = { .axes = &mouse, .axis_count = 1 };
-    input_status_t mapped = input_init(&rig.input, map);
+    input_status_t mapped = input_init(&rig->input, map);
     if (!test_check(mapped == INPUT_OK, "mouse input map")) {
-        test_control_rig_deinit(&rig);
+        test_control_rig_deinit(rig);
         return;
     }
     static const struct {
@@ -625,98 +630,98 @@ static void test_control_between_steps(void)
     } frames[] = {{true, 8, 0.25f, 2}, {false, 8, 0.75f, 6}, {true, 16, 0, 8}};
     for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
         if (frames[i].step) {
-            scene_status_t saved = scene_snapshot(&rig.scene);
+            scene_status_t saved = scene_snapshot(&rig->scene);
             vec3_t next = vec_make(frames[i].position_x, 0, 0);
-            scene_status_t moved = scene_set_position(&rig.scene, rig.node, next);
+            scene_status_t moved = scene_set_position(&rig->scene, rig->node, next);
             test_check(saved == SCENE_OK && moved == SCENE_OK, "fixed-step endpoints");
         }
-        input_feed_motion(&rig.input, (input_motion_t){ .delta_x = 10 });
-        control_status_t look = control_look(&rig.control);
-        scene_t view = {0};
-        scene_status_t status = scene_interpolate(&rig.scene, &view, frames[i].alpha);
+        input_feed_motion(&rig->input, (input_motion_t){ .delta_x = 10 });
+        control_status_t look = control_look(&rig->control);
+        scene_status_t status = scene_interpolate(&rig->scene, &test_control_view, frames[i].alpha);
         test_check(look == CONTROL_OK && status == SCENE_OK, "mouse frame presentation");
         float yaw = -(float)(i + 1) * 10 * CONTROL_TEST_TUNING.yaw_per_px;
         vec3_t expected = mat_forward(mat_rotate_y(yaw));
-        test_check(test_near_vec(mat_forward(view.nodes[rig.node].world), expected),
+        test_check(test_near_vec(mat_forward(test_control_view.nodes[rig->node].world), expected),
                    "each mouse delta is visible in full on this frame");
-        test_check(test_near(view.nodes[rig.node].position.x, frames[i].expected_x),
+        test_check(test_near(test_control_view.nodes[rig->node].position.x, frames[i].expected_x),
                    "look preserves position history");
-        input_end_frame(&rig.input);
+        input_end_frame(&rig->input);
     }
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_free(void)
 {
-    control_rig_t rig;
+    control_rig_t *rig = &test_control_fixture;
     size_t free_node = 0;
     vec3_t euler = vec_zero();
     vec3_t position = vec_zero();
 
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
-    if (test_check(test_add_root(&rig.scene, &free_node, vec_zero()), "free node")) {
-        control_attach(&rig.control, free_node, NN_NONE, CONTROL_DRIVE_KINEMATIC);
-        input_script_axis(&rig.input, CONTROL_TEST_LOOK_Y, -CONTROL_TEST_HUGE_PX);
+    if (test_check(test_add_root(&rig->scene, &free_node, vec_zero()), "free node")) {
+        control_attach(&rig->control, free_node, NN_NONE, CONTROL_DRIVE_KINEMATIC);
+        input_script_axis(&rig->input, CONTROL_TEST_LOOK_Y, -CONTROL_TEST_HUGE_PX);
         vec3_t applied = vec_zero();
-        test_check(control_look_capture(&rig.control, &applied) == CONTROL_OK &&
+        test_check(control_look_capture(&rig->control, &applied) == CONTROL_OK &&
                    applied.x == CONTROL_TEST_TUNING.pitch_limit_rad, "capture clamped pitch");
-        scene_euler(&rig.scene, &euler, free_node);
+        scene_euler(&rig->scene, &euler, free_node);
         test_check(test_near(euler.x, CONTROL_TEST_TUNING.pitch_limit_rad), "pitch is clamped");
-        scene_set_euler(&rig.scene, free_node, vec_zero());
-        scene_update(&rig.scene);
-        input_script_axis(&rig.input, CONTROL_TEST_FORWARD, 1.0f);
-        test_check(control_drive(&rig.control, 1.0f) == CONTROL_OK, "free drive");
-        scene_position(&rig.scene, &position, free_node);
+        scene_set_euler(&rig->scene, free_node, vec_zero());
+        scene_update(&rig->scene);
+        input_script_axis(&rig->input, CONTROL_TEST_FORWARD, 1.0f);
+        test_check(control_drive(&rig->control, 1.0f) == CONTROL_OK, "free drive");
+        scene_position(&rig->scene, &position, free_node);
         test_check(test_near_vec(position, vec_make(0.0f, 0.0f, -CONTROL_TEST_TUNING.fly_mps)),
                    "free flight follows -Z at fly speed");
     }
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_errors(void)
 {
-    control_rig_t rig;
+    control_rig_t *rig = &test_control_fixture;
     control_t fresh;
     control_cfg_t no_scene = { .scene = NULL };
 
-    if (!test_control_rig_init(&rig)) {
-        test_control_rig_deinit(&rig);
+    if (!test_control_rig_init(rig)) {
+        test_control_rig_deinit(rig);
         return;
     }
     test_check(control_init(&fresh, no_scene) == CONTROL_ERR_ARG, "init without scene");
-    test_check(control_init(&fresh, rig.control.cfg) == CONTROL_OK, "fresh init");
+    test_check(control_init(&fresh, rig->control.cfg) == CONTROL_OK, "fresh init");
     test_check(control_look(&fresh) == CONTROL_ERR_ARG, "look unattached");
     test_check(control_drive(&fresh, CONTROL_TEST_STEP_S) == CONTROL_ERR_ARG, "drive unattached");
-    test_check(control_attach(&fresh, rig.node, NN_NONE, CONTROL_DRIVE_PHYSICS)
+    test_check(control_attach(&fresh, rig->node, NN_NONE, CONTROL_DRIVE_PHYSICS)
                == CONTROL_ERR_ARG, "physics drive needs a body");
-    test_check(control_drive(&rig.control, -1.0f) == CONTROL_ERR_ARG, "negative dt");
+    test_check(control_drive(&rig->control, -1.0f) == CONTROL_ERR_ARG, "negative dt");
     test_check(control_latch(NULL) == CONTROL_ERR_ARG, "latch null");
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_replaced(void)
 {
-    control_rig_t rig = {0};
-    if (test_control_rig_init(&rig)) {
-        physics_desc_t desc = { .node = rig.node };
-        test_check(physics_remove(&rig.physics, rig.body) == PHYSICS_OK &&
-                   physics_add(&rig.physics, &rig.body, desc) == PHYSICS_OK, "replace driven body");
-        test_check(control_drive(&rig.control, CONTROL_TEST_STEP_S) == CONTROL_ERR_PHYSICS,
+    control_rig_t *rig = &test_control_fixture;
+    if (test_control_rig_init(rig)) {
+        physics_desc_t desc = { .node = rig->node };
+        test_check(physics_remove(&rig->physics, rig->body) == PHYSICS_OK &&
+                   physics_add(&rig->physics, &rig->body, desc) == PHYSICS_OK,
+                   "replace driven body");
+        test_check(control_drive(&rig->control, CONTROL_TEST_STEP_S) == CONTROL_ERR_PHYSICS,
                    "controller rejects replacement body");
-        test_check(scene_remove(&rig.scene, rig.node) == SCENE_OK &&
-                   scene_add(&rig.scene, &rig.node, NN_NONE) == SCENE_OK, "replace driven node");
-        test_check(control_look(&rig.control) == CONTROL_ERR_SCENE,
+        test_check(scene_remove(&rig->scene, rig->node) == SCENE_OK &&
+                   scene_add(&rig->scene, &rig->node, NN_NONE) == SCENE_OK, "replace driven node");
+        test_check(control_look(&rig->control) == CONTROL_ERR_SCENE,
                    "controller rejects replacement node");
     }
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static void test_control_replay(const char *dir)
 {
-    control_rig_t rig = {0};
+    control_rig_t *rig = &test_control_fixture;
     control_test_recording_t take = {0};
     replay_config_t cfg = { .step_s = CONTROL_TEST_STEP_S, .actions = CONTROL_TEST_ACTIONS };
     char path[PATH_BYTES];
@@ -724,15 +729,15 @@ static void test_control_replay(const char *dir)
                     replay_init(&take.replay, take.storage, CONTROL_TEST_LIVE_STEPS, cfg)
                     == REPLAY_OK, "live replay setup"))
         return;
-    bool recorded = test_control_rig_init(&rig) && test_control_record(&rig, &take);
-    test_control_rig_deinit(&rig);
+    bool recorded = test_control_rig_init(rig) && test_control_record(rig, &take);
+    test_control_rig_deinit(rig);
     if (!test_check(recorded && replay_save(&take.replay, path) == REPLAY_OK &&
                     replay_load(&take.replay, path) == REPLAY_OK, "save and reload live recording"))
         return;
-    bool matched = take.replay.count == CONTROL_TEST_LIVE_STEPS && test_control_rig_init(&rig) &&
-                   test_control_play(&rig, &take);
+    bool matched = take.replay.count == CONTROL_TEST_LIVE_STEPS && test_control_rig_init(rig) &&
+                   test_control_play(rig, &take);
     test_check(matched, "live controller and playback match every tick");
-    test_control_rig_deinit(&rig);
+    test_control_rig_deinit(rig);
 }
 
 static bool test_control_record(control_rig_t *rig, control_test_recording_t *take)
