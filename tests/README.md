@@ -7,6 +7,8 @@
 The generated two-joint bar compares an ordinary rigid upload with a weighted bind pose
 byte for byte. It then bends the second joint by a quarter turn and checks silhouette
 movement and both gained and lost shadow pixels on the white floor.
+With the node outside the frustum, a palette that moves the bar into view must still
+produce a draw. Removing the palette must restore rigid culling on the next frame.
 Short, oversized, stale and duplicate skin bindings must fail before drawing.
 The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
 from the original glTF buffers. Its silhouette and shadow must both move.

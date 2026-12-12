@@ -5,7 +5,13 @@
 #include "nn3d/gltf.h"
 #include "test.h"
 
-enum { RIG_JOINTS = 2, RIG_CORNERS = 24, RIG_KEYS = 12, RIG_HZ = 60, RIG_LOOPS = 2 };
+enum {
+    RIG_JOINTS = 2,
+    RIG_CORNERS = 24,
+    RIG_KEYS = 12,
+    RIG_HZ = 60,
+    RIG_LOOPS = 2
+};
 static const float RIG_DURATION_S = 5.5f;
 static const float RIG_HEIGHT_M = 2;
 static const float RIG_TIP_WEIGHT = 0.25f;

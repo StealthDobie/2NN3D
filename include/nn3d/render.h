@@ -113,6 +113,9 @@ typedef struct {
     shader_t sky;
     shader_t line;
     size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
+    /* Index plus one for each animated slot. Zero selects rigid geometry.
+     * Only valid during a draw with a nonempty palette list. */
+    size_t skin_by_slot[SCENE_MAX_NODES];
     int32_t mesh_skinned;
     int32_t mesh_skin;
     int32_t line_skinned;

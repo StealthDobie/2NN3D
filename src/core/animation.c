@@ -132,24 +132,26 @@ anim_status_t anim_sample(const anim_clip_t *clip, anim_pose_t out, double time_
 anim_status_t anim_step(anim_player_t *player, anim_pose_t out, anim_motion_t *motion,
                         double dt_s)
 {
-    if (!player || !player->clip || !player->clip->skeleton.joints ||
-        !isfinite(player->time_s) || player->time_s < 0 ||
-        player->time_s > player->clip->duration_s || !isfinite(dt_s) || dt_s < 0)
+    if (!player || !player->clip || !isfinite(dt_s) || dt_s < 0)
+        return ANIM_ERR_ARG;
+    const anim_clip_t *clip = player->clip;
+    if (!clip->skeleton.joints || !clip->skeleton.count || !isfinite(player->time_s) ||
+        player->time_s < 0 || player->time_s > clip->duration_s)
         return ANIM_ERR_ARG;
     anim_span_t span = anim_find_span(player, dt_s);
     if (span.wraps > UINT32_MAX)
         return ANIM_ERR_LIMIT;
     anim_motion_t delta = {0};
     if (motion) {
-        delta = anim_measure_stride(player->clip, span);
+        delta = anim_measure_stride(clip, span);
         if (!anim_is_valid_vector(delta.translation) || !isfinite(delta.yaw_rad))
             return ANIM_ERR_LIMIT;
     }
-    anim_status_t status = anim_sample(player->clip, out, span.to, false);
+    anim_status_t status = anim_sample(clip, out, span.to, false);
     if (status != ANIM_OK)
         return status;
     if (motion) {
-        anim_anchor_root(out.items, player->clip->skeleton.joints[0].rest);
+        anim_anchor_root(out.items, clip->skeleton.joints[0].rest);
         *motion = delta;
     }
     player->time_s = span.to;
@@ -160,13 +162,14 @@ anim_status_t anim_blend(anim_pose_t out, const anim_local_t *a, const anim_loca
                          float weight)
 {
     if (out.items == NULL || a == NULL || b == NULL || out.count == 0 ||
-        !(weight >= 0 && weight <= 1))
+        out.count > SIZE_MAX / sizeof(*out.items) || !(weight >= 0 && weight <= 1))
         return ANIM_ERR_ARG;
+    if (weight == 0 || weight == 1) {
+        const anim_local_t *source = weight == 0 ? a : b;
+        memmove(out.items, source, out.count * sizeof(*source));
+        return ANIM_OK;
+    }
     for (size_t i = 0; i < out.count; i++) {
-        if (weight == 0 || weight == 1) {
-            out.items[i] = weight == 0 ? a[i] : b[i];
-            continue;
-        }
         out.items[i] = (anim_local_t){
             .position = anim_lerp_vector(a[i].position, b[i].position, weight),
             .scale = anim_lerp_vector(a[i].scale, b[i].scale, weight),
@@ -221,9 +224,7 @@ anim_status_t anim_build_palette(anim_skeleton_t skeleton, anim_palette_t out,
         return ANIM_ERR_LIMIT;
     for (size_t i = 0; i < skeleton.count; i++) {
         const anim_joint_t *joint = &skeleton.joints[i];
-        mat4_t rotation = quat_matrix(pose[i].rotation);
-        mat4_t local = mat_mul(mat_translate(pose[i].position),
-                               mat_mul(rotation, mat_scale(pose[i].scale)));
+        mat4_t local = quat_matrix_trs(pose[i].position, pose[i].rotation, pose[i].scale);
         model[i] = joint->parent == NN_NONE ? local : mat_mul(model[joint->parent], local);
         skin[i] = mat_mul(model[i], joint->inverse_bind);
     }
@@ -261,7 +262,8 @@ float anim_compute_radius(float radius_m, const mat4_t *skin, size_t count)
 static anim_span_t anim_find_span(const anim_player_t *player, double dt_s)
 {
     assert(player && player->clip && dt_s >= 0);
-    double duration = player->clip->duration_s;
+    const anim_clip_t *clip = player->clip;
+    double duration = clip->duration_s;
     double elapsed = player->time_s + dt_s;
     double end = anim_resolve_time(elapsed, duration, player->loop);
     double wraps = player->loop && duration > 0 ? round((elapsed - end) / duration) : 0;
@@ -381,33 +383,34 @@ static bool anim_is_valid_channel(const anim_channel_t *channel)
 
 static size_t anim_find_key(const anim_channel_t *channel, double time_s)
 {
+    assert(channel && channel->times_s && channel->count);
     const float *times = channel->times_s;
-    size_t lo = 0;
-    size_t hi = channel->count - 1;
-    if (time_s <= times[lo])
-        return lo;
-    if (time_s >= times[hi])
-        return hi;
-    while (hi - lo > 1) {
-        size_t mid = lo + ((hi - lo) >> 1);
-        if (times[mid] <= time_s)
-            lo = mid;
+    size_t first = 0;
+    size_t last = channel->count - 1;
+    if (time_s <= times[first])
+        return first;
+    if (time_s >= times[last])
+        return last;
+    while (last - first > 1) {
+        size_t middle = first + ((last - first) >> 1);
+        if (times[middle] <= time_s)
+            first = middle;
         else
-            hi = mid;
+            last = middle;
     }
-    return lo;
+    return first;
 }
 
 static anim_value_t anim_sample_key(const anim_channel_t *channel, double time_s)
 {
     const float *times = channel->times_s;
-    size_t lo = anim_find_key(channel, time_s);
-    size_t hi = lo + 1;
-    anim_value_t a = channel->values[lo];
-    if (channel->interpolation == ANIM_STEP || time_s <= times[lo] || hi == channel->count)
+    size_t key = anim_find_key(channel, time_s);
+    size_t next = key + 1;
+    anim_value_t a = channel->values[key];
+    if (channel->interpolation == ANIM_STEP || time_s <= times[key] || next == channel->count)
         return a;
-    anim_value_t b = channel->values[hi];
-    float t = (float)((time_s - times[lo]) / ((double)times[hi] - times[lo]));
+    anim_value_t b = channel->values[next];
+    float t = (float)((time_s - times[key]) / ((double)times[next] - times[key]));
     if (channel->path == ANIM_ROTATION)
         return (anim_value_t){.rotation = anim_slerp_rotation(a.rotation, b.rotation, t)};
     return (anim_value_t){.vector = anim_lerp_vector(a.vector, b.vector, t)};

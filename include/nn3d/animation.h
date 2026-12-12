@@ -8,9 +8,22 @@
 #include "nn3d/id.h"
 #include "nn3d/quat.h"
 
-typedef enum { ANIM_OK = 0, ANIM_ERR_ARG = -1, ANIM_ERR_LIMIT = -2 } anim_status_t;
-typedef enum { ANIM_TRANSLATION, ANIM_ROTATION, ANIM_SCALE } anim_path_t;
-typedef enum { ANIM_STEP, ANIM_LINEAR } anim_interpolation_t;
+typedef enum {
+    ANIM_OK = 0,
+    ANIM_ERR_ARG = -1,
+    ANIM_ERR_LIMIT = -2
+} anim_status_t;
+
+typedef enum {
+    ANIM_TRANSLATION,
+    ANIM_ROTATION,
+    ANIM_SCALE
+} anim_path_t;
+
+typedef enum {
+    ANIM_STEP,
+    ANIM_LINEAR
+} anim_interpolation_t;
 
 typedef struct {
     vec3_t position;

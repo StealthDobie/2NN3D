@@ -1,10 +1,12 @@
 # The rover example. Outside this repository the same file works after
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
-add_executable(rover game.c convoy.c convoy_link.c rover.c demo.c course.c selftest.c
-    windsock.c pennant.c)
+add_executable(rover game.c convoy.c convoy_link.c rollback.c rover.c demo.c course.c
+               selftest.c windsock.c pennant.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
+set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/pennant.gltf")
 
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
@@ -26,7 +28,9 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
+    add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
     set_tests_properties(rover_self_test rover_grayscale_test rover_multiplayer_test
+                         rover_rewind_test
                          PROPERTIES LABELS gpu)
 endif()
 

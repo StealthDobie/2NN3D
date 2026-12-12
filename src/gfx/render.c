@@ -90,8 +90,12 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
 /* Rejects a missing pass, scene or camera, or an invalid viewport. */
 static render_status_t render_validate(const render_pass_t *pass);
 
-/* Checks palette references, lengths and uniqueness before starting either pass. */
-static render_status_t render_validate_skins(const renderer_t *renderer, const render_pass_t *pass);
+/* Build one slot index for both passes. Reject duplicate, stale or mismatched palettes. */
+static render_status_t render_index_skins(renderer_t *renderer, const render_pass_t *pass);
+
+/* Assign a validated palette to an unused slot, or report its argument or capacity error. */
+static render_status_t render_index_skin(renderer_t *renderer, const scene_t *scene,
+                                         const render_skin_t *skin, size_t index);
 
 /* Derives the safe matrix count from the current vertex uniform budget. */
 static size_t render_query_joint_limit(void);
@@ -209,7 +213,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
-    RENDER_TRY(render_validate_skins(renderer, pass));
+    RENDER_TRY(render_index_skins(renderer, pass));
     bool timing = pass->measure_gpu && render_timer_begin(renderer);
     render_status_t status = render_view(renderer, pass);
     if (timing)
@@ -277,13 +281,15 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     return RENDER_OK;
 }
 
-const render_skin_t *render_skin_at(const render_pass_t *pass, size_t slot)
+const render_skin_t *render_skin_at(const renderer_t *renderer, const render_pass_t *pass,
+                                    size_t slot)
 {
-    for (size_t i = 0; i < pass->skin_count; i++) {
-        if (pass->skins[i].node.slot == slot)
-            return &pass->skins[i];
-    }
-    return NULL;
+    assert(renderer && pass && slot < SCENE_MAX_NODES);
+    if (!pass->skin_count)
+        return NULL;
+    size_t entry = renderer->skin_by_slot[slot];
+    assert(entry <= pass->skin_count);
+    return entry ? &pass->skins[entry - 1] : NULL;
 }
 
 void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *skin)
@@ -294,22 +300,35 @@ void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *sk
         glUniformMatrix4fv(matrices, (GLsizei)skin->count, GL_FALSE, skin->matrices[0].m);
 }
 
-static render_status_t render_validate_skins(const renderer_t *renderer, const render_pass_t *pass)
+static render_status_t render_index_skins(renderer_t *renderer, const render_pass_t *pass)
 {
-    if (pass->skin_count > SCENE_MAX_NODES || (pass->skin_count != 0 && pass->skins == NULL))
+    assert(renderer && pass && pass->scene);
+    if (pass->skin_count == 0)
+        return RENDER_OK;
+    if (pass->skin_count > SCENE_MAX_NODES || pass->skins == NULL)
         return RENDER_ERR_ARG;
-    for (size_t i = 0; i < pass->skin_count; i++) {
-        const render_skin_t *skin = &pass->skins[i];
-        if (skin->count > renderer->max_skin_joints)
-            return RENDER_ERR_LIMIT;
-        size_t node = NN_NONE;
-        if (skin->matrices == NULL || skin->count == 0 ||
-            scene_resolve_ref(pass->scene, &node, skin->node) != SCENE_OK ||
-            pass->scene->nodes[node].mesh.skin_vbo == 0 ||
-            pass->scene->nodes[node].mesh.joint_count != skin->count ||
-            render_skin_at(pass, node) != skin)
-            return RENDER_ERR_ARG;
-    }
+    memset(renderer->skin_by_slot, 0, sizeof(renderer->skin_by_slot));
+    for (size_t i = 0; i < pass->skin_count; ++i)
+        RENDER_TRY(render_index_skin(renderer, pass->scene, &pass->skins[i], i));
+    return RENDER_OK;
+}
+
+static render_status_t render_index_skin(renderer_t *renderer, const scene_t *scene,
+                                         const render_skin_t *skin, size_t index)
+{
+    assert(renderer && scene && skin && index < SCENE_MAX_NODES);
+    if (skin->count > renderer->max_skin_joints)
+        return RENDER_ERR_LIMIT;
+    if (skin->matrices == NULL || skin->count == 0)
+        return RENDER_ERR_ARG;
+    size_t slot = NN_NONE;
+    scene_status_t status = scene_resolve_ref(scene, &slot, skin->node);
+    if (status != SCENE_OK || renderer->skin_by_slot[slot] != 0)
+        return RENDER_ERR_ARG;
+    const mesh_t *mesh = &scene->nodes[slot].mesh;
+    if (!mesh->skin_vbo || mesh->joint_count != skin->count)
+        return RENDER_ERR_ARG;
+    renderer->skin_by_slot[slot] = index + 1;
     return RENDER_OK;
 }
 
@@ -332,6 +351,7 @@ static size_t render_query_joint_limit(void)
 
 static render_status_t render_load(renderer_t *renderer)
 {
+    assert(renderer);
     size_t count = render_query_joint_limit();
     if (!count)
         return RENDER_ERR_LIMIT;
@@ -357,6 +377,7 @@ static render_status_t render_load(renderer_t *renderer)
 
 static void render_cache(renderer_t *renderer)
 {
+    assert(renderer);
     renderer->mesh_skinned = shader_uniform(renderer->mesh, "u_skinned");
     renderer->mesh_skin = shader_uniform(renderer->mesh, "u_skin[0]");
     renderer->line_skinned = shader_uniform(renderer->line, "u_skinned");
@@ -571,9 +592,9 @@ static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t 
 {
     assert(renderer && pass && slot < pass->scene->count);
     const scene_node_t *node = &pass->scene->nodes[slot];
-    const render_skin_t *skin = render_skin_at(pass, slot);
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
+    const render_skin_t *skin = render_skin_at(renderer, pass, slot);
     mat4_t mvp = mat_mul(view_proj, node->world);
     float radius = node->mesh.radius_m;
     if (skin != NULL)

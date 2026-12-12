@@ -5,8 +5,8 @@
 /* The renderer substitutes the queried palette capacity for the array bound.
  * Attribute locations are shared with the separate stream in mesh_gpu.c. */
 #define GLSL_SKIN                                                                 \
-    "layout(location=3) in vec4 a_joints;\n"                                     \
-    "layout(location=4) in vec4 a_weights;\n"                                    \
+    "layout(location=4) in vec4 a_joints;\n"                                     \
+    "layout(location=5) in vec4 a_weights;\n"                                    \
     "uniform bool u_skinned;\n"                                                 \
     "uniform mat4 u_skin[%zu];\n"                                                \
     "mat4 skin_matrix() {\n"                                                    \

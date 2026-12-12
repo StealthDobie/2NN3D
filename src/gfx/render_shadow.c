@@ -4,9 +4,9 @@
 
 #include "gl.h"
 #include "nn3d/mesh_gpu.h"
+#include "render_metrics.h"
 #include "render_shadow.h"
 #include "render_skin.h"
-#include "render_metrics.h"
 #include "render_units.h"
 
 enum { RENDER_SHADOW_SIZE_PX = 1024 };
@@ -100,8 +100,8 @@ static render_status_t render_shadow_target(renderer_t *renderer)
 
 static void render_shadow_casters(renderer_t *renderer, const render_pass_t *pass)
 {
+    assert(renderer && pass && pass->scene);
     const scene_t *scene = pass->scene;
-    assert(renderer != NULL && scene != NULL);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->shadow_framebuffer);
     glViewport(0, 0, RENDER_SHADOW_SIZE_PX, RENDER_SHADOW_SIZE_PX);
     glDepthMask(GL_TRUE);
@@ -115,7 +115,8 @@ static void render_shadow_casters(renderer_t *renderer, const render_pass_t *pas
         if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) ||
             !texture_is_live(node->texture))
             continue;
-        render_bind_skin(renderer->line_skinned, renderer->line_skin, render_skin_at(pass, idx));
+        const render_skin_t *skin = render_skin_at(renderer, pass, idx);
+        render_bind_skin(renderer->line_skinned, renderer->line_skin, skin);
         mat4_t clip = mat_mul(renderer->shadow_clip, node->world);
         glUniformMatrix4fv(renderer->line_mvp, 1, GL_FALSE, clip.m);
         mesh_draw(node->mesh);

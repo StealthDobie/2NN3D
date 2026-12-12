@@ -5,8 +5,11 @@
 #include "nn3d/animation.h"
 #include "test.h"
 
-enum { ANIM_TEST_JOINTS = 2, ANIM_TEST_STEPS = 8 };
-enum { ANIM_TICKS_PER_SECOND = 60 };
+enum {
+    ANIM_TEST_JOINTS = 2,
+    ANIM_TEST_STEPS = 8,
+    ANIM_TICKS_PER_SECOND = 60
+};
 static const float ANIM_DEG = 0.01745329252f;
 static const float ANIM_EPS = 1e-5f;
 
@@ -28,10 +31,16 @@ static void test_anim_scaled_bind(void);
 /* Check exact STEP boundaries and signed half turns at common fixed rates. */
 static void test_anim_fixed(anim_skeleton_t skeleton);
 
+/* A full loop must hit both STEP keys without losing any signed rotation. */
+static void test_anim_rate(const anim_clip_t *clip, anim_pose_t output, size_t hz);
+
 /* Small turns at the end of a clip must survive a large accumulated yaw. */
 static void test_anim_tail(anim_skeleton_t skeleton);
 
-/* Verify shortest arcs, exact endpoints and a restart midway through a fade. */
+/* Check exact endpoints and the shortest arc through zero degrees. */
+static void test_anim_blend(anim_local_t a, anim_local_t b);
+
+/* Verify a restart midway through a fade. */
 static void test_anim_fade(anim_local_t rest);
 
 /* Verify the final linear fade step lands exactly on the target. */
@@ -131,7 +140,8 @@ static void test_anim_motion(const anim_clip_t *clip)
     anim_local_t pose[ANIM_TEST_JOINTS] = {0};
     anim_pose_t output = {.items = pose, .count = ANIM_TEST_JOINTS};
     anim_player_t player = {.clip = clip, .loop = true};
-    anim_motion_t motion = {0}, total = {0};
+    anim_motion_t motion = {0};
+    anim_motion_t total = {0};
     for (size_t i = 0; i < ANIM_TEST_STEPS; i++) {
         double step = 1.0 / (double)ANIM_TEST_STEPS;
         test_check(anim_step(&player, output, &motion, step) == ANIM_OK &&
@@ -161,7 +171,8 @@ static void test_anim_interpolate(const anim_clip_t *clip)
     anim_pose_t output = {.items = pose, .count = ANIM_TEST_JOINTS};
     anim_pose_t fixed = {.items = reference, .count = ANIM_TEST_JOINTS};
     anim_pose_t frame = {.items = display, .count = ANIM_TEST_JOINTS};
-    anim_motion_t expected = {0}, motion = {0};
+    anim_motion_t expected = {0};
+    anim_motion_t motion = {0};
     bool same = anim_step(&player, output, &motion, 0) == ANIM_OK;
     for (size_t tick = 0; tick < ANIM_TICKS_PER_SECOND && same; tick++) {
         double dt = 1.0 / (double)ANIM_TICKS_PER_SECOND;
@@ -206,7 +217,8 @@ static void test_anim_scaled_bind(void)
 
 static void test_anim_fixed(anim_skeleton_t skeleton)
 {
-    float times[] = {0, 0.5f, 1}, ends[] = {0, 1};
+    float times[] = {0, 0.5f, 1};
+    float ends[] = {0, 1};
     anim_value_t move[] = {{.vector = {0, 0, 0}}, {.vector = {1, 0, 0}}, {.vector = {2, 0, 0}}};
     anim_value_t turn[] = {{.rotation = quat_identity()}, {.rotation = {.imaginary = {0, -1, 0}}}};
     anim_channel_t channels[] = {
@@ -226,18 +238,22 @@ static void test_anim_fixed(anim_skeleton_t skeleton)
                pose[0].position.x == 0, "direct samples do not round to the next key");
     test_check(anim_step(&player, output, &motion, 1) == ANIM_OK &&
                fabsf(motion.yaw_rad + 180 * ANIM_DEG) < ANIM_EPS, "negative half turn");
-    for (size_t hz = 30; hz <= 240; hz *= 2) {
-        player.time_s = 0;
-        player.loop = true;
-        bool valid = true;
-        for (size_t tick = 1; tick <= hz && valid; tick++) {
-            float step = tick == hz / 2 || tick == hz ? 1.0f : 0.0f;
-            valid = anim_step(&player, output, &motion, 1.0 / (double)hz) == ANIM_OK &&
-                    motion.translation.x == step &&
-                    fabsf(motion.yaw_rad + 180 * ANIM_DEG / (float)hz) < ANIM_EPS;
-        }
-        test_check(valid && player.time_s == 0, "fixed STEP keys, signed yaw and loop boundary");
+    for (size_t hz = 30; hz <= 240; hz *= 2)
+        test_anim_rate(&clip, output, hz);
+}
+
+static void test_anim_rate(const anim_clip_t *clip, anim_pose_t output, size_t hz)
+{
+    anim_motion_t motion = {0};
+    anim_player_t player = {.clip = clip, .loop = true};
+    bool valid = true;
+    for (size_t tick = 1; tick <= hz && valid; tick++) {
+        float step = tick == hz / 2 || tick == hz ? 1.0f : 0.0f;
+        valid = anim_step(&player, output, &motion, 1.0 / (double)hz) == ANIM_OK &&
+                motion.translation.x == step &&
+                fabsf(motion.yaw_rad + 180 * ANIM_DEG / (float)hz) < ANIM_EPS;
     }
+    test_check(valid && player.time_s == 0, "fixed STEP keys, signed yaw and loop boundary");
 }
 
 static void test_anim_tail(anim_skeleton_t skeleton)
@@ -265,21 +281,32 @@ static void test_anim_tail(anim_skeleton_t skeleton)
                fabsf(motion.yaw_rad - 1e-7f) < 1e-9f, "small final yaw survives a full turn");
 }
 
-static void test_anim_fade(anim_local_t rest)
+static void test_anim_blend(anim_local_t a, anim_local_t b)
 {
-    anim_local_t a = rest, b = rest, pose = rest, snapshot = {0};
+    anim_local_t pose = {0};
     anim_pose_t output = {.items = &pose, .count = 1};
-    anim_pose_t saved = {.items = &snapshot, .count = 1};
-    anim_fade_t curve = {.duration_s = 1, .curve = EASE_QUAD_IN};
-    a.rotation = quat_from_euler(vec_make(0, 350 * ANIM_DEG, 0));
-    b.rotation = quat_from_euler(vec_make(0, 10 * ANIM_DEG, 0));
-    b.position.x = 8;
     test_check(anim_blend(output, &a, &b, 0) == ANIM_OK &&
                memcmp(&pose, &a, sizeof(pose)) == 0, "exact first pose");
     test_check(anim_blend(output, &a, &b, 1) == ANIM_OK &&
                memcmp(&pose, &b, sizeof(pose)) == 0, "exact last pose");
     test_check(anim_blend(output, &a, &b, 0.5f) == ANIM_OK &&
                fabsf(quat_euler(pose.rotation).y) < ANIM_EPS, "350 to 10 through zero");
+    test_check(anim_blend(output, &pose, &b, 0) == ANIM_OK &&
+               fabsf(quat_euler(pose.rotation).y) < ANIM_EPS, "aliased blend endpoint");
+}
+
+static void test_anim_fade(anim_local_t rest)
+{
+    anim_local_t a = rest;
+    anim_local_t b = rest;
+    anim_local_t pose = rest;
+    anim_local_t snapshot = {0};
+    anim_pose_t saved = {.items = &snapshot, .count = 1};
+    anim_fade_t curve = {.duration_s = 1, .curve = EASE_QUAD_IN};
+    a.rotation = quat_from_euler(vec_make(0, 350 * ANIM_DEG, 0));
+    b.rotation = quat_from_euler(vec_make(0, 10 * ANIM_DEG, 0));
+    b.position.x = 8;
+    test_anim_blend(a, b);
     anim_transition_t fade = {0};
     anim_status_t status = anim_transition_begin(&fade, saved, &a, curve);
     if (!test_check(status == ANIM_OK, "begin quadratic transition"))
@@ -305,7 +332,8 @@ static void test_anim_fade(anim_local_t rest)
 
 static void test_anim_finish(anim_local_t a, anim_local_t b)
 {
-    anim_local_t pose = a, snapshot = {0};
+    anim_local_t pose = a;
+    anim_local_t snapshot = {0};
     anim_pose_t saved = {.items = &snapshot, .count = 1};
     anim_fade_t curve = {.duration_s = 1, .curve = EASE_LINEAR};
     anim_transition_t fade = {0};

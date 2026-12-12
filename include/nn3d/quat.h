@@ -35,4 +35,7 @@ vec3_t quat_euler(quat_t rotation);
 /* Builds a rigid orientation matrix from a unit quaternion. */
 mat4_t quat_matrix(quat_t rotation);
 
+/* Compose T * R * S with a unit rotation and local-axis scale. */
+mat4_t quat_matrix_trs(vec3_t position, quat_t rotation, vec3_t scale);
+
 #endif /* NN_QUAT_H */

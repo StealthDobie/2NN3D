@@ -9,11 +9,17 @@
 #include "nn3d/mesh_gpu.h"
 
 enum {
-    BAR_JOINTS = 2, BAR_VERTICES = 8, BAR_INDICES = 12, BAR_HALF = 4,
-    BAR_MIN_PIXELS = 20, BAR_THRESHOLD = 16, BAR_HZ = 60
+    BAR_JOINTS = 2,
+    BAR_VERTICES = 8,
+    BAR_INDICES = 12,
+    BAR_HALF = 4,
+    BAR_MIN_PIXELS = 20,
+    BAR_THRESHOLD = 16,
+    BAR_HZ = 60
 };
 
 static const float BAR_BEND_RAD = 1.570796327f;
+static const float BAR_OFFSCREEN_M = 32.0f;
 /* Enlarge the tapered strip so its short shadow is measurable at 320 x 180. */
 static const vec3_t BAR_STRIP_SCALE = {.x = 1.5f, .y = 1.5f, .z = 1.5f};
 static const vec3_t BAR_EYE = {.y = 3, .z = 5};
@@ -51,7 +57,10 @@ static bool bar_compare_frames(const gpu_frame_t *straight, const gpu_frame_t *b
 /* Reject duplicate, stale, short or oversized palettes before any draw. */
 static bool bar_check_limits(renderer_t *renderer, render_pass_t pass, render_skin_t skin);
 
-/* Run the three draws on a prepared scene. */
+/* Move an offscreen object's vertices back into view, then drop its palette. */
+static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, mat4_t *palette);
+
+/* Compare the rigid, bind and bent poses on a prepared scene. */
 static bool bar_check(game_t *game, scene_t *scene, mesh_t rigid, mesh_t skinned);
 
 /* Retain the imported mesh until the final animated draw. */
@@ -89,6 +98,7 @@ gpu_status_t gpu_check_bar(game_t *game)
 
 static bool bar_upload(mesh_t *rigid, mesh_t *skinned)
 {
+    assert(rigid && skinned);
     mesh_vertex_t vertices[BAR_VERTICES] = {
         {.px = -0.15f, .py = 0, .nz = 1}, {.px = 0.15f, .py = 0, .nz = 1},
         {.px = 0.15f, .py = 1, .nz = 1}, {.px = -0.15f, .py = 1, .nz = 1},
@@ -132,6 +142,7 @@ static bool bar_add_floor(const game_t *game, scene_t *scene)
 
 static bool bar_build_scene(game_t *game, scene_t *scene, camera_t *camera, size_t *bar)
 {
+    assert(game && scene && camera && bar);
     size_t eye = NN_NONE;
     vec3_t look = camera_euler_from_forward(BAR_LOOK);
     if (scene_init(scene) != SCENE_OK)
@@ -158,6 +169,7 @@ static bool bar_build_scene(game_t *game, scene_t *scene, camera_t *camera, size
 
 static bool bar_build_pose(mat4_t *palette, float radians)
 {
+    assert(palette);
     anim_local_t base = {.rotation = quat_identity(), .scale = {1, 1, 1}};
     anim_joint_t joints[BAR_JOINTS] = {
         {.parent = NN_NONE, .rest = base, .inverse_bind = mat_identity()},
@@ -176,6 +188,7 @@ static bool bar_build_pose(mat4_t *palette, float radians)
 
 static bool bar_capture(game_t *game, const render_pass_t *pass, gpu_frame_t *out)
 {
+    assert(game && pass && out);
     if (render_draw(&game->renderer, pass) != RENDER_OK)
         return false;
     return render_read_rgba(out->pixels[0], GPU_WIDTH, GPU_HEIGHT) == RENDER_OK;
@@ -183,7 +196,10 @@ static bool bar_capture(game_t *game, const render_pass_t *pass, gpu_frame_t *ou
 
 static bool bar_compare_frames(const gpu_frame_t *straight, const gpu_frame_t *bent)
 {
-    size_t silhouette = 0, lost = 0, gained = 0;
+    assert(straight && bent);
+    size_t silhouette = 0;
+    size_t lost = 0;
+    size_t gained = 0;
     for (size_t i = 0; i < GPU_PIXELS; i++) {
         const uint8_t *a = straight->pixels[i];
         const uint8_t *b = bent->pixels[i];
@@ -220,8 +236,37 @@ static bool bar_check_limits(renderer_t *renderer, render_pass_t pass, render_sk
     return render_draw(renderer, &pass) == RENDER_ERR_ARG;
 }
 
+static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, mat4_t *palette)
+{
+    assert(game && scene && pass.skins && palette);
+    size_t node = NN_NONE;
+    scene_status_t resolved = scene_resolve_ref(scene, &node, pass.skins[0].node);
+    if (resolved != SCENE_OK)
+        return false;
+    vec3_t offset = vec_make(BAR_OFFSCREEN_M, 0, 0);
+    scene_status_t moved = scene_set_position(scene, node, offset);
+    if (moved != SCENE_OK)
+        return false;
+    scene_update(scene);
+    for (size_t i = 0; i < BAR_JOINTS; i++)
+        palette[i] = mat_translate(vec_make(-BAR_OFFSCREEN_M, 0, 0));
+    pass.env.shadow.strength = 0;
+    render_status_t drawn = render_draw(&game->renderer, &pass);
+    if (drawn != RENDER_OK)
+        return false;
+    uint64_t draws = game->renderer.stats.draw_calls;
+    pass.skins = NULL;
+    pass.skin_count = 0;
+    drawn = render_draw(&game->renderer, &pass);
+    if (drawn != RENDER_OK || game->renderer.stats.draw_calls + 1 != draws)
+        return false;
+    printf("PASS animated bounds and rigid culling after removing the palette\n");
+    return true;
+}
+
 static bool bar_check(game_t *game, scene_t *scene, mesh_t rigid, mesh_t skinned)
 {
+    assert(game && scene);
     size_t node = NN_NONE;
     camera_t camera = {0};
     mat4_t palette[BAR_JOINTS] = {0};
@@ -255,7 +300,9 @@ static bool bar_check(game_t *game, scene_t *scene, mesh_t rigid, mesh_t skinned
         return false;
     if (!bar_capture(game, &pass, &game->candidate))
         return false;
-    return bar_compare_frames(&game->baseline, &game->candidate);
+    if (!bar_compare_frames(&game->baseline, &game->candidate))
+        return false;
+    return bar_check_bounds(game, scene, pass, palette);
 }
 
 static bool bar_import(game_t *game, scene_t *scene)

@@ -12,4 +12,7 @@ The [original model directory](https://github.com/KhronosGroup/glTF-Sample-Asset
 | [SimpleSkin_inverseBindMatrices.bin](https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/SimpleSkin/glTF/SimpleSkin_inverseBindMatrices.bin) | `5af0b5ecbf8eaa6aa5759d4866bfd33b14f30c07` |
 | [SimpleSkin_animation.bin](https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea/Models/SimpleSkin/glTF/SimpleSkin_animation.bin) | `ff550c6f76dc67961d2080d360a79cde6937c52a` |
 
-At load time the importer supplies missing plane normals and normalizes the rounded rotation keys. The GPU harness tints this same strip red over the test floor.
+The local `SimpleSkin.gltf` removes spaces on six blank lines and ends with a newline
+(Git blob `9f1dd9934a92dd67c13fbdf1dc5889bad3b912a1`). All four binary buffers match the originals.
+At load time the importer supplies missing plane normals and normalizes the rounded rotation keys.
+The GPU harness tints this same strip red over the test floor.

@@ -47,6 +47,7 @@ void test_animation_run(void);
 void test_rig_run(void);
 void test_camera_run(void);
 void test_control_run(const char *dir);
+void test_control_replay_run(void);
 void test_physics_run(void);
 
 /* The file suites write their fixtures into dir. */

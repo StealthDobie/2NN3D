@@ -7,44 +7,53 @@
 #include "pennant.h"
 
 /* Stage the bind pose and one scene node while the player borrows the loaded clip. */
-static bool pennant_add(pennant_t *flag, scene_t *scene, const char *path, vec3_t base);
+static pennant_status_t pennant_add(pennant_t *flag, scene_t *scene, const char *path, vec3_t base);
 
-bool pennant_toggle(pennant_t *flag, scene_t *scene, const char *path, vec3_t base)
+/* Position the first frame without interpolating from the asset origin. */
+static pennant_status_t pennant_place(pennant_t *flag, scene_t *scene, vec3_t base);
+
+pennant_status_t pennant_toggle(pennant_t *flag, scene_t *scene, const char *path, vec3_t base)
 {
-    assert(flag && scene && path);
+    if (!flag || !scene || !path)
+        return PENNANT_ERR_ARG;
     if (!flag->asset) {
-        if (pennant_add(flag, scene, path, base))
-            return true;
-        pennant_deinit(flag);
-        return false;
+        pennant_status_t status = pennant_add(flag, scene, path, base);
+        if (status != PENNANT_OK)
+            pennant_deinit(flag);
+        return status;
     }
     size_t node = NN_NONE;
-    if (scene_resolve_ref(scene, &node, flag->skin.node) != SCENE_OK)
-        return false;
-    if (scene_set_visible(scene, node, !flag->visible) != SCENE_OK)
-        return false;
+    scene_status_t status = scene_resolve_ref(scene, &node, flag->skin.node);
+    if (status != SCENE_OK)
+        return PENNANT_ERR_SCENE;
+    status = scene_set_visible(scene, node, !flag->visible);
+    if (status != SCENE_OK)
+        return PENNANT_ERR_SCENE;
     /* The first frame after a pause may have no fixed step to refresh the endpoints. */
     if (!flag->visible)
         memcpy(flag->previous, flag->current, sizeof(flag->previous));
     flag->visible = !flag->visible;
-    return true;
+    return PENNANT_OK;
 }
 
-bool pennant_step(pennant_t *flag, float dt_s)
+pennant_status_t pennant_step(pennant_t *flag, float dt_s)
 {
-    assert(flag);
+    if (!flag)
+        return PENNANT_ERR_ARG;
     if (!flag->visible)
-        return true;
+        return PENNANT_OK;
     memcpy(flag->previous, flag->current, sizeof(flag->previous));
     anim_pose_t out = {.items = flag->current, .count = PENNANT_JOINTS};
-    return anim_step(&flag->player, out, NULL, dt_s) == ANIM_OK;
+    anim_status_t status = anim_step(&flag->player, out, NULL, dt_s);
+    return status == ANIM_OK ? PENNANT_OK : PENNANT_ERR_POSE;
 }
 
-bool pennant_present(pennant_t *flag, render_pass_t *pass, float alpha)
+pennant_status_t pennant_present(pennant_t *flag, render_pass_t *pass, float alpha)
 {
-    assert(flag && pass && !pass->skin_count);
+    if (!flag || !pass || pass->skin_count)
+        return PENNANT_ERR_ARG;
     if (!flag->visible)
-        return true;
+        return PENNANT_OK;
     anim_local_t frame[PENNANT_JOINTS] = {0};
     anim_pose_t out = {.items = frame, .count = PENNANT_JOINTS};
     mat4_t model[PENNANT_JOINTS] = {0};
@@ -52,50 +61,65 @@ bool pennant_present(pennant_t *flag, render_pass_t *pass, float alpha)
         .model = model, .skin = flag->matrices, .capacity = PENNANT_JOINTS
     };
     const anim_clip_t *clip = flag->player.clip;
-    if (anim_blend(out, flag->previous, flag->current, alpha) != ANIM_OK)
-        return false;
-    if (anim_build_palette(clip->skeleton, palette, frame) != ANIM_OK)
-        return false;
+    anim_status_t status = anim_blend(out, flag->previous, flag->current, alpha);
+    if (status != ANIM_OK)
+        return PENNANT_ERR_POSE;
+    status = anim_build_palette(clip->skeleton, palette, frame);
+    if (status != ANIM_OK)
+        return PENNANT_ERR_POSE;
     pass->skins = &flag->skin;
     pass->skin_count = 1;
-    return true;
+    return PENNANT_OK;
 }
 
 void pennant_deinit(pennant_t *flag)
 {
-    assert(flag);
+    if (!flag)
+        return;
     gltf_gpu_destroy(flag->gpu);
     gltf_asset_destroy(flag->asset);
     *flag = (pennant_t){0};
 }
 
-static bool pennant_add(pennant_t *flag, scene_t *scene, const char *path, vec3_t base)
+static pennant_status_t pennant_add(pennant_t *flag, scene_t *scene, const char *path, vec3_t base)
 {
     assert(flag && !flag->asset && scene && path);
-    if (gltf_asset_create(&flag->asset, path) != GLTF_OK)
-        return false;
-    if (gltf_gpu_create(&flag->gpu, flag->asset) != GLTF_OK)
-        return false;
+    gltf_status_t status = gltf_asset_create(&flag->asset, path);
+    if (status != GLTF_OK)
+        return PENNANT_ERR_ASSET;
     const anim_clip_t *clip = gltf_asset_clip(flag->asset, 0);
     anim_pose_t pose = {.items = flag->current, .count = PENNANT_JOINTS};
     if (!clip || clip->skeleton.count != PENNANT_JOINTS)
-        return false;
-    if (anim_sample(clip, pose, 0, true) != ANIM_OK)
-        return false;
+        return PENNANT_ERR_ASSET;
+    anim_status_t sample = anim_sample(clip, pose, 0, true);
+    if (sample != ANIM_OK)
+        return PENNANT_ERR_POSE;
+    status = gltf_gpu_create(&flag->gpu, flag->asset);
+    if (status != GLTF_OK)
+        return PENNANT_ERR_UPLOAD;
     memcpy(flag->previous, flag->current, sizeof(flag->previous));
     flag->player = (anim_player_t){.clip = clip, .loop = true};
     flag->skin = (render_skin_t){.matrices = flag->matrices, .count = PENNANT_JOINTS};
+    return pennant_place(flag, scene, base);
+}
+
+static pennant_status_t pennant_place(pennant_t *flag, scene_t *scene, vec3_t base)
+{
+    assert(flag && flag->asset && flag->gpu && scene);
     gltf_placement_t place = {
         .parent = NN_NONE, .gpu = flag->gpu, .skin_nodes = &flag->skin.node, .skin_capacity = 1
     };
     size_t slots = 0;
     size_t node = NN_NONE;
-    if (gltf_scene_add(scene, &slots, flag->asset, place) != GLTF_OK)
-        return false;
-    if (scene_resolve_ref(scene, &node, flag->skin.node) != SCENE_OK)
-        return false;
-    if (scene_set_position(scene, node, base) != SCENE_OK)
-        return false;
+    gltf_status_t added = gltf_scene_add(scene, &slots, flag->asset, place);
+    if (added != GLTF_OK)
+        return PENNANT_ERR_SCENE;
+    scene_status_t status = scene_resolve_ref(scene, &node, flag->skin.node);
+    if (status != SCENE_OK)
+        return PENNANT_ERR_SCENE;
+    status = scene_set_position_immediate(scene, node, base);
+    if (status != SCENE_OK)
+        return PENNANT_ERR_SCENE;
     flag->visible = true;
-    return true;
+    return PENNANT_OK;
 }
