@@ -128,6 +128,7 @@ See the shipped course for all action names. To change the default course, follo
 
 Run `rover --grayscale` to render the world in grayscale before drawing the HUD. Use `rover.html?grayscale=1` for the same effect in a browser.
 To save a frame from the native self-test, run `./build/examples/rover/rover --self-test frame.ppm` from the repository root. Add `--grayscale` to capture a grayscale frame.
+[Compare both passes on the same recorded route](tools/README.md#matched-native-replays) to check gameplay, frame times, scene draws and final captures.
 
 ## Source
 

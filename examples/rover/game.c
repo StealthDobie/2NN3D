@@ -17,6 +17,7 @@ static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_REPLAY_PREFIX[] = "--replay=";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 
 /* The command line: play, or run the scripted check and exit.
@@ -28,6 +29,7 @@ typedef struct {
     bool rewind;
     bool motion;
     const char *frame_path;
+    const char *replay_path;
 } game_args_t;
 
 struct game {
@@ -41,6 +43,9 @@ static game_args_t game_parse_args(int argc, char **argv);
 
 /* Ignore unknown flags. Only a self-test accepts an optional output path. */
 static void game_parse_option(game_args_t *args, const char *arg);
+
+/* Require a solo, scripted route with a capture path for a replay. */
+static bool game_valid_mode(game_args_t args);
 
 /* Runs the scripted check in place of a frame and maps its verdict to
  * GAME_DONE or GAME_ERR, so the program exits with the result. */
@@ -56,10 +61,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = NULL;
 
     game_args_t args = game_parse_args(argc, argv);
-    if (args.rewind && args.multiplayer) {
-        fprintf(stderr, "rover: choose either --rewind or --multiplayer\n");
+    if (!game_valid_mode(args))
         return GAME_ERR;
-    }
     game_t *game = calloc(1, sizeof(*game));
     if (game == NULL)
         return GAME_ERR;
@@ -163,15 +166,38 @@ static void game_parse_option(game_args_t *args, const char *arg)
         args->motion = true;
     else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0)
         args->grayscale = true;
+    else if (strncmp(arg, GAME_REPLAY_PREFIX, sizeof(GAME_REPLAY_PREFIX) - 1) == 0)
+        args->replay_path = arg + (sizeof(GAME_REPLAY_PREFIX) - 1);
     else if (args->self_test && args->frame_path == NULL && arg[0] != '-')
         args->frame_path = arg;
+}
+
+static bool game_valid_mode(game_args_t args)
+{
+    if (args.rewind && args.multiplayer) {
+        fprintf(stderr, "rover: choose either --rewind or --multiplayer\n");
+        return false;
+    }
+    if (args.replay_path == NULL)
+        return true;
+    if (!args.frame_path || args.rewind || args.multiplayer || args.motion) {
+        fprintf(stderr, "rover: --replay requires a solo --self-test frame.ppm\n");
+        return false;
+    }
+    return true;
 }
 
 static game_status_t game_self_test(game_t *game, const char *frame_path)
 {
     assert(game && game->args.self_test);
     assert(!game->rollback && !game->rover.convoy);
-    selftest_status_t verdict = selftest_run(&game->rover, frame_path);
+    selftest_status_t verdict = SELFTEST_ERR_ARG;
+    if (game->args.replay_path == NULL)
+        verdict = selftest_run(&game->rover, frame_path);
+#ifdef ROVER_NATIVE_BUILD
+    else
+        verdict = benchmark_run(&game->rover, game->args.replay_path, frame_path);
+#endif
 
     if (verdict != SELFTEST_OK) {
         fprintf(stderr, "rover: self-test failed (status %d)\n", (int)verdict);

@@ -28,4 +28,8 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path);
  * Returns the same argument, capture, picture and file errors as selftest_run. */
 selftest_status_t selftest_picture(rover_t *rover, const char *frame_path);
 
+/* Native only. Drive the push-jump fixture, report the timing window and body hashes,
+ * then save the checked final frame. Uses the same failure codes as selftest_run. */
+selftest_status_t benchmark_run(rover_t *rover, const char *replay_path, const char *frame_path);
+
 #endif /* ROVER_SELFTEST_H */

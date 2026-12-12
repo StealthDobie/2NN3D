@@ -14,6 +14,8 @@ if(EMSCRIPTEN)
     target_link_options(rover PRIVATE "--pre-js=${web_options}"
         "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets")
 else()
+    target_sources(rover PRIVATE benchmark.c)
+    target_compile_definitions(rover PRIVATE ROVER_NATIVE_BUILD="$<CONFIG>")
     add_custom_command(TARGET rover POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:rover>/assets
@@ -30,6 +32,13 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     set_tests_properties(rover_self_test rover_grayscale_test rover_multiplayer_test
                          rover_rewind_test
                          PROPERTIES LABELS gpu)
+    find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+    find_package(Git QUIET)
+    if(Python3_Interpreter_FOUND AND Git_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+        add_test(NAME rover_compare_test COMMAND ${Python3_EXECUTABLE} -B
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_compare.py $<TARGET_FILE:rover>)
+        set_tests_properties(rover_compare_test PROPERTIES LABELS gpu)
+    endif()
 endif()
 
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
