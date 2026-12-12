@@ -9,7 +9,14 @@
 #include "nn3d/server_main.h"
 #include "server_test.h"
 
-enum { PLAYERS = 2, POLLS = 128, SERVER_REFERENCE_HZ = 60, SERVER_REFERENCE_GRID = 64 };
+enum {
+    PLAYERS = 2,
+    POLLS = 128,
+    /* A local peer can send REQUEST, RESPONSE and its first input in one drain. */
+    SERVER_REFERENCE_PEER_BUDGET = 3,
+    SERVER_REFERENCE_HZ = 60,
+    SERVER_REFERENCE_GRID = 64
+};
 static const uint8_t FULL = 2;
 static const uint8_t KICK = 3;
 static const float STEP = 1.0f / (float)SERVER_REFERENCE_HZ;
@@ -53,7 +60,7 @@ server_status_t server_app_init(server_app_t *app, int argc, char **argv)
         return SERVER_ERR_SETUP;
     *app = (server_app_t){
         .sessions = &state->sessions, .full = {.bytes = &FULL, .size = sizeof(FULL)},
-        .peer_budget = 1, .poll_budget = POLLS,
+        .peer_budget = SERVER_REFERENCE_PEER_BUDGET, .poll_budget = POLLS,
         .cfg = {.capacity = PLAYERS, .messages_per_client = 1, .messages_per_tick = PLAYERS,
                 .hooks = &hooks, .context = state, .admission = server_test_admission(),
                 .timestep = {.step_s = STEP, .max_frame_s = 1, .max_steps = 2}}
