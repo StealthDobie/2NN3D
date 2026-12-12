@@ -184,7 +184,8 @@ static void pause_init_marker(rover_pause_t *pause)
                                .first_text = PAUSE_COLOR_CYAN, .maximum = 1},
         [ROVER_MARKER_BACK] = {.kind = MENU_ACTION, .label = PAUSE_BACK}
     };
-    _Static_assert(ROVER_MARKER_ROWS <= ROVER_PAUSE_ROWS, "marker rows fit pause storage");
+    _Static_assert((size_t)ROVER_MARKER_ROWS <= (size_t)ROVER_PAUSE_ROWS,
+                   "marker rows fit pause storage");
     assert(pause && !pause->marker.count);
     for (size_t i = 0; i < ROVER_MARKER_ROWS; ++i) {
         pause->options[i] = defaults[i];
