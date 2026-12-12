@@ -16,6 +16,7 @@ enum {
     GPU_QUEUE_RECEIVER_BOARD_X = 304
 };
 
+static const float GPU_QUEUE_LIGHT_STEPS = 100.0f;
 static const scene_material_t GPU_QUEUE_RED = {.tint = {1, 0, 0}, .opacity = 0.5f};
 static const scene_material_t GPU_QUEUE_BLUE = {.tint = {0, 0, 1}, .opacity = 0.5f};
 
@@ -205,7 +206,24 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
     printf("Cutout gap and board: %u %u\n", (unsigned)gap, (unsigned)board);
     if (!shared || gap != 0 || board != 255)
         return GPU_ERR_PICTURE;
-    return gpu_queue_shadow(game, pass, scene, pair.a);
+    /* At z = -4 this light shifts the mask three metres to the right. */
+    pass.env.light_dir = vec_make(1.5f, 0, -1);
+    gpu_status_t fixed = gpu_queue_shadow(game, pass, scene, pair.a);
+    if (fixed != GPU_OK)
+        return fixed;
+    /* Push the mask behind the camera and beyond both fitted near planes.
+     * Moving along the light ray must preserve both the gap and its shadow. */
+    vec3_t mask = mat_translation(scene->nodes[pair.b].world);
+    vec3_t shift = vec_scale(pass.env.light_dir, GPU_QUEUE_LIGHT_STEPS);
+    if (scene_set_position(scene, pair.b, vec_sub(mask, shift)) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    pass.env.shadow.cascades = SHADOW_MIN_CASCADES;
+    pass.env.shadow.distance_m = pass.env.shadow.radius_m;
+    pass.env.shadow.size_px = SHADOW_DEFAULT_SIZE / 2;
+    gpu_status_t fitted = gpu_queue_shadow(game, pass, scene, pair.a);
+    if (fitted != GPU_OK)
+        return fitted;
+    return renderer->stats.draw_calls == 1 + SHADOW_MIN_CASCADES ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *scene,
@@ -213,9 +231,7 @@ static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *
 {
     assert(game && scene);
     assert(receiver < scene->count);
-    /* At z = -4 this light shifts the mask three metres to the right of its source.
-     * Both sample points are outside the source triangle's camera silhouette. */
-    pass.env.light_dir = vec_make(1.5f, 0, -1);
+    /* Both sample points are outside the source triangle's camera silhouette. */
     pass.env.ambient = 0;
     scene_material_t white = {.tint = {1, 1, 1}, .no_shadow = true};
     scene_status_t status = scene_set_material(scene, receiver, white);
@@ -232,7 +248,8 @@ static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *
     size_t row = (GPU_HEIGHT / 3) * GPU_WIDTH;
     uint8_t lit = game->candidate.pixels[row + GPU_QUEUE_RECEIVER_GAP_X][0];
     uint8_t dark = game->candidate.pixels[row + GPU_QUEUE_RECEIVER_BOARD_X][0];
-    printf("Cutout receiver gap and shadow: %u %u\n", (unsigned)lit, (unsigned)dark);
+    printf("Cutout receiver gap and shadow (%s): %u %u\n",
+           pass.env.shadow.cascades ? "fitted" : "fixed", (unsigned)lit, (unsigned)dark);
     return lit > 100 && dark == 0 ? GPU_OK : GPU_ERR_PICTURE;
 }
 

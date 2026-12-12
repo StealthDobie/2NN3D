@@ -296,6 +296,7 @@ static render_status_t render_load(renderer_t *renderer)
 static void render_cache(renderer_t *renderer)
 {
     renderer->cutout_mvp = shader_uniform(renderer->cutout_shadow, "u_mvp");
+    renderer->cutout_clamp_near = shader_uniform(renderer->cutout_shadow, "u_clamp_near");
     renderer->cutout_albedo = shader_uniform(renderer->cutout_shadow, "u_albedo");
     renderer->cutout_threshold = shader_uniform(renderer->cutout_shadow, "u_cutoff");
     renderer->mesh_cutoff = shader_uniform(renderer->mesh, "u_cutoff");
@@ -303,6 +304,10 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
+    renderer->mesh_shadow_splits = shader_uniform(renderer->mesh, "u_shadow_splits");
+    renderer->mesh_shadow_layers = shader_uniform(renderer->mesh, "u_shadow_layers");
+    renderer->mesh_shadow_debug = shader_uniform(renderer->mesh, "u_shadow_debug");
+    renderer->mesh_shadow_transform = shader_uniform(renderer->mesh, "u_shadow_transform[0]");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
     renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
@@ -316,6 +321,7 @@ static void render_cache(renderer_t *renderer)
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
+    renderer->line_clamp_near = shader_uniform(renderer->line, "u_clamp_near");
     renderer->line_color = shader_uniform(renderer->line, "u_color");
 }
 

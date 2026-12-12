@@ -1,28 +1,53 @@
-/* render_shadow.c: owns the orthographic depth pass for one directional light. */
+/* render_shadow.c: one depth target, one or several orthographic passes for a directional light. */
 
 #include <assert.h>
 
 #include "gl.h"
 #include "nn3d/mesh_gpu.h"
-#include "render_shadow.h"
 #include "render_metrics.h"
+#include "render_shadow.h"
 #include "render_units.h"
 
-enum { RENDER_SHADOW_SIZE_PX = 1024 };
+enum {
+    RENDER_SHADOW_ATLAS_SIDE = 2,
+    RENDER_SHADOW_DEPTH_SLOT = 2,
+    RENDER_SHADOW_UNIFORM_WIDTH = 4
+};
+static const float RENDER_SHADOW_HALF = 0.5f;
+
+_Static_assert(SHADOW_MAX_CASCADES == RENDER_SHADOW_ATLAS_SIDE * RENDER_SHADOW_ATLAS_SIDE,
+               "One tile per cascade");
 
 static const float RENDER_SHADOW_SLOPE_FACTOR = 3.0f;
 static const float RENDER_SHADOW_DEPTH_UNITS = 4.0f;
 
 typedef struct {
     render_bindings_t bindings;
+    mat4_t light;
     uint32_t program;
+    bool fitted;
 } render_caster_state_t;
 
+/* Fit receiver transforms to a borrowed, validated view. Reject invalid shadow volumes. */
+static render_status_t render_shadow_prepare(renderer_t *renderer, const render_pass_t *pass);
+
 /* Allocates a depth-only framebuffer on first use. Caller restores framebuffer bindings. */
-static render_status_t render_shadow_target(renderer_t *renderer);
+static render_status_t render_shadow_ensure_target(renderer_t *renderer, uint32_t size);
+
+/* Use the first slice for receiver coordinates. Other slices differ by a uniform
+ * scale and a translation, so no extra per-draw matrices or varyings are needed. */
+static void render_shadow_upload_splits(renderer_t *renderer, shadow_cfg_t cfg);
+
+/* Submit the borrowed scene's queued casters to one tile. Keep bindings across tiles. */
+static void render_shadow_draw_tile(renderer_t *renderer, const scene_t *scene,
+                                    render_caster_state_t *state);
+
+/* Restore ordinary collider clipping before leaving the shared line program. */
+static void render_shadow_restore_lines(const renderer_t *renderer,
+                                        const render_caster_state_t *state);
 
 /* Writes nearest caster depths, including meshes outside the camera frustum. */
-static void render_shadow_casters(renderer_t *renderer, const scene_t *scene);
+static void render_shadow_draw_casters(renderer_t *renderer, const scene_t *scene, uint32_t count);
 
 /* Select the depth shader and submit the same detail level used by the colour pass. */
 static void render_shadow_caster(renderer_t *renderer, render_caster_state_t *state,
@@ -33,17 +58,22 @@ render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pas
     assert(renderer != NULL && pass != NULL);
     if (pass->env.shadow.strength == 0)
         return RENDER_OK;
-    shadow_status_t projection = shadow_projection(&renderer->shadow_clip, pass->env.shadow,
-                                                   pass->env.light_dir);
-    if (projection != SHADOW_OK)
+    shadow_cfg_t cfg = pass->env.shadow;
+    uint32_t tile = shadow_tile_size(cfg);
+    if (tile > INT32_MAX / RENDER_SHADOW_ATLAS_SIDE)
         return RENDER_ERR_ARG;
+    render_status_t status = render_shadow_prepare(renderer, pass);
+    if (status != RENDER_OK)
+        return status;
+    renderer->shadow_tile_px = (int32_t)tile;
     GLint draw = 0;
     GLint read = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-    render_status_t status = render_shadow_target(renderer);
+    uint32_t size = cfg.cascades ? tile * RENDER_SHADOW_ATLAS_SIDE : tile;
+    status = render_shadow_ensure_target(renderer, size);
     if (status == RENDER_OK)
-        render_shadow_casters(renderer, pass->scene);
+        render_shadow_draw_casters(renderer, pass->scene, cfg.cascades);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
     return status;
@@ -53,13 +83,21 @@ void render_shadow_bind(renderer_t *renderer, shadow_cfg_t cfg)
 {
     assert(renderer != NULL);
     glUniform1f(renderer->mesh_shadow_strength, cfg.strength);
-    glUniform1f(renderer->mesh_shadow_bias, cfg.bias);
     if (cfg.strength == 0) {
         /* Both samplers may use the complete albedo texture when depth is unused. */
         glUniform1i(renderer->mesh_shadow_map, RENDER_UNIT_ALBEDO);
         return;
     }
+    glUniform1i(renderer->mesh_shadow_layers, (GLint)cfg.cascades);
+    glUniform1i(renderer->mesh_shadow_debug, cfg.cascades && cfg.debug_cascades);
     glUniform1i(renderer->mesh_shadow_filtered, cfg.filtered);
+    assert(renderer->shadow_tile_px > 0);
+    /* Bias represents a fraction of a texel in world space. A cascade has twice
+     * the fixed cube's depth for the same width, so its depth increment halves. */
+    float bias = cfg.bias * ((float)SHADOW_DEFAULT_SIZE / (float)renderer->shadow_tile_px);
+    glUniform1f(renderer->mesh_shadow_bias, cfg.cascades ? bias * RENDER_SHADOW_HALF : bias);
+    if (cfg.cascades)
+        render_shadow_upload_splits(renderer, cfg);
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
     render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
     glUniform1i(renderer->mesh_shadow_map, RENDER_UNIT_SHADOW);
@@ -73,13 +111,49 @@ void render_shadow_deinit(renderer_t *renderer)
     glDeleteTextures(1, &renderer->shadow_depth);
     renderer->shadow_framebuffer = 0;
     renderer->shadow_depth = 0;
+    renderer->shadow_atlas_px = 0;
 }
 
-static render_status_t render_shadow_target(renderer_t *renderer)
+static render_status_t render_shadow_prepare(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer != NULL && pass != NULL && pass->camera != NULL);
+    assert(pass->height_px > 0 && pass->width_px > 0);
+    shadow_cfg_t cfg = pass->env.shadow;
+    vec3_t light = pass->env.light_dir;
+    if (!cfg.cascades) {
+        shadow_status_t status = shadow_projection(&renderer->shadow_clip, cfg, light);
+        return status == SHADOW_OK ? RENDER_OK : RENDER_ERR_ARG;
+    }
+    /* camera_view already checked the node generation. Use the original pose instead
+     * of inverting the view a second time near a texel boundary. */
+    const camera_t *camera = pass->camera;
+    shadow_camera_t receiver = {0};
+    scene_status_t pose = scene_world(pass->scene, &receiver.world, camera->node.slot);
+    if (pose != SCENE_OK)
+        return RENDER_ERR_CAMERA;
+    float aspect = (float)pass->width_px / (float)pass->height_px;
+    camera_status_t lens = camera_frustum(camera, &receiver.lens, aspect);
+    if (lens != CAMERA_OK)
+        return RENDER_ERR_CAMERA;
+    shadow_status_t status = shadow_fit(&renderer->shadow_fit, cfg, light, receiver);
+    if (status != SHADOW_OK)
+        return RENDER_ERR_ARG;
+    renderer->shadow_clip = renderer->shadow_fit.slices[0].clip;
+    return RENDER_OK;
+}
+
+static render_status_t render_shadow_ensure_target(renderer_t *renderer, uint32_t size)
 {
     assert(renderer != NULL);
-    if (renderer->shadow_framebuffer != 0)
+    assert(size > 0 && size <= INT32_MAX);
+    if (renderer->shadow_atlas_px == (int32_t)size)
         return RENDER_OK;
+    GLint limit = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+    if (limit <= 0 || size > (uint32_t)limit)
+        return RENDER_ERR_ARG;
+    if (renderer->shadow_framebuffer)
+        render_shadow_deinit(renderer);
     glGenTextures(1, &renderer->shadow_depth);
     glGenFramebuffers(1, &renderer->shadow_framebuffer);
     if (renderer->shadow_depth == 0 || renderer->shadow_framebuffer == 0) {
@@ -87,8 +161,7 @@ static render_status_t render_shadow_target(renderer_t *renderer)
         return RENDER_ERR_GL;
     }
     render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, RENDER_SHADOW_SIZE_PX,
-                 RENDER_SHADOW_SIZE_PX, 0,
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, (GLsizei)size, (GLsizei)size, 0,
                  GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -100,46 +173,101 @@ static render_status_t render_shadow_target(renderer_t *renderer)
     const GLenum none = GL_NONE;
     glDrawBuffers(1, &none);
     glReadBuffer(GL_NONE);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        renderer->shadow_atlas_px = (int32_t)size;
         return RENDER_OK;
+    }
     render_shadow_deinit(renderer);
     return RENDER_ERR_GL;
 }
 
-static void render_shadow_casters(renderer_t *renderer, const scene_t *scene)
+static void render_shadow_upload_splits(renderer_t *renderer, shadow_cfg_t cfg)
+{
+    assert(renderer != NULL && cfg.cascades >= SHADOW_MIN_CASCADES);
+    assert(cfg.cascades <= SHADOW_MAX_CASCADES);
+    const shadow_slice_t *first = renderer->shadow_fit.slices;
+    float splits[SHADOW_MAX_CASCADES] = {0};
+    float map[SHADOW_MAX_CASCADES][RENDER_SHADOW_UNIFORM_WIDTH] = {{0}};
+    for (size_t i = 0; i < cfg.cascades; ++i) {
+        const shadow_slice_t *s = first + i;
+        float scale = first->radius_m / s->radius_m;
+        vec3_t center = i ? mat_mul_point(s->clip, first->center) : vec_zero();
+        map[i][0] = RENDER_SHADOW_HALF * (center.x + 1 - scale);
+        map[i][1] = RENDER_SHADOW_HALF * (center.y + 1 - scale);
+        map[i][RENDER_SHADOW_DEPTH_SLOT] = RENDER_SHADOW_HALF * (center.z + 1 - scale);
+        map[i][RENDER_SHADOW_UNIFORM_WIDTH - 1] = scale;
+        splits[i] = s->far_m;
+    }
+    /* Inactive lanes cross only past the final split, where shading is disabled. */
+    for (size_t i = cfg.cascades; i < SHADOW_MAX_CASCADES; ++i)
+        splits[i] = cfg.distance_m;
+    glUniform4fv(renderer->mesh_shadow_splits, 1, splits);
+    glUniform4fv(renderer->mesh_shadow_transform, (GLsizei)cfg.cascades, map[0]);
+}
+
+static void render_shadow_draw_casters(renderer_t *renderer, const scene_t *scene, uint32_t count)
 {
     assert(renderer != NULL && scene != NULL);
+    assert(count <= SHADOW_MAX_CASCADES);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->shadow_framebuffer);
-    glViewport(0, 0, RENDER_SHADOW_SIZE_PX, RENDER_SHADOW_SIZE_PX);
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT);
     /* Opaque casters need only a position. Cutouts must also sample the albedo alpha. */
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(RENDER_SHADOW_SLOPE_FACTOR, RENDER_SHADOW_DEPTH_UNITS);
-    render_caster_state_t state = {0};
+    render_caster_state_t state = {.fitted = count != 0};
+    GLint side = renderer->shadow_tile_px;
+    for (uint32_t layer = 0; layer < (count ? count : 1); ++layer) {
+        state.light = count ? renderer->shadow_fit.slices[layer].clip : renderer->shadow_clip;
+        GLint x = (GLint)(layer % RENDER_SHADOW_ATLAS_SIDE) * side;
+        GLint y = (GLint)(layer / RENDER_SHADOW_ATLAS_SIDE) * side;
+        glViewport(x, y, side, side);
+        render_shadow_draw_tile(renderer, scene, &state);
+    }
+    render_shadow_restore_lines(renderer, &state);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+}
+
+static void render_shadow_draw_tile(renderer_t *renderer, const scene_t *scene,
+                                    render_caster_state_t *state)
+{
+    assert(renderer && scene && state);
     for (size_t i = 0; i < renderer->queue.count; i++) {
         const draw_entry_t *entry = &renderer->queue.entries[i];
         if (entry->caster)
-            render_shadow_caster(renderer, &state, &scene->nodes[entry->node], entry->mesh);
+            render_shadow_caster(renderer, state, &scene->nodes[entry->node], entry->mesh);
     }
-    glDisable(GL_POLYGON_OFFSET_FILL);
+}
+
+static void render_shadow_restore_lines(const renderer_t *renderer,
+                                        const render_caster_state_t *state)
+{
+    assert(renderer && state);
+    if (state->fitted && state->program == renderer->line.program)
+        glUniform1i(renderer->line_clamp_near, GL_FALSE);
 }
 
 static void render_shadow_caster(renderer_t *renderer, render_caster_state_t *state,
                                  const scene_node_t *node, mesh_t mesh)
 {
     assert(renderer && state && node);
+    mat4_t clip = mat_mul(state->light, node->world);
+    if (state->fitted && !mat_is_sphere_visible_near_clamped(clip, mesh.radius_m))
+        return;
     bool cutout = node->material.blend == SCENE_CUTOUT;
     shader_t shader = cutout ? renderer->cutout_shadow : renderer->line;
     if (shader.program != state->program) {
+        render_shadow_restore_lines(renderer, state);
         render_bind_program(renderer, shader);
         state->program = shader.program;
+        /* A fitted slice limits receivers, never the height of an up-light caster. */
+        int32_t clamp = cutout ? renderer->cutout_clamp_near : renderer->line_clamp_near;
+        glUniform1i(clamp, state->fitted);
         if (cutout)
             glUniform1i(renderer->cutout_albedo, RENDER_UNIT_ALBEDO);
     }
     if (cutout)
         glUniform1f(renderer->cutout_threshold, node->material.cutoff);
-    mat4_t clip = mat_mul(renderer->shadow_clip, node->world);
     int32_t mvp = cutout ? renderer->cutout_mvp : renderer->line_mvp;
     glUniformMatrix4fv(mvp, 1, GL_FALSE, clip.m);
     render_submit(renderer, &state->bindings, mesh, cutout ? node->texture : texture_empty());

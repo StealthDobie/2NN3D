@@ -390,6 +390,9 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     assert(rover);
     hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
+    static const char *const shadows[DEMO_SHADOW_COUNT] = {
+        "SHADOWS - FIXED", "SHADOWS - FITTED", "SHADOWS - TINT"
+    };
     char queue[ROVER_QUEUE_BYTES] = {0};
     const char *mode = windsock_label(&rover->demo.windsock);
     if (rover->demo.show_queue && !mode && rover->impact_notice_s <= 0) {
@@ -399,6 +402,8 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     }
     if (rover->demo.shadow_notice_s > 0) {
         mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
+        if (rover->demo.cascade_notice)
+            mode = shadows[rover->demo.shadow_mode];
         panel.width = ROVER_NOTICE_WIDTH;
     }
     if (rover->show_impacts && mode == NULL) {
