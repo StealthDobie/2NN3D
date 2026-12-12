@@ -143,6 +143,11 @@ static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, floa
 static camera_status_t camera_probe_ground(float *limit, physics_ray_t ray,
                                           const terrain_t *terrain, size_t samples);
 
+/* Set blocked for a point at or below terrain clearance. Requires both pointers.
+ * A failed surface query returns CAMERA_ERR_ARG. */
+static camera_status_t camera_check_ground(bool *blocked, const terrain_t *terrain,
+                                           vec3_t point, float clearance_m);
+
 /* Validate motion settings including the widest possible lens. */
 static bool camera_motion_is_valid(camera_motion_cfg_t motion, float fov_y_rad);
 
@@ -777,29 +782,35 @@ static camera_status_t camera_probe_ground(float *limit, physics_ray_t ray,
                                           const terrain_t *terrain, size_t samples)
 {
     assert(limit != NULL && terrain != NULL && samples > 0);
-    float start_height = 0;
-    terrain_status_t start = terrain_surface_height(terrain, &start_height, ray.start.x,
-                                                     ray.start.z);
-    if (start != TERRAIN_OK)
-        return CAMERA_ERR_ARG;
-    if (ray.start.y <= start_height + ray.clearance_m) {
+    bool blocked = false;
+    CAMERA_TRY(camera_check_ground(&blocked, terrain, ray.start, ray.clearance_m));
+    if (blocked) {
         *limit = 0;
         return CAMERA_OK;
     }
+    /* A wall or a recovering boom can put the eye between full-length probes. */
     for (size_t idx = 0; idx < samples; idx++) {
-        /* A wall or a recovering boom can put the eye between full-length probes. */
         float fraction = fminf(*limit, (float)(idx + 1) / (float)samples);
         vec3_t point = vec_add(ray.start, vec_scale(ray.delta, fraction));
-        float height = 0;
-        terrain_status_t status = terrain_surface_height(terrain, &height, point.x, point.z);
-        if (status != TERRAIN_OK)
-            return CAMERA_ERR_ARG;
-        if (point.y <= height + ray.clearance_m) {
+        CAMERA_TRY(camera_check_ground(&blocked, terrain, point, ray.clearance_m));
+        if (blocked) {
             *limit = (float)idx / (float)samples;
             break;
         }
         if (fraction >= *limit)
             break;
     }
+    return CAMERA_OK;
+}
+
+static camera_status_t camera_check_ground(bool *blocked, const terrain_t *terrain,
+                                           vec3_t point, float clearance_m)
+{
+    assert(blocked && terrain);
+    float height = 0;
+    terrain_status_t status = terrain_surface_height(terrain, &height, point.x, point.z);
+    if (status != TERRAIN_OK)
+        return CAMERA_ERR_ARG;
+    *blocked = point.y <= height + clearance_m;
     return CAMERA_OK;
 }
