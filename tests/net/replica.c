@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "nn3d/net.h"
+#include "nn3d/packet_codec.h"
 #include "nn3d/replica.h"
 #include "nn3d/scene.h"
 #include "../../src/core/snapshot_wire.h"
@@ -13,8 +14,6 @@ enum {
     WORLD_COUNT = 200,
     SPARSE_COUNT = 100,
     PER_SEND = 50,
-    /* The packet layer reserves its routing and frame headers outside this payload. */
-    PACKET_BUDGET = 256,
     MINOR_STRIDE = 8,
     ONE_RECORD = SNAPSHOT_HEADER_BYTES + MINOR_STRIDE,
     BUDGET = SNAPSHOT_HEADER_BYTES + PER_SEND * MINOR_STRIDE,
@@ -33,7 +32,11 @@ enum {
     SLOW_SENDS = 24,
     ENDPOINTS = 2,
     TYPE_OFFSET = 2,
-    COUNT_OFFSET = 4
+    COUNT_OFFSET = 4,
+    DATA_ROUTE = PACKET_CONTROL + 1,
+    OVERHEAD = PACKET_ROUTE_BYTES + PACKET_HEADER_BYTES,
+    SENDS_PER_SECOND = PACKET_BUDGET_MS / (LINK_MS * ENDPOINTS),
+    REFRESH_CYCLES = 4
 };
 
 typedef struct {
@@ -66,6 +69,7 @@ typedef struct {
     size_t bound;
     size_t limit;
     uint32_t ack;
+    bool routed;
 } test_budget_t;
 
 typedef struct {
@@ -87,6 +91,15 @@ typedef struct {
     double turn;
 } test_motion_t;
 
+typedef struct {
+    packet_ack_t accepted;
+    packet_budget_t budget[ENDPOINTS];
+    size_t total[ENDPOINTS];
+    uint64_t now_ms;
+} test_traffic_t;
+
+static const packet_identity_t SESSION = {.protocol = 73, .version = 1, .salt = 71};
+static test_traffic_t traffic;
 static const replica_playback_t PLAYBACK = {
     .ticks_per_second = 100, .delay_ticks = DELAY_TICKS, .extrapolation_ticks = 8
 };
@@ -211,6 +224,19 @@ static void test_priority(void);
 /* Check each row against the object and elapsed sends since its last appearance. */
 static void test_refresh(test_budget_t *world, const uint8_t *row, uint32_t tick);
 
+/* Initialize the two independent per-second budgets for the measured link. */
+static void test_route_reset(void);
+
+/* Serialize, charge and deliver one routed frame over the duplex simulator. */
+static void test_route(test_link_t *link, packet_message_t *message, packet_ack_t *feedback,
+                       size_t from);
+
+/* Acknowledge only decoded snapshots. Cross the packet sequence wrap during the trace. */
+static void test_round_trip(test_link_t *link, size_t size, uint32_t tick);
+
+/* Measure payload and complete datagrams independently in both directions. */
+static void test_total(size_t full, size_t sends);
+
 /* Check the bound over all sliding windows, including objects absent from this packet. */
 static void test_budget_step(test_budget_t *world, test_link_t *link,
                              replica_queue_t *queue, uint32_t tick);
@@ -219,7 +245,7 @@ static void test_budget_step(test_budget_t *world, test_link_t *link,
 static void test_populate(replica_item_t *items, minor_t *objects, uint32_t count);
 
 /* Use both the raw quota and one game packet's effective payload. */
-static void test_budget(size_t budget);
+static void test_budget(size_t budget, bool routed);
 
 /* Reject unknown type, excess count and every truncated prefix atomically. */
 static void test_prefixes(const uint8_t *data, size_t size);
@@ -328,8 +354,9 @@ int main(void)
     test_event_run();
     test_event_alias();
     test_priority();
-    test_budget(BUDGET);
-    test_budget(PACKET_BUDGET);
+    test_budget(BUDGET, false);
+    test_budget(PACKET_PAYLOAD, false);
+    test_budget(PACKET_PAYLOAD, true);
     test_sparse_link();
     test_schema();
     test_invalid_view();
@@ -756,6 +783,77 @@ static void test_refresh(test_budget_t *world, const uint8_t *row, uint32_t tick
     world->latest[index] = tick;
 }
 
+static void test_route_reset(void)
+{
+    memset(&traffic, 0, sizeof(traffic));
+    for (size_t i = 0; i < ENDPOINTS; i++) {
+        uint32_t rate = PACKET_ROUTED_BYTES * SENDS_PER_SECOND;
+        CHECK(packet_budget_init(&traffic.budget[i], PACKET_ROUTED_BYTES, rate) == PACKET_OK);
+    }
+    packet_message_t raw = {.size = BUDGET};
+    packet_ack_t none = {0};
+    packet_stream_t measure = packet_measure();
+    if (raw.size > sizeof(raw.data))
+        CHECK(packet_frame(&measure, &raw, &none, SESSION) == PACKET_ERR_RANGE);
+}
+
+static void test_route(test_link_t *link, packet_message_t *message, packet_ack_t *feedback,
+                       size_t from)
+{
+    uint8_t datagram[PACKET_ROUTED_BYTES] = {DATA_ROUTE};
+    packet_stream_t measure = packet_measure();
+    CHECK(packet_frame(&measure, message, feedback, SESSION) == PACKET_OK);
+    packet_stream_t out = packet_writer(datagram + PACKET_ROUTE_BYTES, PACKET_BYTES);
+    CHECK(packet_frame(&out, message, feedback, SESSION) == PACKET_OK);
+    CHECK(out.position == measure.position && out.position % PACKET_BYTE_BITS == 0);
+    size_t size = PACKET_ROUTE_BYTES + out.position / PACKET_BYTE_BITS;
+    CHECK(size == (size_t)OVERHEAD + message->size && size <= sizeof(datagram));
+    packet_budget_t *limit = &traffic.budget[from];
+    CHECK(packet_budget_charge(limit, traffic.now_ms, size) == PACKET_OK);
+    CHECK(net_send(link->pair[from], link->peers[from], datagram, size) == NET_OK);
+    traffic.total[from] += size;
+    traffic.now_ms += LINK_MS;
+    CHECK(net_loop_advance(link->pair[from], LINK_MS) == NET_OK);
+    net_event_t event = {0};
+    CHECK(net_poll(link->pair[1 - from], &event) == NET_OK && event.kind == NET_DATAGRAM);
+    CHECK(event.size == size && event.bytes[0] == DATA_ROUTE);
+    packet_stream_t in = packet_reader(event.bytes + PACKET_ROUTE_BYTES,
+                                       event.size - PACKET_ROUTE_BYTES);
+    packet_message_t decoded = {0};
+    packet_ack_t ack = {0};
+    CHECK(packet_frame(&in, &decoded, &ack, SESSION) == PACKET_OK);
+    CHECK(in.position == out.position && decoded.size == message->size);
+    CHECK(memcmp(decoded.data, message->data, decoded.size) == 0);
+    *message = decoded;
+    *feedback = ack;
+}
+
+static void test_round_trip(test_link_t *link, size_t size, uint32_t tick)
+{
+    CHECK(size <= PACKET_PAYLOAD);
+    uint16_t sequence = (uint16_t)(UINT16_MAX - FEEDBACK_LAG + tick);
+    packet_message_t data = {.sequence = sequence, .size = (uint16_t)size};
+    packet_ack_t none = {0};
+    memcpy(data.data, wire, size);
+    test_route(link, &data, &none, 0);
+    CHECK(!none.valid && data.sequence == sequence);
+    CHECK(test_receive(data.data, data.size) == REPLICA_OK);
+    CHECK(receiver.latest == tick);
+    CHECK(packet_record(&traffic.accepted, sequence));
+    packet_message_t reply = {0};
+    packet_ack_t receipt = traffic.accepted;
+    test_route(link, &reply, &receipt, 1);
+    CHECK(reply.size == 0 && packet_is_acked(&receipt, sequence));
+}
+
+static void test_total(size_t full, size_t sends)
+{
+    CHECK(traffic.total[0] == sends * (full + OVERHEAD));
+    CHECK(traffic.total[1] == sends * OVERHEAD);
+    printf("PASS %zu sends, %zu routed bytes each, %d per ack, %zu data, %zu return\n",
+           sends, full + OVERHEAD, OVERHEAD, traffic.total[0], traffic.total[1]);
+}
+
 static void test_budget_step(test_budget_t *world, test_link_t *link,
                              replica_queue_t *queue, uint32_t tick)
 {
@@ -765,9 +863,13 @@ static void test_budget_step(test_budget_t *world, test_link_t *link,
     size_t bytes = test_emit(queue, tick, ack, world->limit);
     if (bytes > world->maximum)
         world->maximum = bytes;
-    net_event_t event = {0};
-    test_transfer(link, &event, bytes);
-    CHECK(test_receive(event.bytes, event.size) == REPLICA_OK);
+    if (world->routed) {
+        test_round_trip(link, bytes, tick);
+    } else {
+        net_event_t event = {0};
+        test_transfer(link, &event, bytes);
+        CHECK(test_receive(event.bytes, event.size) == REPLICA_OK);
+    }
     const uint8_t *data = snapshot_latest(&receiver, &world->ack);
     CHECK(data && world->ack == tick);
     for (size_t i = 0; i < receiver.layout.count; i++)
@@ -785,7 +887,7 @@ static void test_populate(replica_item_t *items, minor_t *objects, uint32_t coun
     }
 }
 
-static void test_budget(size_t budget)
+static void test_budget(size_t budget, bool routed)
 {
     memset(&crowd, 0, sizeof(crowd));
     test_populate(crowd.items, crowd.objects, WORLD_COUNT);
@@ -794,6 +896,9 @@ static void test_budget(size_t budget)
     const size_t full = SNAPSHOT_HEADER_BYTES + per_send * MINOR_STRIDE;
     crowd.bound = (WORLD_COUNT + per_send - 1) / per_send;
     crowd.limit = budget;
+    crowd.routed = routed;
+    if (routed)
+        test_route_reset();
     snapshot_layout_t layout = test_layout(&MINOR, budget, WORLD_COUNT);
     CHECK(layout.count == per_send && layout.stride == MINOR_STRIDE);
     test_link_t link = {0};
@@ -802,9 +907,11 @@ static void test_budget(size_t budget)
     snapshot_tick_t stamp = {.tick = 1};
     CHECK(test_write(&bytes, &queue, stamp, full - 1) == REPLICA_ERR_SPACE);
     CHECK(crowd.items[WORLD_COUNT - 1].skipped == 0 && snapshot_latest(&sender, NULL) == NULL);
-    for (uint32_t tick = 1; tick <= 4 * crowd.bound; tick++)
+    for (uint32_t tick = 1; tick <= REFRESH_CYCLES * crowd.bound; tick++)
         test_budget_step(&crowd, &link, &queue, tick);
     CHECK(crowd.maximum == full);
+    if (routed)
+        test_total(full, REFRESH_CYCLES * crowd.bound);
     printf("PASS %d entities, %zu per send, max %zu of %zu bytes, refreshed within %zu sends\n",
            WORLD_COUNT, per_send, crowd.maximum, budget, crowd.bound);
     test_stop(&link);
