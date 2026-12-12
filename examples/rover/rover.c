@@ -15,6 +15,7 @@ enum {
     ROVER_WINDOW_H = 720,
     ROVER_SIM_HZ = 60,
     ROVER_MAX_STEPS = 5,
+    ROVER_HOLD_STEPS = 4,
     ROVER_TITLE_BYTES = 128,
     ROVER_SETTINGS_BYTES = 4096
 };
@@ -22,7 +23,9 @@ enum {
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
 static const float ROVER_FRAME_MAX_S = 0.25f;
 static const float ROVER_NS_PER_S = 1000000000.0f;
-static const float ROVER_SHADOW_PANEL_WIDTH = 232.0f;
+static const float ROVER_NOTICE_WIDTH = 232.0f;
+static const float ROVER_IMPACT_MPS = 2.0f;
+static const float ROVER_IMPACT_NOTICE_S = 0.6f;
 static const char ROVER_ASSET_DIR[] = "assets";
 static const char ROVER_CHASE[] = "chase";
 static const char ROVER_FREE[] = "free";
@@ -85,6 +88,15 @@ static float rover_elapsed_s(rover_t *rover);
 /* Runs the frame's input pass, the fixed steps that are due, and the
  * camera pass. Fails with ROVER_ERR_STEP. */
 static rover_status_t rover_simulate(rover_t *rover, float frame_s);
+
+/* Update the opt-in contact display on every frame, including held intervals. */
+static rover_status_t rover_update_impacts(rover_t *rover, float frame_s);
+
+/* Find a hard player contact in the report of the step that just finished. */
+static const char *rover_impact_label(const rover_t *rover);
+
+/* Pin the impact pose and consume any steps already paid for by this frame. */
+static rover_status_t rover_hold_impact(rover_t *rover, const char *label, size_t pending);
 
 /* Maps a demo failure onto ROVER_ERR_STEP. */
 static rover_status_t rover_from_demo(demo_status_t status);
@@ -200,7 +212,11 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     const char *mode = windsock_label(&rover->demo.windsock);
     if (rover->demo.shadow_notice_s > 0) {
         mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
-        panel.width = ROVER_SHADOW_PANEL_WIDTH;
+        panel.width = ROVER_NOTICE_WIDTH;
+    }
+    if (rover->show_impacts && mode == NULL) {
+        mode = rover->impact_notice_s > 0 ? rover->impact_label : "IMPACT - READY";
+        panel.width = ROVER_NOTICE_WIDTH;
     }
     if (mode == NULL)
         mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
@@ -374,6 +390,7 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
 {
     size_t steps = 0;
 
+    ROVER_TRY(rover_update_impacts(rover, frame_s));
     if (timestep_advance(&rover->timestep, &steps, frame_s) != TIMESTEP_OK)
         return rover_report(ROVER_ERR_STEP, "timestep", 0);
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
@@ -382,8 +399,57 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
         if (scene_snapshot(&rover->scene) != SCENE_OK)
             return ROVER_ERR_STEP;
         ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+        const char *impact = rover_impact_label(rover);
+        if (impact != NULL) {
+            ROVER_TRY(rover_hold_impact(rover, impact, steps - step - 1));
+            break;
+        }
     }
     return rover_from_demo(demo_finish_frame(&rover->demo, frame_s));
+}
+
+static rover_status_t rover_update_impacts(rover_t *rover, float frame_s)
+{
+    if (rover->impact_notice_s > 0)
+        rover->impact_notice_s -= frame_s;
+    bool toggle = input_is_pressed(&rover->input, DEMO_ACTION_IMPACTS);
+    if (toggle)
+        rover->show_impacts = !rover->show_impacts;
+    if (!toggle && !input_is_pressed(&rover->input, DEMO_ACTION_RESET))
+        return ROVER_OK;
+    rover->impact_notice_s = 0;
+    if (timestep_hold(&rover->timestep, 0, ROVER_HOLD_STEPS) != TIMESTEP_OK)
+        return ROVER_ERR_STEP;
+    return ROVER_OK;
+}
+
+static const char *rover_impact_label(const rover_t *rover)
+{
+    if (!rover->show_impacts)
+        return NULL;
+    const physics_report_t *report = &rover->physics.report;
+    size_t player = rover->demo.player.body;
+    for (size_t i = 0; i < report->count; i++) {
+        const physics_event_t *event = &report->events[i];
+        if (event->kind != PHYSICS_CONTACT || event->approach_mps < ROVER_IMPACT_MPS)
+            continue;
+        if (event->a.slot == player || event->b.slot == player)
+            return nn_ref_is_none(event->b) ? "IMPACT - LAND" : "IMPACT - PROP";
+    }
+    return NULL;
+}
+
+static rover_status_t rover_hold_impact(rover_t *rover, const char *label, size_t pending)
+{
+    /* A frame has at most ROVER_MAX_STEPS - 1 intervals left after the impact. */
+    _Static_assert(ROVER_HOLD_STEPS >= ROVER_MAX_STEPS - 1, "hold covers the current batch");
+    size_t remaining = ROVER_HOLD_STEPS - pending;
+    if (scene_snapshot(&rover->scene) != SCENE_OK ||
+        timestep_hold(&rover->timestep, remaining, ROVER_HOLD_STEPS) != TIMESTEP_OK)
+        return ROVER_ERR_STEP;
+    rover->impact_label = label;
+    rover->impact_notice_s = ROVER_IMPACT_NOTICE_S;
+    return ROVER_OK;
 }
 
 static rover_status_t rover_from_demo(demo_status_t status)

@@ -1,11 +1,18 @@
 /* test_physics.c: terrain contact, pair separation, and physics error paths. */
 
+#include <math.h>
+
+#include "nn3d/replay.h"
 #include "test.h"
 
 enum {
     PHYSICS_TEST_DROP_STEPS = 180,
     PHYSICS_TEST_SLOPE_GRID = 4,
-    PHYSICS_TEST_PAIRS = 3
+    PHYSICS_TEST_PAIRS = 3,
+    PHYSICS_TEST_CROSS_STEPS = 8,
+    PHYSICS_TEST_CROSS_ENTER = 3,
+    PHYSICS_TEST_CROSS_EXIT = 6,
+    PHYSICS_TEST_HALF_ULP = -53
 };
 
 static const float PHYSICS_TEST_STEP_S = 1.0f / 60.0f;
@@ -23,6 +30,19 @@ static const float PHYSICS_TEST_FRICTION = 0.2f;
 static const float PHYSICS_TEST_SLOPE_CELL_M = 2.0f;
 static const float PHYSICS_TEST_WALKABLE_Y = 0.7f;
 static const float PHYSICS_TEST_GROUND_CELL_M = 8.0f;
+
+static const float PHYSICS_TEST_REST_MPS = 0.01f;
+static const float PHYSICS_TEST_CROSS_STEP_S = 0.25f;
+static const float PHYSICS_TEST_CROSS_MPS = 2.0f;
+static const float PHYSICS_TEST_CROSS_START_M = -2.0f;
+static const float PHYSICS_TEST_IMPACT_MPS = 4.0f;
+static const float PHYSICS_TEST_PAIR_SHARE = 0.5f;
+static const float PHYSICS_TEST_GRAZE_M = 0.01f;
+static const float PHYSICS_TEST_TIE_M = 0.05f;
+
+/* Share large fixtures across serial event tests without using the WebAssembly stack. */
+static scene_t report_scene;
+static physics_world_t report_world;
 
 /* Two overlapping shapes that one step must push apart. */
 typedef struct {
@@ -96,6 +116,66 @@ static void test_physics_riser(void);
 /* Try one approach and check all three components of velocity and position. */
 static void test_physics_approach(physics_riser_case_t attempt);
 
+/* Triggers use the same mesh diagonal as solid contacts, even for static bodies. */
+static void test_physics_trigger_mesh(void);
+
+/* The event reflects the direction of the impulse on very steep ground. */
+static void test_physics_steep(void);
+
+/* Replay a two-sphere impact, optionally consuming the report. */
+static uint64_t test_physics_impact_hash(bool inspect);
+
+/* The report is observational and cannot change the replay hash. */
+static void test_physics_impact(void);
+
+/* Check one entry, exit or quiet tick of the moving sphere. */
+static void test_physics_crossing(size_t body, size_t sensor, size_t tick, vec3_t velocity);
+
+/* Trigger crossings do not alter motion. Removal forgets outstanding overlaps. */
+static void test_physics_trigger(void);
+
+/* Removing an occupant releases the trigger pair without a synthetic end. */
+static void test_physics_trigger_reuse(size_t body, size_t node);
+
+/* Reusing a pair row for another role must preserve just the continuing overlaps. */
+static void test_physics_trigger_roles(void);
+
+/* A trigger on either side of a stair crossing never grants support or blocks movement. */
+static void test_physics_trigger_stair(float height, bool moving_trigger);
+
+/* Switching to a sensor over terrain releases ground support immediately. */
+static void test_physics_trigger_ground(void);
+
+/* Overflow is visible and does not lose the state of undisclosed overlaps. */
+static void test_physics_overflow(void);
+
+/* Select hits against active manual transforms. Reused slots invalidate both results. */
+static void test_physics_queries(void);
+
+/* Distinguish a hit at fraction one from a miss, including stationary casts. */
+static void test_physics_endpoints(size_t sphere, size_t far_slot, size_t near_slot);
+
+/* Touch both shapes, then move a box corner just beyond the overlap sphere. */
+static nn_ref_t test_physics_overlaps(size_t box, size_t far_slot, size_t near_slot, nn_ref_t old);
+
+/* A grazing cast must include the last point without changing exact slot ties. */
+static void test_physics_grazing_cast(void);
+
+/* Check the conservative travel bound when two tiny offsets add up to a hit. */
+static void test_physics_guard(size_t box, size_t sphere, size_t second);
+
+/* A manual trigger samples the current position even before a scene update. */
+static void test_physics_manual_trigger(void);
+
+/* Read nearest hits before and after ignoring the foreground node. */
+static nn_ref_t test_physics_closest(size_t sphere, size_t far_slot, size_t near_slot);
+
+/* The first slot wins an equal-distance box entry and sphere tangent. */
+static void test_physics_tie(size_t first);
+
+/* The reported surface normal follows the smoothed velocity response on a mild slope. */
+static void test_physics_slope_event(const physics_world_t *world, const terrain_t *terrain);
+
 void test_physics_run(void)
 {
     test_physics_stale_node();
@@ -103,6 +183,20 @@ void test_physics_run(void)
     test_physics_manual_box();
     test_physics_manual_motion();
     test_physics_drop();
+    test_physics_trigger_mesh();
+    test_physics_steep();
+    test_physics_impact();
+    test_physics_trigger();
+    test_physics_trigger_roles();
+    test_physics_trigger_ground();
+    test_physics_trigger_stair(PHYSICS_TEST_LOW_STEP_M, false);
+    test_physics_trigger_stair(PHYSICS_TEST_HIGH_STEP_M, false);
+    test_physics_trigger_stair(PHYSICS_TEST_LOW_STEP_M, true);
+    test_physics_trigger_stair(PHYSICS_TEST_HIGH_STEP_M, true);
+    test_physics_overflow();
+    test_physics_queries();
+    test_physics_grazing_cast();
+    test_physics_manual_trigger();
     test_physics_diagonal();
     test_physics_slope();
     test_physics_steep_approach();
@@ -253,8 +347,8 @@ static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t no
 
 static void test_physics_drop(void)
 {
-    scene_t scene;
-    physics_world_t world;
+    scene_t scene = {0};
+    physics_world_t world = {0};
     terrain_t terrain = { .height_m = NULL };
     size_t node = 0;
     size_t body = 0;
@@ -279,6 +373,12 @@ static void test_physics_drop(void)
     test_check(physics_grounded(&world, &grounded, body) == PHYSICS_OK && grounded,
                "dropped sphere is grounded");
     test_check(test_near(position.y, PHYSICS_TEST_RADIUS_M), "sphere rests on the surface");
+    const physics_event_t *event = &world.report.events[0];
+    test_check(world.report.count == 1 && !world.report.overflow &&
+               event->kind == PHYSICS_CONTACT && event->a.slot == body &&
+               nn_ref_is_none(event->b) && test_near_vec(event->normal, vec_up()) &&
+               event->approach_mps >= 0 && event->approach_mps < PHYSICS_TEST_REST_MPS,
+               "resting terrain approach is below 0.01 m/s");
     terrain_deinit(&terrain);
 }
 
@@ -377,6 +477,7 @@ static void test_physics_slope(void)
     test_check(terrain_surface_height(&terrain, &ground_m, position.x, position.z) == TERRAIN_OK &&
                test_near(position.y - sphere.radius_m, ground_m),
                "sphere bottom meets the mesh at its final position");
+    test_physics_slope_event(&world, &terrain);
 }
 
 static void test_physics_stack(void)
@@ -427,6 +528,13 @@ static void test_physics_uphill(void)
     vec3_t position = scene.nodes[node].position;
     test_check(position.x > 0 && test_near(position.y, 4.5f + position.x),
                "sideways separation respects the new floor height");
+    const physics_event_t *ground = &world.report.events[0];
+    const physics_event_t *pair = &world.report.events[1];
+    test_check(world.report.count == 2 && !world.report.overflow &&
+               ground->kind == PHYSICS_CONTACT && nn_ref_is_none(ground->b) &&
+               ground->normal.y > 0 && ground->approach_mps > 0 &&
+               pair->kind == PHYSICS_CONTACT && pair->a.slot == ground->a.slot &&
+               pair->b.slot == body, "repeated floor correction emits one ground and one pair");
 }
 
 static void test_physics_separate(physics_pair_t pair)
@@ -627,4 +735,544 @@ static void test_physics_stale_node(void)
     physics_ray_t ray = { .ignore_node = NN_NONE };
     test_check(physics_cast_segment(&fraction, &world, ray) == PHYSICS_ERR_SCENE,
                "stale body cannot intersect the new node");
+    physics_sphere_t sphere = {.ignore_node = NN_NONE};
+    nn_ref_t ref = NN_REF_NONE;
+    physics_overlaps_t result = {.bodies = &ref, .capacity = 1, .count = 9};
+    test_check(physics_overlap_sphere(&result, &world, sphere) == PHYSICS_ERR_SCENE &&
+               result.count == 9 && nn_ref_is_none(ref), "stale overlap leaves outputs alone");
+}
+
+static void test_physics_trigger_mesh(void)
+{
+    float heights[] = {1, 0, 0, 1};
+    terrain_t terrain = {.height_m = heights, .grid = 2, .cell_m = PHYSICS_TEST_GROUND_CELL_M};
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t body = NN_NONE;
+    physics_desc_t trigger = {.radius_m = PHYSICS_TEST_RADIUS_M, .trigger = true};
+    vec3_t inside = vec_make(0, 1.25f, 0);
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &trigger.node, inside) &&
+                    physics_add(world, &body, trigger) == PHYSICS_OK, "mesh trigger setup"))
+        return;
+    const physics_event_t *event = &world->report.events[0];
+    test_check(physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_BEGIN &&
+               nn_ref_is_none(event->b) && !world->bodies[body].on_ground &&
+               test_near_vec(scene->nodes[trigger.node].position, inside),
+               "trigger above the bilinear surface enters the actual triangle without moving");
+    test_check(physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 0, "terrain overlap produces no repeated begins");
+    test_check(scene_set_position(scene, trigger.node, vec_make(0, 1.5f, 0)) == SCENE_OK &&
+               physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_END,
+               "tangency ends a terrain overlap");
+    test_check(scene_set_position(scene, trigger.node, inside) == SCENE_OK &&
+               physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_BEGIN,
+               "re-entering the terrain starts another overlap");
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_END,
+               "removing terrain ends its overlap");
+}
+
+static void test_physics_steep(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    float heights[] = {0, 10, 20, 0, 10, 20, 0, 10, 20};
+    terrain_t terrain = {.height_m = heights, .grid = 3, .cell_m = 1};
+    size_t node = NN_NONE;
+    size_t body = NN_NONE;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &node, vec_make(0, 10.5f, 0)) &&
+                    test_physics_add(world, &body, node, PHYSICS_SHAPE_SPHERE) &&
+                    physics_set_velocity(world, body, vec_make(0, -PHYSICS_TEST_IMPACT_MPS, 0))
+                    == PHYSICS_OK,
+                    "steep terrain setup"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    const physics_event_t *event = &world->report.events[0];
+    test_check(physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_CONTACT &&
+               nn_ref_is_none(event->b) && test_near_vec(event->normal, vec_up()) &&
+               test_near(event->approach_mps, 4) &&
+               test_near(world->bodies[body].velocity_mps.y, 0),
+               "steep terrain reports the vertical closing speed before correction");
+}
+
+static uint64_t test_physics_impact_hash(bool inspect)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t left = NN_NONE;
+    size_t right = NN_NONE;
+    size_t a = NN_NONE;
+    size_t b = NN_NONE;
+    float radius = PHYSICS_TEST_RADIUS_M;
+    float speed = PHYSICS_TEST_IMPACT_MPS * PHYSICS_TEST_PAIR_SHARE;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &left, vec_make(-radius, 0, 0)) &&
+                    test_add_root(scene, &right, vec_make(radius, 0, 0)) &&
+                    test_physics_add(world, &a, left, PHYSICS_SHAPE_SPHERE) &&
+                    test_physics_add(world, &b, right, PHYSICS_SHAPE_SPHERE) &&
+                    physics_set_velocity(world, a, vec_make(speed, 0, 0)) == PHYSICS_OK &&
+                    physics_set_velocity(world, b, vec_make(-speed, 0, 0)) == PHYSICS_OK,
+                    "closing pair setup"))
+        return 0;
+    world->gravity_mps2 = vec_zero();
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "impact");
+    if (inspect) {
+        const physics_event_t *event = &world->report.events[0];
+        size_t slot = NN_NONE;
+        test_check(world->report.count == 1 && event->kind == PHYSICS_CONTACT &&
+                   test_near(event->approach_mps, 4) &&
+                   test_near_vec(event->normal, vec_make(1, 0, 0)) &&
+                   physics_resolve_ref(world, &slot, event->a) == PHYSICS_OK && slot == a &&
+                   physics_resolve_ref(world, &slot, event->b) == PHYSICS_OK && slot == b,
+                   "one impact at the initial 4 m/s closing speed");
+    }
+    uint64_t hash = 0;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               replay_hash(world, &hash) == REPLAY_OK, "hash after impact");
+    return hash;
+}
+
+static void test_physics_impact(void)
+{
+    uint64_t observed = test_physics_impact_hash(true);
+    uint64_t ignored = test_physics_impact_hash(false);
+    test_check(observed == ignored, "reading contacts leaves the simulation hash unchanged");
+}
+
+static void test_physics_crossing(size_t body, size_t sensor, size_t tick, vec3_t velocity)
+{
+    physics_world_t *world = &report_world;
+    size_t node = world->bodies[body].node.slot;
+    float travel = velocity.x * PHYSICS_TEST_CROSS_STEP_S * (float)tick;
+    float expected = PHYSICS_TEST_CROSS_START_M + travel;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_CROSS_STEP_S) == PHYSICS_OK &&
+               test_near(report_scene.nodes[node].position.x, expected) &&
+               test_near_vec(world->bodies[body].velocity_mps, velocity),
+               "trigger never imparts velocity or shifts the crossing body");
+    if (tick != PHYSICS_TEST_CROSS_ENTER && tick != PHYSICS_TEST_CROSS_EXIT) {
+        test_check(world->report.count == 0, "no repeats or zero-depth overlaps");
+        return;
+    }
+    const physics_event_t *event = &world->report.events[0];
+    bool entering = tick == PHYSICS_TEST_CROSS_ENTER;
+    physics_event_kind_t kind = entering ? PHYSICS_TRIGGER_BEGIN : PHYSICS_TRIGGER_END;
+    test_check(world->report.count == 1 && event->kind == kind &&
+               event->a.slot == sensor && event->b.slot == body, "one trigger edge");
+}
+
+static void test_physics_trigger(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t node = NN_NONE;
+    size_t box = NN_NONE;
+    size_t body = NN_NONE;
+    size_t sensor = NN_NONE;
+    if (!test_check(scene_init(scene) == SCENE_OK &&
+                    physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &node, vec_make(PHYSICS_TEST_CROSS_START_M, 0, 0)) &&
+                    test_add_root(scene, &box, vec_zero()) &&
+                    test_physics_add(world, &body, node, PHYSICS_SHAPE_SPHERE),
+                    "crossing sphere setup"))
+        return;
+    physics_desc_t trigger = {.node = box, .shape = PHYSICS_SHAPE_AABB,
+                              .half_m = {0.5f, 0.5f, 0.5f}, .trigger = true};
+    if (!test_check(physics_add(world, &sensor, trigger) == PHYSICS_OK, "box trigger"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    vec3_t velocity = vec_make(PHYSICS_TEST_CROSS_MPS, 0, 0);
+    test_check(physics_set_velocity(world, body, velocity) == PHYSICS_OK, "crossing speed");
+    for (size_t i = 1; i <= PHYSICS_TEST_CROSS_STEPS; i++)
+        test_physics_crossing(body, sensor, i, velocity);
+    test_physics_trigger_reuse(body, node);
+}
+
+static void test_physics_trigger_reuse(size_t body, size_t node)
+{
+    physics_world_t *world = &report_world;
+    const physics_event_t *event = &world->report.events[0];
+    if (!test_check(scene_set_position(&report_scene, node, vec_zero()) == SCENE_OK &&
+                    physics_set_velocity(world, body, vec_zero()) == PHYSICS_OK &&
+                    physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+                    world->report.count == 1 && event->kind == PHYSICS_TRIGGER_BEGIN,
+                    "re-entry"))
+        return;
+    nn_ref_t old = event->b;
+    test_check(physics_remove(world, body) == PHYSICS_OK &&
+               physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 0, "removal silently forgets a trigger overlap");
+    size_t resolved = NN_NONE;
+    test_check(test_physics_add(world, &body, node, PHYSICS_SHAPE_SPHERE) &&
+               body == old.slot && physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_BEGIN &&
+               event->b.generation != old.generation &&
+               physics_resolve_ref(world, &resolved, old) == PHYSICS_ERR_STALE,
+               "new occupant starts its own overlap");
+}
+
+static void test_physics_trigger_roles(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t a = 0;
+    size_t b = 0;
+    physics_desc_t desc = {.radius_m = 0.5f};
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &desc.node, vec_zero()) &&
+                    physics_add(world, &a, desc) == PHYSICS_OK &&
+                    test_add_root(scene, &desc.node, vec_make(0.75f, 0, 0)) &&
+                    physics_add(world, &b, desc) == PHYSICS_OK, "role switch setup"))
+        return;
+    const physics_event_t *event = world->report.events;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_CONTACT, "solid pair");
+    world->bodies[a].trigger = true;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_BEGIN,
+               "a solid contact bit cannot hide the first begin");
+    world->bodies[a].trigger = false;
+    world->bodies[b].trigger = true;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 0, "simultaneous trigger swap continues the overlap");
+    world->bodies[a].trigger = true;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 0, "lower trigger takes over without another begin");
+    world->bodies[a].trigger = false;
+    test_check(scene_set_position(scene, desc.node, vec_make(2, 0, 0)) == SCENE_OK &&
+               physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_END &&
+               event->a.slot == b && event->b.slot == a, "surviving trigger owns the end");
+}
+
+static void test_physics_trigger_stair(float height, bool moving_trigger)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    vec3_t start = vec_make(0, PHYSICS_TEST_RADIUS_M, 0);
+    float half = height * PHYSICS_TEST_HALF;
+    vec3_t center = vec_make(PHYSICS_TEST_STAIR_X_M, half, 0);
+    physics_desc_t step = {
+        .shape = PHYSICS_SHAPE_AABB, .half_m = {1, half, 1}, .trigger = !moving_trigger
+    };
+    size_t node = NN_NONE;
+    size_t actor = NN_NONE;
+    size_t stair = NN_NONE;
+    bool ready = scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                 test_add_root(scene, &node, start) &&
+                 test_physics_add(world, &actor, node, PHYSICS_SHAPE_AABB) &&
+                 test_add_root(scene, &step.node, center) &&
+                 physics_add(world, &stair, step) == PHYSICS_OK;
+    if (!test_check(ready, "trigger stair setup"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    physics_body_t *body = &world->bodies[actor];
+    body->trigger = moving_trigger;
+    body->on_ground = true;
+    body->motion = (physics_motion_t){
+        .step_height_m = PHYSICS_TEST_STEP_LIMIT_M, .follow_ground = true, .own_friction = true
+    };
+    vec3_t velocity = vec_make(PHYSICS_TEST_CROSS_MPS, 0, 1);
+    body->velocity_mps = velocity;
+    vec3_t end = vec_add(start, vec_scale(velocity, PHYSICS_TEST_STEP_S));
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               test_near_vec(scene->nodes[node].position, end) && !body->on_ground &&
+               test_near_vec(body->velocity_mps, velocity) && world->report.count == 1 &&
+               world->report.events[0].kind == PHYSICS_TRIGGER_BEGIN,
+               "a trigger crossing never steps up or loses sideways motion");
+}
+
+static void test_physics_trigger_ground(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    terrain_t terrain = {0};
+    size_t node = 0;
+    size_t body = 0;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &node, vec_make(0, PHYSICS_TEST_RADIUS_M, 0)) &&
+                    test_physics_add(world, &body, node, PHYSICS_SHAPE_SPHERE) &&
+                    terrain_init_flat(&terrain, TERRAIN_MIN_GRID, 1, 0) == TERRAIN_OK,
+                    "grounded sensor setup"))
+        return;
+    test_check(physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->bodies[body].on_ground, "rest on terrain before changing roles");
+    world->bodies[body].trigger = true;
+    test_check(physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               !world->bodies[body].on_ground && world->bodies[body].velocity_mps.y < 0 &&
+               world->report.count == 1 && world->report.events[0].kind == PHYSICS_TRIGGER_BEGIN &&
+               nn_ref_is_none(world->report.events[0].b), "fall through terrain on the first tick");
+    terrain_deinit(&terrain);
+}
+
+static void test_physics_overflow(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t node = NN_NONE;
+    size_t body = NN_NONE;
+    if (!test_check(scene_init(scene) == SCENE_OK &&
+                    physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &node, vec_zero()), "dense trigger setup"))
+        return;
+    physics_desc_t desc = {.node = node, .radius_m = 1, .trigger = true};
+    for (size_t i = 0; i < PHYSICS_MAX_BODIES; i++) {
+        if (!test_check(physics_add(world, &body, desc) == PHYSICS_OK, "fill trigger table"))
+            return;
+    }
+    size_t pairs = world->count * (world->count - 1) / 2;
+    bool overflow = pairs > PHYSICS_MAX_EVENTS;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.overflow == overflow &&
+               world->report.count == (overflow ? PHYSICS_MAX_EVENTS : pairs),
+               "one begin per trigger pair up to the reported capacity");
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 0 && !world->report.overflow,
+               "overflow clears without repeating undisclosed overlaps");
+    test_check(physics_remove(world, body) == PHYSICS_OK &&
+               physics_add(world, &body, desc) == PHYSICS_OK &&
+               physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == world->count - 1 && !world->report.overflow,
+               "all references to the last slot are cleared on immediate reuse");
+}
+
+static void test_physics_queries(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t box = NN_NONE;
+    size_t sphere = NN_NONE;
+    size_t far_slot = NN_NONE;
+    size_t near_slot = NN_NONE;
+    if (!test_check(scene_init(scene) == SCENE_OK &&
+                    physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &box, vec_make(5, 0, 0)) &&
+                    test_add_root(scene, &sphere, vec_make(2, 0, 0)) &&
+                    test_physics_add(world, &far_slot, box, PHYSICS_SHAPE_AABB) &&
+                    test_physics_add(world, &near_slot, sphere, PHYSICS_SHAPE_SPHERE),
+                    "query setup"))
+        return;
+    /* The cached TRS is only a decoy. The active transform is rotated and scaled. */
+    mat4_t manual = mat_from_trs(vec_make(5, 0, 0), vec_up(), vec_make(3, 2, 1));
+    test_check(scene_set_position(scene, box, vec_zero()) == SCENE_OK &&
+               scene_set_local(scene, box, manual) == SCENE_OK, "manual query body");
+    scene_update(scene);
+    nn_ref_t old = test_physics_closest(sphere, far_slot, near_slot);
+    test_physics_endpoints(sphere, far_slot, near_slot);
+    nn_ref_t overlap = test_physics_overlaps(box, far_slot, near_slot, old);
+    size_t slot = NN_NONE;
+    test_check(physics_remove(world, near_slot) == PHYSICS_OK &&
+               test_physics_add(world, &near_slot, sphere, PHYSICS_SHAPE_SPHERE) &&
+               physics_resolve_ref(world, &slot, old) == PHYSICS_ERR_STALE &&
+               physics_resolve_ref(world, &slot, overlap) == PHYSICS_ERR_STALE,
+               "both query results go stale on replacement");
+}
+
+static void test_physics_endpoints(size_t sphere, size_t far_slot, size_t near_slot)
+{
+    physics_world_t *world = &report_world;
+    physics_segment_hit_t hit = {0};
+    physics_ray_t ray = {.ignore_node = sphere};
+    ray.start.x = 6;
+    ray.delta.x = -0.5f;
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == far_slot && hit.fraction == 1 && hit.normal.x == 1,
+               "the far endpoint counts, including reverse casts");
+    ray.start.y = 1;
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               nn_ref_is_none(hit.body) && hit.fraction == 1, "parallel miss differs from hit");
+    ray = (physics_ray_t){.start = {2, 0, 0}, .ignore_node = NN_NONE};
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == near_slot && hit.fraction == 0 &&
+               test_near_vec(hit.normal, vec_up()), "stationary start inside has a unit normal");
+    ray = (physics_ray_t){.delta = {1, 0, 0}, .clearance_m = 0.5f, .ignore_node = NN_NONE};
+    float fraction = 0;
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               physics_cast_segment(&fraction, world, ray) == PHYSICS_OK &&
+               hit.body.slot == near_slot && hit.fraction == 1 && fraction == hit.fraction,
+               "both casts include clearance");
+    ray.delta.x = NAN;
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_ERR_ARG &&
+               hit.body.slot == near_slot, "invalid cast leaves result alone");
+}
+
+static nn_ref_t test_physics_overlaps(size_t box, size_t far_slot, size_t near_slot, nn_ref_t old)
+{
+    physics_world_t *world = &report_world;
+    physics_sphere_t query = {.center = {3.5f, 0, 0}, .radius_m = 1, .ignore_node = NN_NONE};
+    nn_ref_t refs[3] = {NN_REF_NONE, NN_REF_NONE, NN_REF_NONE};
+    physics_overlaps_t hits = {0};
+    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_ERR_FULL &&
+               hits.count == 2, "probe reports required overlap capacity");
+    hits.bodies = refs;
+    hits.capacity = 1;
+    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_ERR_FULL &&
+               hits.count == 2 && refs[0].slot == far_slot && nn_ref_is_none(refs[1]),
+               "truncation leaves the next slot intact");
+    hits.capacity = sizeof(refs) / sizeof(refs[0]);
+    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_OK &&
+               hits.count == 2 && refs[0].slot == far_slot && refs[1].slot == near_slot &&
+               refs[1].generation == old.generation, "touching both shapes counts as overlap");
+    query.ignore_node = box;
+    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_OK &&
+               hits.count == 1 && refs[0].slot == near_slot, "overlap skips the ignored node");
+    query.ignore_node = NN_NONE;
+    vec3_t corner = vec_make(4.875f, 1.375f, 0);
+    test_check(scene_set_local(&report_scene, box, mat_translate(corner)) == SCENE_OK,
+               "move manual box into a corner case");
+    scene_update(&report_scene);
+    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_OK &&
+               hits.count == 1 && refs[0].slot == near_slot, "an inflated box corner is not a hit");
+    hits.bodies = NULL;
+    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_ERR_ARG &&
+               physics_overlap_sphere(NULL, world, query) == PHYSICS_ERR_ARG,
+               "nonzero output capacity requires storage and a count");
+    hits.bodies = refs;
+    query.radius_m = -1;
+    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_ERR_ARG &&
+               hits.count == 1, "reject a negative radius");
+    return refs[0];
+}
+
+static void test_physics_grazing_cast(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t box = NN_NONE;
+    size_t sphere = NN_NONE;
+    size_t first = NN_NONE;
+    size_t second = NN_NONE;
+    const float r = PHYSICS_TEST_RADIUS_M;
+    if (!test_check(scene_init(scene) == SCENE_OK &&
+                    physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &box, vec_make(r, r, 0)) &&
+                    test_add_root(scene, &sphere, vec_zero()) &&
+                    test_physics_add(world, &first, box, PHYSICS_SHAPE_AABB) &&
+                    test_physics_add(world, &second, sphere, PHYSICS_SHAPE_SPHERE),
+                    "grazing cast setup"))
+        return;
+    scene_update(scene);
+    physics_segment_hit_t hit = {0};
+    physics_ray_t ray = {
+        .ignore_node = box, .start = {-PHYSICS_TEST_GRAZE_M, r, 0},
+        .delta = {PHYSICS_TEST_GRAZE_M, 0, 0}
+    };
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == second && hit.fraction == 1 && hit.point.x == 0 &&
+               hit.normal.y == 1, "a tangent at the segment endpoint counts");
+    ray.start.y = nextafterf(r, 1);
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               nn_ref_is_none(hit.body), "the adjacent parallel segment is still clear");
+    ray.delta.y = r - ray.start.y;
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == second && hit.fraction == 1,
+               "a nearly parallel segment can reach the surface at its last point");
+    test_physics_tie(first);
+    test_physics_guard(box, sphere, second);
+}
+
+static void test_physics_guard(size_t box, size_t sphere, size_t second)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    float r = PHYSICS_TEST_RADIUS_M;
+    physics_segment_hit_t hit = {0};
+    physics_ray_t ray = {0};
+    /* Each half-ulp addition alone rounds back to r. Together they reach the endpoint. */
+    const float part = ldexpf(r, PHYSICS_TEST_HALF_ULP);
+    mat4_t offset = mat_translate(vec_make(part + part, 0, 0));
+    if (!test_check(scene_set_local(scene, sphere, offset) == SCENE_OK,
+                    "offset the sphere by one double ulp"))
+        return;
+    scene_update(scene);
+    ray = (physics_ray_t){.start = {-r, 0, 0}, .delta = {part, 0, 0},
+                          .clearance_m = part, .ignore_node = box};
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == second && hit.fraction == 1,
+               "rounding the travel bound cannot hide a closed endpoint");
+}
+
+static void test_physics_manual_trigger(void)
+{
+    scene_t *scene = &report_scene;
+    physics_world_t *world = &report_world;
+    size_t sensor = NN_NONE;
+    size_t solid = NN_NONE;
+    physics_desc_t desc = {.trigger = true, .radius_m = PHYSICS_TEST_RADIUS_M};
+    vec3_t away = vec_make(5, 0, 0);
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &desc.node, away) &&
+                    physics_add(world, &sensor, desc) == PHYSICS_OK, "manual trigger setup"))
+        return;
+    size_t node = desc.node;
+    desc.trigger = false;
+    if (!test_check(test_add_root(scene, &desc.node, vec_zero()) &&
+                    physics_add(world, &solid, desc) == PHYSICS_OK, "manual trigger peer"))
+        return;
+    mat4_t moved = mat_from_trs(vec_zero(), vec_up(), vec_make(3, 2, 1));
+    const physics_event_t *event = world->report.events;
+    test_check(scene_set_local(scene, node, moved) == SCENE_OK &&
+               physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_BEGIN &&
+               event->a.slot == sensor && event->b.slot == solid, "manual trigger enters");
+    scene_update(scene);
+    physics_ray_t ray = {.ignore_node = desc.node, .start = {-1, 0, 0}, .delta = {1, 0, 0}};
+    physics_segment_hit_t hit = {0};
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == sensor && test_near(hit.fraction, 0.5f), "trigger is queryable");
+    ray.ignore_triggers = true;
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               nn_ref_is_none(hit.body), "optional trigger exclusion");
+    test_check(scene_set_pose(scene, node, SCENE_POSE_TRS) == SCENE_OK &&
+               physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world->report.count == 1 && event->kind == PHYSICS_TRIGGER_END,
+               "restoring the parked TRS ends the overlap");
+}
+
+static nn_ref_t test_physics_closest(size_t sphere, size_t far_slot, size_t near_slot)
+{
+    physics_world_t *world = &report_world;
+    physics_ray_t ray = {.ignore_node = NN_NONE, .delta = {6, 0, 0}};
+    physics_segment_hit_t hit = {0};
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == near_slot && test_near(hit.fraction, 0.25f) &&
+               test_near_vec(hit.point, vec_make(1.5f, 0, 0)) &&
+               test_near_vec(hit.normal, vec_make(-1, 0, 0)),
+               "the closest body wins regardless of slot order");
+    nn_ref_t old = hit.body;
+    ray.ignore_node = sphere;
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == far_slot && test_near(hit.fraction, 0.75f) &&
+               test_near_vec(hit.point, vec_make(4.5f, 0, 0)) &&
+               test_near_vec(hit.normal, vec_make(-1, 0, 0)), "ignored sphere exposes box");
+    return old;
+}
+
+static void test_physics_tie(size_t first)
+{
+    physics_world_t *world = &report_world;
+    float r = PHYSICS_TEST_RADIUS_M;
+    physics_segment_hit_t hit = {0};
+    physics_ray_t ray = {
+        .ignore_node = NN_NONE, .start = {-PHYSICS_TEST_TIE_M, r, 0},
+        .delta = {PHYSICS_TEST_TIE_M + PHYSICS_TEST_TIE_M, 0, 0}
+    };
+    test_check(physics_cast_segment_hit(&hit, world, ray) == PHYSICS_OK &&
+               hit.body.slot == first && hit.fraction == 0.5f && hit.normal.x == -1,
+               "the lower box slot wins an exact tie with a sphere tangent");
+}
+
+static void test_physics_slope_event(const physics_world_t *world, const terrain_t *terrain)
+{
+    vec3_t normal = vec_zero();
+    const physics_event_t *contact = &world->report.events[0];
+    test_check(terrain_normal(terrain, &normal, 0, 0) == TERRAIN_OK && normal.x > 0 &&
+               world->report.count == 1 && contact->kind == PHYSICS_CONTACT &&
+               nn_ref_is_none(contact->b) && test_near_vec(contact->normal, normal),
+               "vertical separation reports the smoothed terrain response normal");
 }

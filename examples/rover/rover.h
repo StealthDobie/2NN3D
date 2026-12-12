@@ -30,6 +30,9 @@ typedef struct {
     scene_t scene;
     scene_t presentation;
     float render_alpha;
+    bool show_impacts;
+    const char *impact_label; /* A static label for the latest held contact. */
+    float impact_notice_s;
     physics_world_t physics;
     camera_t camera;
     control_t control;
