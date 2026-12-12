@@ -58,8 +58,8 @@ typedef struct {
     /* At 60 Hz try 5 steps of grace, 6 steps of buffering and jump_cut = 0.5.
      * Bind jump as both a press and a positive held axis for cut and apex hang.
      * Script that axis with input_script_axis. Both signals are replayed. */
-    unsigned coyote_steps;
-    unsigned jump_buffer_steps;
+    size_t coyote_steps;
+    size_t jump_buffer_steps;
     float jump_cut;
     /* Zero uses normal gravity. Try rise 1, fall 2, apex 0.5 within 1 m/s. */
     float rise_gravity;
@@ -69,12 +69,8 @@ typedef struct {
 } control_tuning_t;
 
 typedef struct {
-    unsigned remaining;
+    size_t remaining;
 } control_buffer_t;
-
-/* Once per fixed step, return whether this action is pending. A press survives
- * the current step and the next steps calls. Clear remaining when consumed. */
-bool control_buffer_step(control_buffer_t *buffer, bool pressed, unsigned steps);
 
 /* scene, physics, and input are borrowed and outlive the controller. */
 typedef struct {
@@ -95,9 +91,14 @@ typedef struct {
     control_drive_t drive;
     bool jump_latched;
     control_buffer_t jump_buffer;
-    unsigned coyote_left;
+    size_t coyote_left;
     bool rising;
 } control_t;
+
+/* Set pending for the press and up to 'steps' subsequent calls. Clear remaining
+ * when consumed. Returns CONTROL_ERR_ARG on NULL without changing the buffer or output. */
+control_status_t control_buffer_step(control_buffer_t *buffer, bool *pending, bool pressed,
+                                     size_t steps);
 
 /* Planar wish direction. +forward moves along planar_forward.
  * +strafe moves along planar_forward × up. Length is at most 1. */

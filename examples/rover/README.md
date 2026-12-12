@@ -12,7 +12,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | --- | --- |
 | W A S D or arrows | Drive, or fly in free camera |
 | Mouse | Look |
-| Space | Jump, or rise in free camera |
+| Space | Tap for a short jump, hold for a high jump, or rise in free camera |
 | Left Ctrl | Descend in free camera |
 | C | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
@@ -20,6 +20,18 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F3 | Switch between nearest and filtered shadows |
 | R | Reset |
 | Esc | Quit |
+
+## Movement practice
+
+Press **R** to face down the track. Hold **A** to drive left onto the low wooden
+platform. Its 20 cm edge is below the 25 cm step limit. Keep going toward the orange
+bank. The rover can follow gentle rises but loses traction on the steep face.
+**F1** shows the platform's collider.
+
+Try tapping **Space**, then holding it through the top of a jump. Releasing early
+cuts the climb. You can steer in the air, and the descent is faster than the climb.
+At 60 Hz a jump still works for five steps after driving off the platform. Pressing
+up to six steps before landing queues a jump for touchdown.
 
 ## Roof windsock
 
@@ -60,12 +72,14 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | --- | --- |
 | `player` | X, Z in metres, then rotation quaternion X Y Z W |
 | `rock`, `crate`, `push-crate` | X, Z, positive scale, dynamic flag (0 or 1), then quaternion |
+| `step` | X, Z, width and height in metres for a stationary square platform |
 | `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x` or `mouse-y` |
 | `edge` | Action and physical key name, for example `edge jump space` |
 
 A course needs one player, at least one prop, one axis and one edge. Quaternions are
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
+Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
 

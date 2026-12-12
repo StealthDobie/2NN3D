@@ -39,6 +39,23 @@ typedef struct {
     float overlap_m;
 } physics_axis_t;
 
+/* Each candidate starts at the same centre and borrows the static box positions. */
+typedef struct {
+    const physics_world_t *world;
+    const vec3_t *positions;
+    vec3_t before;
+} physics_step_query_t;
+
+/* A step needs a reachable floor and room for the original foot-to-head span. */
+typedef struct {
+    float foot;
+    float head;
+    float floor;
+    float ceiling;
+    bool supported;
+    bool blocked;
+} physics_clearance_t;
+
 /* Finds the first vacancy or the append position. */
 static size_t physics_find_free_slot(const physics_world_t *world);
 
@@ -77,6 +94,9 @@ static physics_status_t physics_read_root(const scene_t *scene, vec3_t *out, nn_
 /* Applies the required solved positions to a borrowed world. Propagates scene write errors. */
 static physics_status_t physics_push(physics_world_t *world, const vec3_t *positions);
 
+/* Spend a queued landing impulse once and clear the per-step movement requests. */
+static void physics_finish_motion(physics_body_t *body);
+
 /* Writes the centre of a resolved root in the borrowed scene, preserving its pose mode.
  * Returns PHYSICS_ERR_SCENE if the scene rejects the write. */
 static physics_status_t physics_write_root(scene_t *scene, size_t slot, vec3_t position);
@@ -88,15 +108,26 @@ static void physics_integrate_all(physics_world_t *world, vec3_t *positions, flo
  * for a sphere also tells whether the centre is moving closer to a riser. */
 static float physics_box_overlap(const physics_body_t *body, vec3_t centre, vec3_t half,
                                  vec3_t box);
-/* Retry a rejected diagonal along the larger component first, breaking ties on X. */
-static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
-                               vec3_t *positions, vec3_t before, vec3_t *after);
-/* Check the footprint and headroom. A blocked move leaves the body and endpoint intact. */
-static bool physics_try_step(const physics_world_t *world, physics_body_t *body,
-                             const vec3_t *positions, vec3_t before, vec3_t *after);
+
+/* Stop only the blocked horizontal components. A side alone never grants support. */
+static void physics_step_boxes(physics_body_t *body, vec3_t *after, physics_step_query_t query);
+
+/* Try the larger horizontal component first on a diagonal, breaking ties on X. */
+static bool physics_try_slide(physics_body_t *body, vec3_t *after, physics_step_query_t query);
+
+/* Commit the candidate floor only if the entire footprint fits underneath the ceiling. */
+static bool physics_try_step(physics_body_t *body, vec3_t *after, physics_step_query_t query);
+
+/* Restrict available space for one candidate using the start and end overlap with a box. */
+static void physics_probe_box(physics_clearance_t *space, physics_shape_pose_t start,
+                              vec3_t end, physics_shape_pose_t box);
+
 /* Follow nearby walkable ground or resolve only the inward velocity on a steep slope. */
 static void physics_walk_ground(physics_body_t *body, vec3_t *position,
                                 const terrain_t *terrain, float sink);
+
+/* Keep speed along walkable ground. A steep face can carry lateral motion or a slide. */
+static vec3_t physics_ground_velocity(const physics_body_t *body, bool follow, bool steep);
 
 /* Integrates one body. Clears its acceleration. */
 static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_t gravity,
@@ -368,17 +399,19 @@ static void physics_integrate_all(physics_world_t *world, vec3_t *positions, flo
         physics_body_t *body = &world->bodies[idx];
         if (!body->occupied)
             continue;
-        vec3_t before = positions[idx];
+        physics_step_query_t query = {.world = world, .positions = positions,
+                                      .before = positions[idx]};
         physics_integrate_body(body, &positions[idx], world->gravity_mps2, dt_s);
         if (body->inverse_mass > 0 && body->motion.follow_ground &&
             (body->motion.step_height_m > 0 || body->motion.snap_m > 0))
-            physics_step_boxes(world, body, positions, before, &positions[idx]);
+            physics_step_boxes(body, &positions[idx], query);
     }
 }
 
 static float physics_box_overlap(const physics_body_t *body, vec3_t centre, vec3_t half,
                                  vec3_t box)
 {
+    assert(body && body->occupied);
     float dx = fabsf(centre.x - box.x) - half.x;
     float dz = fabsf(centre.z - box.z) - half.z;
     if (body->shape == PHYSICS_SHAPE_AABB)
@@ -388,86 +421,117 @@ static float physics_box_overlap(const physics_body_t *body, vec3_t centre, vec3
     return body->radius_m * body->radius_m - (dx * dx + dz * dz);
 }
 
-static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
-                               vec3_t *positions, vec3_t before, vec3_t *after)
+static void physics_step_boxes(physics_body_t *body, vec3_t *after, physics_step_query_t query)
 {
-    if (physics_try_step(world, body, positions, before, after))
+    assert(body && after && body->motion.follow_ground);
+    if (physics_try_step(body, after, query) || physics_try_slide(body, after, query))
         return;
-    vec3_t delta = vec_sub(*after, before);
-    if (delta.x != 0 && delta.z != 0) {
-        bool along_x = fabsf(delta.x) >= fabsf(delta.z);
-        vec3_t x = vec_make(after->x, before.y, before.z);
-        vec3_t z = vec_make(before.x, before.y, after->z);
-        vec3_t slides[] = {along_x ? x : z, along_x ? z : x};
-        for (size_t i = 0; i < sizeof(slides) / sizeof(slides[0]); ++i) {
-            if (!physics_try_step(world, body, positions, before, &slides[i]))
-                continue;
-            *after = slides[i];
-            vec3_t v = body->velocity_mps;
-            body->velocity_mps = after->x == before.x ? vec_make(0, 0, v.z)
-                                                       : vec_make(v.x, 0, 0);
-            return;
-        }
-    }
-    /* A blocked side is not a floor. Require support under the original footprint. */
-    *after = before;
-    body->velocity_mps = vec_zero();
-    (void)physics_try_step(world, body, positions, before, after);
+
+    /* Keep the integrated height and vertical velocity unless we find a supporting floor. */
+    after->x = query.before.x;
+    after->z = query.before.z;
+    body->velocity_mps.x = 0;
+    body->velocity_mps.z = 0;
+    (void)physics_try_step(body, after, query);
 }
 
-static bool physics_try_step(const physics_world_t *world, physics_body_t *body,
-                             const vec3_t *positions, vec3_t before, vec3_t *after)
+static bool physics_try_slide(physics_body_t *body, vec3_t *after, physics_step_query_t query)
 {
-    float foot = physics_bottom(before, body);
-    float head = before.y + (before.y - foot);
-    float floor = foot - fmaxf(body->motion.snap_m, PHYSICS_GAP_MIN);
-    float ceiling = head + body->motion.step_height_m;
-    bool supported = false;
-    bool blocked = false;
-    for (size_t i = 0; i < world->count; ++i) {
-        const physics_body_t *box = &world->bodies[i];
-        if (!box->occupied || box->inverse_mass > 0 || box->shape != PHYSICS_SHAPE_AABB)
-            continue;
-        float top = positions[i].y + box->half_m.y;
-        float bottom = positions[i].y - box->half_m.y;
-        float end = physics_box_overlap(body, *after, box->half_m, positions[i]);
-        float start = physics_box_overlap(body, before, box->half_m, positions[i]);
-        if (bottom >= head - PHYSICS_GAP_MIN) {
-            if (start > 0 || end > 0)
-                ceiling = fminf(ceiling, bottom);
-        } else if (end > 0 && top >= floor) {
-            /* A sphere can overhang a riser without touching it. Keep existing support,
-             * but only step up or block the motion when moving into the riser. */
-            float rise = top - foot;
-            if (body->shape == PHYSICS_SHAPE_SPHERE && rise > PHYSICS_SLOP_M && end <= start)
-                continue;
-            if (rise <= body->motion.step_height_m + PHYSICS_GAP_MIN) {
-                floor = top;
-                supported = true;
-            } else if (end > start && body->motion.step_height_m > 0) {
-                blocked = true;
-            }
-        }
-    }
-    if (blocked || (supported && head + (floor - foot) > ceiling + PHYSICS_GAP_MIN))
+    assert(body && after);
+    vec3_t before = query.before;
+    vec3_t delta = vec_sub(*after, before);
+    if (delta.x == 0 || delta.z == 0)
         return false;
-    if (supported) {
-        after->y = floor + (before.y - foot);
-        body->velocity_mps.y = 0;
-        body->on_ground = true;
-        body->ground_normal = vec_up();
+    bool along_x = fabsf(delta.x) >= fabsf(delta.z);
+    vec3_t x = vec_make(after->x, after->y, before.z);
+    vec3_t z = vec_make(before.x, after->y, after->z);
+    vec3_t slides[] = {along_x ? x : z, along_x ? z : x};
+    for (size_t i = 0; i < sizeof(slides) / sizeof(slides[0]); ++i) {
+        if (!physics_try_step(body, &slides[i], query))
+            continue;
+        *after = slides[i];
+        if (after->x == before.x)
+            body->velocity_mps.x = 0;
+        else
+            body->velocity_mps.z = 0;
+        return true;
     }
+    return false;
+}
+
+static bool physics_try_step(physics_body_t *body, vec3_t *after, physics_step_query_t query)
+{
+    assert(body && after && query.world && query.positions);
+    physics_shape_pose_t start = {.body = body, .position = query.before};
+    float foot = physics_bottom(query.before, body);
+    float height = query.before.y - foot;
+    float head = query.before.y + height;
+    physics_clearance_t space = {
+        .foot = foot, .head = head,
+        .floor = foot - fmaxf(body->motion.snap_m, PHYSICS_GAP_MIN),
+        .ceiling = head + body->motion.step_height_m
+    };
+    const physics_world_t *world = query.world;
+    for (size_t i = 0; i < world->count; ++i) {
+        const physics_body_t *other = &world->bodies[i];
+        if (!other->occupied || other->inverse_mass > 0 || other->shape != PHYSICS_SHAPE_AABB)
+            continue;
+        physics_shape_pose_t box = {.body = other, .position = query.positions[i]};
+        physics_probe_box(&space, start, *after, box);
+        if (space.blocked)
+            return false;
+    }
+    if (!space.supported)
+        return true;
+    if (head + (space.floor - foot) > space.ceiling + PHYSICS_GAP_MIN)
+        return false;
+    after->y = space.floor + height;
+    body->velocity_mps.y = 0;
+    body->on_ground = true;
+    body->ground_normal = vec_up();
     return true;
+}
+
+static void physics_probe_box(physics_clearance_t *space, physics_shape_pose_t start,
+                              vec3_t end, physics_shape_pose_t box)
+{
+    assert(space && start.body && box.body);
+    assert(box.body->shape == PHYSICS_SHAPE_AABB);
+    const physics_body_t *body = start.body;
+    vec3_t half = box.body->half_m;
+    float top = box.position.y + half.y;
+    float bottom = box.position.y - half.y;
+    float initial = physics_box_overlap(body, start.position, half, box.position);
+    float final = physics_box_overlap(body, end, half, box.position);
+    if (bottom >= space->head - PHYSICS_GAP_MIN) {
+        if (initial > 0 || final > 0)
+            space->ceiling = fminf(space->ceiling, bottom);
+        return;
+    }
+    if (final <= 0 || top < space->floor)
+        return;
+
+    /* A sphere overhanging a riser only climbs or blocks when moving into the edge. */
+    float rise = top - space->foot;
+    if (body->shape == PHYSICS_SHAPE_SPHERE && rise > PHYSICS_SLOP_M && final <= initial)
+        return;
+    if (rise <= body->motion.step_height_m + PHYSICS_GAP_MIN) {
+        space->floor = top;
+        space->supported = true;
+        return;
+    }
+    space->blocked = final > initial && body->motion.step_height_m > 0;
 }
 
 static void physics_walk_ground(physics_body_t *body, vec3_t *position,
                                 const terrain_t *terrain, float sink)
 {
+    assert(body && position && terrain);
     bool follow = body->motion.follow_ground && !body->on_ground;
     float reach = follow ? fmaxf(PHYSICS_SLOP_M, body->motion.snap_m) : PHYSICS_SLOP_M;
     if (sink < -reach || (!follow && sink <= 0 && body->velocity_mps.y > 0))
         return;
-    vec3_t normal;
+    vec3_t normal = vec_up();
     if (terrain_normal(terrain, &normal, position->x, position->z) != TERRAIN_OK)
         return;
     bool steep = normal.y < body->motion.walkable_y;
@@ -476,14 +540,27 @@ static void physics_walk_ground(physics_body_t *body, vec3_t *position,
     body->ground_normal = normal;
     body->on_ground = !steep;
     position->y += sink;
-    vec3_t v = body->velocity_mps;
-    float into = vec_dot(v, normal);
-    if (follow && !steep && body->motion.walkable_y > 0) {
-        vec3_t tangent = vec_sub(v, vec_scale(normal, into));
-        body->velocity_mps = vec_scale(vec_normalize(tangent), vec_length(v));
-    } else if (into < 0) {
-        body->velocity_mps = vec_sub(v, vec_scale(normal, into));
+    body->velocity_mps = physics_ground_velocity(body, follow, steep);
+}
+
+static vec3_t physics_ground_velocity(const physics_body_t *body, bool follow, bool steep)
+{
+    assert(body && body->ground_normal.y > 0);
+    vec3_t normal = body->ground_normal;
+    vec3_t velocity = body->velocity_mps;
+    float into = vec_dot(velocity, normal);
+    vec3_t tangent = vec_sub(velocity, vec_scale(normal, into));
+    if (follow && !steep && body->motion.walkable_y > 0)
+        return vec_scale(vec_normalize(tangent), vec_length(velocity));
+    if (into >= 0)
+        return velocity;
+    /* Projecting a grounded approach onto a steep face can launch the walker.
+     * Keep motion across the slope. Actual jumps have already released follow. */
+    if (follow && steep && tangent.y > 0) {
+        vec3_t across = vec_normalize(vec_cross(vec_up(), normal));
+        return vec_scale(across, vec_dot(velocity, across));
     }
+    return tangent;
 }
 
 static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
@@ -512,19 +589,24 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
         if (!world->bodies[idx].occupied)
             continue;
         /* Sloped terrain and pair impulses can add horizontal speed after integration. */
-        physics_clamp_horizontal(&world->bodies[idx]);
-        physics_body_t *body = &world->bodies[idx];
-        body->landing_jump = body->on_ground && body->motion.landing_mps > 0;
-        if (body->landing_jump) {
-            body->velocity_mps.y = body->motion.landing_mps;
-            body->on_ground = false;
-        }
-        body->motion = (physics_motion_t){0};
+        physics_finish_motion(&world->bodies[idx]);
         /* physics_pull resolved every live reference. No step phase changes membership. */
         size_t slot = world->bodies[idx].node.slot;
         PHYSICS_TRY(physics_write_root(world->scene, slot, positions[idx]));
     }
     return PHYSICS_OK;
+}
+
+static void physics_finish_motion(physics_body_t *body)
+{
+    assert(body && body->occupied);
+    physics_clamp_horizontal(body);
+    body->landing_jump = body->on_ground && body->motion.landing_mps > 0;
+    if (body->landing_jump) {
+        body->velocity_mps.y = body->motion.landing_mps;
+        body->on_ground = false;
+    }
+    body->motion = (physics_motion_t){0};
 }
 
 static physics_status_t physics_write_root(scene_t *scene, size_t slot, vec3_t position)

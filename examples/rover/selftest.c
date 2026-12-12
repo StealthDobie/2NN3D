@@ -10,6 +10,8 @@ enum {
     SELFTEST_FORWARD_STEPS = 90,
     SELFTEST_STRAFE_STEPS = 90,
     SELFTEST_PUSH_STEPS = 120,
+    SELFTEST_PLATFORM_TICK = 30,
+    SELFTEST_LANE_TICKS = 120,
     SELFTEST_LIVE_FRAMES = 3,
     SELFTEST_TOP_BLUE = 100,
     SELFTEST_VIEW_SLICE = 8,
@@ -31,6 +33,12 @@ static const float SELFTEST_MOVE_M = 1.0f;
 static const float SELFTEST_PUSH_M = 0.2f;
 static const float SELFTEST_BEHIND_M = 2.0f;
 static const float SELFTEST_WINDSOCK_SPAN_M = 0.25f;
+
+/* The practice lane starts at the spawn and runs toward -X. */
+static const float SELFTEST_STEP_HEIGHT_M = 0.2f;
+static const float SELFTEST_STEP_TOLERANCE_M = 0.01f;
+static const float SELFTEST_SLOPE_START_M = 7.0f;
+static const float SELFTEST_SLOPE_LIMIT_M = 8.0f;
 
 /* One frame read back from the device. pixels is owned, RGBA, with a
  * bottom-left origin. */
@@ -55,6 +63,9 @@ static selftest_status_t selftest_forward(rover_t *rover);
 
 /* Resets, strafes, and checks motion along +X. */
 static selftest_status_t selftest_strafe(rover_t *rover);
+
+/* Check the course's Space bindings and drive left over the step to the steep bank. */
+static selftest_status_t selftest_practice_lane(rover_t *rover);
 
 /* Resets, drives into the crate, and checks it moved toward -Z. */
 static selftest_status_t selftest_push(rover_t *rover);
@@ -128,6 +139,7 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_forward(rover));
     SELFTEST_TRY(selftest_strafe(rover));
+    SELFTEST_TRY(selftest_practice_lane(rover));
     SELFTEST_TRY(selftest_push(rover));
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
@@ -162,6 +174,40 @@ static selftest_status_t selftest_strafe(rover_t *rover)
     vec3_t delta = vec_sub(selftest_position(rover, player), start);
     selftest_log("strafe delta", delta);
     if (delta.x <= SELFTEST_MOVE_M || !selftest_windsock(rover, vec_make(-1, 0, 0)))
+        return SELFTEST_ERR_MOTION;
+    return SELFTEST_OK;
+}
+
+static selftest_status_t selftest_practice_lane(rover_t *rover)
+{
+    SELFTEST_TRY(selftest_reset(rover));
+    input_t *input = &rover->input;
+    input_script_enable(input, false);
+    input_feed_key(input, INPUT_KEY_SPACE, true);
+    bool jump = input_is_pressed(input, DEMO_ACTION_JUMP) &&
+                input_axis(input, DEMO_ACTION_JUMP) > 0;
+    input_feed_key(input, INPUT_KEY_SPACE, false);
+    input_end_frame(input);
+    if (!jump || input_axis(input, DEMO_ACTION_JUMP) != 0)
+        return SELFTEST_ERR_RUN;
+
+    size_t node = rover->demo.player.node;
+    vec3_t start = selftest_position(rover, node);
+    input_feed_key(input, INPUT_KEY_A, true);
+    float rise = 0;
+    for (size_t tick = 1; tick <= SELFTEST_LANE_TICKS; ++tick) {
+        if (rover_tick(rover) != ROVER_OK)
+            return SELFTEST_ERR_RUN;
+        input_end_frame(input);
+        if (tick == SELFTEST_PLATFORM_TICK)
+            rise = selftest_position(rover, node).y - start.y;
+    }
+    input_feed_key(input, INPUT_KEY_A, false);
+    float distance = start.x - selftest_position(rover, node).x;
+    fprintf(stderr, "practice step %.3f m, bank at %.3f m\n", (double)rise, (double)distance);
+    bool climbed = fabsf(rise - SELFTEST_STEP_HEIGHT_M) <= SELFTEST_STEP_TOLERANCE_M;
+    bool stopped = distance >= SELFTEST_SLOPE_START_M && distance <= SELFTEST_SLOPE_LIMIT_M;
+    if (!climbed || !stopped)
         return SELFTEST_ERR_MOTION;
     return SELFTEST_OK;
 }
