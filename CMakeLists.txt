@@ -37,6 +37,7 @@ target_compile_options(nn3d_stb PRIVATE -w)
 add_library(nn3d_core STATIC
     src/core/net.c
     src/core/net_loop.c
+    src/core/server.c
     src/core/packet.c
     src/core/packet_codec.c
     src/core/fragment.c
