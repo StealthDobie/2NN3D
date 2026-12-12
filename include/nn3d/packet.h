@@ -100,6 +100,7 @@ typedef struct {
     /* Smoothed samples from acknowledged messages. Only first attempts contribute RTT. */
     double rtt_ms, retry_fraction;
     bool has_rtt, has_sample;
+    uint16_t cursor; /* Offset from first for rotating through ready slots. */
 } packet_tx_t;
 
 typedef struct {
@@ -112,8 +113,10 @@ typedef struct {
  * initialize tx.first, tx.next and rx.next to the same sequence. No allocation or teardown. */
 packet_status_t packet_enqueue(packet_tx_t *tx, const uint8_t *data, size_t size);
 
-/* Selects one unsent or overdue message and marks it sent. Repeated calls with the same
- * monotonic timestamp drain ready messages. A local send failure triggers normal retry. */
+/* Marks one unsent or overdue message sent. Rotate through ready slots so a paced
+ * sender makes progress when the next send falls after retry_ms. Start again at the
+ * oldest after draining a batch or confirming a gap. Calls at the same monotonic
+ * time drain ready messages. A local send failure triggers normal retry. */
 bool packet_due(packet_tx_t *tx, uint64_t now_ms, uint32_t retry_ms, packet_message_t *out);
 size_t packet_confirm(packet_tx_t *tx, const packet_ack_t *ack, uint64_t now_ms);
 

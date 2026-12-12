@@ -25,10 +25,12 @@ static void test_wire(void);
 static void test_frames(void);
 /* Lose the first message and a reply, holding the ordered window full over a wrap. */
 static void test_window(void);
+/* One packet fits each retry interval. Let replies lag a full window across wrap. */
+static void test_paced(void);
 /* Send one data message or ack-only reply through the unmodified engine simulator. */
 static void send_frame(net_t *net, net_peer_t peer, packet_message_t message, packet_ack_t ack);
-/* Exercise both directions of a lossy, duplicating and reordering link. */
-static void test_loop(uint32_t loss, bool disorder);
+/* Exercise both directions with either a full drain or one send per retry interval. */
+static void test_loop(uint32_t loss, bool disorder, bool paced);
 
 int main(void)
 {
@@ -38,10 +40,14 @@ int main(void)
     test_wire();
     test_frames();
     test_window();
+    test_paced();
     puts("PASS packet codec, truncation, sequence wrap, duplicate and retry checks");
-    test_loop(0, false);
-    for (uint32_t loss = 0; loss <= 5000; loss += 500)
-        test_loop(loss, true);
+    test_loop(0, false, false);
+    test_loop(0, false, true);
+    for (uint32_t loss = 0; loss <= 5000; loss += 500) {
+        test_loop(loss, true, false);
+        test_loop(loss, true, true);
+    }
     puts("PASS upstream loopback");
     return EXIT_SUCCESS;
 }
@@ -263,6 +269,51 @@ static void test_window(void)
     CHECK(packet_confirm(&tx, &rx.ack, 121) == 0 && tx.retry_fraction > 0);
 }
 
+static void test_paced(void)
+{
+    enum { RETRY_MS = 10, START = UINT16_MAX - PACKET_WINDOW / 2 };
+    static packet_tx_t tx = {.first = START, .next = START};
+    static packet_rx_t rx = {.next = START};
+    packet_message_t msg;
+    uint64_t now = 0;
+    for (uint8_t i = 0; i < PACKET_WINDOW; i++)
+        CHECK(packet_enqueue(&tx, &i, 1) == PACKET_OK);
+    for (uint8_t i = 0; i < PACKET_WINDOW; i++, now += RETRY_MS) {
+        CHECK(packet_due(&tx, now, RETRY_MS, &msg));
+        CHECK(msg.sequence == (uint16_t)(START + i) && msg.data[0] == i);
+        if (i != 1)
+            CHECK(packet_accept(&rx, &msg));
+    }
+
+    /* The first ack retires a prefix and leaves one hole. Its retry unblocks delivery. */
+    CHECK(packet_confirm(&tx, &rx.ack, now) == PACKET_WINDOW - 1);
+    uint8_t more = PACKET_WINDOW;
+    CHECK(packet_enqueue(&tx, &more, 1) == PACKET_OK);
+    CHECK(packet_due(&tx, now, RETRY_MS, &msg) && msg.sequence == START + 1);
+    CHECK(packet_accept(&rx, &msg));
+    for (uint8_t i = 0; i < PACKET_WINDOW; i++)
+        CHECK(packet_pop(&rx, &msg) && msg.data[0] == i);
+    CHECK(packet_due(&tx, now, RETRY_MS, &msg) && msg.data[0] == more);
+    CHECK(packet_accept(&rx, &msg) && packet_pop(&rx, &msg));
+    CHECK(!packet_due(&tx, now, RETRY_MS, &msg));
+    CHECK(packet_confirm(&tx, &rx.ack, now) == 2 && tx.first == tx.next);
+
+    /* With room left in the batch, a selective ack prioritizes an earlier gap. */
+    enum { BURST = 3 };
+    for (uint8_t i = 0; i < BURST; i++)
+        CHECK(packet_enqueue(&tx, &i, 1) == PACKET_OK);
+    CHECK(packet_due(&tx, now, RETRY_MS, &msg) && msg.data[0] == 0);
+    CHECK(packet_due(&tx, now, RETRY_MS, &msg) && packet_accept(&rx, &msg));
+    now += RETRY_MS;
+    CHECK(packet_confirm(&tx, &rx.ack, now) == 1);
+    CHECK(packet_due(&tx, now, RETRY_MS, &msg) && msg.data[0] == 0);
+    CHECK(packet_accept(&rx, &msg));
+    CHECK(packet_due(&tx, now, RETRY_MS, &msg) && packet_accept(&rx, &msg));
+    for (uint8_t i = 0; i < BURST; i++)
+        CHECK(packet_pop(&rx, &msg) && msg.data[0] == i);
+    CHECK(packet_confirm(&tx, &rx.ack, now) == BURST - 1 && tx.first == tx.next);
+}
+
 static void send_frame(net_t *net, net_peer_t peer, packet_message_t message, packet_ack_t ack)
 {
     uint8_t data[PACKET_BYTES];
@@ -272,8 +323,9 @@ static void send_frame(net_t *net, net_peer_t peer, packet_message_t message, pa
     CHECK(status == NET_OK || status == NET_DROPPED);
 }
 
-static void test_loop(uint32_t loss, bool disorder)
+static void test_loop(uint32_t loss, bool disorder, bool paced)
 {
+    enum { RETRY_MS = 40, STEP_MS = 1 };
     net_loop_config_t cfg = {.seed = 145, .loss = loss, .delay_ms = 5};
     if (disorder) {
         cfg.duplicate = 2500;
@@ -302,9 +354,11 @@ static void test_loop(uint32_t loss, bool disorder)
                 queued++;
         }
         packet_message_t msg = {0};
-        while (packet_due(&tx, now, 40, &msg)) {
+        while (packet_due(&tx, now, paced ? STEP_MS : RETRY_MS, &msg)) {
             send_frame(pair[0], send.peer, msg, (packet_ack_t){0});
             attempts++;
+            if (paced)
+                break;
         }
         net_status_t status;
         while ((status = net_poll(pair[1], &event)) == NET_OK) {
@@ -332,12 +386,15 @@ static void test_loop(uint32_t loss, bool disorder)
             CHECK(packet_frame(&r, ID, &msg, &ack) && msg.size == 0);
             packet_confirm(&tx, &ack, now);
         }
-        CHECK(status == NET_EMPTY && net_loop_advance(pair[0], 1) == NET_OK);
+        CHECK(status == NET_EMPTY && net_loop_advance(pair[0], STEP_MS) == NET_OK);
     }
     CHECK(delivered == 500 && queued == 500 && tx.first == tx.next);
     CHECK(unreliable > 0 && unreliable <= 500);
     CHECK(disorder || (tx.has_rtt && tx.rtt_ms == 10 && unreliable == 500));
-    printf("loss %u%%, disorder %d, ordered %u, attempts %u, newest %u, RTT %.2f ms\n",
+    if (paced && !disorder)
+        CHECK(attempts <= queued + PACKET_WINDOW);
+    printf("%s loss %u%%, disorder %d, ordered %u, attempts %u, newest %u, RTT %.2f ms\n",
+           paced ? "paced" : "drain",
            (unsigned)(loss / 100), (int)disorder, delivered, attempts, unreliable, tx.rtt_ms);
     net_destroy(pair[0]);
     net_destroy(pair[1]);

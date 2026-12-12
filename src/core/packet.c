@@ -330,8 +330,13 @@ bool packet_due(packet_tx_t *tx, uint64_t now_ms, uint32_t retry_ms, packet_mess
 {
     if (tx == NULL || out == NULL || retry_ms == 0)
         return false;
-    for (uint16_t seq = tx->first; seq != tx->next; seq++) {
+    uint16_t count = (uint16_t)(tx->next - tx->first);
+    uint16_t seq = (uint16_t)(tx->first + tx->cursor);
+    for (uint16_t checked = 0; checked < count; checked++) {
+        if (seq == tx->next)
+            seq = tx->first;
         packet_slot_t *slot = &tx->slots[seq % PACKET_WINDOW];
+        seq++;
         if (!slot->pending)
             continue;
         if (slot->sent && (now_ms < slot->sent_ms || now_ms - slot->sent_ms < retry_ms))
@@ -339,9 +344,12 @@ bool packet_due(packet_tx_t *tx, uint64_t now_ms, uint32_t retry_ms, packet_mess
         slot->retried = slot->sent;
         slot->sent = true;
         slot->sent_ms = now_ms;
+        tx->cursor = seq == tx->next ? 0 : (uint16_t)(seq - tx->first);
         *out = slot->message;
         return true;
     }
+    /* A fully drained batch starts the next pass at the oldest outstanding message. */
+    tx->cursor = 0;
     return false;
 }
 
@@ -376,8 +384,14 @@ size_t packet_confirm(packet_tx_t *tx, const packet_ack_t *ack, uint64_t now_ms)
             confirmed++;
         }
     }
-    while (tx->first != tx->next && !tx->slots[tx->first % PACKET_WINDOW].pending)
+    while (tx->first != tx->next && !tx->slots[tx->first % PACKET_WINDOW].pending) {
         tx->first++;
+        if (tx->cursor != 0)
+            tx->cursor--;
+    }
+    /* A later receipt with an earlier gap should put its retry first when due. */
+    if (confirmed && (uint16_t)(ack->latest - tx->first) < (uint16_t)(tx->next - tx->first))
+        tx->cursor = 0;
     return confirmed;
 }
 
