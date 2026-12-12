@@ -6,6 +6,9 @@
 #include "nn3d/hud.h"
 #include "test.h"
 
+static const float HUD_QUARTER_TURN_RAD = 1.57079633f;
+static const vec3_t HUD_TEST_FORWARD = {.z = -1};
+
 /* Verifies that display density changes pixel coverage while logical positions stay put. */
 static void test_hud_projection(void);
 
@@ -43,6 +46,7 @@ void test_hud_run(void)
     test_hud_glyph_capacity();
     test_hud_anchors();
     test_hud_markers();
+    test_hud_bearing(HUD_TEST_FORWARD);
     test_hud_labels();
 }
 
@@ -98,7 +102,7 @@ static void test_hud_markers(void)
         .inset = {.left = 20, .top = 30, .right = 40, .bottom = 10}
     };
     mat4_t clip = {0};
-    mat_perspective_t lens = {.fov_y_rad = 1.57079633f, .aspect = 4.0f / 3,
+    mat_perspective_t lens = {.fov_y_rad = HUD_QUARTER_TURN_RAD, .aspect = 4.0f / 3,
                               .near_m = 0.1f, .far_m = 100};
     hud_view_t viewport = {.width_px = 800, .height_px = 600, .scale = 1};
     hud_status_t ready = hud_layout_init(&layout, viewport, cfg);
@@ -107,13 +111,14 @@ static void test_hud_markers(void)
         return;
     hud_marker_t marker = {0};
     hud_marker_view_t field = {.clip = clip, .padding = 10};
-    vec3_t front = vec_make(0, 0, -1);
-    test_check(hud_project(&marker, &layout, field, front) == HUD_OK &&
+    test_check(hud_project(&marker, &layout, field, HUD_TEST_FORWARD) == HUD_OK &&
                !marker.clamped && !marker.behind &&
                test_near(marker.x, 400) && test_near(marker.y, 300),
                "straight ahead uses the optical centre even with uneven insets");
     test_check(hud_project(&marker, &layout, field, vec_make(1, 0, -2)) == HUD_OK &&
                !marker.clamped && test_near(marker.x, 550), "right of centre");
+    test_check(hud_project(&marker, &layout, field, vec_make(0, 1, -2)) == HUD_OK &&
+               !marker.clamped && test_near(marker.y, 150), "above the optical axis");
     test_check(hud_project(&marker, &layout, field, vec_make(20, 0, -1)) == HUD_OK &&
                marker.clamped && !marker.behind && test_near(marker.x, 750), "far right border");
     test_check(hud_project(&marker, &layout, field, vec_make(-1, 0, 1)) == HUD_OK &&
@@ -124,18 +129,18 @@ static void test_hud_markers(void)
                marker.clamped && marker.behind && test_near(marker.y, 580),
                "zero w has a finite fallback");
     field.padding = 300;
-    test_check(hud_project(&marker, &layout, field, front) == HUD_ERR_ARG,
+    test_check(hud_project(&marker, &layout, field, HUD_TEST_FORWARD) == HUD_ERR_ARG,
                "reject padding that consumes the safe area");
     test_hud_rotated(layout, lens);
-    test_hud_bearing(front);
 }
 
 static void test_hud_bearing(vec3_t front)
 {
+    float right = hud_bearing(vec_zero(), front, vec_make(1, 4, 0));
+    float left = hud_bearing(vec_zero(), front, vec_make(-1, 0, 0));
     test_check(hud_bearing(vec_zero(), front, front) == 0 &&
-               test_near(hud_bearing(vec_zero(), front, vec_make(1, 4, 0)), 1.57079633f) &&
-               test_near(hud_bearing(vec_zero(), front, vec_make(-1, 0, 0)), -1.57079633f),
-               "bearing is signed and ignores altitude");
+               test_near(right, -HUD_QUARTER_TURN_RAD) && test_near(left, HUD_QUARTER_TURN_RAD),
+               "bearing follows positive left yaw and ignores altitude");
 
     test_check(hud_bearing(vec_zero(), front, vec_make(NAN, 1, 1)) == 0,
                "invalid horizontal bearing returns zero");
@@ -177,9 +182,9 @@ static void test_hud_labels(void)
     test_check(strcmp(hud_binding_label(&map, 0), "F12") == 0 &&
                strcmp(hud_binding_label(&map, 1), "Up") == 0, "updated edge and axis labels");
     key.key = (input_key_t)INPUT_KEY_COUNT;
-    test_check(strcmp(hud_binding_label(&map, 0), "Pad South") == 0 &&
+    test_check(hud_binding_label(&map, 0) == NULL && hud_key_name(key.key) == NULL &&
                hud_binding_label(&map, 3) == NULL && hud_key_name(INPUT_KEY_NONE) == NULL,
-               "controller and unknown key labels");
+               "no label for keys outside the live input array or missing actions");
 }
 
 static void test_hud_projection(void)

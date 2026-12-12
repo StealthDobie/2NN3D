@@ -105,6 +105,9 @@ typedef struct {
     bool clamped;
 } hud_marker_t;
 
+/* True for positive dimensions with finite bounds on both axes. */
+bool hud_is_rect(hud_rect_t rect);
+
 /* Write the smaller viewport/reference ratio times user_scale to the layout.
  * NULL output or invalid dimensions including an empty safe area give HUD_ERR_ARG. */
 hud_status_t hud_layout_init(hud_layout_t *out, hud_view_t view, hud_layout_cfg_t cfg);
@@ -127,11 +130,11 @@ float hud_pixel_size(const hud_layout_t *layout, float reference);
 hud_status_t hud_project(hud_marker_t *out, const hud_layout_t *layout, hud_marker_view_t view,
                          vec3_t position);
 
-/* Signed XZ angle in radians from forward to target - eye. Positive is right. A missing
+/* Signed XZ angle in radians from forward to target - eye. Positive is left, like yaw. A missing
  * horizontal direction or nonfinite XZ component returns zero. */
 float hud_bearing(vec3_t eye, vec3_t forward, vec3_t target);
 
-/* Static label of a physical key or digital pad button. Unknown codes return NULL. */
+/* Static label of a named physical key. Codes outside the input array return NULL. */
 const char *hud_key_name(input_key_t key);
 
 /* Borrow the live map. Return a static edge label first, then a positive or negative

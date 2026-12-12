@@ -143,6 +143,10 @@ rover_status_t rover_pause_step(rover_t *rover, float elapsed_s);
  * Overlay failures give ROVER_ERR_DRAW. */
 rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view);
 
+/* Paint solo driving prompts from the current presentation. A NULL game gives
+ * ROVER_ERR_ARG. Invalid scene state or a failed draw gives ROVER_ERR_DRAW. */
+rover_status_t rover_draw_prompt(rover_t *rover, hud_view_t view);
+
 /* Seconds since the previous frame. Updates the clock sample. */
 float rover_elapsed_s(rover_t *rover);
 

@@ -1,7 +1,10 @@
-/* The Rover pause menu edits the bindings already borrowed by the live input map. */
+/* The pause menu edits the same bindings the driving prompts display. */
 
 #include <assert.h>
+#include <inttypes.h>
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "rover.h"
 
@@ -20,6 +23,7 @@ enum {
     PAUSE_COLOR_GOLD,
     PAUSE_BACK,
     PAUSE_TEXTS,
+    PAUSE_BEARING_BYTES = 32,
     PAUSE_ICON_DEFAULT = 3,
     PAUSE_ICON_MAX = 4,
     PAUSE_TIP_CELLS = PAUSE_ICON_MAX + 1,
@@ -37,6 +41,7 @@ static const char *const PAUSE_WORDS[PAUSE_TEXTS] = {
 };
 static const float PAUSE_DELAY_S = 0.4f;
 static const float PAUSE_REPEAT_S = 0.12f;
+static const float PAUSE_DEGREES_PER_RAD = 57.2957795f;
 static const float PAUSE_HALF = 0.5f;
 static const float PAUSE_FONT = 4;
 static const float PAUSE_SMALL_CELL_PX = 3;
@@ -44,6 +49,7 @@ static const float PAUSE_MARGIN = 16;
 static const float PAUSE_INSET = 2;
 static const float PAUSE_CLEARANCE = PAUSE_TIP_CELLS + PAUSE_ICON_MAX;
 static const float PAUSE_ROW_HEIGHT = 10;
+static const char PAUSE_UNBOUND[] = "-";
 static const hud_rect_t PAUSE_PANEL = {.width = 320, .height = 176};
 static const vec3_t PAUSE_BACKGROUND = {.x = 0.04f, .y = 0.07f, .z = 0.12f};
 static const vec3_t PAUSE_WHITE = {.x = 1, .y = 1, .z = 1};
@@ -67,12 +73,22 @@ static rover_status_t pause_dispatch(rover_pause_t *pause, menu_frame_t frame, m
 static void pause_add_key(rover_pause_t *pause, course_t *course, size_t action, size_t label);
 /* Preserve keys assigned to movement or to actions outside this menu. */
 static bool pause_is_available(const rover_pause_t *pause, const course_t *course, input_key_t key);
+/* True if the required borrowed field can participate in a swap. */
+static bool pause_has_binding(const rover_pause_t *pause, const input_key_t *field);
+/* Read safe insets from the required live window for both overlays. */
+static hud_layout_cfg_t pause_layout_config(const window_t *window);
 /* Use one safe rectangle for both hit testing and drawing. */
 static bool pause_layout_init(pause_layout_t *out, const window_t *window, hud_view_t view);
 /* Fit readable whole-pixel text in the required layout. A tiny safe area may not fit. */
 static bool pause_fit_panel(pause_layout_t *layout);
 /* Move the menu pointer with the same relative mouse used to look around. */
 static void pause_pointer(rover_t *rover, menu_frame_t *frame, hud_rect_t rows);
+/* Write a live prompt to required caller storage. A short buffer gives ROVER_ERR_DRAW. */
+static rover_status_t pause_format_prompt(const rover_t *rover, char *out, size_t capacity);
+/* Write a bearing suffix to required storage. Missing scene state gives ROVER_ERR_DRAW. */
+static rover_status_t pause_bearing(const rover_t *rover, char *out, size_t capacity);
+/* Read the required push crate's position from the scene being drawn. */
+static rover_status_t pause_target(const rover_t *rover, vec3_t *out);
 /* Draw the projection of the push crate in the interpolated scene. */
 static rover_status_t pause_marker(rover_t *rover, hud_view_t view, const pause_layout_t *layout);
 /* Project the borrowed scene's target into the field beside the menu. */
@@ -121,9 +137,9 @@ rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view)
 {
     if (!rover || !rover->window)
         return ROVER_ERR_ARG;
-    pause_layout_t layout = {0};
     if (!rover->pause.open)
         return ROVER_OK;
+    pause_layout_t layout = {0};
     bool visible = pause_layout_init(&layout, rover->window, view);
     if (!visible)
         return ROVER_OK;
@@ -140,6 +156,41 @@ rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view)
     hud_rect_t dot = {.x = rover->pause.pointer_x, .y = rover->pause.pointer_y,
                       .width = layout.rows.pixel_size};
     return pause_dot(renderer, view, dot, PAUSE_GOLD);
+}
+
+rover_status_t rover_draw_prompt(rover_t *rover, hud_view_t view)
+{
+    if (!rover || !rover->window)
+        return ROVER_ERR_ARG;
+    hud_layout_t layout = {0};
+    hud_status_t status = hud_layout_init(&layout, view, pause_layout_config(rover->window));
+    if (status != HUD_OK)
+        return ROVER_OK;
+    char prompt[HUD_MAX_CHARS + 1] = {0};
+    rover_status_t formatted = pause_format_prompt(rover, prompt, sizeof(prompt));
+    if (formatted != ROVER_OK)
+        return formatted;
+    float pixel = hud_pixel_size(&layout, PAUSE_FONT);
+    float inset = PAUSE_INSET * pixel;
+    float width = (float)strlen(prompt) * (float)HUD_ADVANCE * pixel + inset + inset;
+    float height = (float)HUD_ROWS * pixel + inset + inset;
+    float margin = PAUSE_MARGIN * layout.scale;
+    if (width + margin > layout.safe.width || height + margin > layout.safe.height)
+        return ROVER_OK;
+    hud_rect_t box = {.x = PAUSE_MARGIN, .y = PAUSE_MARGIN,
+                      .width = width / layout.scale, .height = height / layout.scale};
+    hud_rect_t panel = {0};
+    status = hud_anchor(&panel, &layout, HUD_BOTTOM_LEFT, box);
+    if (status != HUD_OK)
+        return ROVER_ERR_DRAW;
+    renderer_t *renderer = &rover->renderer;
+    render_status_t draw = render_draw_hud_rect(renderer, view, panel, PAUSE_BACKGROUND);
+    if (draw != RENDER_OK)
+        return ROVER_ERR_DRAW;
+    hud_text_style_t style = {.x = panel.x + inset, .y = panel.y + inset,
+                              .pixel_size = pixel, .color = PAUSE_WHITE};
+    draw = render_draw_hud_text(renderer, view, prompt, style);
+    return draw == RENDER_OK ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
 static rover_status_t pause_start(rover_pause_t *pause, course_t *course)
@@ -242,22 +293,37 @@ static bool pause_is_available(const rover_pause_t *pause, const course_t *cours
     }
     for (size_t i = 0; i < course->edge_count; ++i) {
         const input_key_t *field = &course->edges[i].key;
-        if (*field == key && field != pause->bindings[0] && field != pause->bindings[1])
+        if (*field == key && !pause_has_binding(pause, field))
             return false;
     }
     return true;
+}
+
+static bool pause_has_binding(const rover_pause_t *pause, const input_key_t *field)
+{
+    assert(pause && field);
+    for (size_t i = 0; i < ROVER_PAUSE_KEYS; ++i) {
+        if (field == pause->bindings[i])
+            return true;
+    }
+    return false;
+}
+
+static hud_layout_cfg_t pause_layout_config(const window_t *window)
+{
+    assert(window != NULL);
+    return (hud_layout_cfg_t){
+        .reference_width = PAUSE_REFERENCE_WIDTH, .reference_height = PAUSE_REFERENCE_HEIGHT,
+        .user_scale = 1,
+        .inset = window_safe_insets(window)
+    };
 }
 
 static bool pause_layout_init(pause_layout_t *out, const window_t *window, hud_view_t view)
 {
     assert(out != NULL);
     assert(window != NULL);
-    hud_layout_cfg_t cfg = {
-        .reference_width = PAUSE_REFERENCE_WIDTH, .reference_height = PAUSE_REFERENCE_HEIGHT,
-        .user_scale = 1,
-        .inset = window_safe_insets(window)
-    };
-    hud_status_t status = hud_layout_init(&out->hud, view, cfg);
+    hud_status_t status = hud_layout_init(&out->hud, view, pause_layout_config(window));
     if (status != HUD_OK)
         return false;
     bool fits = pause_fit_panel(out);
@@ -336,6 +402,59 @@ static void pause_pointer(rover_t *rover, menu_frame_t *frame, hud_rect_t rows)
     pause->pointer = true;
 }
 
+static rover_status_t pause_format_prompt(const rover_t *rover, char *out, size_t capacity)
+{
+    assert(rover && out);
+    assert(capacity > 0);
+    char bearing[PAUSE_BEARING_BYTES] = {0};
+    if (rover->demo.course.push_prop < rover->demo.course.prop_count)
+        ROVER_TRY(pause_bearing(rover, bearing, sizeof(bearing)));
+    const input_map_t *map = &rover->input.map;
+    const char *camera = hud_binding_label(map, DEMO_ACTION_TOGGLE);
+    const char *reset = hud_binding_label(map, DEMO_ACTION_RESET);
+    int bytes = snprintf(out, capacity, "%s %s   %s %s%s",
+                         PAUSE_WORDS[PAUSE_CAMERA], camera ? camera : PAUSE_UNBOUND,
+                         PAUSE_WORDS[PAUSE_RESET], reset ? reset : PAUSE_UNBOUND, bearing);
+    return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
+static rover_status_t pause_bearing(const rover_t *rover, char *out, size_t capacity)
+{
+    assert(rover && out);
+    assert(capacity > 0);
+    const scene_t *scene = &rover->presentation;
+    size_t node = 0;
+    scene_status_t status = scene_resolve_ref(scene, &node, rover->camera.node);
+    if (status != SCENE_OK)
+        return ROVER_ERR_DRAW;
+    mat4_t camera = {0};
+    status = scene_world(scene, &camera, node);
+    if (status != SCENE_OK)
+        return ROVER_ERR_DRAW;
+    vec3_t target = vec_zero();
+    ROVER_TRY(pause_target(rover, &target));
+    float angle = hud_bearing(mat_translation(camera), mat_forward(camera), target);
+    const char *side = angle > 0 ? "LEFT" : "RIGHT";
+    int32_t degrees = (int32_t)roundf(fabsf(angle) * PAUSE_DEGREES_PER_RAD);
+    int bytes = 0;
+    if (degrees == 0) {
+        bytes = snprintf(out, capacity, "   CRATE AHEAD");
+    } else {
+        bytes = snprintf(out, capacity, "   CRATE %" PRId32 " DEG %s", degrees, side);
+    }
+    return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
+static rover_status_t pause_target(const rover_t *rover, vec3_t *out)
+{
+    assert(rover && out);
+    size_t index = rover->demo.course.push_prop;
+    assert(index < rover->demo.course.prop_count);
+    size_t node = rover->demo.props[index].node;
+    scene_status_t world = scene_world_position(&rover->presentation, out, node);
+    return world == SCENE_OK ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
 static rover_status_t pause_marker(rover_t *rover, hud_view_t view, const pause_layout_t *layout)
 {
     assert(rover && layout);
@@ -366,13 +485,8 @@ static rover_status_t pause_project(const rover_t *rover, hud_marker_t *out, hud
                                     const pause_layout_t *layout)
 {
     assert(rover && out && layout);
-    size_t index = rover->demo.course.push_prop;
-    assert(index < rover->demo.course.prop_count);
     vec3_t target = vec_zero();
-    size_t node = rover->demo.props[index].node;
-    scene_status_t world = scene_world_position(&rover->presentation, &target, node);
-    if (world != SCENE_OK)
-        return ROVER_ERR_DRAW;
+    ROVER_TRY(pause_target(rover, &target));
     mat4_t clip = {0};
     rover_status_t camera = pause_clip(rover, &clip, view);
     if (camera != ROVER_OK)

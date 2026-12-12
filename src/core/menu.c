@@ -10,29 +10,16 @@
 
 enum {
     MENU_REPEAT_LIMIT = 16,
-    MENU_VALUE_BYTES = 12, /* Signed decimal int32_t including terminator. */
-    MENU_SOUTH_CODE = INPUT_KEY_COUNT,
-    MENU_EAST_CODE,
-    MENU_UP_CODE = MENU_SOUTH_CODE + 11, /* First D-pad slot after the face and shoulder keys. */
-    MENU_DOWN_CODE,
-    MENU_LEFT_CODE,
-    MENU_RIGHT_CODE,
-    MENU_INPUT_CODES
+    MENU_VALUE_BYTES = 12 /* Signed decimal int32_t including terminator. */
 };
 
 static const float MENU_HALF = 0.5f;
 
-/* Input may expose only keyboard slots. Read appended pad slots only if present. */
-typedef struct {
-    size_t key;
-    size_t button;
-} menu_command_t;
-
-static const menu_command_t MENU_DIRECTIONS[] = {
-    {.key = INPUT_KEY_UP, .button = MENU_UP_CODE},
-    {.key = INPUT_KEY_DOWN, .button = MENU_DOWN_CODE},
-    {.key = INPUT_KEY_LEFT, .button = MENU_LEFT_CODE},
-    {.key = INPUT_KEY_RIGHT, .button = MENU_RIGHT_CODE}
+static const input_key_t MENU_DIRECTIONS[] = {
+    [MENU_UP] = INPUT_KEY_UP,
+    [MENU_DOWN] = INPUT_KEY_DOWN,
+    [MENU_LEFT] = INPUT_KEY_LEFT,
+    [MENU_RIGHT] = INPUT_KEY_RIGHT
 };
 
 /* The scratch buffer outlives the label returned for numeric values. */
@@ -56,9 +43,6 @@ static menu_status_t menu_select_page(menu_level_t *level, const menu_page_t *pa
 
 /* Check the active fields of a required item against its borrowed tables. */
 static bool menu_is_item(const menu_item_t *item, menu_cfg_t cfg);
-
-/* Read one fresh button edge from the required snapshot if present. */
-static bool menu_is_pressed(const input_t *in, size_t code);
 
 /* Return the first named fresh code in a required snapshot, or NONE. */
 static input_key_t menu_capture_key(const input_t *in);
@@ -98,9 +82,6 @@ static menu_status_t menu_accept(menu_t *menu, menu_event_t *out, bool left);
 
 /* Apply the first move immediately, then repeat on a bounded frame-time budget. */
 static menu_event_t menu_repeat(menu_t *menu, menu_frame_t frame);
-
-/* A fresh direction may coincide with a different first capture key. */
-static bool menu_is_fresh(menu_frame_t frame);
 
 /* Apply one direction to a live level. Emit CHANGED only for value edits. */
 static menu_event_t menu_move(menu_level_t *level, menu_direction_t direction);
@@ -142,8 +123,8 @@ menu_frame_t menu_read_input(const input_t *in)
     if (in == NULL)
         return (menu_frame_t){0};
     menu_frame_t frame = {
-        .accept = in->pressed[INPUT_KEY_ENTER] || menu_is_pressed(in, MENU_SOUTH_CODE),
-        .back = in->pressed[INPUT_KEY_ESCAPE] || menu_is_pressed(in, MENU_EAST_CODE),
+        .accept = in->pressed[INPUT_KEY_ENTER],
+        .back = in->pressed[INPUT_KEY_ESCAPE],
         .key = menu_capture_key(in),
         .moved = in->delta_x != 0 || in->delta_y != 0,
         .clicked = in->mouse_pressed[0],
@@ -200,7 +181,7 @@ menu_status_t menu_draw(const menu_t *menu, menu_layers_t *layers, menu_layout_t
 
 static bool menu_is_configured(menu_cfg_t cfg)
 {
-    if (!cfg.strings || cfg.binding_count > MENU_INPUT_CODES ||
+    if (!cfg.strings || cfg.binding_count > INPUT_KEY_COUNT ||
         (cfg.binding_count && !cfg.bindings) ||
         !isfinite(cfg.delay_s) || cfg.delay_s <= 0 || !isfinite(cfg.repeat_s) || cfg.repeat_s <= 0)
         return false;
@@ -208,12 +189,12 @@ static bool menu_is_configured(menu_cfg_t cfg)
         if (!cfg.strings[i] || strlen(cfg.strings[i]) > HUD_MAX_CHARS)
             return false;
     }
-    bool assigned[MENU_INPUT_CODES] = {false};
+    bool assigned[INPUT_KEY_COUNT] = {false};
     for (size_t i = 0; i < cfg.binding_count; ++i) {
         if (!cfg.bindings[i])
             return false;
         input_key_t key = *cfg.bindings[i];
-        if ((size_t)key >= MENU_INPUT_CODES || !hud_key_name(key) || assigned[key])
+        if (!hud_key_name(key) || assigned[key])
             return false;
         assigned[key] = true;
     }
@@ -262,18 +243,10 @@ static bool menu_is_item(const menu_item_t *item, menu_cfg_t cfg)
            (size_t)last < cfg.string_count - item->first_text;
 }
 
-static bool menu_is_pressed(const input_t *in, size_t code)
-{
-    assert(in != NULL);
-    size_t count = sizeof(in->pressed) / sizeof(in->pressed[0]);
-    return code < count && in->pressed[code];
-}
-
 static input_key_t menu_capture_key(const input_t *in)
 {
     assert(in != NULL);
-    size_t count = sizeof(in->pressed) / sizeof(in->pressed[0]);
-    for (size_t i = 1; i < count; ++i) {
+    for (size_t i = 1; i < INPUT_KEY_COUNT; ++i) {
         if (in->pressed[i] && hud_key_name((input_key_t)i))
             return (input_key_t)i;
     }
@@ -284,14 +257,11 @@ static void menu_read_direction(menu_frame_t *frame, const input_t *in)
 {
     assert(frame != NULL);
     assert(in != NULL);
-    size_t count = sizeof(in->held) / sizeof(in->held[0]);
-    for (size_t i = 0; i < sizeof(MENU_DIRECTIONS) / sizeof(MENU_DIRECTIONS[0]); ++i) {
-        menu_command_t command = MENU_DIRECTIONS[i];
-        bool fresh = in->pressed[command.key] || menu_is_pressed(in, command.button);
-        bool held = command.button < count && in->held[command.button];
-        if (fresh || held || in->held[command.key]) {
-            frame->direction = (menu_direction_t)(MENU_UP + i);
-            frame->direction_pressed = fresh;
+    for (size_t i = MENU_UP; i <= MENU_RIGHT; ++i) {
+        input_key_t key = MENU_DIRECTIONS[i];
+        if (in->pressed[key] || in->held[key]) {
+            frame->direction = (menu_direction_t)i;
+            frame->direction_pressed = in->pressed[key];
             return;
         }
     }
@@ -307,9 +277,7 @@ static bool menu_is_ready(const menu_t *menu, menu_layout_t layout)
         return false;
     if (menu->capturing && page->items[menu->current.focus].kind != MENU_BINDING)
         return false;
-    hud_rect_t rect = layout.bounds;
-    return rect.width > 0 && rect.height > 0 && isfinite(rect.x) && isfinite(rect.y) &&
-           isfinite(rect.x + rect.width) && isfinite(rect.y + rect.height) &&
+    return hud_is_rect(layout.bounds) &&
            isfinite(layout.pixel_size) && layout.pixel_size > 0;
 }
 
@@ -461,7 +429,7 @@ static menu_event_t menu_repeat(menu_t *menu, menu_frame_t frame)
     assert(menu != NULL);
     assert(frame.elapsed_s >= 0);
     menu_direction_t direction = frame.direction;
-    if (direction == MENU_STILL || direction != menu->held || menu_is_fresh(frame)) {
+    if (direction == MENU_STILL || direction != menu->held || frame.direction_pressed) {
         menu->wait_release = false;
         menu->held = direction;
         menu->until_repeat_s = menu->cfg.delay_s;
@@ -482,15 +450,6 @@ static menu_event_t menu_repeat(menu_t *menu, menu_frame_t frame)
     if (menu->until_repeat_s <= 0)
         menu->until_repeat_s = menu->cfg.repeat_s;
     return event;
-}
-
-static bool menu_is_fresh(menu_frame_t frame)
-{
-    assert(frame.direction >= MENU_UP);
-    assert(frame.direction <= MENU_RIGHT);
-    menu_command_t command = MENU_DIRECTIONS[frame.direction - MENU_UP];
-    size_t key = (size_t)frame.key;
-    return frame.direction_pressed || key == command.key || key == command.button;
 }
 
 static menu_event_t menu_move(menu_level_t *level, menu_direction_t direction)

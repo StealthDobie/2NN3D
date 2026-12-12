@@ -7,7 +7,7 @@
 #include "nn3d/menu.h"
 #include "test.h"
 
-enum { MENU_TEST_PAD_RIGHT = INPUT_KEY_COUNT + 14 };
+enum { MENU_TEST_VERTICES = 512 };
 
 static const char *const MENU_WORDS[] = {"Play", "Hold", "Audio", "Mute", "Off", "On",
                                          "Mode", "Low", "High", "Jump", "Press key"};
@@ -16,8 +16,14 @@ static const menu_layout_t MENU_TEST_LAYOUT = {
 };
 static const menu_cfg_t MENU_TEST_CONFIG = {
     .strings = MENU_WORDS, .string_count = sizeof(MENU_WORDS) / sizeof(MENU_WORDS[0]),
-    .capture_text = 10, .delay_s = 0.5f, .repeat_s = 0.125f
+    .capture_text = 10, .delay_s = 1, .repeat_s = 1
 };
+
+typedef struct {
+    vec3_t normal[MENU_TEST_VERTICES];
+    vec3_t focused[MENU_TEST_VERTICES];
+    vec3_t disabled[MENU_TEST_VERTICES];
+} menu_test_storage_t;
 
 /* Runs one input frame and checks the action returned to the caller. */
 static bool test_menu_frame(menu_t *menu, menu_frame_t frame, float elapsed_s, menu_event_t want);
@@ -46,6 +52,15 @@ static void test_menu_chord(void);
 /* Verifies transactional output and the extra non-colour focus marker. */
 static void test_menu_draw(void);
 
+/* Borrow three separate output buffers from the required test storage. */
+static menu_layers_t test_menu_layers(menu_test_storage_t *storage);
+
+/* Measure the glyph vertices of required text independently of the menu. */
+static size_t test_menu_text_size(const char *text);
+
+/* Check the text submitted to each layer during key capture. */
+static void test_menu_rows(void);
+
 /* Mutable rows must stay valid across changes after setup. */
 static void test_menu_mutation(void);
 
@@ -59,6 +74,7 @@ void test_menu_run(void)
     test_menu_bindings();
     test_menu_chord();
     test_menu_draw();
+    test_menu_rows();
     test_menu_mutation();
     test_menu_depth();
 }
@@ -87,7 +103,10 @@ static void test_menu_navigation(void)
     };
     menu_page_t root = {.items = items, .count = 4};
     menu_t menu = {0};
-    menu_status_t status = menu_init(&menu, MENU_TEST_CONFIG, &root);
+    menu_cfg_t cfg = MENU_TEST_CONFIG;
+    cfg.delay_s = 0.5f;
+    cfg.repeat_s = 0.125f;
+    menu_status_t status = menu_init(&menu, cfg, &root);
     if (!test_check(status == MENU_OK, "menu setup"))
         return;
     test_menu_repeat(&menu, &root, &child);
@@ -101,7 +120,8 @@ static void test_menu_repeat(menu_t *menu, const menu_page_t *root, const menu_p
     menu_frame_t accept = {.accept = true};
     test_check(test_menu_frame(menu, down, 0, MENU_NONE) && menu->current.focus == 2,
                "down skips the disabled row");
-    test_check(test_menu_frame(menu, down, 0.375f, MENU_NONE) && menu->current.focus == 2 &&
+    test_check(test_menu_frame(menu, down, 0.25f, MENU_NONE) && menu->current.focus == 2 &&
+               test_menu_frame(menu, down, 0.125f, MENU_NONE) && menu->current.focus == 2 &&
                test_menu_frame(menu, down, 0.125f, MENU_NONE) && menu->current.focus == 3 &&
                test_menu_frame(menu, down, 0.125f, MENU_NONE) && menu->current.focus == 0,
                "repeat starts at the delay then follows the interval and wraps");
@@ -164,8 +184,6 @@ static void test_menu_capture(void)
     menu_cfg_t cfg = MENU_TEST_CONFIG;
     cfg.bindings = bindings;
     cfg.binding_count = 2;
-    cfg.delay_s = 1;
-    cfg.repeat_s = 1;
     menu_t menu = {0};
     input_status_t ready = input_init(&input, map);
     menu_status_t status = menu_init(&menu, cfg, &page);
@@ -177,6 +195,10 @@ static void test_menu_capture(void)
     input_end_frame(&input);
     test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_NONE) &&
                menu.capturing, "held accept is not a fresh key");
+    menu_frame_t invalid = {.key = (input_key_t)INPUT_KEY_COUNT};
+    test_check(test_menu_frame(&menu, invalid, 0, MENU_NONE) && menu.capturing &&
+               edges[0].key == INPUT_KEY_A && !input_is_pressed(&input, 0),
+               "a scripted out-of-range button cannot corrupt the live map");
     input_feed_key(&input, INPUT_KEY_B, true);
     test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_CHANGED) &&
                !menu.capturing && edges[1].key == INPUT_KEY_A &&
@@ -204,10 +226,16 @@ static void test_menu_bindings(void)
     second = (input_key_t)-1;
     status = menu_init(&menu, cfg, &page);
     test_check(status == MENU_ERR_ARG, "reject an out-of-range key");
-    second = (input_key_t)MENU_TEST_PAD_RIGHT;
+    second = (input_key_t)INPUT_KEY_COUNT;
     status = menu_init(&menu, cfg, &page);
-    test_check(status == MENU_OK && strcmp(hud_key_name(second), "Pad Right") == 0,
-               "last digital button can participate in swaps");
+    test_check(status == MENU_ERR_ARG, "reject a button beyond the live keyboard array");
+    second = INPUT_KEY_B;
+    status = menu_init(&menu, cfg, &page);
+    menu_frame_t start = {.accept = true};
+    menu_frame_t same = {.key = first};
+    test_check(status == MENU_OK && test_menu_frame(&menu, start, 0, MENU_NONE) &&
+               test_menu_frame(&menu, same, 0, MENU_NONE) && !menu.capturing,
+               "the same key ends capture without reporting a change");
 }
 
 static void test_menu_direction(menu_t *menu, input_t *input)
@@ -249,12 +277,9 @@ static void test_menu_chord(void)
 {
     menu_item_t items[] = {{.kind = MENU_ACTION}, {.kind = MENU_ACTION}};
     menu_page_t page = {.items = items, .count = 2};
-    menu_cfg_t cfg = MENU_TEST_CONFIG;
-    cfg.delay_s = 1;
-    cfg.repeat_s = 1;
     menu_t menu = {0};
     input_t input = {0};
-    menu_status_t status = menu_init(&menu, cfg, &page);
+    menu_status_t status = menu_init(&menu, MENU_TEST_CONFIG, &page);
     input_status_t ready = input_init(&input, (input_map_t){0});
     if (!test_check(status == MENU_OK && ready == INPUT_OK, "chord setup"))
         return;
@@ -283,21 +308,17 @@ static void test_menu_draw(void)
 {
     menu_item_t items[] = {{.kind = MENU_ACTION}, {.kind = MENU_ACTION}};
     menu_page_t page = {.items = items, .count = 2};
-    menu_cfg_t cfg = MENU_TEST_CONFIG;
-    cfg.delay_s = 1;
-    cfg.repeat_s = 1;
     menu_t menu = {0};
-    vec3_t plain[512] = {0};
-    vec3_t focus[512] = {0};
-    menu_layers_t layers = {.normal = {.vertices = plain, .capacity = 512},
-                            .focused = {.vertices = focus, .capacity = 512}};
-    menu_status_t status = menu_init(&menu, cfg, &page);
+    menu_test_storage_t storage = {0};
+    menu_layers_t layers = test_menu_layers(&storage);
+    menu_status_t status = menu_init(&menu, MENU_TEST_CONFIG, &page);
     if (status == MENU_OK)
         status = menu_draw(&menu, &layers, MENU_TEST_LAYOUT);
     if (!test_check(status == MENU_OK, "draw rows"))
         return;
     test_check(layers.focused.count == layers.normal.count + HUD_RECT_VERTICES &&
-               test_near_vec(focus[0], vec_make(10, 45, 0)), "focus adds a visible marker");
+               test_near_vec(storage.focused[0], vec_make(10, 45, 0)),
+               "focus adds a visible marker");
     layers.normal.capacity = 0;
     layers.normal.count = 0;
     layers.focused.count = 0;
@@ -306,7 +327,65 @@ static void test_menu_draw(void)
                "full batch rolls back the other layers");
     items[0].disabled = true;
     items[1].disabled = true;
-    test_check(menu_init(&menu, cfg, &page) == MENU_ERR_ARG, "menu needs one enabled item");
+    status = menu_init(&menu, MENU_TEST_CONFIG, &page);
+    test_check(status == MENU_ERR_ARG, "menu needs one enabled item");
+}
+
+static menu_layers_t test_menu_layers(menu_test_storage_t *storage)
+{
+    assert(storage != NULL);
+    return (menu_layers_t){
+        .normal = {.vertices = storage->normal, .capacity = MENU_TEST_VERTICES},
+        .focused = {.vertices = storage->focused, .capacity = MENU_TEST_VERTICES},
+        .disabled = {.vertices = storage->disabled, .capacity = MENU_TEST_VERTICES}
+    };
+}
+
+static size_t test_menu_text_size(const char *text)
+{
+    assert(text != NULL);
+    vec3_t vertices[MENU_TEST_VERTICES] = {0};
+    hud_batch_t batch = {.vertices = vertices, .capacity = MENU_TEST_VERTICES};
+    hud_text_style_t style = {.pixel_size = MENU_TEST_LAYOUT.pixel_size};
+    hud_status_t status = hud_append_text(&batch, text, strlen(text), style);
+    test_check(status == HUD_OK, "measure expected text");
+    return batch.count;
+}
+
+static void test_menu_rows(void)
+{
+    menu_item_t items[] = {
+        {.kind = MENU_ACTION, .label = 1, .disabled = true},
+        {.kind = MENU_SLIDER, .label = 2, .value = 7, .maximum = 10, .step = 1},
+        {.kind = MENU_CHOICE, .label = 6, .first_text = 7, .maximum = 1, .value = 1},
+        {.kind = MENU_BINDING, .label = 9}
+    };
+    menu_page_t page = {.items = items, .count = 4};
+    input_key_t key = INPUT_KEY_A;
+    input_key_t *bindings[] = {&key};
+    menu_cfg_t cfg = MENU_TEST_CONFIG;
+    cfg.bindings = bindings;
+    cfg.binding_count = 1;
+    menu_t menu = {0};
+    menu_status_t status = menu_init(&menu, cfg, &page);
+    menu_frame_t click = {.clicked = true, .x = 50, .y = 130};
+    if (!test_check(status == MENU_OK && test_menu_frame(&menu, click, 0, MENU_NONE) &&
+                    menu.capturing, "click binding to start capture"))
+        return;
+    menu_test_storage_t storage = {0};
+    menu_layers_t layers = test_menu_layers(&storage);
+    status = menu_draw(&menu, &layers, MENU_TEST_LAYOUT);
+    if (!test_check(status == MENU_OK, "draw mixed rows"))
+        return;
+    test_check(layers.disabled.count == test_menu_text_size(MENU_WORDS[1]), "disabled layer only");
+    test_check(layers.normal.count == test_menu_text_size("Audio7ModeHigh"),
+               "slider and selected choice use the normal layer");
+    test_check(layers.focused.count == HUD_RECT_VERTICES + test_menu_text_size("JumpPress key"),
+               "focus shows the capture prompt in place of the current binding");
+    size_t value = test_menu_text_size(MENU_WORDS[2]);
+    test_check(value < layers.normal.count && test_near_vec(storage.normal[value],
+                                                          vec_make(322, 60, 0)),
+               "the slider value starts one character from the right edge");
 }
 
 static void test_menu_mutation(void)
@@ -320,10 +399,8 @@ static void test_menu_mutation(void)
     menu_status_t status = menu_init(&menu, MENU_TEST_CONFIG, &page);
     if (!test_check(status == MENU_OK, "mutable item setup"))
         return;
-    vec3_t normal[512] = {0};
-    vec3_t focused[512] = {0};
-    menu_layers_t layers = {.normal = {.vertices = normal, .capacity = 512},
-                            .focused = {.vertices = focused, .capacity = 512}};
+    menu_test_storage_t storage = {0};
+    menu_layers_t layers = test_menu_layers(&storage);
     items[1].value = 2;
     status = menu_draw(&menu, &layers, MENU_TEST_LAYOUT);
     test_check(status == MENU_ERR_ARG && !layers.focused.count && !layers.normal.count,

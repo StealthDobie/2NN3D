@@ -62,7 +62,8 @@ struct menu_page {
 };
 
 /* Point bindings at mutable key fields of the arrays borrowed by the live input map.
- * Include each rebindable key once. Capture swaps with the holder of a conflicting key.
+ * Include each named key once. Unknown codes fail setup and are ignored during capture.
+ * Capture swaps with the holder of a conflicting key.
  * Keep the strings and page structure live until the menu is closed. */
 typedef struct {
     const char *const *strings;
@@ -99,7 +100,7 @@ typedef struct {
     bool accept;
     bool back;
     float elapsed_s;
-    /* A fresh press can coincide with a different key chosen for binding capture. */
+    /* Set on every fresh direction press, independently of the capture key. */
     bool direction_pressed;
     input_key_t key;
     bool moved;
@@ -124,8 +125,8 @@ typedef struct {
  * nonpositive repeat intervals fail with MENU_ERR_ARG. No resources to release. */
 menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root);
 
-/* Optional physical input adapter. Arrows and D-pad move, Enter or South accepts, Escape
- * or East goes back. Cursor coordinates initially use input units. Scale x and y by
+/* Optional physical input adapter. Arrows move, Enter accepts, Escape goes back.
+ * Cursor coordinates initially use input units. Scale x and y by
  * window_hud_units_per_point when using window_display_scale for the HUD. Pass a custom
  * frame to remap navigation or supply scripted input. A NULL input gives an empty
  * frame. This snapshot leaves elapsed_s at zero for the host to set. */

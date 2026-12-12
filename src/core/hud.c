@@ -38,9 +38,6 @@ typedef struct {
 /* Check logical viewport inputs before deriving size or display scale. */
 static bool hud_is_layout_view(hud_view_t view, hud_layout_cfg_t cfg);
 
-/* Require positive dimensions with finite bounds. */
-static bool hud_is_rect(hud_rect_t rect);
-
 /* Form the homogeneous direction in the required layout's logical coordinates. */
 static hud_direction_t hud_project_direction(const hud_layout_t *layout, mat4_t clip,
                                              vec3_t position);
@@ -64,8 +61,14 @@ static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_s
 static hud_status_t hud_append_column(hud_batch_t *batch, hud_text_style_t style,
                                       const uint8_t *rows, uint32_t bit);
 
-/* Return the final lit row of a stroke in a borrowed glyph column. */
+/* Return the row just after a stroke in a borrowed glyph column. */
 static size_t hud_stroke_end(const uint8_t *rows, uint32_t bit, size_t first);
+
+bool hud_is_rect(hud_rect_t rect)
+{
+    return rect.width > 0 && rect.height > 0 && isfinite(rect.x) && isfinite(rect.y) &&
+           isfinite(rect.x + rect.width) && isfinite(rect.y + rect.height);
+}
 
 hud_status_t hud_layout_init(hud_layout_t *out, hud_view_t view, hud_layout_cfg_t cfg)
 {
@@ -156,7 +159,7 @@ float hud_bearing(vec3_t eye, vec3_t forward, vec3_t target)
 {
     double x = (double)target.x - eye.x;
     double z = (double)target.z - eye.z;
-    double cross = (double)forward.x * z - (double)forward.z * x;
+    double cross = (double)forward.z * x - (double)forward.x * z;
     double dot = (double)forward.x * x + (double)forward.z * z;
     if (!isfinite(cross) || !isfinite(dot) || (cross == 0 && dot == 0))
         return 0;
@@ -165,7 +168,6 @@ float hud_bearing(vec3_t eye, vec3_t forward, vec3_t target)
 
 const char *hud_key_name(input_key_t key)
 {
-    /* Digital pad buttons follow the reserved keyboard range in input_key_t. */
     static const char *const keys[] = {
         [INPUT_KEY_A] = "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
         "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
@@ -175,11 +177,10 @@ const char *hud_key_name(input_key_t key)
         "F11", "F12",
         [INPUT_KEY_RIGHT] = "Right", "Left", "Down", "Up",
         [INPUT_KEY_LCTRL] = "Left Ctrl", "Left Shift", "Left Alt",
-        [INPUT_KEY_RCTRL] = "Right Ctrl", "Right Shift", "Right Alt",
-        [INPUT_KEY_COUNT] = "Pad South", "Pad East", "Pad West", "Pad North", "Pad Back",
-        "Pad Guide", "Pad Start", "Left Stick", "Right Stick", "Left Shoulder", "Right Shoulder",
-        "Pad Up", "Pad Down", "Pad Left", "Pad Right"
+        [INPUT_KEY_RCTRL] = "Right Ctrl", "Right Shift", "Right Alt"
     };
+    _Static_assert(sizeof(keys) / sizeof(keys[0]) <= INPUT_KEY_COUNT,
+                   "Every named binding must fit the live input array");
     return (size_t)key < sizeof(keys) / sizeof(keys[0]) ? keys[key] : NULL;
 }
 
@@ -259,12 +260,6 @@ static bool hud_is_layout_view(hud_view_t view, hud_layout_cfg_t cfg)
     return view.width_px > 0 && view.height_px > 0 && view.scale > 0 &&
            cfg.reference_width > 0 && cfg.reference_height > 0 && cfg.user_scale > 0 &&
            inset.left >= 0 && inset.top >= 0 && inset.right >= 0 && inset.bottom >= 0;
-}
-
-static bool hud_is_rect(hud_rect_t rect)
-{
-    return rect.width > 0 && rect.height > 0 && isfinite(rect.x) && isfinite(rect.y) &&
-           isfinite(rect.x + rect.width) && isfinite(rect.y + rect.height);
 }
 
 static hud_direction_t hud_project_direction(const hud_layout_t *layout, mat4_t clip,
@@ -368,13 +363,14 @@ static hud_status_t hud_append_column(hud_batch_t *batch, hud_text_style_t style
     assert(hud_is_valid_batch(batch));
     assert(rows && bit);
     float cell = style.pixel_size;
-    for (size_t row = 0; row < HUD_ROWS; row++) {
-        if ((rows[row] & bit) == 0)
+    size_t row = 0;
+    while (row < HUD_ROWS) {
+        size_t first = row++;
+        if ((rows[first] & bit) == 0)
             continue;
-        size_t first = row;
         row = hud_stroke_end(rows, bit, first);
         hud_rect_t rect = {.x = style.x, .y = style.y + (float)first * cell,
-                           .width = cell, .height = (float)(row - first + 1) * cell};
+                           .width = cell, .height = (float)(row - first) * cell};
         hud_status_t status = hud_append_rect(batch, rect);
         if (status != HUD_OK)
             return status;
@@ -386,8 +382,8 @@ static size_t hud_stroke_end(const uint8_t *rows, uint32_t bit, size_t first)
 {
     assert(rows && first < HUD_ROWS);
     assert(rows[first] & bit);
-    size_t row = first;
-    while (row + 1 < HUD_ROWS && (rows[row + 1] & bit)) {
+    size_t row = first + 1;
+    while (row < HUD_ROWS && (rows[row] & bit)) {
         ++row;
     }
     return row;

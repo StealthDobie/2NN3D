@@ -23,6 +23,12 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | R | Reset |
 | Esc | Quit |
 
+In solo play the lower HUD shows the current **Camera** and **Reset** keys.
+Rebind either in the pause menu and the prompt updates when you resume.
+
+The **Crate** readout shows how many degrees to turn left or right from the
+camera's heading to face the push crate. **Ahead** means it is straight ahead.
+
 ## Movement practice
 
 Press **R** to face down the track. Hold **A** to drive left onto the low wooden

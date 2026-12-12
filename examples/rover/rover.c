@@ -287,6 +287,8 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
     if (rover->pause.open)
         return rover_pause_draw(rover, view);
+    if (!rover->convoy)
+        ROVER_TRY(rover_draw_prompt(rover, view));
     hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
     const char *mode = windsock_label(&rover->demo.windsock);
