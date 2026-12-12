@@ -79,10 +79,18 @@ mat4_t quat_matrix(quat_t rotation)
 {
     /* Expand the three rotated basis vectors once, sharing the cross products. */
     vec3_t v = rotation.imaginary;
-    float x = QUAT_DOUBLE * v.x, y = QUAT_DOUBLE * v.y, z = QUAT_DOUBLE * v.z;
-    float xx = x * v.x, yy = y * v.y, zz = z * v.z;
-    float xy = x * v.y, xz = x * v.z, yz = y * v.z;
-    float wx = x * rotation.w, wy = y * rotation.w, wz = z * rotation.w;
+    float x = QUAT_DOUBLE * v.x;
+    float y = QUAT_DOUBLE * v.y;
+    float z = QUAT_DOUBLE * v.z;
+    float xx = x * v.x;
+    float yy = y * v.y;
+    float zz = z * v.z;
+    float xy = x * v.y;
+    float xz = x * v.z;
+    float yz = y * v.z;
+    float wx = x * rotation.w;
+    float wy = y * rotation.w;
+    float wz = z * rotation.w;
     return (mat4_t){ .m = {
         1 - (yy + zz), xy + wz, xz - wy, 0,
         xy - wz, 1 - (xx + zz), yz + wx, 0,
