@@ -1,107 +1,180 @@
-/* Checks virtual server time and session routing over the core's simulated links. */
-
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
+/* server_clock.c: deterministic scheduler checks with a shared localhost UDP FIFO. */
 
 #include "nn3d/server_main.h"
+#include "server_test.h"
 
-#define CHECK(test)                                                       \
-    do {                                                                  \
-        if (!(test)) {                                                    \
-            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #test);   \
-            exit(EXIT_FAILURE);                                           \
-        }                                                                 \
-    } while (0)
+enum {
+    CLOCK_INTERVAL_NS = 125000000, CLOCK_TICKS = 8, CLOCK_BUDGET = 48,
+    CLOCK_PLAYERS = 2, CLOCK_EXCESS = 8, CLOCK_REJECTED = 32, CLOCK_STALL = 3
+};
 
-enum { INTERVAL = 125000000, TICKS = 8, BUDGET = 6 };
 typedef struct {
-    uint64_t ns, ticks, sleeps;
+    uint64_t now;
+    uint64_t ticks;
+    uint64_t sleeps;
     bool fail_sleep;
-    size_t messages, joins, leaves;
     bool stall;
-} fixture_t;
+    size_t messages;
+    size_t joins;
+    size_t leaves;
+    server_test_peer_t players[CLOCK_PLAYERS];
+    net_t *extra;
+    net_peer_t rejected;
+} server_clock_t;
 
-/* Reads the virtual clock. */
-static bool read_time(void *context, uint64_t *out);
-/* Advances virtual time without waiting. */
-static bool advance_time(void *context, uint64_t ns);
-/* Stops at the target tick. */
-static bool done(void *context);
-/* Records fairness and injects three ticks of work once. */
-static void record_event(void *context, const server_event_t *event);
+/* Read the virtual clock into borrowed storage. */
+static server_status_t server_clock_read(void *context, uint64_t *out);
+/* Advance virtual time or simulate a failed sleep. */
+static server_status_t server_clock_sleep(void *context, uint64_t duration);
+/* Stop at the target tick. */
+static bool server_clock_done(void *context);
+/* Trace game callbacks, injecting a one-time stall when configured. */
+static void server_clock_record(void *context, const server_event_t *event);
+/* Run one UDP fixture with the other carrier absent or idle. */
+static void server_clock_fairness(server_app_t app, server_time_t time, bool idle);
+/* Advance both clients together, requiring delivery in the first eligible tick. */
+static void server_clock_clients(server_clock_t *clock);
+/* Queue a burst, a UDP yield and a second player's input in FIFO order. */
+static void server_clock_burst(server_clock_t *clock);
 
 int main(void)
 {
-    fixture_t f = {0};
-    server_time_t time = {&f, read_time, advance_time, done};
-    server_app_t app = {.poll_budget = BUDGET,
-                        .cfg = {.capacity = 2, .messages_per_client = 1,
-                                .messages_per_tick = 2, .timestep = {0.125f, 1, 2},
-                                .event = record_event, .context = &f}};
-    server_stats_t stats;
-    CHECK(server_run(&app, time, &stats));
-    CHECK(f.ns == TICKS * INTERVAL && stats.ticks == TICKS && f.sleeps == TICKS);
-    f = (fixture_t){.fail_sleep = true};
-    CHECK(!server_run(&app, time, &stats) && !stats.ticks);
-    net_t *a[2], *b[2];
-    CHECK(net_loop_create(a, &(net_loop_config_t){.seed = 1}) == NET_OK);
-    CHECK(net_loop_create(b, &(net_loop_config_t){.seed = 2}) == NET_OK);
-    app.udp = a[0];
-    app.websocket = b[0];
-    net_event_t e;
-    uint8_t byte = 1;
-    CHECK(net_poll(a[1], &e) == NET_OK);
-    for (size_t i = 0; i < 32; i++)
-        CHECK(net_send(a[1], e.peer, &byte, 1) == NET_OK);
-    CHECK(net_poll(b[1], &e) == NET_OK);
-    CHECK(net_send(b[1], e.peer, &byte, 1) == NET_OK);
-    f = (fixture_t){.stall = true};
-    CHECK(server_run(&app, time, &stats));
-    CHECK(f.joins == 2 && f.leaves == 2 && stats.limited > 0);
-    CHECK(stats.ticks == TICKS && stats.polls <= TICKS * BUDGET);
-    CHECK(stats.slow_ticks == 1 && stats.worst_tick_ns == 3 * INTERVAL);
-    CHECK(stats.dropped_frames == 1 && f.sleeps == TICKS - 2);
-    for (size_t i = 0; i < 2; i++) {
-        net_destroy(a[i]);
-        net_destroy(b[i]);
-    }
+    static const server_time_hooks_t hooks = {
+        .now = server_clock_read, .sleep = server_clock_sleep, .stop = server_clock_done
+    };
+    static const server_hooks_t events = {.event = server_clock_record};
+    server_clock_t clock = {0};
+    server_time_t time = {.hooks = &hooks, .context = &clock};
+    server_app_t app = {
+        .poll_budget = CLOCK_BUDGET, .peer_budget = 1,
+        .cfg = {.capacity = CLOCK_PLAYERS, .messages_per_client = 1,
+                .messages_per_tick = CLOCK_PLAYERS, .admission = server_test_admission(),
+                .timestep = {.step_s = 0.125f, .max_frame_s = 1, .max_steps = 2},
+                .hooks = &events, .context = &clock}
+    };
+    server_stats_t stats = {0};
+    CHECK(server_run(&app, &stats, time) == SERVER_OK);
+    CHECK(clock.now == CLOCK_TICKS * CLOCK_INTERVAL_NS && stats.ticks == CLOCK_TICKS);
+    CHECK(clock.sleeps == CLOCK_TICKS);
+    clock = (server_clock_t){.fail_sleep = true};
+    CHECK(server_run(&app, &stats, time) == SERVER_ERR_SLEEP && !stats.ticks);
+    clock = (server_clock_t){.stall = true};
+    CHECK(server_run(&app, &stats, time) == SERVER_OK);
+    CHECK(stats.slow_ticks == 1 && stats.worst_tick_ns == CLOCK_STALL * CLOCK_INTERVAL_NS);
+    CHECK(stats.dropped_frames == 1 && clock.sleeps == CLOCK_TICKS - 2);
+    server_clock_fairness(app, time, false);
+    server_clock_fairness(app, time, true);
+    app.cfg.timestep.step_s = (float)UINT32_MAX;
+    CHECK(server_run(&app, &stats, time) == SERVER_ERR_ARG);
     return EXIT_SUCCESS;
 }
 
-static bool read_time(void *context, uint64_t *out)
+static server_status_t server_clock_read(void *context, uint64_t *out)
 {
-    fixture_t *f = context;
-    *out = f->ns;
-    return true;
+    const server_clock_t *clock = context;
+    CHECK(clock && out);
+    *out = clock->now;
+    return SERVER_OK;
 }
 
-static bool advance_time(void *context, uint64_t ns)
+static server_status_t server_clock_sleep(void *context, uint64_t duration)
 {
-    fixture_t *f = context;
-    if (f->fail_sleep)
-        return false;
-    f->ns += ns;
-    f->sleeps++;
-    return true;
+    server_clock_t *clock = context;
+    CHECK(clock);
+    if (clock->fail_sleep)
+        return SERVER_ERR_SLEEP;
+    clock->now += duration;
+    clock->sleeps++;
+    return SERVER_OK;
 }
 
-static bool done(void *context)
+static bool server_clock_done(void *context)
 {
-    return ((fixture_t *)context)->ticks >= TICKS;
+    const server_clock_t *clock = context;
+    return clock->ticks >= CLOCK_TICKS;
 }
 
-static void record_event(void *context, const server_event_t *event)
+static void server_clock_record(void *context, const server_event_t *event)
 {
-    fixture_t *f = context;
+    server_clock_t *clock = context;
+    CHECK(clock && event);
     if (event->kind == SERVER_JOIN)
-        f->joins++;
+        clock->joins++;
     if (event->kind == SERVER_LEAVE)
-        f->leaves++;
-    if (event->kind == SERVER_MESSAGE)
-        f->messages++;
-    if (event->kind == SERVER_TICK && ++f->ticks == 1 && f->stall) {
-        CHECK(f->messages == 2);
-        f->ns += 3 * INTERVAL;
+        clock->leaves++;
+    if (event->kind == SERVER_MESSAGE) {
+        CHECK(event->size == 1 && event->bytes[0] == SERVER_TEST_INPUT);
+        clock->messages++;
     }
+    if (event->kind != SERVER_TICK)
+        return;
+    clock->ticks++;
+    if (clock->ticks == 1 && clock->stall)
+        clock->now += CLOCK_STALL * CLOCK_INTERVAL_NS;
+    if (clock->extra)
+        server_clock_clients(clock);
+}
+
+static void server_clock_fairness(server_app_t app, server_time_t time, bool idle)
+{
+    static const char *const origins[] = {"http://localhost"};
+    server_clock_t *clock = time.context;
+    *clock = (server_clock_t){0};
+    net_config_t udp = {.carrier = NET_UDP, .host = "127.0.0.1",
+                        .max_peers_per_address = CLOCK_PLAYERS};
+    uint16_t port = 0;
+    CHECK(net_listen(&app.udp, &port, &udp) == NET_OK);
+    udp.port = port;
+    if (idle) {
+        net_config_t websocket = {.carrier = NET_WEBSOCKET, .host = udp.host,
+                                  .origins = origins, .origin_count = 1};
+        CHECK(net_listen(&app.websocket, &port, &websocket) == NET_OK);
+    }
+    for (size_t i = 0; i < CLOCK_PLAYERS; i++) {
+        net_t *endpoint = NULL;
+        CHECK(net_connect(&endpoint, &udp) == NET_OK);
+        server_test_start(&clock->players[i], endpoint);
+    }
+    CHECK(net_connect(&clock->extra, &udp) == NET_OK);
+    net_event_t event = {0};
+    CHECK(net_poll(clock->extra, &event) == NET_OK && event.kind == NET_CONNECTED);
+    clock->rejected = event.peer;
+    server_stats_t stats = {0};
+    CHECK(server_run(&app, &stats, time) == SERVER_OK);
+    CHECK(clock->joins == CLOCK_PLAYERS && clock->leaves == CLOCK_PLAYERS);
+    CHECK(stats.yields > 0 && stats.limited == CLOCK_EXCESS);
+    CHECK(stats.ticks == CLOCK_TICKS && stats.polls <= CLOCK_TICKS * CLOCK_BUDGET);
+    for (size_t i = 0; i < CLOCK_PLAYERS; i++)
+        net_destroy(clock->players[i].endpoint);
+    net_destroy(clock->extra);
+    net_destroy(app.udp);
+    net_destroy(app.websocket);
+}
+
+static void server_clock_clients(server_clock_t *clock)
+{
+    if (clock->ticks == 1) {
+        CHECK(clock->joins == 0);
+        for (size_t i = 0; i < CLOCK_PLAYERS; i++)
+            server_test_answer(&clock->players[i], false);
+    }
+    if (clock->ticks == 2) {
+        CHECK(clock->joins == CLOCK_PLAYERS);
+        for (size_t i = 0; i < CLOCK_PLAYERS; i++)
+            server_test_open(&clock->players[i]);
+        server_clock_burst(clock);
+    }
+    if (clock->ticks >= 3)
+        CHECK(clock->messages == CLOCK_PLAYERS);
+}
+
+static void server_clock_burst(server_clock_t *clock)
+{
+    CHECK(clock && clock->extra);
+    for (size_t i = 0; i <= CLOCK_EXCESS; i++)
+        server_test_send(&clock->players[0], false);
+    /* The listener has no more per-address slots. These consume UDP read batches. */
+    for (size_t i = 0; i < CLOCK_REJECTED; i++)
+        CHECK(net_send(clock->extra, clock->rejected, NULL, 0) == NET_OK);
+    server_test_send(&clock->players[1], false);
 }

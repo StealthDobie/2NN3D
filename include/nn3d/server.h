@@ -1,109 +1,149 @@
 #ifndef NN_SERVER_H
 #define NN_SERVER_H
 
+#include "nn3d/handshake.h"
 #include "nn3d/id.h"
-#include "nn3d/net.h"
 #include "nn3d/timestep.h"
+
+enum {
+    SERVER_DATA = 1,
+    SERVER_CONTROL_BYTES = PACKET_ROUTE_BYTES + HANDSHAKE_BYTES,
+    SERVER_CARRIERS = 2,
+    SERVER_PENDING = SERVER_CARRIERS * NET_MAX_PEERS
+};
 
 typedef enum {
     SERVER_OK = 0,
     SERVER_LIMIT,
     SERVER_FULL,
-    SERVER_ERR_ARG,
-    SERVER_ERR_PEER,
-    SERVER_ERR_GENERATION,
-    SERVER_ERR_SEND,
-    SERVER_ERR_POLL
+    SERVER_IGNORED,
+    SERVER_ERR_ARG = -1,
+    SERVER_ERR_PEER = -2,
+    SERVER_ERR_GENERATION = -3,
+    SERVER_ERR_SEND = -4,
+    SERVER_ERR_POLL = -5,
+    SERVER_ERR_CLOCK = -6,
+    SERVER_ERR_SLEEP = -7,
+    SERVER_ERR_SETUP = -8
 } server_status_t;
 
-/* Transport and game data are borrowed for the lifetime of this session. */
+typedef enum { SERVER_JOIN, SERVER_MESSAGE, SERVER_LEAVE, SERVER_TICK } server_kind_t;
+
+/* The endpoint and optional game data remain borrowed until removal. */
 typedef struct {
-    nn_ref_t ref;
     net_t *endpoint;
-    net_peer_t peer;
     size_t room;
     void *data;
+} server_source_t;
+
+typedef struct {
+    const uint8_t *bytes;
+    size_t size;
+} server_payload_t;
+
+typedef struct {
+    nn_ref_t ref;
+    server_source_t source;
+    net_peer_t peer;
+    packet_identity_t identity;
 } server_client_t;
 
-typedef enum { SERVER_JOIN, SERVER_MESSAGE, SERVER_LEAVE, SERVER_TICK } server_kind_t;
 typedef struct {
     server_kind_t kind;
     uint64_t tick;
-    server_client_t client; /* Snapshot for all events except SERVER_TICK. */
+    server_client_t client; /* Snapshot except on SERVER_TICK. */
     bool timed_out;         /* SERVER_LEAVE only. */
     const uint8_t *bytes;   /* SERVER_MESSAGE only, borrowed during the callback. */
     size_t size;
 } server_event_t;
 
-/* Callbacks are synchronous. They may resolve handles and broadcast, but must not
- * advance or reinitialize the server. Only SERVER_TICK may kick a client,
- * which delivers its leave callback synchronously. */
+/* Supply a static const table. Callbacks may resolve or send but must never advance
+ * or reinitialize the server. Only SERVER_TICK may kick a client synchronously.
+ * Optional poll_tick feeds server_receive after budget renewal, before expiry. */
+typedef struct {
+    void (*event)(void *context, const server_event_t *event);
+    server_status_t (*poll_tick)(void *context);
+} server_hooks_t;
+
 typedef struct {
     timestep_cfg_t timestep;
+    handshake_server_t admission; /* Required cookie function. See handshake.h. */
     size_t capacity; /* 1 through NET_MAX_PEERS */
-    size_t messages_per_client, messages_per_tick; /* Both positive. */
-    uint64_t idle_ticks; /* Zero disables the timeout. */
-    void (*event)(void *context, const server_event_t *event);
+    size_t messages_per_client;
+    size_t messages_per_tick;
+    uint64_t idle_ticks; /* Zero disables game inactivity expiry, not handshake timeout. */
+    const server_hooks_t *hooks;
     void *context;
-    /* Optional poll phase after budgets reset and before idle expiry. May feed
-     * server_receive. Return false to abort the run on a transport error. */
-    bool (*poll_tick)(void *context);
 } server_cfg_t;
 
 typedef struct {
     server_client_t client;
+    handshake_t session;
+    packet_ack_t receipts;
+    uint16_t next;
     uint64_t last_message;
     size_t messages;
 } server_slot_t;
+
+/* Only transport metadata is retained before admission. No challenge state. */
+typedef struct {
+    server_source_t source;
+    net_peer_t peer;
+    uint64_t started_ms;
+} server_pending_t;
 
 /* Caller-owned, single-threaded storage. Treat fields as read-only after init. */
 typedef struct {
     server_cfg_t cfg;
     timestep_t clock;
-    uint64_t tick, overruns;
+    double elapsed_ms;
+    uint64_t tick;
+    uint64_t overruns;
     float worst_frame_s;
     size_t messages;
     server_slot_t slots[NET_MAX_PEERS];
+    server_pending_t pending[SERVER_PENDING];
 } server_t;
 
-/* Initializes an empty table and clock. Reinitialization invalidates all references
- * without emitting leave events. No endpoints or game data are destroyed. */
+/* Initialize caller storage. Bad settings return ERR_ARG. Reinitializing invalidates
+ * all references without emitting leave events. The caller owns endpoints. */
 server_status_t server_init(server_t *server, server_cfg_t cfg);
 
-/* Feed elapsed seconds from a monotonic or virtual clock. Emits one SERVER_TICK per
- * fixed step after expiring idle sessions and renewing message budgets. An overrun
- * is a frame clamped by max_frame_s or with more whole steps due than max_steps.
- * worst_frame_s measures the longest supplied interval, including dropped time.
- *
- * Keep an input_t per client. Apply validated messages through input_script_axis and
- * input_script_press. On SERVER_TICK run control_drive for each player, then one
- * physics_step per world using timestep.step_s. No renderer is needed. Use a separate
- * server_t for each independently paced set of rooms. */
+/* Feed elapsed monotonic seconds, including time dropped by the simulation clamp.
+ * Each fixed step renews budgets, polls, expires idle sessions, then emits SERVER_TICK.
+ * Keep one input_t per player. Feed validated messages through input_script_axis
+ * and input_script_press. On SERVER_TICK run control_drive per player followed by
+ * physics_step per world using timestep.step_s. Use separate servers for independent
+ * clocks. Poll errors abort the frame. */
 server_status_t server_advance(server_t *server, float elapsed_s);
 
-/* Feed events from net_poll. Only NET_CONNECTED uses room and data. Refused joins
- * return SERVER_FULL, duplicate or unknown peers return SERVER_ERR_PEER. SERVER_LIMIT
- * drops a message without refreshing idle time. To reserve each client's full allowance,
- * set messages_per_tick to at least capacity times messages_per_client. These limits
- * bound deliveries to the game. Bound polling separately at the caller.
- * Expiry and leave remove only the session. The caller owns transport disconnects. */
-server_status_t server_receive(server_t *server, net_t *endpoint, const net_event_t *event,
-                               size_t room, void *data);
+/* Feed a borrowed net_poll event. NET_CONNECTED reserves only transport metadata
+ * (room and data are captured here). Route zero carries handshake_message. Only
+ * a validated response admits a player. SERVER_FULL leaves refusal to the caller.
+ * SERVER_DATA carries one packet_frame with the negotiated identity. Deliver new
+ * nonempty packets once within the receipt window, including reordered packets.
+ * Invalid, stale and duplicate packets are ignored. SERVER_LIMIT drops a message
+ * without refreshing idle time. Reserve capacity times messages_per_client in
+ * messages_per_tick for full allowances. Bound polling separately. */
+server_status_t server_receive(server_t *server, server_source_t source, const net_event_t *event);
 
-/* Copies one live session. A stale or foreign handle returns SERVER_ERR_PEER. */
+/* Copy a live session to out. Stale or foreign handles return ERR_PEER. */
 server_status_t server_resolve(const server_t *server, server_client_t *out, nn_ref_t ref);
 
-/* Removes one live session and emits SERVER_LEAVE exactly once. */
+/* Forget a session, emitting SERVER_LEAVE once. The caller owns the transport. */
 server_status_t server_leave(server_t *server, nn_ref_t ref);
 
-/* Sends a caller-encoded reason, removes the session and starts disconnect.
- * A failed notification still removes the session and returns SERVER_ERR_SEND.
- * As with net_send, enqueue success does not guarantee receipt. */
-server_status_t server_kick(server_t *server, nn_ref_t ref, const uint8_t *reason, size_t size);
+/* Send a borrowed, nonempty payload of at most PACKET_PAYLOAD bytes on SERVER_DATA.
+ * Returns ERR_PEER for stale handles or ERR_SEND for local delivery failure. */
+server_status_t server_send(server_t *server, nn_ref_t ref, server_payload_t payload);
 
-/* Attempts every recipient in room. Reports the number of successful net_send calls
- * and returns SERVER_ERR_SEND if any call dropped the packet or failed. */
-server_status_t server_broadcast(const server_t *server, size_t *out_sent, size_t room,
-                                 const uint8_t *bytes, size_t size);
+/* Send a borrowed reason before removal. Failed notification still removes the
+ * session. As with net_send, enqueue success does not guarantee receipt. */
+server_status_t server_kick(server_t *server, nn_ref_t ref, server_payload_t reason);
+
+/* Attempt every recipient in room using server_send. Write successes to out_sent.
+ * Return ERR_SEND if any send failed. */
+server_status_t server_broadcast(server_t *server, size_t *out_sent, size_t room,
+                                 server_payload_t payload);
 
 #endif /* NN_SERVER_H */
