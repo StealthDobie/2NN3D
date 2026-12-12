@@ -39,6 +39,7 @@ typedef struct {
     bool failed;
 } audio_device_t;
 
+/* The game API takes no device context. All live sounds share one output stream. */
 static audio_device_t audio_output;
 static const SDL_AudioSpec AUDIO_MONO = {
     .format = SDL_AUDIO_F32, .channels = 1, .freq = MIXER_RATE
@@ -71,8 +72,11 @@ static audio_status_t audio_unlock(audio_status_t status);
 /* Remove a required live owner from the game-thread list. A missing owner is ignored. */
 static bool audio_unlink(const audio_sound_t *sound);
 
-/* Discard pending variants plus live voices of a required clip under lock. */
-static void audio_cancel(const float *samples);
+/* Under lock, discard queued requests borrowing the retiring sample buffer. */
+static void audio_cancel_pending(const float *samples);
+
+/* Under lock, stop live voices borrowing the retiring sample buffer. */
+static void audio_stop_voices(const float *samples);
 
 /* Check a required command for references to the retiring sample buffer. */
 static bool audio_has_samples(const mixer_request_t *request, const float *samples);
@@ -148,14 +152,14 @@ audio_status_t audio_crossfade(const mixer_request_t *request, uint32_t frames)
     return audio_enqueue(request, true, frames);
 }
 
-audio_status_t audio_set_listener(mat4_t camera, vec3_t velocity)
+audio_status_t audio_set_listener(mat4_t camera_world, vec3_t velocity_mps)
 {
     if (!audio_output.owners)
         return AUDIO_ERR_ARG;
     audio_status_t status = audio_lock();
     if (status != AUDIO_OK)
         return status;
-    mixer_status_t result = mixer_set_listener(&audio_output.mixer, camera, velocity);
+    mixer_status_t result = mixer_set_listener(&audio_output.mixer, camera_world, velocity_mps);
     return audio_unlock(result == MIXER_OK ? AUDIO_OK : AUDIO_ERR_ARG);
 }
 
@@ -193,7 +197,8 @@ void audio_sound_destroy(audio_sound_t *sound)
     if (audio_output.owners) {
         audio_status_t status = audio_lock();
         if (status == AUDIO_OK) {
-            audio_cancel(sound->clip.samples);
+            audio_cancel_pending(sound->clip.samples);
+            audio_stop_voices(sound->clip.samples);
             status = audio_unlock(AUDIO_OK);
         }
         /* The existing void destructor cannot report a lock error. Stop the callback
@@ -345,7 +350,7 @@ static bool audio_unlink(const audio_sound_t *sound)
     return false;
 }
 
-static void audio_cancel(const float *samples)
+static void audio_cancel_pending(const float *samples)
 {
     assert(samples != NULL);
     assert(audio_output.stats.pending <= AUDIO_QUEUE);
@@ -358,6 +363,11 @@ static void audio_cancel(const float *samples)
         ++keep;
     }
     audio_output.stats.pending = keep;
+}
+
+static void audio_stop_voices(const float *samples)
+{
+    assert(samples != NULL);
     mixer_t *mixer = &audio_output.mixer;
     for (size_t i = 0; i < MIXER_VOICES; ++i) {
         const mixer_voice_t *voice = &mixer->voices[i];
@@ -368,6 +378,7 @@ static void audio_cancel(const float *samples)
         }
     }
     audio_output.stats.active = mixer_active_count(mixer);
+    assert(audio_output.stats.active <= MIXER_VOICES);
 }
 
 static bool audio_has_samples(const mixer_request_t *request, const float *samples)

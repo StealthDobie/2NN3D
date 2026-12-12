@@ -20,16 +20,18 @@ enum {
     DEVICE_LOW = 120,
     DEVICE_HIGH = 136,
     DEVICE_PLAYS = 2,
-    DEVICE_TIMEOUT_S = 8,
     DEVICE_POLL_NS = 5000000,
     DEVICE_FAILED = -1,
     DEVICE_WAIT = 0,
     DEVICE_DONE = 1
 };
+#ifndef __EMSCRIPTEN__
+static const double DEVICE_TIMEOUT_S = 8.0;
+#endif
 static const char DEVICE_PATH[] = "nn3d-mixer-test.wav";
 
-/* A browser page owns one pending session across exported calls. Native main uses
- * the same lifecycle. The test advances only after every admitted voice ends. */
+/* The browser exports take no context, so one page owns a shared playback session.
+ * Native main uses the same lifecycle. */
 static audio_sound_t *device_sound;
 static uint64_t device_expected;
 static uint64_t device_finished;

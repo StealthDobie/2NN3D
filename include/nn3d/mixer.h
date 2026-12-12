@@ -134,7 +134,8 @@ mixer_status_t mixer_set_listener(mixer_t *mixer, mat4_t camera_world, vec3_t ve
 mixer_status_t mixer_set_volume(mixer_t *mixer, mixer_bus_t bus, float gain);
 
 /* Optional id receives the new voice on success. The mixer copies the request, borrowing
- * only its sample arrays. Lowest priority loses first, then quietest effective gain.
+ * only its sample arrays. A full pool replaces an existing voice even if the new one
+ * has lower priority. Lowest priority loses first, then quietest effective gain.
  * MIXER_ERR_ARG reports invalid storage or settings. MIXER_ERR_LIMIT reports event limits.
  * MIXER_ERR_DISTANT rejects out-of-range starts. Rejection preserves random state. */
 mixer_status_t mixer_play(mixer_t *mixer, uint64_t *id, const mixer_request_t *request);

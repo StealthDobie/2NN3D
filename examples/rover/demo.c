@@ -232,6 +232,10 @@ static demo_status_t demo_apply_edges(demo_t *demo);
 /* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
 static demo_status_t demo_switch_cue(const demo_t *demo);
 
+/* Build the positional layer from a borrowed camera clip at the vehicle's current pose. */
+static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
+                                           vec3_t velocity_mps);
+
 /* Estimate the live camera velocity before switching from chase or free flight. */
 static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps);
 
@@ -838,7 +842,19 @@ static demo_status_t demo_switch_cue(const demo_t *demo)
     if (listener != AUDIO_OK)
         return demo_playback_status(listener);
 
-    mixer_request_t layer = mixer_request(audio_sound_clip(demo->switch_sound));
+    vec3_t position = vec_zero();
+    DEMO_TRY(demo_from_scene(scene_world_position(scene, &position, demo->player.node)));
+    mixer_clip_t clip = audio_sound_clip(demo->switch_sound);
+    mixer_request_t layer = demo_switch_request(clip, position, velocity);
+    return demo_playback_status(audio_play(&layer));
+}
+
+static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
+                                           vec3_t velocity_mps)
+{
+    assert(clip.samples != NULL);
+    assert(clip.frames > 0);
+    mixer_request_t layer = mixer_request(clip);
     layer.event = DEMO_SWITCH_EVENT;
     layer.priority = 1;
     layer.max_instances = DEMO_SWITCH_VOICES;
@@ -852,10 +868,9 @@ static demo_status_t demo_switch_cue(const demo_t *demo)
     layer.source.maximum_m = DEMO_SWITCH_RANGE_M;
     layer.source.rolloff = 1;
     layer.source.doppler = 1;
-    layer.source.velocity_mps = velocity;
-    DEMO_TRY(demo_from_scene(scene_world_position(scene, &layer.source.position_m,
-                                                  demo->player.node)));
-    return demo_playback_status(audio_play(&layer));
+    layer.source.position_m = position_m;
+    layer.source.velocity_mps = velocity_mps;
+    return layer;
 }
 
 static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps)

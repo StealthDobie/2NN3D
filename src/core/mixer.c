@@ -15,6 +15,8 @@ enum {
     MIXER_RANDOM_DROP = sizeof(uint32_t) * CHAR_BIT - MIXER_RANDOM_BITS
 };
 static const float MIXER_SOUND_MPS = 343.0f;
+static const float MIXER_DOPPLER_MIN_RATIO = 0.5f;
+static const float MIXER_DOPPLER_MAX_RATIO = 2.0f;
 static const float MIXER_HALF = 0.5f;
 
 typedef struct {
@@ -144,16 +146,16 @@ bool mixer_is_valid(const mixer_request_t *request)
     return !request->positioned || mixer_is_source(&request->source);
 }
 
-mixer_status_t mixer_set_listener(mixer_t *mixer, mat4_t camera, vec3_t velocity)
+mixer_status_t mixer_set_listener(mixer_t *mixer, mat4_t camera_world, vec3_t velocity_mps)
 {
-    if (!mixer_is_ready(mixer) || !mixer_is_finite(velocity))
+    if (!mixer_is_ready(mixer) || !mixer_is_finite(velocity_mps))
         return MIXER_ERR_ARG;
-    vec3_t eye = mat_translation(camera);
-    vec3_t right = vec_normalize(mat_right(camera));
+    vec3_t eye = mat_translation(camera_world);
+    vec3_t right = vec_normalize(mat_right(camera_world));
     if (!mixer_is_finite(eye) || !mixer_is_finite(right) || vec_length(right) < MIXER_HALF)
         return MIXER_ERR_ARG;
     mixer->listener_m = eye;
-    mixer->listener_mps = velocity;
+    mixer->listener_mps = velocity_mps;
     mixer->right = right;
     assert(mixer_is_finite(mixer->right));
     assert(mixer_is_finite(mixer->listener_m));
@@ -191,17 +193,18 @@ bool mixer_stop(mixer_t *mixer, uint64_t id)
     return true;
 }
 
-mixer_status_t mixer_move(mixer_t *mixer, uint64_t id, vec3_t position, vec3_t velocity)
+mixer_status_t mixer_move(mixer_t *mixer, uint64_t id, vec3_t position_m, vec3_t velocity_mps)
 {
-    if (!mixer_is_ready(mixer) || !id || !mixer_is_finite(position) || !mixer_is_finite(velocity))
+    if (!mixer_is_ready(mixer) || !id ||
+        !mixer_is_finite(position_m) || !mixer_is_finite(velocity_mps))
         return MIXER_ERR_ARG;
     mixer_voice_t *voice = mixer_find(mixer, id);
     if (!voice || !voice->positioned)
         return MIXER_ERR_ARG;
     assert(voice->id == id);
     assert(voice->clip.samples != NULL);
-    voice->source.position_m = position;
-    voice->source.velocity_mps = velocity;
+    voice->source.position_m = position_m;
+    voice->source.velocity_mps = velocity_mps;
     return MIXER_OK;
 }
 
@@ -369,8 +372,9 @@ static bool mixer_spatial(const mixer_t *mixer, mixer_levels_t *out, const mixer
         float radial = vec_dot(relative, direction);
         if (isfinite(radial)) {
             float shifted = MIXER_SOUND_MPS + source->doppler * radial;
-            float rate = MIXER_SOUND_MPS / fmaxf(shifted, MIXER_SOUND_MPS * MIXER_HALF);
-            out->pitch *= fmaxf(rate, MIXER_HALF);
+            float minimum = MIXER_SOUND_MPS / MIXER_DOPPLER_MAX_RATIO;
+            float rate = MIXER_SOUND_MPS / fmaxf(shifted, minimum);
+            out->pitch *= fmaxf(rate, MIXER_DOPPLER_MIN_RATIO);
         }
     }
     return true;
@@ -490,17 +494,18 @@ static void mixer_set_fade(mixer_voice_t *voice, uint64_t next, uint32_t frames)
 {
     assert(voice != NULL);
     assert(next != 0);
-    if (voice->id == next) {
+    bool incoming = voice->id == next;
+    if (!voice->id || (!incoming && !voice->bed))
+        return;
+    if (incoming) {
         voice->bed = true;
         voice->target = 1;
         voice->envelope = frames ? 0.0f : 1.0f;
-    } else if (voice->id && voice->bed) {
+    } else {
         voice->target = 0;
         if (!frames) {
             voice->id = 0;
         }
-    } else {
-        return;
     }
     voice->fade_left = frames;
     if (frames) {
