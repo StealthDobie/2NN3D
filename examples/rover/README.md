@@ -83,6 +83,15 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
+## Chase camera motion
+
+Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
+Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
+and jump with **Space**. The view leads the rover, widens at speed and follows
+height changes smoothly. A hard landing on the terrain adds a short shake.
+Start without the flag to keep the rigid camera. Multiplayer and scripted tests
+always use the rigid camera, regardless of flag order.
+
 ## Camera settings
 
 Press **C** to switch views. When the title shows **settings persistent**, quit and

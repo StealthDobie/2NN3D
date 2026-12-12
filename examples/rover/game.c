@@ -15,6 +15,7 @@ enum { GAME_FIRST_ARG = 1, GAME_LINK_STEPS = 600, GAME_SWITCH = GAME_LINK_STEPS 
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
+static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 
@@ -25,6 +26,7 @@ typedef struct {
     bool grayscale;
     bool multiplayer;
     bool rewind;
+    bool motion;
     const char *frame_path;
 } game_args_t;
 
@@ -61,7 +63,13 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     game_t *game = calloc(1, sizeof(*game));
     if (game == NULL)
         return GAME_ERR;
-    if (rover_init(&game->rover, !args.self_test && !args.rewind) != ROVER_OK) {
+    /* Both scripted runs use the reference camera. The shared room supplies poses directly. */
+    bool interactive = !args.self_test && !args.rewind;
+    rover_options_t options = {
+        .interactive = interactive,
+        .camera_motion = args.motion && interactive && !args.multiplayer
+    };
+    if (rover_init(&game->rover, options) != ROVER_OK) {
         free(game);
         return GAME_ERR;
     }
@@ -150,6 +158,8 @@ static void game_parse_option(game_args_t *args, const char *arg)
         args->multiplayer = true;
     else if (strcmp(arg, GAME_REWIND_FLAG) == 0)
         args->rewind = true;
+    else if (strcmp(arg, GAME_MOTION_FLAG) == 0)
+        args->motion = true;
     else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0)
         args->grayscale = true;
     else if (args->self_test && args->frame_path == NULL && arg[0] != '-')

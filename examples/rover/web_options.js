@@ -7,6 +7,9 @@ if (typeof window !== 'undefined') {
     if (query.get('rewind') === '1') {
         Module['arguments'] = [...(Module['arguments'] || []), '--rewind'];
     }
+    if (query.get('camera_motion') === '1') {
+        Module['arguments'] = [...(Module['arguments'] || []), '--camera-motion'];
+    }
     if (query.get('grayscale') === '1') {
         Module['arguments'] = [...(Module['arguments'] || []), '--grayscale'];
     }
