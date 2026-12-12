@@ -387,8 +387,9 @@ static bool render_is_chain_valid(const render_pass_t *pass)
         (pass->stage_count != 0 && pass->stages == NULL) ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
         return false;
+    const render_stage_t *stages = pass->stages;
     for (size_t i = 0; i < pass->stage_count; i++) {
-        const render_stage_t *stage = &pass->stages[i];
+        const render_stage_t *stage = &stages[i];
         if (!render_post_is_live(stage->program) || stage->divisor == 0 ||
             (stage->input != RENDER_DISPLAY && stage->input != RENDER_PREVIOUS) ||
             (i + 1 == pass->stage_count && pass->post == NULL && stage->divisor != 1))

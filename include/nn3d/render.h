@@ -17,9 +17,10 @@
 enum {
     RENDER_MSAA_OBJECTS = 3, /* One framebuffer plus colour and depth renderbuffers. */
     RENDER_BLOOM_LEVELS = 5,
+    RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS,
     RENDER_GAME_STAGES = 4,
     /* One additional display image when FXAA precedes a game stage. */
-    RENDER_POOL_TARGETS = 2 * RENDER_BLOOM_LEVELS + RENDER_GAME_STAGES + 1,
+    RENDER_POOL_TARGETS = RENDER_BLOOM_STAGES + RENDER_GAME_STAGES + 1,
     RENDER_CIRCLE_SEGMENTS = 16,
     RENDER_RINGS = 3,
     RENDER_RING_VERTS = RENDER_CIRCLE_SEGMENTS * 2,

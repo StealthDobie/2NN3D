@@ -62,6 +62,15 @@ typedef struct {
     const char *unavailable;
 } demo_filter_preset_t;
 
+/* A NULL label hides the readout in the neutral view. Other labels have static storage. */
+typedef struct {
+    const char *label;
+    float exposure;
+    render_tone_t tone;
+    float light_scale;
+    bool force_rgba8;
+} demo_preset_t;
+
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
     size_t node;
@@ -123,6 +132,9 @@ typedef struct {
     demo_filter_t filter;
     bool anisotropic;
 } demo_t;
+
+/* Look up one F7 mode. Unknown selectors use the neutral preset. */
+demo_preset_t demo_preset(demo_output_t output);
 
 /* Return the selected lighting and output settings, or the defaults for NULL. */
 render_env_t demo_env(const demo_t *demo);

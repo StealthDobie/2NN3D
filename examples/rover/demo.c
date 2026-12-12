@@ -12,6 +12,8 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
+enum { DEMO_STRIPE_COLORS = 2 };
+
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
@@ -41,12 +43,37 @@ static const vec3_t DEMO_MAST_TIP = { .x = -0.29f, .y = 1.14f, .z = 0.32f };
 static const float DEMO_ROOF_Y = 0.25f;
 static const float DEMO_MAST_WIDTH_M = 0.045f;
 static const float DEMO_HALF = 0.5f;
-static const vec3_t DEMO_STRIPES[WINDSOCK_BANDS] = {
-    { 3.8f, 0.85f, 0.18f }, { 3.1f, 3.2f, 3.4f }, { 3.8f, 0.85f, 0.18f }
+/* Display tints (3.8, .85, .18) and (3.1, 3.2, 3.4), decoded once with the sRGB
+ * power curve ((c + .055) / 1.055)^2.4 extended above one for material gains. */
+static const vec3_t DEMO_STRIPES[DEMO_STRIPE_COLORS] = {
+    {.x = 22.420878f, .y = 0.692071f, .z = 0.027212f},
+    {.x = 13.860936f, .y = 14.938826f, .z = 17.237307f}
 };
+/* Linear fog lifts dark blue faster. Keep the orange cloth saturated at chase distance. */
+static const float DEMO_CLOTH_FOG_PER_M = 0.0014f;
 
-static const float DEMO_DOUBLE_EXPOSURE = 2.0f;
-static const float DEMO_BRIGHT_LIGHT = 4.0f;
+/* The final pair isolates highlight clipping by changing only the scene target. */
+static const demo_preset_t DEMO_PRESETS[DEMO_OUTPUT_COUNT] = {
+    [DEMO_OUTPUT_NEUTRAL] = {
+        .label = NULL, .exposure = 1, .tone = RENDER_TONE_NONE, .light_scale = 1
+    },
+    [DEMO_OUTPUT_DOUBLE] = {
+        .label = "NONE - 2X", .exposure = 2, .tone = RENDER_TONE_NONE, .light_scale = 1
+    },
+    [DEMO_OUTPUT_ACES] = {
+        .label = "ACES - 2X", .exposure = 2, .tone = RENDER_TONE_ACES, .light_scale = 1
+    },
+    [DEMO_OUTPUT_AGX] = {
+        .label = "AGX - 2X", .exposure = 2, .tone = RENDER_TONE_AGX, .light_scale = 1
+    },
+    [DEMO_OUTPUT_BRIGHT] = {
+        .label = "AUTO LIGHT 4X", .exposure = 1, .tone = RENDER_TONE_ACES, .light_scale = 4
+    },
+    [DEMO_OUTPUT_RGBA8] = {
+        .label = "RGBA8 LIGHT 4X", .exposure = 1, .tone = RENDER_TONE_ACES, .light_scale = 4,
+        .force_rgba8 = true
+    }
+};
 
 static const camera_cfg_t DEMO_CAMERA = {
     .lens = { .fov_y_rad = 1.0f, .near_m = 0.1f, .far_m = 250.0f },
@@ -116,7 +143,6 @@ static const render_env_t DEMO_ENV = {
     .light_dir = { 0.35f, -1.0f, 0.20f }, /* Opposite sun in tools/gen_assets.py. */
     .ambient = 0.38f,
     .sun_color = {.x = 1, .y = 1, .z = 1}, .sky_intensity = 1,
-    .exposure = 1, .tone = RENDER_TONE_NONE,
     .line_color = { 0.15f, 0.95f, 0.30f }
 };
 
@@ -161,6 +187,9 @@ static demo_status_t demo_from_particle(particle_status_t status);
 
 /* Convert display-authored colours to the neutral lighting used by every preset. */
 static render_env_t demo_linear_env(void);
+
+/* Scale every light equally before applying the selected display settings. Pure. */
+static render_env_t demo_apply_preset(render_env_t env, demo_output_t output);
 
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
@@ -257,29 +286,20 @@ static demo_status_t demo_from_camera(camera_status_t status);
 /* Maps a control status onto a demo status. */
 static demo_status_t demo_from_control(control_status_t status);
 
+demo_preset_t demo_preset(demo_output_t output)
+{
+    if ((size_t)output >= DEMO_OUTPUT_COUNT)
+        return DEMO_PRESETS[DEMO_OUTPUT_NEUTRAL];
+    return DEMO_PRESETS[output];
+}
+
 render_env_t demo_env(const demo_t *demo)
 {
     if (demo == NULL)
-        return demo_linear_env();
+        return demo_apply_preset(demo_linear_env(), DEMO_OUTPUT_NEUTRAL);
     render_env_t env = demo->linear_env;
     env.shadow.filtered = demo->filtered_shadows;
-    if (demo->output == DEMO_OUTPUT_NEUTRAL)
-        return env;
-    /* Keep the light identical for the automatic and forced target previews.
-     * Any difference then comes from clipping highlights before tone mapping. */
-    if (demo->output == DEMO_OUTPUT_BRIGHT || demo->output == DEMO_OUTPUT_RGBA8) {
-        env.sun_intensity *= DEMO_BRIGHT_LIGHT;
-        env.ambient *= DEMO_BRIGHT_LIGHT;
-        env.sky_intensity *= DEMO_BRIGHT_LIGHT;
-        env.tone = RENDER_TONE_ACES;
-        return env;
-    }
-    env.exposure = DEMO_DOUBLE_EXPOSURE;
-    if (demo->output == DEMO_OUTPUT_ACES)
-        env.tone = RENDER_TONE_ACES;
-    if (demo->output == DEMO_OUTPUT_AGX)
-        env.tone = RENDER_TONE_AGX;
-    return env;
+    return demo_apply_preset(env, demo->output);
 }
 
 demo_filter_preset_t demo_select_filter(demo_filter_t mode)
@@ -451,6 +471,18 @@ static render_env_t demo_linear_env(void)
     env.ambient = color_srgb_to_linear(env.ambient);
     /* A white surface facing the sun should remain white under the neutral preset. */
     env.sun_intensity = 1 - env.ambient;
+    return env;
+}
+
+static render_env_t demo_apply_preset(render_env_t env, demo_output_t output)
+{
+    demo_preset_t preset = demo_preset(output);
+    assert(preset.exposure > 0 && preset.light_scale > 0);
+    env.sun_intensity *= preset.light_scale;
+    env.ambient *= preset.light_scale;
+    env.sky_intensity *= preset.light_scale;
+    env.exposure = preset.exposure;
+    env.tone = preset.tone;
     return env;
 }
 
@@ -712,8 +744,9 @@ static demo_status_t demo_add_windsock(demo_t *demo)
     for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
         size_t node = NN_NONE;
         DEMO_TRY(demo_add_drawn(demo, &node, demo->player.node, look));
-        scene_material_t cloth = DEMO_OUTDOOR;
-        cloth.tint = DEMO_STRIPES[i];
+        scene_material_t cloth = {
+            .tint = DEMO_STRIPES[i % DEMO_STRIPE_COLORS], .fog_per_m = DEMO_CLOTH_FOG_PER_M
+        };
         DEMO_TRY(demo_from_scene(scene_set_material(scene, node, cloth)));
         DEMO_TRY(demo_from_scene(scene_capture_ref(scene, &demo->wind_nodes[i], node)));
     }

@@ -52,7 +52,7 @@ texture_status_t texture_upload_rgba(texture_t *out_texture, texture_rgba8_t ima
 
 /* Loads an 8-bit image file as an RGBA 2D texture.
  * Fails with TEXTURE_ERR_ARG on a NULL argument or unknown space, TEXTURE_ERR_DECODE when
- * the file is unreadable, TEXTURE_ERR_LIMIT when a dimension is too large,
+ * the file is unreadable, TEXTURE_ERR_LIMIT for dimensions outside the supported range,
  * TEXTURE_ERR_GL when the device refuses the texture. */
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
                                  texture_space_t space);

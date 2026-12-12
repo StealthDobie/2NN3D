@@ -31,15 +31,21 @@ then measures the shadow against that pixel's own unshadowed colour.
 
 The output check loads the same grey bytes as sRGB and linear data. It compares exposure,
 direct and ambient highlights, ACES and AgX before and after forcing the 8-bit path.
+It doubles the intensity of a grey cubemap under a fixed exposure. An orange sun lights
+the white ridge, where a flat patch at half green must contain both adjacent display
+codes (187 and 188) and no others.
 A scene target without floating point clips values above one before tone mapping.
 Invalid light, gain or tone settings must fail before drawing. The harness also checks
-that a short pixel buffer or unknown texture colour space fails before upload.
+that invalid dimensions, short pixel buffers and unknown texture colour spaces fail
+before upload.
 
 The bloom check samples just outside a small quad at intensities 8 and 0.5. Both must
 produce a halo on a floating-point target. Zero strength and the RGBA8 fallback must
 match the unfiltered frame byte for byte. A timed half-size vignette tests the stage
-inputs and output scale. Two resizes must leave the target object count unchanged,
-and teardown must release every target.
+inputs and output scale. A uniform 17 × 9 field must remain within one code value
+at full bloom strength. At each resize the harness checks the recorded texture,
+framebuffer and renderbuffer names against the driver, accounting for name reuse.
+After teardown none may still be live.
 
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the

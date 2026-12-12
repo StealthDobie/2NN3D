@@ -17,11 +17,19 @@ enum {
     ROVER_MAX_STEPS = 5,
     ROVER_HOLD_STEPS = 4,
     ROVER_PROBE_BYTES = 64,
-    ROVER_PROBE_X_PX = 24,
-    ROVER_PROBE_Y_PX = 55,
+    ROVER_PANEL_MARGIN_PX = 16,
+    ROVER_PANEL_WIDTH_PX = 180,
+    ROVER_PANEL_HEIGHT_PX = 30,
+    ROVER_PANEL_GAP_PX = 2,
+    ROVER_LABEL_INSET_X_PX = 8,
+    ROVER_LABEL_INSET_Y_PX = 7,
+    ROVER_LABEL_SCALE = 3,
+    ROVER_PANEL_Y_PX = ROVER_PANEL_MARGIN_PX + ROVER_PANEL_HEIGHT_PX + ROVER_PANEL_GAP_PX,
+    ROVER_PROBE_X_PX = ROVER_PANEL_MARGIN_PX + ROVER_LABEL_INSET_X_PX,
+    ROVER_PROBE_Y_PX = ROVER_PANEL_Y_PX + ROVER_LABEL_INSET_Y_PX,
     ROVER_PROBE_LINE_PX = 16,
     ROVER_PROBE_SCALE = 2,
-    ROVER_PANEL_GAP_PX = 2,
+    ROVER_PROBES_WIDTH_PX = 304,
     ROVER_PROBES_HEIGHT_PX = 40,
     ROVER_CONVOY_OFFSET_PX = 60, /* Both link rows end at y = 106. */
     ROVER_TITLE_BYTES = 128,
@@ -44,22 +52,17 @@ static const char ROVER_ASSET_DIR[] = "assets";
 static const char ROVER_CHASE[] = "chase";
 static const char ROVER_FREE[] = "free";
 
-static const char *const ROVER_OUTPUT_LABELS[DEMO_OUTPUT_COUNT] = {
-    [DEMO_OUTPUT_DOUBLE] = "NONE - 2X",
-    [DEMO_OUTPUT_ACES] = "ACES - 2X",
-    [DEMO_OUTPUT_AGX] = "AGX - 2X",
-    [DEMO_OUTPUT_BRIGHT] = "AUTO LIGHT 4X",
-    [DEMO_OUTPUT_RGBA8] = "RGBA8 LIGHT 4X"
-};
 static const float ROVER_BLOOM_STRENGTH = 0.18f;
-static const hud_rect_t ROVER_EFFECT_PANEL = {.x = 16, .y = 48, .width = 180, .height = 30};
-static const hud_text_style_t ROVER_EFFECT_ROW = {
-    .x = ROVER_PROBE_X_PX, .y = ROVER_PROBE_Y_PX,
-    .pixel_size = 3, .color = {.x = 1, .y = 1, .z = 1}
+static const hud_rect_t ROVER_EFFECT_PANEL = {
+    .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
+    .width = ROVER_PANEL_WIDTH_PX, .height = ROVER_PANEL_HEIGHT_PX
 };
-static const hud_rect_t ROVER_TIMING_PANEL = {.x = 16, .width = 384, .height = 22};
+static const hud_rect_t ROVER_TIMING_PANEL = {
+    .x = ROVER_PANEL_MARGIN_PX, .width = 384, .height = 22
+};
 static const hud_text_style_t ROVER_TIMING_ROW = {
-    .x = ROVER_PROBE_X_PX, .y = 6, .pixel_size = 2, .color = {.x = 1, .y = 1, .z = 1}
+    .x = ROVER_PROBE_X_PX, .y = 6, .pixel_size = ROVER_PROBE_SCALE,
+    .color = {.x = 1, .y = 1, .z = 1}
 };
 static const char ROVER_VIGNETTE[] =
     "in vec2 v_uv;\n"
@@ -105,6 +108,13 @@ static const char *rover_select_filter_label(const rover_t *rover);
 
 /* Labels the shadow selection, gust or camera mode. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
+
+/* Select the shared label style at the inset of a Rover panel. */
+static hud_text_style_t rover_label_style(hud_rect_t panel);
+
+/* Draw a single label on a live rover. Text is borrowed, non-NULL. Fails with ROVER_ERR_DRAW. */
+static rover_status_t rover_draw_notice(rover_t *rover, hud_view_t view, hud_rect_t panel,
+                                        const char *text);
 
 /* Draw enabled effects below the optional probe. Reports renderer failures. */
 static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view);
@@ -311,7 +321,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .physics = &rover->physics,
         .env = demo_env(&rover->demo),
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
-        .force_rgba8 = rover->demo.output == DEMO_OUTPUT_RGBA8,
+        .force_rgba8 = demo_preset(rover->demo.output).force_rgba8,
         .draw_colliders = colliders
     };
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
@@ -326,7 +336,9 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     hud_view_t view = { .width_px = pass.width_px, .height_px = pass.height_px,
                         .scale = window_display_scale(rover->window) };
     ROVER_TRY(rover_draw_hud(rover, view));
-    return rover->convoy ? convoy_draw(rover->convoy, &rover->renderer, view) : ROVER_OK;
+    if (rover->convoy)
+        return convoy_draw(rover->convoy, &rover->renderer, view);
+    return ROVER_OK;
 }
 
 float rover_elapsed_s(rover_t *rover)
@@ -368,7 +380,7 @@ static const char *rover_select_bloom_label(const rover_t *rover)
     if (rover->demo.bloom == DEMO_BLOOM_OFF)
         return NULL;
     bool lens = rover->demo.bloom != DEMO_BLOOM_ON;
-    if (!rover->renderer.pool_used || !rover->renderer.pool[0].floating)
+    if (!rover->renderer.stats.bloom_active)
         return lens ? "LENS" : "BLOOM - N/A";
     return lens ? "BLOOM / LENS" : "BLOOM";
 }
@@ -386,8 +398,11 @@ static const char *rover_select_filter_label(const rover_t *rover)
 
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
-    hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
-    static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
+    assert(rover != NULL);
+    hud_rect_t panel = {
+        .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_MARGIN_PX,
+        .width = ROVER_PANEL_WIDTH_PX, .height = ROVER_PANEL_HEIGHT_PX
+    };
     const char *mode = windsock_label(&rover->demo.windsock);
     if (rover->demo.shadow_notice_s > 0) {
         mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
@@ -399,16 +414,32 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     }
     if (mode == NULL)
         mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
+    ROVER_TRY(rover_draw_notice(rover, view, panel, mode));
+    if (rover->show_impacts)
+        ROVER_TRY(rover_draw_probes(rover, view));
+    return rover_draw_effects(rover, view);
+}
+
+static hud_text_style_t rover_label_style(hud_rect_t panel)
+{
+    assert(panel.width > 0 && panel.height > 0);
+    return (hud_text_style_t) {
+        .x = panel.x + (float)ROVER_LABEL_INSET_X_PX,
+        .y = panel.y + (float)ROVER_LABEL_INSET_Y_PX,
+        .pixel_size = ROVER_LABEL_SCALE, .color = {.x = 1, .y = 1, .z = 1}
+    };
+}
+
+static rover_status_t rover_draw_notice(rover_t *rover, hud_view_t view, hud_rect_t panel,
+                                        const char *text)
+{
+    assert(rover != NULL && text != NULL);
+    assert(panel.width > 0 && panel.height > 0);
     render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel,
                                                    ROVER_HUD_BACKGROUND);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD panel", (int)status);
-    status = render_draw_hud_text(&rover->renderer, view, mode, label);
-    if (status != RENDER_OK)
-        return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);
-    if (rover->show_impacts)
-        ROVER_TRY(rover_draw_probes(rover, view));
-    return rover_draw_effects(rover, view);
+    return rover_draw_label(&rover->renderer, view, text, rover_label_style(panel));
 }
 
 static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
@@ -416,7 +447,7 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
     assert(rover != NULL && rover->demo.output < DEMO_OUTPUT_COUNT);
     const demo_t *demo = &rover->demo;
     const char *effects[] = {
-        ROVER_OUTPUT_LABELS[demo->output], rover_select_bloom_label(rover),
+        demo_preset(demo->output).label, rover_select_bloom_label(rover),
         rover_select_filter_label(rover)
     };
     size_t count = sizeof(effects) / sizeof(effects[0]);
@@ -437,8 +468,7 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
     render_status_t rect = render_draw_hud_rect(renderer, view, panel, ROVER_HUD_BACKGROUND);
     if (rect != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "effect panel", (int)rect);
-    hud_text_style_t row = ROVER_EFFECT_ROW;
-    row.y += offset;
+    hud_text_style_t row = rover_label_style(panel);
     for (size_t i = 0; i < count; i++) {
         if (effects[i] == NULL)
             continue;
@@ -487,7 +517,8 @@ static rover_status_t rover_draw_probes(rover_t *rover, hud_view_t view)
     ROVER_TRY(rover_format_probe(&text, &probe));
 
     static const hud_rect_t panel = {
-        .x = 16, .y = 48, .width = 304, .height = ROVER_PROBES_HEIGHT_PX
+        .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
+        .width = ROVER_PROBES_WIDTH_PX, .height = ROVER_PROBES_HEIGHT_PX
     };
     static const hud_text_style_t gate = {
         .x = ROVER_PROBE_X_PX, .y = ROVER_PROBE_Y_PX,
