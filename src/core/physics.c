@@ -74,6 +74,16 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
 /* Integrates every body. */
 static void physics_integrate_all(physics_world_t *world, vec3_t *positions, float dt_s);
 
+/* Test the horizontal footprint against a box at the candidate position. */
+static bool physics_over_box(const physics_body_t *body, vec3_t centre, vec3_t half,
+                             vec3_t box);
+/* Try a supported move up, forward and down without crossing a ceiling. */
+static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
+                               vec3_t *positions, vec3_t before, vec3_t *after);
+/* Follow nearby walkable ground or resolve only the inward velocity on a steep slope. */
+static void physics_walk_ground(physics_body_t *body, vec3_t *position,
+                                const terrain_t *terrain, float sink);
+
 /* Integrates one body. Clears its acceleration. */
 static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_t gravity,
                                    float dt_s);
@@ -328,8 +338,94 @@ static physics_status_t physics_pull(const physics_world_t *world, vec3_t *posit
 static void physics_integrate_all(physics_world_t *world, vec3_t *positions, float dt_s)
 {
     for (size_t idx = 0; idx < world->count; idx++) {
-        if (world->bodies[idx].occupied)
-            physics_integrate_body(&world->bodies[idx], &positions[idx], world->gravity_mps2, dt_s);
+        physics_body_t *body = &world->bodies[idx];
+        if (!body->occupied)
+            continue;
+        vec3_t before = positions[idx];
+        physics_integrate_body(body, &positions[idx], world->gravity_mps2, dt_s);
+        if (body->inverse_mass > 0 && body->motion.follow_ground &&
+            (body->motion.step_height_m > 0 || body->motion.snap_m > 0))
+            physics_step_boxes(world, body, positions, before, &positions[idx]);
+    }
+}
+
+static bool physics_over_box(const physics_body_t *body, vec3_t centre, vec3_t half,
+                             vec3_t box)
+{
+    float dx = fabsf(centre.x - box.x) - half.x;
+    float dz = fabsf(centre.z - box.z) - half.z;
+    if (body->shape == PHYSICS_SHAPE_AABB)
+        return dx < body->half_m.x && dz < body->half_m.z;
+    dx = fmaxf(0, dx);
+    dz = fmaxf(0, dz);
+    return dx * dx + dz * dz < body->radius_m * body->radius_m;
+}
+
+static void physics_step_boxes(const physics_world_t *world, physics_body_t *body,
+                               vec3_t *positions, vec3_t before, vec3_t *after)
+{
+    float foot = physics_bottom(before, body);
+    float head = before.y + (before.y - foot);
+    float floor = foot - fmaxf(body->motion.snap_m, PHYSICS_GAP_MIN);
+    float ceiling = head + body->motion.step_height_m;
+    bool supported = false;
+    bool blocked = false;
+    for (size_t i = 0; i < world->count; ++i) {
+        const physics_body_t *box = &world->bodies[i];
+        if (!box->occupied || box->inverse_mass > 0 || box->shape != PHYSICS_SHAPE_AABB)
+            continue;
+        float top = positions[i].y + box->half_m.y;
+        float bottom = positions[i].y - box->half_m.y;
+        bool end = physics_over_box(body, *after, box->half_m, positions[i]);
+        bool start = physics_over_box(body, before, box->half_m, positions[i]);
+        if (bottom >= head - PHYSICS_GAP_MIN) {
+            if (start || end)
+                ceiling = fminf(ceiling, bottom);
+        } else if (end && top >= floor) {
+            if (top - foot <= body->motion.step_height_m + PHYSICS_GAP_MIN) {
+                floor = top;
+                supported = true;
+            } else if (!start && body->motion.step_height_m > 0) {
+                blocked = true;
+            }
+        }
+    }
+    if (blocked || (supported && head + (floor - foot) > ceiling + PHYSICS_GAP_MIN)) {
+        *after = before;
+        body->velocity_mps = vec_zero();
+    } else if (supported) {
+        after->y = floor + (before.y - foot);
+        body->velocity_mps.y = 0;
+    } else {
+        return;
+    }
+    body->on_ground = true;
+    body->ground_normal = vec_up();
+}
+
+static void physics_walk_ground(physics_body_t *body, vec3_t *position,
+                                const terrain_t *terrain, float sink)
+{
+    bool follow = body->motion.follow_ground && !body->on_ground;
+    float reach = follow ? fmaxf(PHYSICS_SLOP_M, body->motion.snap_m) : PHYSICS_SLOP_M;
+    if (sink < -reach || (!follow && sink <= 0 && body->velocity_mps.y > 0))
+        return;
+    vec3_t normal;
+    if (terrain_normal(terrain, &normal, position->x, position->z) != TERRAIN_OK)
+        return;
+    body->ground_normal = normal;
+    bool steep = normal.y < body->motion.walkable_y;
+    if (steep && sink < -PHYSICS_SLOP_M)
+        return;
+    body->on_ground = !steep;
+    position->y += sink;
+    vec3_t v = body->velocity_mps;
+    float into = vec_dot(v, normal);
+    if (follow && !steep && body->motion.walkable_y > 0) {
+        vec3_t tangent = vec_sub(v, vec_scale(normal, into));
+        body->velocity_mps = vec_scale(vec_normalize(tangent), vec_length(v));
+    } else if (into < 0) {
+        body->velocity_mps = vec_sub(v, vec_scale(normal, into));
     }
 }
 
@@ -357,6 +453,13 @@ static physics_status_t physics_push(physics_world_t *world, const vec3_t *posit
             continue;
         /* Sloped terrain and pair impulses can add horizontal speed after integration. */
         physics_clamp_horizontal(&world->bodies[idx]);
+        physics_body_t *body = &world->bodies[idx];
+        body->landing_jump = body->on_ground && body->motion.landing_mps > 0;
+        if (body->landing_jump) {
+            body->velocity_mps.y = body->motion.landing_mps;
+            body->on_ground = false;
+        }
+        body->motion = (physics_motion_t){0};
         /* physics_pull resolved every live reference. No step phase changes membership. */
         scene_status_t status = scene_set_position(world->scene, world->bodies[idx].node.slot,
                                                    positions[idx]);
@@ -380,7 +483,11 @@ static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_
         return;
     }
     bool grounded = body->on_ground;
-    physics_damp_ground(body, dt_s);
+    body->ground_normal = vec_zero();
+    if (!body->motion.own_friction)
+        physics_damp_ground(body, dt_s);
+    if (body->motion.gravity_scale > 0)
+        gravity = vec_scale(gravity, body->motion.gravity_scale);
     vec3_t accel = vec_add(body->accel_mps2, gravity);
     if (grounded && accel.y < 0.0f)
         accel.y = 0.0f;
@@ -402,6 +509,10 @@ static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
     if (terrain_normal(terrain, &normal, position->x, position->z) != TERRAIN_OK)
         return;
     float sink = ground - physics_bottom(*position, body);
+    if (body->motion.walkable_y > 0 || body->motion.snap_m > 0) {
+        physics_walk_ground(body, position, terrain, sink);
+        return;
+    }
     if (sink <= 0.0f) {
         if (sink >= -PHYSICS_SLOP_M && body->velocity_mps.y <= 0.0f)
             body->on_ground = true;
@@ -545,6 +656,9 @@ static void physics_apply_impulse(physics_body_t *a, physics_body_t *b,
 
 static void physics_apply_friction(physics_body_t *a, physics_body_t *b, vec3_t normal)
 {
+    if ((a->motion.own_friction && normal.y <= -PHYSICS_GROUND_Y) ||
+        (b->motion.own_friction && normal.y >= PHYSICS_GROUND_Y))
+        return;
     float inv = a->inverse_mass + b->inverse_mass;
     vec3_t relative = vec_sub(b->velocity_mps, a->velocity_mps);
     vec3_t tangent = vec_sub(relative, vec_scale(normal, vec_dot(relative, normal)));

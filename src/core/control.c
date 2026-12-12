@@ -1,6 +1,7 @@
 /* control.c: maps actions onto one scene node, either a body or a free pose. */
 
 #include <assert.h>
+#include <math.h>
 
 #include "nn3d/control.h"
 #include "nn3d/id.h"
@@ -30,11 +31,15 @@ static vec3_t control_look_delta(const control_t *control);
 /* Adds delta to euler with the pitch held inside the tuning limit. */
 static vec3_t control_apply_look(const control_t *control, vec3_t euler, vec3_t delta);
 
-/* Writes planar acceleration from the move axes onto the body. */
-static control_status_t control_push_body(control_t *control);
+/* Apply this tick's target speed, leaving vertical flight to the integrator. */
+static void control_walk(physics_body_t *body, const control_tuning_t *t, vec3_t wish,
+                         float dt_s);
 
-/* Spends a latched jump. Lifts the body only while it is grounded. */
-static control_status_t control_jump_body(control_t *control);
+/* Spend a press at most once and select gravity for the current flight phase. */
+static void control_jump_body(control_t *control, physics_body_t *body);
+
+/* Orthogonal projection onto the plane with the supplied unit normal. */
+static vec3_t control_tangent(vec3_t v, vec3_t normal);
 
 /* Moves a free node along its full forward for dt_s seconds. */
 static control_status_t control_drive_free(control_t *control, float dt_s);
@@ -98,6 +103,9 @@ control_status_t control_attach(control_t *control, size_t node, size_t body,
     control->body = body_ref;
     control->drive = drive;
     control->jump_latched = false;
+    control->jump_buffer.remaining = 0;
+    control->coyote_left = 0;
+    control->rising = false;
     return CONTROL_OK;
 }
 
@@ -135,13 +143,33 @@ control_status_t control_latch(control_t *control)
 control_status_t control_drive(control_t *control, float dt_s)
 {
     CONTROL_TRY(control_validate_attached(control));
-    if (dt_s < 0.0f)
+    if (!isfinite(dt_s) || dt_s < 0.0f)
         return CONTROL_ERR_ARG;
     if (control->drive == CONTROL_DRIVE_KINEMATIC)
         return control_drive_free(control, dt_s);
 
-    CONTROL_TRY(control_push_body(control));
-    return control_jump_body(control);
+    const control_cfg_t *cfg = &control->cfg;
+    const control_tuning_t *t = &cfg->tuning;
+    vec3_t forward;
+    CONTROL_TRY(control_from_scene(
+        scene_planar_forward(cfg->scene, &forward, control->node.slot)));
+    vec3_t wish = control_wish_dir(forward, input_axis(cfg->input, cfg->actions.forward),
+                                   input_axis(cfg->input, cfg->actions.strafe));
+    physics_body_t *body = &cfg->physics->bodies[control->body.slot];
+    body->motion = (physics_motion_t){
+        .own_friction = t->max_speed_mps > 0,
+        .snap_m = t->snap_m,
+        .step_height_m = t->step_height_m,
+        .follow_ground = body->on_ground,
+        .walkable_y = t->slope_limit_rad > 0 ? fmaxf(cosf(t->slope_limit_rad), CONTROL_DIR_MIN)
+                                              : 0
+    };
+    if (body->motion.own_friction || body->motion.walkable_y > 0)
+        control_walk(body, t, wish, dt_s);
+    else
+        body->accel_mps2 = vec_scale(wish, t->accel_mps2);
+    control_jump_body(control, body);
+    return CONTROL_OK;
 }
 
 static control_status_t control_validate_attached(const control_t *control)
@@ -193,38 +221,112 @@ static vec3_t control_apply_look(const control_t *control, vec3_t euler, vec3_t 
     return turned;
 }
 
-static control_status_t control_push_body(control_t *control)
+bool control_buffer_step(control_buffer_t *buffer, bool pressed, unsigned steps)
 {
-    const input_t *input = control->cfg.input;
-    vec3_t forward = vec_zero();
-
-    assert(!nn_ref_is_none(control->body));
-    CONTROL_TRY(control_from_scene(
-        scene_planar_forward(control->cfg.scene, &forward, control->node.slot)));
-
-    vec3_t wish = control_wish_dir(forward,
-                                   input_axis(input, control->cfg.actions.forward),
-                                   input_axis(input, control->cfg.actions.strafe));
-    vec3_t accel = vec_scale(wish, control->cfg.tuning.accel_mps2);
-    return control_from_physics(physics_set_accel(control->cfg.physics, control->body.slot, accel));
+    if (!buffer || (!pressed && !buffer->remaining))
+        return false;
+    buffer->remaining = pressed ? steps : buffer->remaining - 1;
+    return true;
 }
 
-static control_status_t control_jump_body(control_t *control)
+static vec3_t control_tangent(vec3_t v, vec3_t normal)
 {
-    physics_world_t *physics = control->cfg.physics;
-    bool grounded = false;
-    vec3_t velocity = vec_zero();
+    return vec_sub(v, vec_scale(normal, vec_dot(v, normal)));
+}
 
-    if (!control->jump_latched)
-        return CONTROL_OK;
+static void control_walk(physics_body_t *body, const control_tuning_t *t, vec3_t wish,
+                         float dt_s)
+{
+    bool air = !body->on_ground;
+    vec3_t normal = body->ground_normal;
+    bool slope = body->motion.walkable_y > 0 && normal.y > 0;
+    vec3_t v = body->velocity_mps;
+    float magnitude = vec_length(wish);
+    if (slope && !air) {
+        wish = vec_scale(control_unit(control_tangent(wish, normal)), magnitude);
+        v = control_tangent(v, normal);
+    } else {
+        v.y = 0;
+        if (slope && normal.y < body->motion.walkable_y) {
+            vec3_t downhill = control_unit(vec_make(normal.x, 0, normal.z));
+            if (vec_dot(wish, downhill) < 0)
+                wish = control_tangent(wish, downhill);
+            if (vec_dot(v, downhill) < 0)
+                v = control_tangent(v, downhill);
+        }
+    }
+    float cap = air && t->air_max_speed_mps > 0 ? t->air_max_speed_mps : t->max_speed_mps;
+    float accel = air && body->motion.own_friction ? t->air_accel_mps2 : t->accel_mps2;
+    float speed = vec_length(v);
+    magnitude = vec_length(wish);
+    if (cap > 0 && speed > 0 && (magnitude == 0 || speed > cap)) {
+        float stop = air ? t->air_stop_speed_mps : t->stop_speed_mps;
+        float friction = air ? t->air_friction : t->friction;
+        float drop = friction * fmaxf(speed, stop) * dt_s;
+        v = vec_scale(v, fmaxf(0, speed - drop) / speed);
+        speed = vec_length(v);
+    }
+    if (magnitude > CONTROL_DIR_MIN) {
+        vec3_t dir = vec_scale(wish, 1 / magnitude);
+        float delta = accel * dt_s;
+        if (cap > 0)
+            delta = fminf(delta, fmaxf(0, cap * magnitude - vec_dot(v, dir)));
+        else
+            delta *= magnitude;
+        v = vec_add(v, vec_scale(dir, delta));
+        /* Do not turn an external impulse into an instant stop. */
+        float limit = fmaxf(cap, speed);
+        if (cap > 0 && vec_length(v) > limit)
+            v = vec_scale(control_unit(v), limit);
+    }
+    if (air || !slope)
+        v.y = body->velocity_mps.y;
+    if (magnitude > CONTROL_DIR_MIN && accel > 0)
+        body->motion.own_friction = true;
+    body->velocity_mps = v;
+    body->accel_mps2 = vec_zero();
+}
+
+static void control_jump_body(control_t *control, physics_body_t *body)
+{
+    const control_tuning_t *t = &control->cfg.tuning;
+    if (body->landing_jump) {
+        control->jump_buffer.remaining = 0;
+        control->coyote_left = 0;
+        control->rising = true;
+    }
+    if (body->on_ground) {
+        control->coyote_left = t->coyote_steps;
+        control->rising = false;
+    }
+    bool pending = control_buffer_step(&control->jump_buffer, control->jump_latched,
+                                       t->jump_buffer_steps);
     control->jump_latched = false;
-    CONTROL_TRY(control_from_physics(physics_grounded(physics, &grounded, control->body.slot)));
-    if (!grounded)
-        return CONTROL_OK;
+    if (pending && (body->on_ground || control->coyote_left)) {
+        control->jump_buffer.remaining = 0;
+        control->coyote_left = 0;
+        control->rising = true;
+        body->motion.follow_ground = false;
+        body->velocity_mps.y = t->jump_mps;
+    } else {
+        if (!body->on_ground && control->coyote_left)
+            --control->coyote_left;
+        if (pending && t->jump_buffer_steps)
+            body->motion.landing_mps = t->jump_mps;
+    }
 
-    CONTROL_TRY(control_from_physics(physics_velocity(physics, &velocity, control->body.slot)));
-    velocity.y = control->cfg.tuning.jump_mps;
-    return control_from_physics(physics_set_velocity(physics, control->body.slot, velocity));
+    bool held = input_axis(control->cfg.input, control->cfg.actions.jump) > 0;
+    if (body->velocity_mps.y <= 0)
+        control->rising = false;
+    if (control->rising && !held && t->jump_cut > 0 && t->jump_cut < 1) {
+        body->velocity_mps.y *= t->jump_cut;
+        control->rising = false;
+    }
+    float vy = body->velocity_mps.y;
+    float scale = vy > 0 ? t->rise_gravity : t->fall_gravity;
+    if (held && fabsf(vy) < t->apex_speed_mps && t->apex_gravity > 0)
+        scale = t->apex_gravity;
+    body->motion.gravity_scale = scale;
 }
 
 static control_status_t control_drive_free(control_t *control, float dt_s)

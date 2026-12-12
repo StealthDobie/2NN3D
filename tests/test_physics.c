@@ -47,6 +47,11 @@ static void test_physics_reference(void);
 /* A body cannot move or intersect a replacement for its original scene node. */
 static void test_physics_stale_node(void);
 
+/* Per-step gravity affects only the requesting body and resets on the next step. */
+static void test_physics_gravity(void);
+/* A driven body may step up onto a low box only with space for the raised shape. */
+static void test_physics_stair(physics_shape_t shape, float height, bool ceiling);
+
 void test_physics_run(void)
 {
     test_physics_stale_node();
@@ -55,6 +60,64 @@ void test_physics_run(void)
     for (size_t idx = 0; idx < (size_t)PHYSICS_TEST_PAIRS; idx++)
         test_physics_separate(PHYSICS_TEST_PAIR_CASES[idx]);
     test_physics_errors();
+    test_physics_gravity();
+    test_physics_stair(PHYSICS_SHAPE_SPHERE, 0.2f, false);
+    test_physics_stair(PHYSICS_SHAPE_SPHERE, 0.3f, false);
+    test_physics_stair(PHYSICS_SHAPE_AABB, 0.2f, false);
+    test_physics_stair(PHYSICS_SHAPE_AABB, 0.3f, false);
+    test_physics_stair(PHYSICS_SHAPE_AABB, 0.2f, true);
+}
+
+static void test_physics_gravity(void)
+{
+    scene_t scene;
+    physics_world_t world;
+    size_t node = 0, a = 0, b = 0;
+    bool ready = scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK
+              && test_add_root(&scene, &node, vec_zero())
+              && test_physics_add(&world, &a, node, PHYSICS_SHAPE_SPHERE)
+              && test_add_root(&scene, &node, vec_make(4, 0, 0))
+              && test_physics_add(&world, &b, node, PHYSICS_SHAPE_SPHERE);
+    if (!test_check(ready, "two gravity bodies"))
+        return;
+    world.bodies[a].motion.gravity_scale = 2;
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               test_near(world.bodies[a].velocity_mps.y, 2 * world.bodies[b].velocity_mps.y),
+               "gravity belongs to one body");
+    float delta = world.bodies[b].velocity_mps.y;
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               test_near(world.bodies[a].velocity_mps.y, 3 * delta),
+               "one-step gravity request is consumed");
+}
+
+static void test_physics_stair(physics_shape_t shape, float height, bool ceiling)
+{
+    scene_t scene;
+    physics_world_t world;
+    size_t node = 0, id = 0, obstacle = 0;
+    physics_desc_t box = {.shape = PHYSICS_SHAPE_AABB, .half_m = {1, height / 2, 1}};
+    bool ready = scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK
+              && test_add_root(&scene, &node, vec_make(0, 0.5f, 0))
+              && test_physics_add(&world, &id, node, shape)
+              && test_add_root(&scene, &box.node, vec_make(1.51f, height / 2, 0))
+              && physics_add(&world, &obstacle, box) == PHYSICS_OK;
+    if (ready && ceiling) {
+        box.half_m = vec_make(1, 0.1f, 1);
+        ready = test_add_root(&scene, &box.node, vec_make(0, 1.2f, 0))
+             && physics_add(&world, &obstacle, box) == PHYSICS_OK;
+    }
+    if (!test_check(ready, "stair setup"))
+        return;
+    physics_body_t *body = &world.bodies[id];
+    body->velocity_mps.x = 3;
+    body->on_ground = true;
+    body->motion = (physics_motion_t){.step_height_m = 0.25f, .follow_ground = true};
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "stair motion");
+    vec3_t p = scene.nodes[node].position;
+    if (height > 0.25f || ceiling)
+        test_check(test_near(p.y, 0.5f) && p.x < 0.01f, "high step or low ceiling blocks");
+    else
+        test_check(test_near(p.y, 0.7f) && p.x > 0.01f && body->on_ground, "climb low step");
 }
 
 static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t node,

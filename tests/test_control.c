@@ -1,5 +1,7 @@
 /* test_control.c: mouse look, the jump latch, and free flight. */
 
+#include <math.h>
+
 #include "nn3d/control.h"
 #include "nn3d/path.h"
 #include "nn3d/replay.h"
@@ -97,6 +99,21 @@ static bool test_control_record_frame(control_rig_t *rig, control_test_recording
 /* Plays a saved session with one step per frame and compares the live hashes. */
 static bool test_control_play(control_rig_t *rig, const control_test_recording_t *take);
 
+/* Compare forward acceleration and two-stage coasting with their continuous solutions. */
+static void test_control_speed(void);
+/* Traverse a ramp or crest under constant input. */
+static void test_control_ramp(float grade, bool crest);
+/* Latch one scripted edge with a separately recorded held state. */
+static void test_control_press(control_rig_t *rig, bool held);
+/* Try the edge on the given airborne step after walking off a support. */
+static void test_control_coyote(unsigned delay);
+/* Fall at known speed and check the exact step that consumes the buffered action. */
+static void test_control_buffer(unsigned delay);
+/* Measure the height and duration of a shaped jump. */
+static float test_control_arc(bool held);
+/* Verify the held axis, one release cut, gravity phases and v1 playback at a new frame rate. */
+static void test_control_jump_replay(void);
+
 void test_control_run(const char *dir)
 {
     test_control_replay(dir);
@@ -106,6 +123,242 @@ void test_control_run(const char *dir)
     test_control_between_steps();
     test_control_free();
     test_control_errors();
+    test_control_speed();
+    test_control_ramp(0.5f, false);
+    test_control_ramp(1.5f, false);
+    test_control_ramp(0.5f, true);
+    for (unsigned delay = 1; delay <= 5; ++delay)
+        test_control_coyote(delay);
+    test_control_buffer(3);
+    test_control_buffer(4);
+    test_control_jump_replay();
+    float full = test_control_arc(true);
+    float tap = test_control_arc(false);
+    test_check(full > 0 && fabsf(tap / full - 0.25f) < 0.0125f,
+               "half launch speed gives a quarter of the height within five percent");
+}
+
+static void test_control_speed(void)
+{
+    control_rig_t rig;
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    control_tuning_t *t = &rig.control.cfg.tuning;
+    t->max_speed_mps = 6;
+    t->accel_mps2 = 12;
+    t->friction = 2;
+    t->stop_speed_mps = 3;
+    physics_body_t *body = &rig.physics.bodies[rig.body];
+    input_script_axis(&rig.input, CONTROL_TEST_FORWARD, 1);
+    unsigned steps = 0;
+    while (steps < 60 && vec_length(body->velocity_mps) < 0.95f * t->max_speed_mps) {
+        test_check(test_control_step(&rig, 1), "accelerate toward target");
+        ++steps;
+    }
+    float target = 0.95f * t->max_speed_mps / t->accel_mps2;
+    test_check(fabsf((float)steps * CONTROL_TEST_STEP_S / target - 1) < 0.05f,
+               "time to 95 percent of top speed");
+    test_check(test_control_step(&rig, 10), "reach target speed");
+    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
+    for (unsigned i = 0; i < 30; ++i) {
+        test_check(test_control_step(&rig, 1), "steer diagonally");
+        float speed = vec_length(body->velocity_mps);
+        test_check(speed <= 6.00001f && speed >= 5.4f, "turn preserves speed under cap");
+    }
+    test_check(body->velocity_mps.x > 0, "turn changes heading");
+    input_script_axis(&rig.input, CONTROL_TEST_FORWARD, 0);
+    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 0);
+    vec3_t start = rig.scene.nodes[rig.node].position;
+    test_check(test_control_step(&rig, 120), "coast to rest");
+    float distance = vec_length(vec_sub(rig.scene.nodes[rig.node].position, start));
+    float expected = (t->max_speed_mps - t->stop_speed_mps / 2) / t->friction;
+    test_check(vec_length(body->velocity_mps) == 0 && fabsf(distance / expected - 1) < 0.05f,
+               "one friction owner matches analytic stopping distance");
+    body->on_ground = false;
+    t->air_accel_mps2 = 3;
+    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
+    test_check(test_control_step(&rig, 1) && test_near(body->velocity_mps.x, 0.05f),
+               "air acceleration differs from ground acceleration");
+    t->air_friction = 3;
+    t->air_stop_speed_mps = 2;
+    body->velocity_mps.x = 1;
+    body->on_ground = false;
+    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 0);
+    test_check(test_control_step(&rig, 1) && test_near(body->velocity_mps.x, 0.9f),
+               "air stop speed drives low-speed friction");
+    body->velocity_mps.x = 9;
+    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
+    test_check(test_control_step(&rig, 1) && test_near(body->velocity_mps.x, 8.7f),
+               "external momentum above the target decays under input");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_ramp(float grade, bool crest)
+{
+    control_rig_t rig;
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    terrain_deinit(&rig.terrain);
+    if (!test_check(terrain_init_flat(&rig.terrain, 33, 1, 0) == TERRAIN_OK, "ramp"))
+        return;
+    for (size_t i = 0; i < rig.terrain.grid * rig.terrain.grid; ++i) {
+        float x = (float)(i % rig.terrain.grid) - 16;
+        rig.terrain.height_m[i] = grade * (crest ? -fabsf(x) : x);
+    }
+    float start = crest ? -2.0f : 0;
+    vec3_t p = vec_make(start, start * grade + CONTROL_TEST_RADIUS_M, 0);
+    test_check(scene_set_position(&rig.scene, rig.node, p) == SCENE_OK, "start on slope");
+    control_tuning_t *t = &rig.control.cfg.tuning;
+    t->max_speed_mps = 4;
+    t->air_accel_mps2 = 20;
+    t->slope_limit_rad = 0.8f;
+    t->snap_m = 0.15f;
+    test_check(test_control_step(&rig, 1), "sample ground normal");
+    input_script_axis(&rig.input, CONTROL_TEST_STRAFE, 1);
+    physics_body_t *body = &rig.physics.bodies[rig.body];
+    for (unsigned i = 0; i < 120; ++i) {
+        test_check(test_control_step(&rig, 1), "walk slope");
+        if (grade > 1)
+            test_check(rig.scene.nodes[rig.node].position.x <= start, "no uphill acceleration");
+        else
+            test_check(body->on_ground, "stay grounded across crest");
+    }
+    float end = rig.scene.nodes[rig.node].position.x;
+    if (grade > 1)
+        test_check(end < start && !body->on_ground, "steep terrain slides");
+    else
+        test_check(end > 0 && fabsf(vec_length(body->velocity_mps) / 4 - 1) < 0.05f,
+                   "walkable uphill and downhill speeds match flat within five percent");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_press(control_rig_t *rig, bool held)
+{
+    input_script_axis(&rig->input, CONTROL_TEST_JUMP, held ? 1.0f : 0.0f);
+    input_script_press(&rig->input, CONTROL_TEST_JUMP, true);
+    test_check(control_latch(&rig->control) == CONTROL_OK, "latch action");
+    input_script_press(&rig->input, CONTROL_TEST_JUMP, false);
+    test_check(control_latch(&rig->control) == CONTROL_OK, "zero-step frame");
+}
+
+static void test_control_jump_replay(void)
+{
+    static const input_axis_bind_t axis = {
+        .action = CONTROL_TEST_JUMP, .source = INPUT_SOURCE_KEYS, .positive = INPUT_KEY_SPACE
+    };
+    static const input_edge_bind_t edge = {.action = CONTROL_TEST_JUMP, .key = INPUT_KEY_SPACE};
+    input_map_t map = {.axes = &axis, .axis_count = 1, .edges = &edge, .edge_count = 1};
+    control_rig_t rig;
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    control_tuning_t t = CONTROL_TEST_TUNING;
+    t.jump_cut = 0.5f;
+    t.rise_gravity = 1.5f;
+    t.apex_speed_mps = 6;
+    t.apex_gravity = 0.5f;
+    t.snap_m = 0.2f;
+    rig.control.cfg.tuning = t;
+    replay_config_t config = {.step_s = CONTROL_TEST_STEP_S, .actions = CONTROL_TEST_ACTIONS};
+    control_test_recording_t take = {0};
+    bool recorded = input_init(&rig.input, map) == INPUT_OK &&
+                    replay_init(&take.replay, take.storage, CONTROL_TEST_LIVE_STEPS, config)
+                    == REPLAY_OK &&
+                    test_control_record_frame(&rig, &take, (control_test_frame_t){0, true, 2});
+    float delta = rig.physics.gravity_mps2.y * CONTROL_TEST_STEP_S;
+    float vy = t.jump_mps + t.apex_gravity * delta;
+    test_check(recorded && test_near(rig.physics.bodies[rig.body].velocity_mps.y, vy),
+               "held jump uses apex scale without snapping");
+    recorded = recorded &&
+               test_control_record_frame(&rig, &take, (control_test_frame_t){0, false, 2});
+    vy = vy * t.jump_cut + 2 * t.rise_gravity * delta;
+    test_check(recorded && test_near(rig.physics.bodies[rig.body].velocity_mps.y, vy),
+               "release cuts once, then rise gravity applies");
+    test_control_rig_deinit(&rig);
+    if (test_control_rig_init(&rig)) {
+        rig.control.cfg.tuning = t;
+        test_check(recorded && test_control_play(&rig, &take), "held jump replay per tick");
+    }
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_coyote(unsigned delay)
+{
+    control_rig_t rig;
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    rig.control.cfg.tuning.coyote_steps = 4;
+    rig.control.cfg.tuning.jump_buffer_steps = 3;
+    physics_body_t *body = &rig.physics.bodies[rig.body];
+    test_check(scene_set_position(&rig.scene, rig.node, vec_make(0, 5, 0)) == SCENE_OK &&
+               test_control_step(&rig, delay) && !body->on_ground, "leave support");
+    test_control_press(&rig, true);
+    test_check(test_control_step(&rig, 1) && (body->velocity_mps.y > 0) == (delay <= 4),
+               "coyote boundary counts fixed steps");
+    float vy = body->velocity_mps.y;
+    test_control_press(&rig, true);
+    test_check(test_control_step(&rig, 1) && body->velocity_mps.y < vy, "no second jump");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_buffer(unsigned delay)
+{
+    control_rig_t rig;
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    rig.control.cfg.tuning.jump_buffer_steps = 3;
+    physics_body_t *body = &rig.physics.bodies[rig.body];
+    body->on_ground = false;
+    body->velocity_mps.y = -1;
+    rig.physics.gravity_mps2 = vec_zero();
+    float y = CONTROL_TEST_RADIUS_M + (float)(delay + 1) * CONTROL_TEST_STEP_S;
+    test_check(scene_set_position(&rig.scene, rig.node, vec_make(0, y, 0)) == SCENE_OK,
+               "set approach height");
+    test_control_press(&rig, true);
+    test_check(test_control_step(&rig, delay) && body->velocity_mps.y < 0, "wait in flight");
+    test_check(test_control_step(&rig, 1) && (body->velocity_mps.y > 0) == (delay == 3),
+               "buffer fires at landing through the last eligible step");
+    test_check(test_control_step(&rig, 1) && !rig.control.jump_buffer.remaining,
+               "clear spent or expired press");
+    test_control_rig_deinit(&rig);
+}
+
+static float test_control_arc(bool held)
+{
+    control_rig_t rig;
+    if (!test_control_rig_init(&rig)) {
+        test_control_rig_deinit(&rig);
+        return 0;
+    }
+    rig.control.cfg.tuning.jump_cut = 0.5f;
+    rig.control.cfg.tuning.fall_gravity = 2;
+    physics_body_t *body = &rig.physics.bodies[rig.body];
+    test_control_press(&rig, held);
+    float height = 0;
+    unsigned up = 0, down = 0;
+    for (unsigned i = 0; i < 120; ++i) {
+        test_check(test_control_step(&rig, 1), "jump simulation");
+        float y = rig.scene.nodes[rig.node].position.y - CONTROL_TEST_RADIUS_M;
+        height = fmaxf(height, y);
+        if (body->velocity_mps.y > 0)
+            ++up;
+        else
+            ++down;
+        if (body->on_ground)
+            break;
+    }
+    test_check(body->on_ground && down < up, "fast fall shortens descent");
+    test_control_rig_deinit(&rig);
+    return height;
 }
 
 static bool test_control_rig_init(control_rig_t *rig)
