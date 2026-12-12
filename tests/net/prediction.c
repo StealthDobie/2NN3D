@@ -42,6 +42,8 @@ static prediction_command_t command(uint16_t tick);
 static void test_replay(void);
 /* Check duplicates, reordering, range limits and bounded repetition. */
 static void test_queue(void);
+/* Check byte order, wrap, bounded decoding and packet length rejection. */
+static void test_packet(void);
 /* Validate the fixed-step path under seeded datagram loss and delay. */
 static void test_loop(uint32_t delay, uint32_t loss, bool impulse);
 
@@ -176,6 +178,63 @@ static void test_queue(void)
     CHECK(prediction_buffer_put(&server, command(1)) == PREDICTION_STALE);
 }
 
+static void test_packet(void)
+{
+    uint8_t packet[PREDICTION_HEADER_BYTES + PREDICTION_WINDOW * PREDICTION_COMMAND_BYTES];
+    size_t size = 9;
+    reset(UINT16_MAX - 1, 0);
+    CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &size) == PREDICTION_OK);
+    CHECK(size == 0);
+    prediction_command_t input = {.tick = UINT16_MAX, .forward = INT32_MIN, .strafe = INT32_MAX,
+        .yaw = INT16_MIN, .pitch = INT16_MAX, .buttons = 0x87654321, .user = {17}};
+    CHECK(prediction_push(&client, input) == PREDICTION_OK);
+    const uint8_t first[] = {255, 255, 1, 1, 1, 128, 255, 127, 0, 128, 255, 127,
+                             33, 67, 101, 135, 17};
+    memset(packet, 0xa5, sizeof(packet));
+    CHECK(prediction_pack(&client, 1, packet, sizeof(first) - 1, &size) == PREDICTION_FULL);
+    CHECK(packet[0] == 0xa5 && size == 0);
+    CHECK(prediction_pack(&client, 1, packet, sizeof(first), &size) == PREDICTION_OK);
+    CHECK(size == sizeof(first) && !memcmp(first, packet, size));
+    CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_OK);
+    input.tick = 0;
+    input.user[PREDICTION_USER_BYTES - 1] = 9;
+    CHECK(prediction_push(&client, input) == PREDICTION_OK);
+    CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &size) == PREDICTION_OK);
+    CHECK(size == PREDICTION_HEADER_BYTES + 2 * PREDICTION_COMMAND_BYTES);
+    for (size_t i = 0; i < size; ++i)
+        CHECK(prediction_buffer_receive(&server, packet, i) == PREDICTION_INVALID);
+    CHECK(prediction_buffer_receive(&server, packet, size + 1) == PREDICTION_INVALID);
+    packet[3]++;
+    CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_INVALID);
+    packet[3]--;
+    packet[0] = PREDICTION_WINDOW;
+    CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_FUTURE);
+    packet[0] = 0;
+    CHECK(!server.present[0]);
+    CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_OK);
+    CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_STALE);
+    prediction_command_t output;
+    CHECK(prediction_buffer_take(&server, &output) == PREDICTION_OK);
+    CHECK(output.tick == UINT16_MAX && output.user[PREDICTION_USER_BYTES - 1] == 0);
+    CHECK(prediction_buffer_take(&server, &output) == PREDICTION_OK);
+    CHECK(output.tick == 0 && !memcmp(output.user, input.user, sizeof(input.user)));
+    CHECK(output.forward == -PREDICTION_AXIS_MAX && output.strafe == PREDICTION_AXIS_MAX);
+    CHECK(output.yaw == input.yaw && output.pitch == input.pitch);
+    CHECK(output.buttons == input.buttons);
+    CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_STALE);
+    reset(0, 0);
+    for (uint16_t i = 1; i < PREDICTION_WINDOW; ++i)
+        CHECK(prediction_push(&client, (prediction_command_t){.tick = i}) == PREDICTION_OK);
+    CHECK(prediction_pack(&client, PREDICTION_WINDOW, packet, sizeof(packet), &size) ==
+          PREDICTION_OK);
+    CHECK(packet[3] == 0 && size == 4 + 63 * 12);
+    CHECK(prediction_buffer_receive(&server, packet, size) == PREDICTION_OK);
+    for (uint16_t i = 1; i < PREDICTION_WINDOW; ++i) {
+        CHECK(prediction_buffer_take(&server, &output) == PREDICTION_OK);
+        CHECK(output.tick == i && !server.missing);
+    }
+}
+
 static void test_loop(uint32_t delay, uint32_t loss, bool impulse)
 {
     reset(0, 0);
@@ -196,25 +255,23 @@ static void test_loop(uint32_t delay, uint32_t loss, bool impulse)
             CHECK(prediction_push(&client, command((uint16_t)t)) == PREDICTION_OK);
             expected[t] = live;
         }
-        /* The simulator runs both endpoints in one process. These copies of
-         * local objects are test fixtures only, never a portable wire format. */
         if (t <= TICKS + tail) {
-            prediction_command_t commands[REDUNDANCY];
-            size_t n = prediction_recent(&client, commands, REDUNDANCY);
-            size_t bytes = n * sizeof(*commands);
-            CHECK(net_send(link[0], a.peer, (const uint8_t *)commands, bytes) == NET_OK);
+            uint8_t packet[PREDICTION_HEADER_BYTES + REDUNDANCY * PREDICTION_COMMAND_BYTES];
+            size_t bytes;
+            CHECK(prediction_pack(&client, REDUNDANCY, packet, sizeof(packet), &bytes) ==
+                  PREDICTION_OK);
+            if (t == REDUNDANCY && latency)
+                CHECK(bytes == 56);
+            CHECK(net_send(link[0], a.peer, packet, bytes) == NET_OK);
             sent++;
         }
         net_status_t status;
         while ((status = net_poll(link[1], &event)) == NET_OK) {
-            CHECK(event.kind == NET_DATAGRAM && event.size % sizeof(prediction_command_t) == 0);
+            CHECK(event.kind == NET_DATAGRAM);
             received++;
-            for (size_t i = 0; i < event.size; i += sizeof(prediction_command_t)) {
-                prediction_command_t cmd;
-                memcpy(&cmd, event.bytes + i, sizeof(cmd));
-                prediction_status_t result = prediction_buffer_put(&server, cmd);
-                CHECK(result == PREDICTION_OK || result == PREDICTION_STALE);
-            }
+            prediction_status_t result = prediction_buffer_receive(&server, event.bytes,
+                                                                    event.size);
+            CHECK(result == PREDICTION_OK || result == PREDICTION_STALE);
         }
         CHECK(status == NET_EMPTY);
         if (t > start && t <= TICKS + start) {
@@ -230,6 +287,7 @@ static void test_loop(uint32_t delay, uint32_t loss, bool impulse)
             CHECK(memcmp(&actual, &reference, sizeof(actual)) == 0);
         }
         if (t > start && t <= TICKS + start + tail) {
+            /* The synthetic snapshot is local to this loopback fixture. */
             reply_t reply = {(uint16_t)t, server.last, actual};
             CHECK(net_send(link[1], b.peer, (const uint8_t *)&reply, sizeof(reply)) == NET_OK);
         }
@@ -257,6 +315,13 @@ static void test_loop(uint32_t delay, uint32_t loss, bool impulse)
     CHECK(server.missing == 0);
     CHECK(loss ? received < sent : sent == received);
     CHECK(memcmp(&live, &actual, sizeof(live)) == 0);
+    prediction_stats_t stats = {0};
+    CHECK(prediction_sample(&stats, &client, &server, 0) == PREDICTION_INVALID);
+    CHECK(prediction_sample(&stats, &client, &server, TICKS / RATE_HZ) == PREDICTION_OK);
+    CHECK(stats.mean_error == (impulse ? IMPULSE_SIZE : 0));
+    CHECK(stats.corrections_per_s == (impulse ? 0.1 : 0.0) && stats.repeats == 0);
+    CHECK(prediction_sample(&stats, &client, &server, 1) == PREDICTION_OK);
+    CHECK(stats.mean_error == 0 && stats.corrections_per_s == 0);
     printf("%u ms one-way, %u of %u input packets lost, %d ticks, %u corrections\n",
            delay, sent - received, sent, TICKS, (unsigned)client.corrections);
     net_destroy(link[0]);
@@ -267,6 +332,7 @@ int main(void)
 {
     test_replay();
     test_queue();
+    test_packet();
     test_loop(0, 0, false);
     test_loop(200, LOSS_RATE, false);
     test_loop(200, 0, true);

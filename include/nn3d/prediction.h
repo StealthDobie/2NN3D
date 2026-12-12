@@ -9,7 +9,9 @@ enum {
     PREDICTION_WINDOW = 64,
     PREDICTION_STATE_BYTES = 256,
     PREDICTION_USER_BYTES = 16,
-    PREDICTION_AXIS_MAX = 32767
+    PREDICTION_AXIS_MAX = 32767,
+    PREDICTION_HEADER_BYTES = 4,
+    PREDICTION_COMMAND_BYTES = 12 + PREDICTION_USER_BYTES
 };
 
 typedef enum {
@@ -102,5 +104,30 @@ prediction_status_t prediction_buffer_put(prediction_buffer_t *buffer,
  * the previous command for at most hold ticks, then zeroes. Acknowledge out->tick,
  * including synthesized ticks. Late inputs for them are stale. */
 prediction_status_t prediction_buffer_take(prediction_buffer_t *buffer, prediction_command_t *out);
+
+/* Encode up to limit pending inputs, newest first. No padding or position data.
+ * The little-endian header holds newest tick (u16), count (u8) and user width (u8).
+ * Each record holds signed 16-bit axes, yaw and pitch, u32 buttons, then that
+ * many user bytes. Omitted trailing bytes are zero. The caller frames the packet.
+ * No pending input returns OK with size zero. FULL leaves the destination intact. */
+prediction_status_t prediction_pack(const prediction_t *client, unsigned limit, uint8_t *dst,
+                                    size_t capacity, size_t *size);
+
+/* Validate the complete datagram before queuing anything. The newest tick must
+ * be in the next window. Old and duplicate records are ignored. STALE means no
+ * new tick was queued. Validate game-defined fields before applying an input. */
+prediction_status_t prediction_buffer_receive(prediction_buffer_t *buffer,
+                                              const uint8_t *src, size_t size);
+
+typedef struct {
+    double corrections_per_s, mean_error;
+    uint64_t corrections, repeats;
+    double total_error;
+} prediction_stats_t;
+
+/* Sample totals into a caller-owned interval counter. Zero it at session start
+ * or after resync. Pass NULL for an absent client or server. No clock is read. */
+prediction_status_t prediction_sample(prediction_stats_t *stats, const prediction_t *client,
+                                      const prediction_buffer_t *server, double elapsed_s);
 
 #endif

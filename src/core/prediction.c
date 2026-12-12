@@ -15,6 +15,13 @@ static unsigned distance(uint16_t from, uint16_t to);
 static int32_t axis(int32_t value);
 /* Run one retained input and refresh its resulting state. */
 static void simulate(prediction_t *client, prediction_entry_t *entry);
+/* Read or write a little-endian pair at a byte address. */
+static uint16_t read_pair(const uint8_t *p);
+static void write_pair(uint8_t *p, uint16_t value);
+/* Interpret a two's complement pair without a narrowing signed conversion. */
+static int16_t read_signed(const uint8_t *p);
+/* Locate the input an age in ticks before the latest pending input. */
+static const prediction_command_t *pending(const prediction_t *client, unsigned age);
 
 static unsigned distance(uint16_t from, uint16_t to)
 {
@@ -170,5 +177,126 @@ prediction_status_t prediction_buffer_take(prediction_buffer_t *buffer, predicti
     }
     *out = buffer->previous;
     out->tick = buffer->last;
+    return PREDICTION_OK;
+}
+
+enum {
+    BYTE_BITS = 8, WORD_BITS = 16, TICK_SPACE = 65536,
+    COUNT = 2, WIDTH = 3, STRAFE = 2, YAW = 4, PITCH = 6, BUTTON_LO = 8, BUTTON_HI = 10,
+    USER = PREDICTION_COMMAND_BYTES - PREDICTION_USER_BYTES
+};
+
+static uint16_t read_pair(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | (p[1] << BYTE_BITS));
+}
+
+static void write_pair(uint8_t *p, uint16_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> BYTE_BITS);
+}
+
+static int16_t read_signed(const uint8_t *p)
+{
+    int32_t value = read_pair(p);
+    return (int16_t)(value < HALF_RANGE ? value : value - TICK_SPACE);
+}
+
+static const prediction_command_t *pending(const prediction_t *client, unsigned age)
+{
+    uint16_t tick = (uint16_t)(client->latest - age);
+    return &client->entries[tick % PREDICTION_WINDOW].command;
+}
+
+prediction_status_t prediction_pack(const prediction_t *client, unsigned limit, uint8_t *dst,
+                                    size_t capacity, size_t *size)
+{
+    if (!client || !client->config.step || !limit || !dst || !size)
+        return PREDICTION_INVALID;
+    unsigned n = distance(client->acknowledged, client->latest);
+    if (!n) {
+        *size = 0;
+        return PREDICTION_OK;
+    }
+    if (n > limit)
+        n = limit;
+    unsigned width = 0;
+    for (unsigned i = 0; i < n && width < PREDICTION_USER_BYTES; ++i) {
+        const uint8_t *user = pending(client, i)->user;
+        unsigned end = PREDICTION_USER_BYTES;
+        while (end > width && !user[end - 1])
+            --end;
+        width = end;
+    }
+    size_t stride = USER + width;
+    size_t bytes = PREDICTION_HEADER_BYTES + n * stride;
+    if (bytes > capacity)
+        return PREDICTION_FULL;
+    write_pair(dst, client->latest);
+    dst[COUNT] = (uint8_t)n;
+    dst[WIDTH] = (uint8_t)width;
+    uint8_t *p = dst + PREDICTION_HEADER_BYTES;
+    for (unsigned i = 0; i < n; ++i, p += stride) {
+        const prediction_command_t *cmd = pending(client, i);
+        write_pair(p, (uint16_t)cmd->forward);
+        write_pair(p + STRAFE, (uint16_t)cmd->strafe);
+        write_pair(p + YAW, (uint16_t)cmd->yaw);
+        write_pair(p + PITCH, (uint16_t)cmd->pitch);
+        write_pair(p + BUTTON_LO, (uint16_t)cmd->buttons);
+        write_pair(p + BUTTON_HI, (uint16_t)(cmd->buttons >> WORD_BITS));
+        memcpy(p + USER, cmd->user, width);
+    }
+    *size = bytes;
+    return PREDICTION_OK;
+}
+
+prediction_status_t prediction_buffer_receive(prediction_buffer_t *buffer,
+                                              const uint8_t *src, size_t size)
+{
+    if (!buffer || !src || size < PREDICTION_HEADER_BYTES)
+        return PREDICTION_INVALID;
+    unsigned n = src[COUNT], width = src[WIDTH];
+    size_t stride = USER + width;
+    if (!n || n >= PREDICTION_WINDOW || width > PREDICTION_USER_BYTES ||
+        size != PREDICTION_HEADER_BYTES + n * stride)
+        return PREDICTION_INVALID;
+    uint16_t newest = read_pair(src);
+    unsigned gap = distance(buffer->last, newest);
+    if (!gap || gap >= HALF_RANGE)
+        return PREDICTION_STALE;
+    if (gap > PREDICTION_WINDOW)
+        return PREDICTION_FUTURE;
+    const uint8_t *p = src + PREDICTION_HEADER_BYTES;
+    prediction_status_t status = PREDICTION_STALE;
+    for (unsigned i = 0; i < n && i < gap; ++i, p += stride) {
+        prediction_command_t cmd = {
+            .tick = (uint16_t)(newest - i),
+            .forward = read_signed(p), .strafe = read_signed(p + STRAFE),
+            .yaw = read_signed(p + YAW), .pitch = read_signed(p + PITCH),
+            .buttons = read_pair(p + BUTTON_LO) | ((uint32_t)read_pair(p + BUTTON_HI) << WORD_BITS)
+        };
+        memcpy(cmd.user, p + USER, width);
+        if (prediction_buffer_put(buffer, cmd) == PREDICTION_OK)
+            status = PREDICTION_OK;
+    }
+    return status;
+}
+
+prediction_status_t prediction_sample(prediction_stats_t *stats, const prediction_t *client,
+                                      const prediction_buffer_t *server, double elapsed_s)
+{
+    if (!stats || (!client && !server) || !isfinite(elapsed_s) || elapsed_s <= 0)
+        return PREDICTION_INVALID;
+    uint64_t corrections = client ? client->corrections : 0;
+    double total = client ? client->total_error : 0;
+    if (corrections < stats->corrections || total < stats->total_error)
+        return PREDICTION_INVALID;
+    double count = (double)(corrections - stats->corrections);
+    stats->mean_error = count > 0 ? (total - stats->total_error) / count : 0;
+    stats->corrections_per_s = count / elapsed_s;
+    stats->corrections = corrections;
+    stats->total_error = total;
+    stats->repeats = server ? server->repeats : 0;
     return PREDICTION_OK;
 }
