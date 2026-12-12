@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "nn3d/ease.h"
 #include "nn3d/input.h"
 #include "nn3d/physics.h"
 
@@ -90,30 +89,11 @@ typedef struct {
     nn_ref_t node;
     nn_ref_t body;
     control_drive_t drive;
-    /* Mutable fields stay at the end so a local checkpoint includes them all. */
     bool jump_latched;
     control_buffer_t jump_buffer;
     size_t coyote_left;
     bool rising;
 } control_t;
-
-/* Local checkpoint for a dynamic body on a TRS root. Bindings and configuration
- * remain fixed during replay. Supply fresh input each tick. The root quaternion
- * carries look angles. Do not send this representation over the network. */
-typedef struct {
-    physics_body_t body;
-    nn_ref_t ref;
-    vec3_t position;
-    vec3_t scale;
-    quat_t rotation;
-    unsigned char runtime[sizeof(control_t) - offsetof(control_t, jump_latched)];
-} control_state_t;
-
-typedef struct {
-    vec3_t position; /* Interpolated position of the corrected root. */
-    float frequency_hz;
-    float dt_s;
-} control_frame_t;
 
 /* Set pending for the press and up to 'steps' subsequent calls. Clear remaining
  * when consumed. Returns CONTROL_ERR_ARG on NULL without changing the buffer or output. */
@@ -158,23 +138,5 @@ control_status_t control_latch(control_t *control);
  * Fails with CONTROL_ERR_ARG when unattached or dt_s is negative,
  * CONTROL_ERR_SCENE or CONTROL_ERR_PHYSICS when the target is gone. */
 control_status_t control_drive(control_t *control, float dt_s);
-
-/* Capture the body, active TRS and entire mutable controller tail. */
-control_status_t control_save(const control_t *control, control_state_t *out);
-
-/* Restore a local checkpoint only to its original live binding. Pending sensor
- * transitions and contact reports stay with the world. Refreshes scene matrices. */
-control_status_t control_restore(control_t *control, const control_state_t *state);
-
-/* Keep the old drawn position as a presentation offset after a correction.
- * Errors larger than snap_m clear the offset and its velocity. */
-control_status_t control_correct(ease_spring_vec_t *error, vec3_t drawn, vec3_t simulated,
-                                 float snap_m);
-
-/* Decay the offset on a separate display graph. Rejecting a nonfinite result
- * leaves the display and spring unchanged. Apply local holds to presentation only.
- * The authoritative and predicted fixed clocks must keep advancing together. */
-control_status_t control_present(const control_t *control, scene_t *display,
-                                 ease_spring_vec_t *error, control_frame_t frame);
 
 #endif /* NN_CONTROL_H */
