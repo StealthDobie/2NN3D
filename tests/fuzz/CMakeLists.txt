@@ -18,7 +18,12 @@ function(nn3d_add_fuzzer loader)
     add_dependencies(nn3d_fuzz_smoke "smoke_${target}")
 endfunction()
 
+nn3d_add_fuzzer(snapshot)
 nn3d_add_fuzzer(obj obj_result.c)
+nn3d_add_fuzzer(packet)
+# Reuse the GPU test's binary scene without duplicating it in the source tree.
+configure_file(../assets/gltf/block.glb corpus/gltf/block.glb COPYONLY)
+nn3d_add_fuzzer(gltf)
 
 foreach(parser IN ITEMS ws_handshake ws_frame)
     nn3d_add_fuzzer(${parser})

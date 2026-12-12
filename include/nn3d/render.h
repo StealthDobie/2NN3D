@@ -42,6 +42,7 @@ typedef enum { RENDER_TONE_ACES, RENDER_TONE_AGX, RENDER_TONE_NONE } render_tone
 
 /* Scene colours are linear RGB. light_dir points along the incoming sunlight.
  * Use independent nonnegative sun, ambient and sky intensities in relative units.
+ * Sun RGB and its product with intensity must be finite and nonnegative.
  * Values above one are allowed. Exposure is a linear multiplier, 1 for neutral, 0 for black.
  * The renderer applies exposure, the selected curve (ACES by default), sRGB encoding
  * and sub-step dither before any game post shader. Draw the HUD last, using sRGB colours. */
@@ -154,6 +155,7 @@ typedef struct {
     int32_t mesh_shadow_map;
     int32_t mesh_shadow_strength;
     int32_t mesh_shadow_bias;
+    int32_t mesh_shadow_filtered;
     int32_t mesh_mvp;
     int32_t mesh_normal;
     int32_t mesh_light;
@@ -197,7 +199,8 @@ void render_post_deinit(render_post_t *post);
 
 /* Draws the sky when the pass has one, then visible scene meshes, then
  * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, or an empty or oversized viewport.
+ * pass, scene, or camera, an empty or oversized viewport, an invalid light or
+ * exposure, an unknown tone curve or an uninitialized game post effect.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
@@ -221,7 +224,7 @@ render_status_t render_draw_hud_batch(renderer_t *renderer, hud_view_t view,
 const char *render_device_name(void);
 
 /* Diagnostic read of the current context's GL error flag. Consumes one pending error. */
-bool render_device_ok(void);
+bool render_device_is_ok(void);
 
 /* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
  * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */

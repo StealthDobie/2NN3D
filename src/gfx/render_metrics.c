@@ -58,13 +58,13 @@ bool render_timer_begin(renderer_t *renderer)
 
 bool render_measure_begin(renderer_t *renderer, render_timer_t *timer, perf_stage_t *sample)
 {
-    assert(timer != NULL && sample != NULL);
+    assert(renderer != NULL && timer != NULL && sample != NULL);
     if (!timer->probed)
         render_timer_probe(timer);
     if (timer->query == 0)
         return false;
     render_timer_poll(renderer, timer);
-    *sample = (perf_stage_t){timer->last_ns, timer->has_result};
+    *sample = (perf_stage_t){.ns = timer->last_ns, .available = timer->has_result};
     if (timer->pending)
         return false;
     glBeginQuery(RENDER_TIME_ELAPSED, timer->query);

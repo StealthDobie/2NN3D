@@ -25,14 +25,30 @@ typedef struct {
     int32_t height_px;
 } texture_t;
 
+/* Borrowed, tightly packed RGBA8 rows. Row order is preserved.
+ * Storage must span at least four bytes per pixel over both dimensions. */
+typedef struct {
+    const uint8_t *pixels;
+    size_t bytes;
+    int32_t width_px;
+    int32_t height_px;
+} texture_rgba8_t;
+
 /* Clears a GPU handle. Does not touch the device. */
 texture_t texture_empty(void);
 
 /* True when the handle names a texture object. */
 bool texture_is_live(texture_t texture);
 
+/* Upload RGBA8 rows in caller order without flipping the image. Storage is
+ * borrowed for this call. Release the resulting mipmapped texture with texture_deinit.
+ * Missing storage, invalid encoding or short data returns TEXTURE_ERR_ARG.
+ * Dimensions outside the loader's supported range return TEXTURE_ERR_LIMIT. */
+texture_status_t texture_upload_rgba(texture_t *out_texture, texture_rgba8_t image,
+                                     texture_space_t space);
+
 /* Loads an 8-bit image file as an RGBA 2D texture.
- * Fails with TEXTURE_ERR_ARG on a NULL argument, TEXTURE_ERR_DECODE when
+ * Fails with TEXTURE_ERR_ARG on a NULL argument or unknown space, TEXTURE_ERR_DECODE when
  * the file is unreadable, TEXTURE_ERR_LIMIT when a dimension is too large,
  * TEXTURE_ERR_GL when the device refuses the texture. */
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path,

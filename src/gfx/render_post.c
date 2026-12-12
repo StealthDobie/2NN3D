@@ -9,8 +9,8 @@
 
 #include "gl.h"
 #include "glsl.h"
-#include "render_post.h"
 #include "render_metrics.h"
+#include "render_post.h"
 #include "render_units.h"
 
 enum {
@@ -18,14 +18,6 @@ enum {
     RENDER_DETAIL_UNIT = 1,
     RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS
 };
-
-/* The source is always the preceding result unless the caller selected the original
- * display image. The destination is NULL only for the final full-size draw. */
-typedef struct {
-    const render_post_t *program;
-    uint32_t source;
-    const render_target_t *target;
-} render_link_t;
 
 /* The oversized triangle covers the viewport without an internal diagonal. */
 static const char RENDER_POST_VERTEX[] =
@@ -73,48 +65,105 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
 
 _Static_assert(RENDER_TONE_ACES == 0 && RENDER_TONE_AGX == 1, "GLSL tone selectors");
 
+/* A plan names the required outputs without allocating or discarding any attachments. */
+typedef struct {
+    int32_t width_px;
+    int32_t height_px;
+    bool floating;
+} render_request_t;
+
+/* The source is always the preceding result unless the caller selected the original
+ * display image. The destination is NULL only for the final full-size draw. */
+typedef struct {
+    const render_post_t *program;
+    uint32_t source;
+    const render_target_t *target;
+} render_link_t;
+
+/* Keep the previous float scene available if both replacement formats fail. */
+static render_status_t render_post_prepare_scene(renderer_t *renderer, const render_pass_t *pass);
+
+/* Collect scaled requests in downsample then reconstruction order. */
+static void render_collect_bloom(render_request_t *requests, size_t count,
+                                  const render_pass_t *pass);
+
+/* Combine a single level with the next higher resolution. */
+static GLuint render_upscale_level(renderer_t *renderer, GLuint source, size_t index,
+                                    float strength);
+
+/* Select the explicit game stage or the implicit full-resolution post stage. */
+static render_stage_t render_choose_stage(const render_pass_t *pass, size_t index);
+
+/* Count the optional legacy final effect with the ordered display stages. */
+static size_t render_count_stages(const render_pass_t *pass);
+
 /* Build bloom programs lazily on the first requested float-capable draw. */
-static render_status_t render_bloom_init(renderer_t *renderer);
+static render_status_t render_prepare_bloom(renderer_t *renderer);
 
 /* Prepare all intermediate targets before drawing into the scene. */
-static render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
+static render_status_t render_prepare_targets(renderer_t *renderer, const render_pass_t *pass);
 
-/* Acquire a matching unused texture by size and format, or fit a replacement at this slot. */
-static render_status_t render_pool_take(renderer_t *renderer, const render_pass_t *pass,
-                                        unsigned divisor, bool floating);
+/* Describe a scaled output, rounding each dimension up to at least one pixel. */
+static render_request_t render_plan_target(const render_pass_t *pass, uint32_t divisor,
+                                           bool floating);
+
+/* Reserve every reusable output before fitting replacements for the remaining requests. */
+static render_status_t render_fit_pool(renderer_t *renderer, const render_pass_t *pass,
+                                       const render_request_t *requests, size_t count);
+
+/* Exchange two target records without reallocating their attachments. */
+static void render_swap_targets(renderer_t *renderer, size_t left, size_t right);
+
+/* Reserve an exact size/format match before any new allocations. */
+static bool render_reserve_target(renderer_t *renderer, const bool *reserved, size_t slot,
+                              render_request_t size);
+
+/* Fit a single missing scaled output. Report attachment failures as RENDER_ERR_GL. */
+static render_status_t render_fit_output(renderer_t *renderer, const render_pass_t *pass,
+                                          size_t slot, render_request_t request);
+
+/* On a format change, keep the old attachment if the unused tail has room. */
+static void render_preserve_target(renderer_t *renderer, size_t slot, size_t count, bool floating);
 
 /* Count only allocated GL names, including partial allocations on a failed resize. */
-static size_t render_target_objects(const render_target_t *target);
+static size_t render_count_objects(const render_target_t *target);
 
 /* Retire every attachment of an allocated or partial framebuffer. */
 static void render_target_deinit(renderer_t *renderer, render_target_t *target);
 
 /* Reuse a complete target or replace it only after its new attachments validate. */
-static render_status_t render_target_fit(renderer_t *renderer, render_target_t *target,
-                                         const render_pass_t *pass, bool scene, bool floating);
+static render_status_t render_post_fit(renderer_t *renderer, render_target_t *target,
+                                         const render_pass_t *pass, bool floating);
 
 /* Create a linear or display attachment. Only the scene needs a depth buffer. */
 static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
                                             const render_pass_t *pass, bool scene);
 
 /* One non-overlapping asynchronous query per group, only in stage timing mode. */
-static bool render_group_begin(renderer_t *renderer, perf_post_group_t group);
+static bool render_begin_group(renderer_t *renderer, perf_post_group_t group);
 
 /* Reconstruct the linear scene from the five levels into the last bloom target. */
-static GLuint render_bloom(renderer_t *renderer, float strength);
+static GLuint render_draw_bloom(renderer_t *renderer, float strength);
+
+/* Submit game effects in order, starting after the active bloom targets. */
+static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
+                               GLuint destination, size_t next);
 
 /* Submit one data-defined display-space draw, setting the optional game uniforms. */
-static void render_game_link(renderer_t *renderer, const render_pass_t *pass,
+static void render_draw_link(renderer_t *renderer, const render_pass_t *pass,
                              render_link_t link, GLuint destination);
 
 /* Bind a target and its viewport for a fullscreen draw. */
-static void render_destination(const render_target_t *target);
+static void render_bind_destination(const render_target_t *target);
 
 /* Draw the currently bound fullscreen program, sampling one colour texture. */
-static void render_triangle(renderer_t *renderer, const render_post_t *post, GLuint texture);
+static void render_post_draw_triangle(renderer_t *renderer, const render_post_t *post,
+                                      GLuint texture);
 
 render_status_t render_output_init(renderer_t *renderer)
 {
+    if (renderer == NULL)
+        return RENDER_ERR_ARG;
     render_post_t *output = &renderer->output;
     render_status_t status = render_post_init(output, RENDER_OUTPUT_FRAGMENT);
     if (status != RENDER_OK)
@@ -160,167 +209,15 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
 {
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
-    bool floating = renderer->float_supported && !pass->force_rgba8;
-    render_target_t *scene = &renderer->scene_target;
-    render_status_t status = render_target_fit(renderer, scene, pass, true, floating);
-    if (floating && status != RENDER_OK) {
-        renderer->float_supported = false;
-        status = render_target_fit(renderer, scene, pass, true, false);
-    }
-    if (status == RENDER_OK && !scene->floating && !renderer->fallback_logged) {
-        fprintf(stderr, "Using RGBA8 scene colour (%s)\n",
-                pass->force_rgba8 ? "forced" : "RGBA16F unavailable");
-        renderer->fallback_logged = true;
-    }
+    render_status_t status = render_post_prepare_scene(renderer, pass);
     if (status == RENDER_OK)
-        status = render_prepare(renderer, pass);
+        status = render_prepare_targets(renderer, pass);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)*out_destination);
         return status;
     }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene->framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->scene_target.framebuffer);
     return RENDER_OK;
-}
-
-static render_status_t render_target_fit(renderer_t *renderer, render_target_t *target,
-                                         const render_pass_t *pass, bool scene, bool floating)
-{
-    if (target->width_px == pass->width_px && target->height_px == pass->height_px &&
-        target->floating == floating)
-        return RENDER_OK;
-    render_target_t replacement = {.floating = floating};
-    render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
-    if (status != RENDER_OK) {
-        render_target_deinit(renderer, &replacement);
-        return status;
-    }
-    render_target_deinit(renderer, target);
-    *target = replacement;
-    return RENDER_OK;
-}
-
-static render_status_t render_bloom_init(renderer_t *renderer)
-{
-    if (render_post_is_live(&renderer->upsample))
-        return RENDER_OK;
-    if (render_post_init(&renderer->downsample, GLSL_BLOOM_DOWN) != RENDER_OK)
-        return RENDER_ERR_SHADER;
-    if (render_post_init(&renderer->upsample, GLSL_BLOOM_UP) != RENDER_OK) {
-        render_post_deinit(&renderer->downsample);
-        return RENDER_ERR_SHADER;
-    }
-    shader_t up = renderer->upsample.shader;
-    renderer->first_level = shader_uniform(renderer->downsample.shader, "u_first");
-    renderer->detail_sampler = shader_uniform(up, "u_detail");
-    renderer->blend_weight = shader_uniform(up, "u_weight");
-    return RENDER_OK;
-}
-
-static render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
-{
-    renderer->pool_used = 0;
-    render_status_t status = RENDER_OK;
-    if (pass->env.bloom_strength > 0 && renderer->scene_target.floating) {
-        status = render_bloom_init(renderer);
-        for (unsigned i = 0; i < RENDER_BLOOM_STAGES && status == RENDER_OK; i++) {
-            unsigned level = i < RENDER_BLOOM_LEVELS ? i + 1 : RENDER_BLOOM_STAGES - i - 1;
-            status = render_pool_take(renderer, pass, 1u << level, true);
-        }
-    }
-    if (status == RENDER_OK && (pass->post != NULL || pass->stage_count != 0))
-        status = render_target_fit(renderer, &renderer->post_target, pass, false, false);
-    for (size_t i = 0; i < pass->stage_count && status == RENDER_OK; i++) {
-        if (i + 1 < pass->stage_count || pass->post != NULL)
-            status = render_pool_take(renderer, pass, pass->stages[i].divisor, false);
-    }
-    return status;
-}
-
-static render_status_t render_pool_take(renderer_t *renderer, const render_pass_t *pass,
-                                        unsigned divisor, bool floating)
-{
-    assert(renderer->pool_used < RENDER_POOL_TARGETS && divisor > 0);
-    render_pass_t size = *pass;
-    size.width_px = 1 + (pass->width_px - 1) / (int32_t)divisor;
-    size.height_px = 1 + (pass->height_px - 1) / (int32_t)divisor;
-    size_t index = renderer->pool_used;
-    render_target_t *target = &renderer->pool[index];
-    for (size_t i = index; i < RENDER_POOL_TARGETS; i++) {
-        render_target_t *entry = &renderer->pool[i];
-        if (entry->width_px == size.width_px && entry->height_px == size.height_px &&
-            entry->floating == floating) {
-            render_target_t swap = *target;
-            *target = *entry;
-            *entry = swap;
-            break;
-        }
-    }
-    render_status_t status = render_target_fit(renderer, target, &size, false, floating);
-    if (status == RENDER_OK)
-        renderer->pool_used++;
-    return status;
-}
-
-static bool render_group_begin(renderer_t *renderer, perf_post_group_t group)
-{
-    return renderer->stats.stages_requested &&
-           render_measure_begin(renderer, &renderer->stage_timers[group],
-                                &renderer->stats.stages[group]);
-}
-
-static void render_destination(const render_target_t *target)
-{
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target->framebuffer);
-    glViewport(0, 0, target->width_px, target->height_px);
-}
-
-static GLuint render_bloom(renderer_t *renderer, float strength)
-{
-    GLuint source = renderer->scene_target.color;
-    render_bind_program(renderer, renderer->downsample.shader);
-    for (size_t i = 0; i < RENDER_BLOOM_LEVELS; i++) {
-        render_destination(&renderer->pool[i]);
-        glUniform1i(renderer->first_level, i == 0);
-        render_triangle(renderer, &renderer->downsample, source);
-        source = renderer->pool[i].color;
-    }
-    render_bind_program(renderer, renderer->upsample.shader);
-    glUniform1i(renderer->detail_sampler, RENDER_DETAIL_UNIT);
-    for (size_t i = RENDER_BLOOM_LEVELS; i < RENDER_BLOOM_STAGES; i++) {
-        size_t level = RENDER_BLOOM_STAGES - i - 1;
-        GLuint detail = level ? renderer->pool[level - 1].color : renderer->scene_target.color;
-        /* Mean of all levels seen so far. The final pass mixes into the original HDR scene. */
-        float levels = (float)(RENDER_BLOOM_LEVELS - level);
-        glUniform1f(renderer->blend_weight, level ? levels / (levels + 1) : strength);
-        render_destination(&renderer->pool[i]);
-        glActiveTexture(GL_TEXTURE0 + RENDER_DETAIL_UNIT);
-        render_bind_texture(renderer, GL_TEXTURE_2D, detail);
-        render_triangle(renderer, &renderer->upsample, source);
-        source = renderer->pool[i].color;
-    }
-    glActiveTexture(GL_TEXTURE0 + RENDER_DETAIL_UNIT);
-    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
-    return source;
-}
-
-static void render_game_link(renderer_t *renderer, const render_pass_t *pass,
-                             render_link_t link, GLuint destination)
-{
-    int32_t width = pass->width_px, height = pass->height_px;
-    if (link.target != NULL) {
-        width = link.target->width_px;
-        height = link.target->height_px;
-        destination = link.target->framebuffer;
-    }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
-    glViewport(0, 0, width, height);
-    render_bind_program(renderer, link.program->shader);
-    if (link.program->resolution >= 0)
-        glUniform2f(link.program->resolution, (float)width, (float)height);
-    if (link.program->time >= 0)
-        glUniform1f(link.program->time, pass->time_s);
-    render_triangle(renderer, link.program, link.source);
 }
 
 void render_post_present(renderer_t *renderer, const render_pass_t *pass,
@@ -332,65 +229,35 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
     renderer->stats.stages_requested = pass->measure_stages;
     GLuint scene = renderer->scene_target.color;
     size_t next = 0;
-    if (pass->env.bloom_strength > 0 && renderer->scene_target.floating) {
-        bool timing = render_group_begin(renderer, PERF_BLOOM);
-        scene = render_bloom(renderer, pass->env.bloom_strength);
+    /* Only a complete bloom pyramid puts float targets first in the active chain. */
+    if (renderer->pool_used && renderer->pool[0].floating) {
+        bool timing = render_begin_group(renderer, PERF_BLOOM);
+        scene = render_draw_bloom(renderer, pass->env.bloom_strength);
         next = RENDER_BLOOM_STAGES;
         if (timing)
             render_timer_end(&renderer->stage_timers[PERF_BLOOM]);
     }
 
-    size_t count = pass->stage_count + (pass->post != NULL);
-    bool timing = render_group_begin(renderer, PERF_OUTPUT);
+    size_t count = render_count_stages(pass);
+    bool timing = render_begin_group(renderer, PERF_OUTPUT);
     GLuint target = count ? renderer->post_target.framebuffer : (GLuint)destination;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
     render_bind_program(renderer, renderer->output.shader);
     glUniform1f(renderer->output_exposure, pass->env.exposure);
     glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
-    render_triangle(renderer, &renderer->output, scene);
+    render_post_draw_triangle(renderer, &renderer->output, scene);
     if (timing)
         render_timer_end(&renderer->stage_timers[PERF_OUTPUT]);
 
-    if (count > 0) {
-        timing = render_group_begin(renderer, PERF_EFFECTS);
-        GLuint display = renderer->post_target.color;
-        GLuint previous = display;
-        for (size_t i = 0; i < count; i++) {
-            render_stage_t stage = i < pass->stage_count ? pass->stages[i] :
-                                   (render_stage_t){pass->post, RENDER_PREVIOUS, 1};
-            render_link_t link = {
-                .program = stage.program,
-                .source = stage.input == RENDER_DISPLAY ? display : previous,
-                .target = i + 1 == count ? NULL : &renderer->pool[next++]
-            };
-            render_game_link(renderer, pass, link, (GLuint)destination);
-            if (link.target != NULL)
-                previous = link.target->color;
-        }
-        if (timing)
-            render_timer_end(&renderer->stage_timers[PERF_EFFECTS]);
-    }
-    assert(next == renderer->pool_used);
+    if (count > 0)
+        render_draw_stages(renderer, pass, (GLuint)destination, next);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
 }
 
-static void render_triangle(renderer_t *renderer, const render_post_t *post, GLuint texture)
-{
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
-    render_bind_texture(renderer, GL_TEXTURE_2D, texture);
-    glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
-    /* A core profile needs a VAO even when every vertex comes from gl_VertexID. */
-    glBindVertexArray(renderer->line_vao);
-    glDrawArrays(GL_TRIANGLES, 0, RENDER_POST_TRIANGLE_VERTICES);
-    renderer->stats.draw_calls++;
-    renderer->stats.triangles++;
-    glBindVertexArray(0);
-    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
-}
-
 void render_output_deinit(renderer_t *renderer)
 {
+    assert(renderer != NULL);
     for (size_t i = 0; i < PERF_POST_GROUPS; i++)
         render_timer_deinit(&renderer->stage_timers[i]);
     for (size_t i = 0; i < RENDER_POOL_TARGETS; i++)
@@ -404,7 +271,321 @@ void render_output_deinit(renderer_t *renderer)
     assert(renderer->target_objects == 0);
 }
 
-static size_t render_target_objects(const render_target_t *target)
+static render_status_t render_post_prepare_scene(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer != NULL && pass != NULL);
+    bool floating = renderer->float_supported && !pass->force_rgba8;
+    render_target_t *scene = &renderer->scene_target;
+    render_status_t status = render_post_fit(renderer, scene, pass, floating);
+    if (floating && status != RENDER_OK) {
+        status = render_post_fit(renderer, scene, pass, false);
+        /* If both replacements fail, the old float target is still usable. */
+        if (status == RENDER_OK)
+            renderer->float_supported = false;
+    }
+    if (status == RENDER_OK && !scene->floating && !renderer->fallback_logged) {
+        fprintf(stderr, "Using RGBA8 scene colour (%s)\n",
+                pass->force_rgba8 ? "forced" : "RGBA16F unavailable");
+        renderer->fallback_logged = true;
+    }
+    return status;
+}
+
+static render_status_t render_post_fit(renderer_t *renderer, render_target_t *target,
+                                         const render_pass_t *pass, bool floating)
+{
+    assert(renderer != NULL && target != NULL && pass != NULL);
+    if (target->width_px == pass->width_px && target->height_px == pass->height_px &&
+        target->floating == floating)
+        return RENDER_OK;
+    bool scene = target == &renderer->scene_target;
+    render_target_t replacement = {.floating = floating};
+    render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
+    if (status != RENDER_OK) {
+        render_target_deinit(renderer, &replacement);
+        return status;
+    }
+    render_target_deinit(renderer, target);
+    *target = replacement;
+    return RENDER_OK;
+}
+
+static render_status_t render_prepare_bloom(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    if (render_post_is_live(&renderer->upsample))
+        return RENDER_OK;
+    render_status_t status = render_post_init(&renderer->downsample, GLSL_BLOOM_DOWN);
+    if (status != RENDER_OK)
+        return status;
+    status = render_post_init(&renderer->upsample, GLSL_BLOOM_UP);
+    if (status != RENDER_OK) {
+        render_post_deinit(&renderer->downsample);
+        return status;
+    }
+    shader_t up = renderer->upsample.shader;
+    renderer->first_level = shader_uniform(renderer->downsample.shader, "u_first");
+    renderer->detail_sampler = shader_uniform(up, "u_detail");
+    renderer->blend_weight = shader_uniform(up, "u_weight");
+    return RENDER_OK;
+}
+
+static render_status_t render_prepare_targets(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer != NULL && pass != NULL);
+    assert(pass->stage_count <= RENDER_GAME_STAGES);
+    renderer->pool_used = 0;
+    render_request_t requests[RENDER_POOL_TARGETS] = {0};
+    size_t count = 0;
+    render_status_t status = RENDER_OK;
+    if (pass->env.bloom_strength > 0 && renderer->scene_target.floating) {
+        status = render_prepare_bloom(renderer);
+        if (status != RENDER_OK)
+            return status;
+        count = RENDER_BLOOM_STAGES;
+        render_collect_bloom(requests, count, pass);
+    }
+    if (pass->post != NULL || pass->stage_count != 0) {
+        status = render_post_fit(renderer, &renderer->post_target, pass, false);
+        if (status != RENDER_OK)
+            return status;
+    }
+    for (size_t i = 0; i < pass->stage_count; i++) {
+        if (i + 1 < pass->stage_count || pass->post != NULL)
+            requests[count++] = render_plan_target(pass, pass->stages[i].divisor, false);
+    }
+    return render_fit_pool(renderer, pass, requests, count);
+}
+
+static void render_collect_bloom(render_request_t *requests, size_t count,
+                                  const render_pass_t *pass)
+{
+    assert(requests != NULL && pass != NULL && count == RENDER_BLOOM_STAGES);
+    for (size_t i = 0; i < count; ++i) {
+        size_t level = i < RENDER_BLOOM_LEVELS ? i + 1 : count - i - 1;
+        requests[i] = render_plan_target(pass, 1u << level, true);
+    }
+}
+
+static render_request_t render_plan_target(const render_pass_t *pass, uint32_t divisor,
+                                           bool floating)
+{
+    assert(divisor > 0);
+    return (render_request_t){
+        .width_px = 1 + (pass->width_px - 1) / (int32_t)divisor,
+        .height_px = 1 + (pass->height_px - 1) / (int32_t)divisor,
+        .floating = floating
+    };
+}
+
+static render_status_t render_fit_pool(renderer_t *renderer, const render_pass_t *pass,
+                                       const render_request_t *requests, size_t count)
+{
+    assert(renderer != NULL && requests != NULL && pass != NULL);
+    assert(count <= RENDER_POOL_TARGETS);
+    bool reserved[RENDER_POOL_TARGETS] = {false};
+    for (size_t i = 0; i < count; i++)
+        reserved[i] = render_reserve_target(renderer, reserved, i, requests[i]);
+
+    size_t skip = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (reserved[i] || (skip && requests[i].floating))
+            continue;
+        render_preserve_target(renderer, i, count, requests[i].floating);
+        render_status_t status = render_fit_output(renderer, pass, i, requests[i]);
+        if (status != RENDER_OK && !requests[i].floating)
+            return status;
+        if (status != RENDER_OK)
+            skip = RENDER_BLOOM_STAGES;
+    }
+    /* An incomplete optional pyramid leaves the HDR scene and game stages usable. */
+    if (skip) {
+        for (size_t i = skip; i < count; i++)
+            render_swap_targets(renderer, i - skip, i);
+    }
+    renderer->pool_used = count - skip;
+    return RENDER_OK;
+}
+
+static void render_swap_targets(renderer_t *renderer, size_t left, size_t right)
+{
+    assert(renderer != NULL && left < RENDER_POOL_TARGETS && right < RENDER_POOL_TARGETS);
+    render_target_t target = renderer->pool[left];
+    renderer->pool[left] = renderer->pool[right];
+    renderer->pool[right] = target;
+}
+
+static bool render_reserve_target(renderer_t *renderer, const bool *reserved, size_t slot,
+                              render_request_t size)
+{
+    assert(renderer != NULL && reserved != NULL && slot < RENDER_POOL_TARGETS);
+    for (size_t i = 0; i < RENDER_POOL_TARGETS; i++) {
+        const render_target_t *entry = &renderer->pool[i];
+        if (reserved[i] || entry->width_px != size.width_px ||
+            entry->height_px != size.height_px || entry->floating != size.floating)
+            continue;
+        render_swap_targets(renderer, slot, i);
+        return true;
+    }
+    return false;
+}
+
+static render_status_t render_fit_output(renderer_t *renderer, const render_pass_t *pass,
+                                          size_t slot, render_request_t request)
+{
+    assert(renderer != NULL && pass != NULL && slot < RENDER_POOL_TARGETS);
+    render_pass_t size = *pass;
+    size.width_px = request.width_px;
+    size.height_px = request.height_px;
+    return render_post_fit(renderer, &renderer->pool[slot], &size, request.floating);
+}
+
+static void render_preserve_target(renderer_t *renderer, size_t slot, size_t count, bool floating)
+{
+    assert(renderer != NULL && slot < count && count <= RENDER_POOL_TARGETS);
+    const render_target_t *old = &renderer->pool[slot];
+    if (!old->framebuffer || old->floating == floating)
+        return;
+    for (size_t i = count; i < RENDER_POOL_TARGETS; i++) {
+        if (!renderer->pool[i].framebuffer) {
+            render_swap_targets(renderer, slot, i);
+            return;
+        }
+    }
+}
+
+static bool render_begin_group(renderer_t *renderer, perf_post_group_t group)
+{
+    assert(renderer != NULL && group < PERF_POST_GROUPS);
+    return renderer->stats.stages_requested &&
+           render_measure_begin(renderer, &renderer->stage_timers[group],
+                                &renderer->stats.stages[group]);
+}
+
+static void render_bind_destination(const render_target_t *target)
+{
+    assert(target != NULL && target->framebuffer != 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target->framebuffer);
+    glViewport(0, 0, target->width_px, target->height_px);
+}
+
+static GLuint render_draw_bloom(renderer_t *renderer, float strength)
+{
+    assert(renderer != NULL && renderer->pool_used >= RENDER_BLOOM_STAGES);
+    GLuint source = renderer->scene_target.color;
+    render_bind_program(renderer, renderer->downsample.shader);
+    for (size_t i = 0; i < RENDER_BLOOM_LEVELS; i++) {
+        render_bind_destination(&renderer->pool[i]);
+        glUniform1i(renderer->first_level, i == 0);
+        render_post_draw_triangle(renderer, &renderer->downsample, source);
+        source = renderer->pool[i].color;
+    }
+    render_bind_program(renderer, renderer->upsample.shader);
+    glUniform1i(renderer->detail_sampler, RENDER_DETAIL_UNIT);
+    for (size_t i = RENDER_BLOOM_LEVELS; i < RENDER_BLOOM_STAGES; i++)
+        source = render_upscale_level(renderer, source, i, strength);
+    glActiveTexture(GL_TEXTURE0 + RENDER_DETAIL_UNIT);
+    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    return source;
+}
+
+static GLuint render_upscale_level(renderer_t *renderer, GLuint source, size_t index,
+                                    float strength)
+{
+    assert(renderer != NULL && source != 0);
+    assert(index >= RENDER_BLOOM_LEVELS && index < RENDER_BLOOM_STAGES);
+    size_t level = RENDER_BLOOM_STAGES - index - 1;
+    GLuint detail = level ? renderer->pool[level - 1].color : renderer->scene_target.color;
+    /* Mean of levels seen so far. The last pass mixes into the original HDR scene. */
+    float levels = (float)(RENDER_BLOOM_LEVELS - level);
+    glUniform1f(renderer->blend_weight, level ? levels / (levels + 1) : strength);
+    render_bind_destination(&renderer->pool[index]);
+    glActiveTexture(GL_TEXTURE0 + RENDER_DETAIL_UNIT);
+    render_bind_texture(renderer, GL_TEXTURE_2D, detail);
+    render_post_draw_triangle(renderer, &renderer->upsample, source);
+    return renderer->pool[index].color;
+}
+
+static void render_draw_link(renderer_t *renderer, const render_pass_t *pass,
+                             render_link_t link, GLuint destination)
+{
+    assert(renderer != NULL && pass != NULL);
+    assert(link.program != NULL);
+    int32_t width = pass->width_px;
+    int32_t height = pass->height_px;
+    const render_target_t *target = link.target;
+    if (target != NULL) {
+        width = target->width_px;
+        height = target->height_px;
+        destination = target->framebuffer;
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, destination);
+    glViewport(0, 0, width, height);
+    const render_post_t *program = link.program;
+    render_bind_program(renderer, program->shader);
+    if (program->resolution >= 0)
+        glUniform2f(program->resolution, (float)width, (float)height);
+    if (program->time >= 0)
+        glUniform1f(program->time, pass->time_s);
+    render_post_draw_triangle(renderer, link.program, link.source);
+}
+
+static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
+                               GLuint destination, size_t next)
+{
+    assert(renderer != NULL && pass != NULL && next <= renderer->pool_used);
+    bool timing = render_begin_group(renderer, PERF_EFFECTS);
+    size_t count = render_count_stages(pass);
+    GLuint display = renderer->post_target.color;
+    GLuint previous = display;
+    for (size_t i = 0; i < count; i++) {
+        render_stage_t stage = render_choose_stage(pass, i);
+        render_link_t link = {
+            .program = stage.program,
+            .source = stage.input == RENDER_DISPLAY ? display : previous,
+            .target = i + 1 == count ? NULL : &renderer->pool[next + i]
+        };
+        render_draw_link(renderer, pass, link, destination);
+        if (link.target != NULL)
+            previous = link.target->color;
+    }
+    if (timing)
+        render_timer_end(&renderer->stage_timers[PERF_EFFECTS]);
+    assert(next + count == renderer->pool_used + 1);
+}
+
+static render_stage_t render_choose_stage(const render_pass_t *pass, size_t index)
+{
+    assert(pass != NULL && index < render_count_stages(pass));
+    if (index < pass->stage_count)
+        return pass->stages[index];
+    return (render_stage_t){.program = pass->post, .input = RENDER_PREVIOUS, .divisor = 1};
+}
+
+static size_t render_count_stages(const render_pass_t *pass)
+{
+    assert(pass != NULL);
+    return pass->stage_count + (pass->post != NULL);
+}
+
+static void render_post_draw_triangle(renderer_t *renderer, const render_post_t *post,
+                                      GLuint texture)
+{
+    assert(renderer != NULL && post != NULL && texture != 0);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
+    render_bind_texture(renderer, GL_TEXTURE_2D, texture);
+    glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
+    /* A core profile needs a VAO even when every vertex comes from gl_VertexID. */
+    glBindVertexArray(renderer->line_vao);
+    glDrawArrays(GL_TRIANGLES, 0, RENDER_POST_TRIANGLE_VERTICES);
+    renderer->stats.draw_calls++;
+    renderer->stats.triangles++;
+    glBindVertexArray(0);
+    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+}
+
+static size_t render_count_objects(const render_target_t *target)
 {
     size_t names = target->framebuffer != 0;
     names += target->color != 0;
@@ -414,8 +595,10 @@ static size_t render_target_objects(const render_target_t *target)
 
 static void render_target_deinit(renderer_t *renderer, render_target_t *target)
 {
-    assert(target != NULL);
-    renderer->target_objects -= render_target_objects(target);
+    assert(renderer != NULL && target != NULL);
+    size_t owned = render_count_objects(target);
+    assert(renderer->target_objects >= owned);
+    renderer->target_objects -= owned;
     glDeleteFramebuffers(1, &target->framebuffer);
     glDeleteRenderbuffers(1, &target->depth);
     glDeleteTextures(1, &target->color);
@@ -425,12 +608,15 @@ static void render_target_deinit(renderer_t *renderer, render_target_t *target)
 static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
                                             const render_pass_t *pass, bool scene)
 {
-    int32_t width = pass->width_px, height = pass->height_px;
+    assert(renderer != NULL && pass != NULL);
+    int32_t width = pass->width_px;
+    int32_t height = pass->height_px;
+    assert(target != NULL && !target->framebuffer && !target->color && !target->depth);
     glGenFramebuffers(1, &target->framebuffer);
     glGenTextures(1, &target->color);
     if (scene)
         glGenRenderbuffers(1, &target->depth);
-    renderer->target_objects += render_target_objects(target);
+    renderer->target_objects += render_count_objects(target);
     if (target->framebuffer == 0 || target->color == 0 || (scene && target->depth == 0))
         return RENDER_ERR_GL;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target->framebuffer);
