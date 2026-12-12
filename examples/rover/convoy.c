@@ -99,8 +99,13 @@ static rover_status_t convoy_command(const convoy_t *convoy, prediction_command_
                                       const convoy_driver_t *driver);
 /* Present the selected driver's predicted state and the other driver's delayed replica. */
 static rover_status_t convoy_present(convoy_t *convoy);
-/* Project a borrowed planar pose onto the course terrain. */
-static rover_status_t convoy_place(demo_t *demo, size_t node, replica_pose_t pose);
+/* Sample both cars without advancing either clock. A seat switch replaces both endpoints. */
+static rover_status_t convoy_show(const convoy_t *convoy, bool switched);
+/* Project onto the terrain. Replace both endpoints on a seat change or teleport. */
+static rover_status_t convoy_place(const demo_t *demo, size_t node, replica_pose_t pose,
+                                   bool switched);
+/* Lift a planar position in place. A failed terrain sample leaves it unchanged. */
+static rover_status_t convoy_project(const demo_t *demo, vec3_t *position);
 /* Refresh per-second counters on one link. */
 static rover_status_t convoy_measure(convoy_driver_t *driver);
 
@@ -130,6 +135,9 @@ void convoy_destroy(convoy_t *convoy)
         return;
     for (size_t i = 0; i < CONVOY_DRIVERS; i++)
         convoy_link_deinit(&convoy->drivers[i].link);
+    /* Return the borrowed reset point to the first seat. */
+    if (convoy->active != 0)
+        convoy->demo->player.spawn = convoy->drivers[0].motion.spawn;
     free(convoy);
 }
 
@@ -161,19 +169,21 @@ rover_status_t convoy_step(convoy_t *convoy)
 
 void convoy_latch(convoy_t *convoy, const input_t *in)
 {
-    if (!convoy || !in)
+    if (!convoy || !in || convoy->status != ROVER_OK)
         return;
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         convoy->reset = true;
     if (!in->pressed[INPUT_KEY_TAB] || !convoy_is_live(convoy))
         return;
     convoy->active = 1 - convoy->active;
-    demo_t *demo = convoy->demo;
-    replica_pose_t pose = convoy->drivers[convoy->active].local;
-    scene_status_t status = scene_set_rotation_immediate(demo->host.scene, demo->player.node,
-                                                         pose.rotation);
-    if (status != SCENE_OK)
+    /* demo_reset may run before the next tick. Use this seat's spawn even then. */
+    vec3_t spawn = convoy->drivers[convoy->active].motion.spawn;
+    if (convoy_project(convoy->demo, &spawn) != ROVER_OK) {
         convoy->status = ROVER_ERR_STEP;
+        return;
+    }
+    convoy->demo->player.spawn = spawn;
+    convoy->status = convoy_show(convoy, true);
 }
 
 rover_status_t convoy_draw(const convoy_t *convoy, renderer_t *renderer, hud_view_t view)
@@ -502,38 +512,52 @@ static rover_status_t convoy_present(convoy_t *convoy)
         if (moved != CONTROL_OK)
             return ROVER_ERR_STEP;
     }
-    if (!convoy_is_live(convoy))
-        return ROVER_OK;
-    convoy_driver_t *driver = &convoy->drivers[convoy->active];
+    return convoy_is_live(convoy) ? convoy_show(convoy, false) : ROVER_OK;
+}
+
+static rover_status_t convoy_show(const convoy_t *convoy, bool switched)
+{
+    assert(convoy_is_live(convoy));
+    const demo_t *demo = convoy->demo;
+    const convoy_driver_t *driver = &convoy->drivers[convoy->active];
     replica_pose_t remote = {0};
     replica_status_t status = replica_sample(&driver->remote, &remote, CONVOY_PLAYBACK,
                                              driver->clock.estimate);
     if (status != REPLICA_OK)
         return ROVER_ERR_STEP;
-    ROVER_TRY(convoy_place(demo, demo->player.node, driver->local));
-    ROVER_TRY(convoy_place(demo, convoy->ghost, remote));
+    ROVER_TRY(convoy_place(demo, demo->player.node, driver->local, switched));
+    ROVER_TRY(convoy_place(demo, convoy->ghost, remote, switched));
     scene_t *scene = demo->host.scene;
     scene_status_t shown = scene_set_visible(scene, convoy->ghost, true);
     scene_update(scene);
     return shown == SCENE_OK ? ROVER_OK : ROVER_ERR_STEP;
 }
 
-static rover_status_t convoy_place(demo_t *demo, size_t node, replica_pose_t pose)
+static rover_status_t convoy_place(const demo_t *demo, size_t node, replica_pose_t pose,
+                                   bool switched)
 {
     assert(demo);
-    vec3_t position = pose.position;
-    float height = 0;
-    terrain_status_t status = terrain_surface_height(&demo->terrain, &height, position.x,
-                                                       position.z);
-    if (status != TERRAIN_OK)
-        return ROVER_ERR_STEP;
-    const physics_world_t *physics = demo->host.physics;
-    position.y = height + physics->bodies[demo->player.body].radius_m;
-    scene_status_t moved = scene_set_position(demo->host.scene, node, position);
+    scene_t *scene = demo->host.scene;
+    ROVER_TRY(convoy_project(demo, &pose.position));
+    const bool snap = switched || pose.teleport;
+    scene_status_t moved = snap ? scene_set_position_immediate(scene, node, pose.position)
+                                : scene_set_position(scene, node, pose.position);
     if (moved != SCENE_OK)
         return ROVER_ERR_STEP;
-    scene_status_t turned = scene_set_rotation(demo->host.scene, node, pose.rotation);
+    scene_status_t turned = snap ? scene_set_rotation_immediate(scene, node, pose.rotation)
+                                 : scene_set_rotation(scene, node, pose.rotation);
     return turned == SCENE_OK ? ROVER_OK : ROVER_ERR_STEP;
+}
+
+static rover_status_t convoy_project(const demo_t *demo, vec3_t *position)
+{
+    assert(demo && position);
+    float height = 0;
+    if (terrain_surface_height(&demo->terrain, &height, position->x, position->z) != TERRAIN_OK)
+        return ROVER_ERR_STEP;
+    const physics_world_t *physics = demo->host.physics;
+    position->y = height + physics->bodies[demo->player.body].radius_m;
+    return ROVER_OK;
 }
 
 static rover_status_t convoy_measure(convoy_driver_t *driver)
