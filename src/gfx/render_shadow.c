@@ -48,7 +48,7 @@ render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pas
     if (pass->env.shadow.strength == 0)
         return RENDER_OK;
     shadow_cfg_t cfg = pass->env.shadow;
-    uint32_t tile = cfg.size_px ? cfg.size_px : SHADOW_DEFAULT_SIZE;
+    uint32_t tile = shadow_tile_size(cfg);
     if (tile > INT32_MAX / RENDER_SHADOW_ATLAS_SIDE)
         return RENDER_ERR_ARG;
     render_status_t status = render_shadow_prepare(renderer, pass);
@@ -205,6 +205,11 @@ static void render_shadow_draw_casters(renderer_t *renderer, const scene_t *scen
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(RENDER_SHADOW_SLOPE_FACTOR, RENDER_SHADOW_DEPTH_UNITS);
     render_bind_program(renderer, renderer->line);
+    /* A fitted slice limits receivers, never the height of an up-light caster.
+     * Restore ordinary clipping for the fixed cube and the shared collider shader. */
+    if (count) {
+        glUniform1i(renderer->line_clamp_near, GL_TRUE);
+    }
     GLint side = renderer->shadow_tile_px;
     for (uint32_t layer = 0; layer < (count ? count : 1); ++layer) {
         mat4_t light = count ? renderer->shadow_fit.slices[layer].clip : renderer->shadow_clip;
@@ -212,6 +217,9 @@ static void render_shadow_draw_casters(renderer_t *renderer, const scene_t *scen
         GLint y = (GLint)(layer / RENDER_SHADOW_ATLAS_SIDE) * side;
         glViewport(x, y, side, side);
         render_shadow_draw_tile(renderer, scene, light, count != 0);
+    }
+    if (count) {
+        glUniform1i(renderer->line_clamp_near, GL_FALSE);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
 }
@@ -232,7 +240,7 @@ static void render_shadow_submit(renderer_t *renderer, const scene_node_t *node,
         !texture_is_live(node->texture))
         return;
     mat4_t clip = mat_mul(light, node->world);
-    if (fitted && !mat_is_sphere_visible(clip, node->mesh.radius_m))
+    if (fitted && !mat_is_sphere_visible_near_clamped(clip, node->mesh.radius_m))
         return;
     glUniformMatrix4fv(renderer->line_mvp, 1, GL_FALSE, clip.m);
     mesh_draw(node->mesh);

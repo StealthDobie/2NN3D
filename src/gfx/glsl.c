@@ -131,9 +131,11 @@ const char GLSL_SKY_FRAG[] =
 const char GLSL_LINE_VERT[] =
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp;\n"
+    "uniform bool u_clamp_near;\n"
     "void main()\n"
     "{\n"
     "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
     "}\n";
 
 const char GLSL_LINE_FRAG[] =

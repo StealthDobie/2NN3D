@@ -63,6 +63,9 @@ static bool gpu_check_caster_stats(const perf_render_t *total, const perf_render
 /* A wider chase lens must expand a fitted tile without changing its depth interval. */
 static gpu_status_t gpu_check_moving_lens(game_t *game);
 
+/* A high block casts into a fitted tile but lies outside the original fixed cube. */
+static gpu_status_t gpu_check_high_caster(game_t *game);
+
 /* Count submissions with the ridge in only the far tile or outside all tiles. */
 static gpu_status_t gpu_check_culling(game_t *game, float ridge_z_m, uint64_t ridge_draws);
 
@@ -367,7 +370,14 @@ static gpu_status_t gpu_check_cascades(game_t *game)
         if (status != GPU_OK)
             return status;
     }
-    gpu_status_t status = gpu_check_moving_lens(game);
+    gpu_status_t status = gpu_raise_block(game);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_check_high_caster(game);
+    scene_update(&game->scene);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_check_moving_lens(game);
     if (status != GPU_OK)
         return status;
     status = gpu_check_culling(game, GPU_LAST_TILE_Z_M, 1);
@@ -386,14 +396,43 @@ static void gpu_move_fixture(scene_t *scene, int32_t offset_m)
     }
 }
 
+static gpu_status_t gpu_check_high_caster(game_t *game)
+{
+    assert(game != NULL && game->cascade_count == SHADOW_MAX_CASCADES);
+    gpu_status_t status = gpu_capture(game, &game->baseline, GPU_OFF, 1);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_capture(game, &game->candidate, GPU_SHADOW, 1);
+    if (status != GPU_OK)
+        return status;
+    size_t sample = GPU_SHADOW_Y * GPU_WIDTH + GPU_SHADOW_X;
+    bool clear = !memcmp(game->baseline.pixels[sample], game->candidate.pixels[sample], GPU_RGBA);
+    unsigned effects = GPU_SHADOW | GPU_CASCADES | GPU_DEFAULT_TILE;
+    status = gpu_capture(game, &game->candidate, effects, 1);
+    if (status != GPU_OK)
+        return status;
+    bool resized = game->renderer.shadow_atlas_px == SHADOW_DEFAULT_SIZE * 2;
+    bool shadow = gpu_check_shadow(game, 1, false);
+    bool passed = gpu_report("caster 200 m up-light", clear && shadow, sample);
+    bool atlas = gpu_report("default tile atlas width", resized,
+                            (size_t)game->renderer.shadow_atlas_px);
+    return passed && atlas ? GPU_OK : GPU_ERR_PICTURE;
+}
+
 static gpu_status_t gpu_check_moving_lens(game_t *game)
 {
     assert(game != NULL && game->cascade_count == SHADOW_MAX_CASCADES);
+    gpu_status_t status = gpu_draw_scene(game, GPU_SHADOW | GPU_CASCADES, 1);
+    if (status != GPU_OK)
+        return status;
+    bool resized = game->renderer.shadow_atlas_px == SHADOW_DEFAULT_SIZE;
+    if (!gpu_report("restored atlas width", resized, (size_t)game->renderer.shadow_atlas_px))
+        return GPU_ERR_PICTURE;
     shadow_slice_t before = game->renderer.shadow_fit.slices[0];
     camera_t original = game->camera;
     game->camera.cfg.motion.motion_scale = 1;
     game->camera.motion.fov_rad = GPU_FOV_GAIN_RAD;
-    gpu_status_t status = gpu_draw_scene(game, GPU_SHADOW | GPU_CASCADES, 1);
+    status = gpu_draw_scene(game, GPU_SHADOW | GPU_CASCADES, 1);
     game->camera = original;
     if (status != GPU_OK)
         return status;

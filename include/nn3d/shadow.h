@@ -29,7 +29,8 @@ typedef struct {
     /* Zero cascades keeps the original fixed cube. Otherwise follow a rigid camera,
      * covering near_m through distance_m with 2 to 4 square tiles. split_blend mixes
      * uniform (0) and logarithmic (1) intervals. size_px is per tile, zero uses 1024.
-     * The atlas needs two tile widths on each axis. Bias scales with texel size. */
+     * The atlas needs two tile widths on each axis. Nonzero sizes must be at
+     * least four pixels. Bias scales with texel size. */
     uint32_t cascades;
     uint32_t size_px;
     float distance_m;
@@ -55,8 +56,12 @@ typedef struct {
     mat4_t world;
 } shadow_camera_t;
 
-/* Snap each view slice to its own light grid. Extend the depth volume two radii
- * toward the light. camera.world must be rigid. Distance must lie above near_m
+/* Resolve the width of one shadow map in pixels. Zero selects the default. */
+uint32_t shadow_tile_size(shadow_cfg_t cfg);
+
+/* Snap each view slice to its own light grid. The near half of the depth range
+ * is reserved for up-light casters. The renderer clamps more distant casters
+ * at the near plane. camera.world must be rigid. Distance must lie above near_m
  * and at or below far_m. Invalid inputs or unrepresentable slices return
  * SHADOW_ERR_ARG without changing out. Only the first cfg.cascades entries are live. */
 shadow_status_t shadow_fit(shadow_fit_t *out, shadow_cfg_t cfg, vec3_t light_dir,

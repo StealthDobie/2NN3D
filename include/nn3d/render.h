@@ -127,6 +127,7 @@ typedef struct {
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;
+    int32_t line_clamp_near;
     int32_t line_color;
     uint32_t line_vao;
     uint32_t line_vbo;

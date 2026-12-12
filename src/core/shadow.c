@@ -11,7 +11,6 @@ enum {
     SHADOW_GUARD_TEXELS = 2
 };
 static const float SHADOW_ORTHOGONAL_EPS = 0.0001f;
-static const float SHADOW_PI = 3.141592654f;
 static const float SHADOW_HALF = 0.5f;
 static const float SHADOW_DIAMETER = 2.0f;
 
@@ -24,6 +23,12 @@ typedef struct {
     float diagonal_sq;
     float pixels;
 } shadow_grid_t;
+
+/* True for a representable, finite fixed volume. */
+static bool shadow_is_valid_cube(shadow_cfg_t cfg);
+
+/* True for a supported partition of a positive shadow distance. */
+static bool shadow_is_valid_partition(shadow_cfg_t cfg);
 
 /* Set up the light frame for a usable light direction. */
 static shadow_status_t shadow_prepare_grid(shadow_grid_t *grid, vec3_t light_dir);
@@ -47,18 +52,23 @@ static bool shadow_is_rigid(mat4_t world);
 /* True when every component is finite. */
 static bool shadow_is_finite(mat4_t matrix);
 
+uint32_t shadow_tile_size(shadow_cfg_t cfg)
+{
+    return cfg.size_px ? cfg.size_px : SHADOW_DEFAULT_SIZE;
+}
+
 shadow_status_t shadow_fit(shadow_fit_t *out, shadow_cfg_t cfg, vec3_t light_dir,
                            shadow_camera_t camera)
 {
     mat_perspective_t lens = camera.lens;
     if (out == NULL || !cfg.cascades || !shadow_is_valid(cfg, light_dir) ||
-        cfg.distance_m <= lens.near_m || cfg.distance_m > lens.far_m)
+        cfg.distance_m > lens.far_m)
         return SHADOW_ERR_ARG;
     shadow_grid_t grid = {0};
     shadow_status_t status = shadow_prepare_grid(&grid, light_dir);
     if (status != SHADOW_OK)
         return status;
-    status = shadow_set_lens(&grid, camera, cfg.size_px);
+    status = shadow_set_lens(&grid, camera, shadow_tile_size(cfg));
     if (status != SHADOW_OK)
         return status;
     shadow_fit_t fit = {0};
@@ -78,22 +88,13 @@ bool shadow_is_valid(shadow_cfg_t cfg, vec3_t light_dir)
         return false;
     if (!isfinite(cfg.bias) || cfg.bias < 0 || cfg.bias > 1)
         return false;
-    if (cfg.size_px && cfg.size_px < SHADOW_MIN_TILE_PX)
+    if (shadow_tile_size(cfg) < SHADOW_MIN_TILE_PX)
         return false;
-    if (cfg.cascades) {
-        if (cfg.cascades < SHADOW_MIN_CASCADES || cfg.cascades > SHADOW_MAX_CASCADES ||
-            !isfinite(cfg.distance_m) || cfg.distance_m <= 0 ||
-            !isfinite(cfg.split_blend) || cfg.split_blend < 0 || cfg.split_blend > 1)
-            return false;
-    } else {
-        if (!isfinite(cfg.radius_m) || cfg.radius_m <= 0 || !isfinite(1 / cfg.radius_m))
-            return false;
-        if (!isfinite(cfg.center.x) || !isfinite(cfg.center.y) || !isfinite(cfg.center.z))
-            return false;
-    }
     vec3_t direction = vec_normalize(light_dir);
     float length_sq = vec_dot(direction, direction);
-    return isfinite(length_sq) && length_sq > 0;
+    if (!isfinite(length_sq) || length_sq <= 0)
+        return false;
+    return cfg.cascades ? shadow_is_valid_partition(cfg) : shadow_is_valid_cube(cfg);
 }
 
 shadow_status_t shadow_projection(mat4_t *out, shadow_cfg_t cfg, vec3_t light_dir)
@@ -111,6 +112,23 @@ shadow_status_t shadow_projection(mat4_t *out, shadow_cfg_t cfg, vec3_t light_di
     return SHADOW_OK;
 }
 
+static bool shadow_is_valid_cube(shadow_cfg_t cfg)
+{
+    if (!isfinite(cfg.radius_m) || cfg.radius_m <= 0 || !isfinite(1 / cfg.radius_m))
+        return false;
+    return isfinite(cfg.center.x) && isfinite(cfg.center.y) && isfinite(cfg.center.z);
+}
+
+static bool shadow_is_valid_partition(shadow_cfg_t cfg)
+{
+    assert(cfg.cascades != 0);
+    if (cfg.cascades < SHADOW_MIN_CASCADES || cfg.cascades > SHADOW_MAX_CASCADES)
+        return false;
+    if (!isfinite(cfg.distance_m) || cfg.distance_m <= 0)
+        return false;
+    return cfg.split_blend >= 0 && cfg.split_blend <= 1;
+}
+
 static shadow_status_t shadow_prepare_grid(shadow_grid_t *grid, vec3_t light_dir)
 {
     assert(grid != NULL);
@@ -125,10 +143,9 @@ static shadow_status_t shadow_set_lens(shadow_grid_t *grid, shadow_camera_t came
                                        uint32_t size_px)
 {
     assert(grid != NULL);
-    assert(size_px == 0 || size_px >= SHADOW_MIN_TILE_PX);
+    assert(size_px >= SHADOW_MIN_TILE_PX);
     mat_perspective_t lens = camera.lens;
-    if (!shadow_is_rigid(camera.world) || !isfinite(lens.aspect) ||
-        !(lens.fov_y_rad < SHADOW_PI) || !isfinite(lens.far_m))
+    if (!shadow_is_rigid(camera.world) || lens.fov_y_rad >= MAT_PI)
         return SHADOW_ERR_ARG;
     mat4_t projection = {0};
     mat_status_t status = mat_perspective(&projection, lens);
@@ -143,13 +160,13 @@ static shadow_status_t shadow_set_lens(shadow_grid_t *grid, shadow_camera_t came
     float half_y = 1 / scale_y;
     grid->diagonal_sq = half_x * half_x + half_y * half_y;
     grid->camera = camera.world;
-    grid->pixels = (float)(size_px ? size_px : SHADOW_DEFAULT_SIZE);
+    grid->pixels = (float)size_px;
     return SHADOW_OK;
 }
 
 static void shadow_set_ranges(shadow_fit_t *fit, shadow_cfg_t cfg, float near_m)
 {
-    assert(fit != NULL && near_m > 0 && cfg.distance_m > near_m);
+    assert(fit != NULL && near_m > 0 && cfg.distance_m > 0);
     assert(cfg.cascades >= SHADOW_MIN_CASCADES && cfg.cascades <= SHADOW_MAX_CASCADES);
     /* Form a geometric progression. Blend the positive contributions directly
      * to retain precision when the uniform interval dwarfs the near plane. */
@@ -173,6 +190,8 @@ static shadow_status_t shadow_fit_slice(shadow_slice_t *slice, const shadow_grid
 {
     assert(slice != NULL && grid != NULL);
     assert(grid->pixels >= (float)SHADOW_MIN_TILE_PX);
+    /* This rejects distance at or below the camera near plane as well as
+     * individual intervals collapsed by rounding. */
     if (!(slice->far_m > slice->near_m))
         return SHADOW_ERR_ARG;
     float depth = 0;
@@ -187,7 +206,8 @@ static shadow_status_t shadow_fit_slice(shadow_slice_t *slice, const shadow_grid
     vec3_t center = mat_mul_dir(grid->view, eye);
     center.x = roundf(center.x / texel) * texel;
     center.y = roundf(center.y / texel) * texel;
-    /* Light looks along -Z. Extend only the caster side of the receiver cube. */
+    /* Light looks along -Z. Keep receivers in the far half of the depth range
+     * so even a caster clamped to the near plane remains in front of them. */
     center.z += radius;
     /* The shared light frame has no translation, so its first three columns stay fixed. */
     mat4_t view = mat_replace_translation(grid->view, vec_sub(vec_zero(), center));
