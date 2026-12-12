@@ -1,6 +1,7 @@
 /* render.c: draws the sky, the scene meshes, and collider lines. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -82,8 +83,14 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
 
-/* Rejects a missing pass, scene or camera, or an invalid viewport. */
+/* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
+
+/* True for a finite nonnegative light component or gain. */
+static bool render_is_light_value(float value);
+
+/* Require finite radiance after combining the sun colour and intensity. */
+static bool render_is_sun_valid(const render_env_t *env);
 
 /* Maps a camera failure onto RENDER_ERR_CAMERA. */
 static render_status_t render_from_camera(camera_status_t status);
@@ -211,7 +218,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     return status;
 }
 
-bool render_device_ok(void)
+bool render_device_is_ok(void)
 {
     return glGetError() == GL_NO_ERROR;
 }
@@ -296,6 +303,7 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
+    renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
     renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
@@ -344,10 +352,8 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     const render_env_t *env = &pass->env;
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
-        !isfinite(env->exposure) || env->exposure < 0 ||
-        !isfinite(env->sun_intensity) || env->sun_intensity < 0 ||
-        !isfinite(env->sky_intensity) || env->sky_intensity < 0 ||
-        !isfinite(env->ambient) || env->ambient < 0 ||
+        !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
+        !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
@@ -357,6 +363,24 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
     return RENDER_OK;
+}
+
+static bool render_is_light_value(float value)
+{
+    return isfinite(value) && value >= 0;
+}
+
+static bool render_is_sun_valid(const render_env_t *env)
+{
+    assert(env != NULL);
+    vec3_t color = env->sun_color;
+    if (!render_is_light_value(env->sun_intensity) || !render_is_light_value(color.x) ||
+        !render_is_light_value(color.y) || !render_is_light_value(color.z))
+        return false;
+    /* Promote before the multiply so the validation itself cannot overflow. */
+    double intensity = env->sun_intensity;
+    return color.x * intensity <= FLT_MAX && color.y * intensity <= FLT_MAX &&
+           color.z * intensity <= FLT_MAX;
 }
 
 static render_status_t render_from_camera(camera_status_t status)
@@ -389,6 +413,7 @@ static void render_clear(vec3_t color)
 static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t view,
                        mat4_t projection)
 {
+    assert(renderer != NULL && pass != NULL && pass->sky != NULL);
     mat4_t view_proj = mat_mul(projection, render_view_rotation(view));
 
     glDepthMask(GL_FALSE);

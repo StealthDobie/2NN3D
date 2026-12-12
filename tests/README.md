@@ -4,6 +4,16 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
+The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
+At each viewport size the harness checks that only filtered edges contain partially shaded
+pixels, open slopes stay clear and zero strength bypasses shadows even with filtering selected.
+
+The output check loads the same grey bytes as sRGB and linear data. It compares exposure,
+direct and ambient highlights, ACES and AgX before and after forcing the 8-bit path.
+A scene target without floating point clips values above one before tone mapping.
+A nonfinite sun or a direct radiance outside the float range must fail before drawing.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel
@@ -43,6 +53,18 @@ OBJ cases. To retain a regression, add the smallest representative OBJ there wit
 or `.reject.obj` suffix. Normal CTest discovers the file and checks the expected parse outcome.
 Add a future loader with `nn3d_add_fuzzer` in `tests/fuzz/CMakeLists.txt` and give it its own
 corpus. The single CI fuzz step runs each registered target for about 30 seconds.
+
+## glTF scene checks
+
+The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
+all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
+loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
+base-colour factor matches the original block tint in the existing llvmpipe golden.
+
+To run the in-memory glTF loader through libFuzzer, configure the Clang build above
+and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies the binary
+block from `tests/assets/gltf/` into the build directory alongside the generated inputs.
+The self-contained JSON triangle lives in `tests/fuzz/corpus/gltf/`.
 
 ## Fixed-step replay
 
