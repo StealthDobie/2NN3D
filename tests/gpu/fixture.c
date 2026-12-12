@@ -55,6 +55,7 @@ gpu_status_t gpu_fixture_init(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
+    game->cascade_count = SHADOW_MAX_CASCADES;
     if (window_create(&game->window, GPU_WINDOW) != WINDOW_OK)
         return GPU_ERR_WINDOW;
     int32_t width = 0;
@@ -126,7 +127,7 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
         .width_px = GPU_WIDTH / (int32_t)divisor, .height_px = GPU_HEIGHT / (int32_t)divisor
     };
     if (effects & GPU_CASCADES) {
-        pass.env.shadow.cascades = SHADOW_MAX_CASCADES;
+        pass.env.shadow.cascades = game->cascade_count;
         pass.env.shadow.size_px = GPU_TILE_PX;
         pass.env.shadow.distance_m = GPU_SHADOW_DISTANCE_M;
         pass.env.shadow.split_blend = GPU_SPLIT_BLEND;

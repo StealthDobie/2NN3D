@@ -43,6 +43,9 @@ static const gpu_patch_t GPU_CREST = { .x = 52, .y = 99, .width = 42, .height = 
 /* The block's shadow crosses this uniformly lit patch to the right of the block. */
 static const gpu_patch_t GPU_EDGE = { .x = 174, .y = 76, .width = 44, .height = 32 };
 static const vec3_t GPU_LUMA = { 0.2126f, 0.7152f, 0.0722f };
+static const float GPU_FOV_GAIN_RAD = 0.25f;
+static const float GPU_LAST_TILE_Z_M = -50;
+static const float GPU_OUTSIDE_Z_M = -200;
 
 /* Compare identical receivers before and after translating the entire view. */
 static gpu_status_t gpu_check_cascades(game_t *game);
@@ -54,7 +57,14 @@ static void gpu_move_fixture(scene_t *scene, int32_t offset_m);
 static gpu_status_t gpu_check_tiles(game_t *game);
 
 /* Both fixture meshes intersect every slice. Report the caster-only cost. */
-static bool gpu_check_caster_stats(const perf_render_t *total, const perf_render_t *visible);
+static bool gpu_check_caster_stats(const perf_render_t *total, const perf_render_t *visible,
+                                   uint32_t count);
+
+/* A wider chase lens must expand a fitted tile without changing its depth interval. */
+static gpu_status_t gpu_check_moving_lens(game_t *game);
+
+/* Count submissions with the ridge in only the far tile or outside all tiles. */
+static gpu_status_t gpu_check_culling(game_t *game, float ridge_z_m, uint64_t ridge_draws);
 
 /* Zero strength must skip debug tint as well as every caster draw. */
 static gpu_status_t gpu_check_tint(game_t *game);
@@ -293,7 +303,7 @@ static gpu_status_t gpu_check_tiles(game_t *game)
         if (status != GPU_OK)
             return status;
         bool filtered = (modes[i] & GPU_FILTER) != 0;
-        bool counts = gpu_check_caster_stats(&game->renderer.stats, &visible);
+        bool counts = gpu_check_caster_stats(&game->renderer.stats, &visible, game->cascade_count);
         bool receivers = gpu_check_shadow(game, 1, filtered);
         if (!counts || !receivers)
             return GPU_ERR_PICTURE;
@@ -301,16 +311,18 @@ static gpu_status_t gpu_check_tiles(game_t *game)
     return gpu_check_tint(game);
 }
 
-static bool gpu_check_caster_stats(const perf_render_t *total, const perf_render_t *visible)
+static bool gpu_check_caster_stats(const perf_render_t *total, const perf_render_t *visible,
+                                   uint32_t count)
 {
     assert(total != NULL && visible != NULL);
+    assert(count >= SHADOW_MIN_CASCADES && count <= SHADOW_MAX_CASCADES);
     if (total->draw_calls < visible->draw_calls || total->triangles < visible->triangles)
         return false;
     uint64_t draws = total->draw_calls - visible->draw_calls;
     uint64_t triangles = total->triangles - visible->triangles;
-    printf("Cascade casters: %" PRIu64 " draws, %" PRIu64 " triangles\n", draws, triangles);
-    return draws == SHADOW_MAX_CASCADES * visible->draw_calls &&
-           triangles == SHADOW_MAX_CASCADES * visible->triangles;
+    printf("%" PRIu32 " cascade tiles, %" PRIu64 " caster draws, %" PRIu64 " triangles\n",
+           count, draws, triangles);
+    return draws == count * visible->draw_calls && triangles == count * visible->triangles;
 }
 
 static gpu_status_t gpu_check_tint(game_t *game)
@@ -339,6 +351,13 @@ static gpu_status_t gpu_check_tint(game_t *game)
 static gpu_status_t gpu_check_cascades(game_t *game)
 {
     assert(game != NULL);
+    for (uint32_t count = SHADOW_MIN_CASCADES; count < SHADOW_MAX_CASCADES; count++) {
+        game->cascade_count = count;
+        gpu_status_t status = gpu_check_tiles(game);
+        game->cascade_count = SHADOW_MAX_CASCADES;
+        if (status != GPU_OK)
+            return status;
+    }
     static const int32_t offsets_m[] = {0, 200, 512, -1024};
     for (size_t i = 0; i < sizeof(offsets_m) / sizeof(offsets_m[0]); i++) {
         printf("Cascade offset %" PRId32 " m\n", offsets_m[i]);
@@ -348,7 +367,13 @@ static gpu_status_t gpu_check_cascades(game_t *game)
         if (status != GPU_OK)
             return status;
     }
-    return GPU_OK;
+    gpu_status_t status = gpu_check_moving_lens(game);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_check_culling(game, GPU_LAST_TILE_Z_M, 1);
+    if (status != GPU_OK)
+        return status;
+    return gpu_check_culling(game, GPU_OUTSIDE_Z_M, 0);
 }
 
 static void gpu_move_fixture(scene_t *scene, int32_t offset_m)
@@ -359,4 +384,47 @@ static void gpu_move_fixture(scene_t *scene, int32_t offset_m)
         scene_node_t *node = &scene->nodes[i];
         node->world = mat_mul(shift, node->world);
     }
+}
+
+static gpu_status_t gpu_check_moving_lens(game_t *game)
+{
+    assert(game != NULL && game->cascade_count == SHADOW_MAX_CASCADES);
+    shadow_slice_t before = game->renderer.shadow_fit.slices[0];
+    camera_t original = game->camera;
+    game->camera.cfg.motion.motion_scale = 1;
+    game->camera.motion.fov_rad = GPU_FOV_GAIN_RAD;
+    gpu_status_t status = gpu_draw_scene(game, GPU_SHADOW | GPU_CASCADES, 1);
+    game->camera = original;
+    if (status != GPU_OK)
+        return status;
+    shadow_slice_t after = game->renderer.shadow_fit.slices[0];
+    bool wider = after.radius_m > before.radius_m && after.far_m == before.far_m;
+    return gpu_report("chase field of view widens shadow tiles", wider, game->cascade_count)
+        ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_check_culling(game_t *game, float ridge_z_m, uint64_t ridge_draws)
+{
+    assert(game != NULL && game->cascade_count == SHADOW_MAX_CASCADES);
+    assert(ridge_draws <= 1);
+    size_t ridge = NN_NONE;
+    scene_status_t found = scene_resolve_ref(&game->scene, &ridge, game->ground);
+    if (found != SCENE_OK)
+        return GPU_ERR_SCENE;
+    game->scene.nodes[ridge].world = mat_translate(vec_make(0, 0, ridge_z_m));
+    gpu_status_t status = gpu_draw_scene(game, GPU_OFF, 1);
+    uint64_t visible = game->renderer.stats.draw_calls;
+    if (status == GPU_OK)
+        status = gpu_draw_scene(game, GPU_SHADOW | GPU_CASCADES, 1);
+    scene_update(&game->scene);
+    if (status != GPU_OK)
+        return status;
+    /* The block remains inside all four caster volumes. */
+    uint64_t total = game->renderer.stats.draw_calls;
+    if (total < visible)
+        return GPU_ERR_PICTURE;
+    uint64_t expected = SHADOW_MAX_CASCADES + ridge_draws;
+    bool passed = gpu_report("caster draws with culled ridge", total - visible == expected,
+                             (size_t)(total - visible));
+    return passed ? GPU_OK : GPU_ERR_PICTURE;
 }

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 
+#include "nn3d/camera.h"
 #include "nn3d/shadow.h"
 #include "test.h"
 
@@ -17,6 +18,7 @@ static const float TEST_SHADOW_HALF = 0.5f;
 static const float TEST_SHADOW_MOVE = 0.8f;
 static const float TEST_SHADOW_PITCH = 0.1f;
 static const float TEST_SHADOW_ROLL = -0.5f;
+static const float TEST_SHADOW_FOV_GAIN_RAD = 0.4f;
 static const float TEST_SHADOW_TEXEL_EPS = 0.001f;
 static const double TEST_SHADOW_SPLIT_EPS = 1e-6;
 static const vec3_t TEST_SHADOW_EYE = {.x = -200, .y = 40, .z = 300};
@@ -46,6 +48,9 @@ static void test_shadow_range(shadow_cfg_t cfg, shadow_camera_t camera);
 
 /* A turn leaves extents fixed and a sub-texel move crosses at most one grid cell. */
 static void test_shadow_grid(void);
+
+/* Frustum corners must follow the current speed-dependent perspective. */
+static void test_shadow_motion(void);
 
 /* Verify one displacement in units of the original cascade's texel. */
 static void test_shadow_move(const shadow_slice_t *slice, size_t index);
@@ -80,6 +85,7 @@ void test_shadow_run(void)
         }
     }
     test_shadow_grid();
+    test_shadow_motion();
     test_shadow_invalid_fit();
     test_shadow_long_range();
     test_shadow_fixed();
@@ -147,6 +153,34 @@ static void test_shadow_grid(void)
         test_shadow_move(slice, i);
         test_shadow_extension(slice);
     }
+}
+
+static void test_shadow_motion(void)
+{
+    camera_cfg_t cfg = {
+        .lens = {.fov_y_rad = 1, .near_m = 0.1f, .far_m = 500},
+        .motion = {.motion_scale = TEST_SHADOW_HALF, .speed_fov_rad = TEST_SHADOW_FOV_GAIN_RAD},
+        .chase = {.min_length_m = 1, .terrain_samples = 1}
+    };
+    camera_t camera = {0};
+    camera_status_t status = camera_init(&camera, cfg);
+    if (!test_check(status == CAMERA_OK, "fitted camera"))
+        return;
+    camera.motion.fov_rad = cfg.motion.speed_fov_rad;
+    shadow_camera_t view = {.world = mat_identity()};
+    float aspect = TEST_SHADOW_LENS.aspect;
+    status = camera_frustum(&camera, &view.lens, aspect);
+    if (!test_check(status == CAMERA_OK, "sample moving camera"))
+        return;
+    mat4_t projection = {0};
+    status = camera_projection(&camera, &projection, aspect);
+    float height = tanf(TEST_SHADOW_HALF * view.lens.fov_y_rad);
+    test_check(status == CAMERA_OK && test_near(mat_up_axis(projection).y * height, 1) &&
+               test_near(mat_right(projection).x * height * aspect, 1) &&
+               view.lens.fov_y_rad > cfg.lens.fov_y_rad, "fitted lens matches projection");
+    test_shadow_range(TEST_SHADOW_CASCADES, view);
+    status = camera_frustum(&camera, &view.lens, NAN);
+    test_check(status == CAMERA_ERR_ARG, "reject nonfinite camera aspect");
 }
 
 static void test_shadow_move(const shadow_slice_t *slice, size_t index)
@@ -255,6 +289,7 @@ static void test_shadow_fixed(void)
     vec3_t side = mat_mul_dir(clip, vec_make(0, 0, cfg.radius_m));
     test_check(test_near(vec_length(side), 1) && test_near(side.z, 0), "light-space side plane");
     test_check(!shadow_is_valid(cfg, vec_zero()), "light needs a direction");
+    test_check(!shadow_is_valid(cfg, vec_make(1, INFINITY, 0)), "light must be finite");
     cfg.bias = NAN;
     test_check(shadow_projection(&clip, cfg, down) == SHADOW_ERR_ARG, "reject nonfinite bias");
     cfg.bias = 0;

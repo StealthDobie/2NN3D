@@ -12,7 +12,10 @@
 #include "nn3d/path.h"
 
 /* Three 512-pixel tiles share a 1024-pixel atlas, the size of the fixed map. */
-enum { DEMO_CASCADES = 3, DEMO_TILE_PX = 512 };
+enum {
+    DEMO_CASCADES = 3,
+    DEMO_TILE_PX = SHADOW_DEFAULT_SIZE / 2
+};
 static const float DEMO_SHADOW_DISTANCE_M = 50.0f;
 static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
@@ -52,6 +55,13 @@ static const camera_cfg_t DEMO_CAMERA = {
         .extension_s = 0.4f,
         .boom_per_px = 0.004f
     }
+};
+
+static const camera_motion_cfg_t DEMO_MOTION = {
+    .motion_scale = 1, .decay_s = 0.5f, .shake_hz = 9, .shake_rad = 0.025f,
+    .shake_m = 0.05f, .seed = 23,
+    .lead_s = 0.18f, .lead_max_m = 1.2f, .lead_hz = 2, .follow_hz = 2.5f,
+    .speed_fov_rad = 0.15f, .fov_half_life_s = 0.2f
 };
 
 static const control_actions_t DEMO_CONTROL_ACTIONS = {
@@ -418,7 +428,12 @@ static demo_status_t demo_init_rig(demo_t *demo)
         .tuning = DEMO_CONTROL_TUNING
     };
 
-    DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, DEMO_CAMERA)));
+    camera_cfg_t camera = DEMO_CAMERA;
+    if (demo->host.camera_motion) {
+        camera.motion = DEMO_MOTION;
+        camera.motion.full_speed_mps = control.tuning.max_speed_mps;
+    }
+    DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, camera)));
     return demo_from_control(control_init(demo->host.control, control));
 }
 

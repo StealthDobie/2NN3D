@@ -247,7 +247,7 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     render_mesh_state();
-    RENDER_TRY(render_shadow_map(renderer, pass, view));
+    RENDER_TRY(render_shadow_map(renderer, pass));
     int32_t destination = 0;
     if (pass->post != NULL)
         RENDER_TRY(render_target_begin(renderer, &destination, pass));

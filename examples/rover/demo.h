@@ -24,7 +24,7 @@ typedef enum {
     DEMO_ERR_CAMERA = -6
 } demo_status_t;
 
-/* F5 cycles independent of the F3 filter selection. */
+/* Shadow coverage cycles independently of the F3 filter selection. */
 typedef enum {
     DEMO_SHADOW_FIXED = 0,
     DEMO_SHADOW_FITTED,
@@ -52,6 +52,7 @@ typedef struct {
     control_t *control;
     input_t *input;
     const char *asset_root;
+    bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.

@@ -6,7 +6,10 @@
 
 #include "nn3d/shadow.h"
 
-enum { SHADOW_MIN_TILE_PX = 4, SHADOW_GUARD_TEXELS = 2 };
+enum {
+    SHADOW_MIN_TILE_PX = 4,
+    SHADOW_GUARD_TEXELS = 2
+};
 static const float SHADOW_ORTHOGONAL_EPS = 0.0001f;
 static const float SHADOW_PI = 3.141592654f;
 static const float SHADOW_HALF = 0.5f;
@@ -22,14 +25,12 @@ typedef struct {
     float pixels;
 } shadow_grid_t;
 
-/* Check the perspective lens and rigid world transform before fitting. */
-static bool shadow_is_camera_valid(shadow_camera_t camera);
-
 /* Set up the light frame for a usable light direction. */
 static shadow_status_t shadow_prepare_grid(shadow_grid_t *grid, vec3_t light_dir);
 
-/* Configure the shared lens from the validated camera and tile width. */
-static void shadow_set_lens(shadow_grid_t *grid, shadow_camera_t camera, uint32_t size_px);
+/* Set the grid's corner distances from a valid perspective on a rigid camera. */
+static shadow_status_t shadow_set_lens(shadow_grid_t *grid, shadow_camera_t camera,
+                                       uint32_t size_px);
 
 /* Partition the view range, retaining exact endpoints. */
 static void shadow_set_ranges(shadow_fit_t *fit, shadow_cfg_t cfg, float near_m);
@@ -51,14 +52,15 @@ shadow_status_t shadow_fit(shadow_fit_t *out, shadow_cfg_t cfg, vec3_t light_dir
 {
     mat_perspective_t lens = camera.lens;
     if (out == NULL || !cfg.cascades || !shadow_is_valid(cfg, light_dir) ||
-        !shadow_is_camera_valid(camera) || cfg.distance_m <= lens.near_m ||
-        cfg.distance_m > lens.far_m)
+        cfg.distance_m <= lens.near_m || cfg.distance_m > lens.far_m)
         return SHADOW_ERR_ARG;
     shadow_grid_t grid = {0};
     shadow_status_t status = shadow_prepare_grid(&grid, light_dir);
     if (status != SHADOW_OK)
         return status;
-    shadow_set_lens(&grid, camera, cfg.size_px);
+    status = shadow_set_lens(&grid, camera, cfg.size_px);
+    if (status != SHADOW_OK)
+        return status;
     shadow_fit_t fit = {0};
     shadow_set_ranges(&fit, cfg, lens.near_m);
     for (size_t i = 0; i < cfg.cascades; ++i) {
@@ -89,8 +91,9 @@ bool shadow_is_valid(shadow_cfg_t cfg, vec3_t light_dir)
         if (!isfinite(cfg.center.x) || !isfinite(cfg.center.y) || !isfinite(cfg.center.z))
             return false;
     }
-    float length = vec_length(light_dir);
-    return isfinite(length) && vec_length(vec_normalize(light_dir)) > 0;
+    vec3_t direction = vec_normalize(light_dir);
+    float length_sq = vec_dot(direction, direction);
+    return isfinite(length_sq) && length_sq > 0;
 }
 
 shadow_status_t shadow_projection(mat4_t *out, shadow_cfg_t cfg, vec3_t light_dir)
@@ -108,17 +111,6 @@ shadow_status_t shadow_projection(mat4_t *out, shadow_cfg_t cfg, vec3_t light_di
     return SHADOW_OK;
 }
 
-static bool shadow_is_camera_valid(shadow_camera_t camera)
-{
-    mat_perspective_t lens = camera.lens;
-    if (!shadow_is_rigid(camera.world) || !isfinite(lens.aspect) ||
-        !(lens.fov_y_rad < SHADOW_PI) || !isfinite(lens.far_m))
-        return false;
-    mat4_t projection = {0};
-    mat_status_t status = mat_perspective(&projection, lens);
-    return status == MAT_OK && shadow_is_finite(projection);
-}
-
 static shadow_status_t shadow_prepare_grid(shadow_grid_t *grid, vec3_t light_dir)
 {
     assert(grid != NULL);
@@ -129,15 +121,30 @@ static shadow_status_t shadow_prepare_grid(shadow_grid_t *grid, vec3_t light_dir
     return status == MAT_OK ? SHADOW_OK : SHADOW_ERR_ARG;
 }
 
-static void shadow_set_lens(shadow_grid_t *grid, shadow_camera_t camera, uint32_t size_px)
+static shadow_status_t shadow_set_lens(shadow_grid_t *grid, shadow_camera_t camera,
+                                       uint32_t size_px)
 {
-    assert(grid != NULL && camera.lens.aspect > 0);
+    assert(grid != NULL);
     assert(size_px == 0 || size_px >= SHADOW_MIN_TILE_PX);
+    mat_perspective_t lens = camera.lens;
+    if (!shadow_is_rigid(camera.world) || !isfinite(lens.aspect) ||
+        !(lens.fov_y_rad < SHADOW_PI) || !isfinite(lens.far_m))
+        return SHADOW_ERR_ARG;
+    mat4_t projection = {0};
+    mat_status_t status = mat_perspective(&projection, lens);
+    if (status != MAT_OK || !shadow_is_finite(projection))
+        return SHADOW_ERR_ARG;
+    /* Reuse the projection scales instead of evaluating the field of view twice. */
+    float scale_x = mat_right(projection).x;
+    float scale_y = mat_up_axis(projection).y;
+    if (scale_x <= 0 || scale_y <= 0)
+        return SHADOW_ERR_ARG;
+    float half_x = 1 / scale_x;
+    float half_y = 1 / scale_y;
+    grid->diagonal_sq = half_x * half_x + half_y * half_y;
     grid->camera = camera.world;
     grid->pixels = (float)(size_px ? size_px : SHADOW_DEFAULT_SIZE);
-    mat_perspective_t lens = camera.lens;
-    float half_y = tanf(lens.fov_y_rad * SHADOW_HALF);
-    grid->diagonal_sq = half_y * half_y * (1 + lens.aspect * lens.aspect);
+    return SHADOW_OK;
 }
 
 static void shadow_set_ranges(shadow_fit_t *fit, shadow_cfg_t cfg, float near_m)
@@ -182,9 +189,10 @@ static shadow_status_t shadow_fit_slice(shadow_slice_t *slice, const shadow_grid
     center.y = roundf(center.y / texel) * texel;
     /* Light looks along -Z. Extend only the caster side of the receiver cube. */
     center.z += radius;
-    mat4_t origin = mat_translate(vec_sub(vec_zero(), center));
+    /* The shared light frame has no translation, so its first three columns stay fixed. */
+    mat4_t view = mat_replace_translation(grid->view, vec_sub(vec_zero(), center));
     mat4_t scale = mat_scale(vec_make(1 / radius, 1 / radius, -SHADOW_HALF / radius));
-    slice->clip = mat_mul(scale, mat_mul(origin, grid->view));
+    slice->clip = mat_mul(scale, view);
     slice->center = mat_mul_dir(grid->light, center);
     slice->texel_m = texel;
     slice->radius_m = radius;
@@ -202,8 +210,8 @@ static float shadow_bound_slice(float *depth, const shadow_slice_t *slice, float
      * would lie beyond far, the far rectangle's circumsphere already suffices. */
     float middle = SHADOW_HALF * (slice->near_m + slice->far_m);
     *depth = fminf(slice->far_m, middle * (1 + diagonal_sq));
-    float dz = slice->far_m - *depth;
-    return sqrtf(dz * dz + slice->far_m * slice->far_m * diagonal_sq);
+    float distance = slice->far_m - *depth;
+    return sqrtf(distance * distance + slice->far_m * slice->far_m * diagonal_sq);
 }
 
 static bool shadow_is_rigid(mat4_t world)

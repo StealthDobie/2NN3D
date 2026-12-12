@@ -11,10 +11,12 @@ pixels, open slopes stay clear and zero strength bypasses shadows even with filt
 
 The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
 Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
-crest unchanged. Both meshes intersect all four 512-pixel tiles. The harness subtracts the
-bypass counters and checks the eight caster draws and 96 triangles. Setting strength to zero
-must restore the bypass image and counters even with debug tint.
-The headless shadow suite covers split order, corner containment, snapping and rotation.
+crest unchanged. The harness subtracts the bypass counters for two, three and four 512-pixel
+tiles. With both meshes in every tile, each tile adds two caster draws and 24 triangles.
+Moving the ridge into just the last tile or beyond all four reduces the caster draws to five
+or four. Setting strength to zero must restore the bypass image and counters even with debug
+tint. The headless suite covers split order, corner containment, snapping and rotation.
+Both suites check that the fitted tiles follow the chase camera's wider field of view.
 
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the

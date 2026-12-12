@@ -19,7 +19,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
-| F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
+| V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | R | Reset |
 | Esc | Quit |
 
@@ -70,9 +70,10 @@ It reads the rover's motion at each fixed step. Its three bands have no collider
 
 ## Shadow filtering
 
-Press **F5** once to fit three shadow maps to the first 50 metres of the view.
+Press **V** once to fit three shadow maps to the first 50 metres of the view.
 Press it again to tint the near, middle and far layers red, green and blue. Drive forward
 and watch each boundary follow the camera. A third press restores the fixed map.
+**F5** also cycles modes on desktop. Use **V** in a browser to avoid a page refresh.
 **F3** works in each mode.
 
 Park beside the crate and press **F3** to compare the edges of its shadow. The HUD
@@ -88,6 +89,15 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 ```
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
+
+## Chase camera motion
+
+Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
+Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
+and jump with **Space**. The view leads the rover, widens at speed and follows
+height changes smoothly. A hard landing on the terrain adds a short shake.
+Start without the flag to keep the rigid camera. Multiplayer and scripted tests
+always use the rigid camera, regardless of flag order.
 
 ## Camera settings
 
@@ -163,3 +173,20 @@ route. The deterministic handshake cookies are for this isolated simulation only
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
 a display or an offscreen GL driver to exercise both views and draw the HUD.
+
+## Prediction and rewind
+
+Run `./build/examples/rover/rover --rewind` or open `rover.html?rewind=1` to watch a
+repeating solo example. It scripts a short drive and adds a small prediction error.
+
+- Rover saves the player at tick 40, restores that checkpoint and replays 12 steps for that
+  player alone. The HUD counts the steps.
+- A spring smooths the correction on a separate display graph. Watch the remaining error in
+  centimetres fall to zero while the corrected simulation stays still.
+- A downward probe through the checkpoint reports `HISTORY 40 HIT` alongside `LIVE 52 CLEAR`.
+  The HUD uses the tick that the stored physics history actually sampled.
+
+This scripted run repeats without input. Press Escape to quit. It uses the solo course
+and does not load camera settings. Run it separately from `--multiplayer`. For a
+one-frame check at the correction, run `rover --rewind --self-test`. To save that same
+checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.

@@ -20,8 +20,8 @@ enum {
     GPU_POST = 4,
     GPU_TIMER = 8,
     GPU_FILTER = 16,
-    GPU_CASCADES = 32,
-    GPU_CASCADE_TINT = 64,
+    GPU_CASCADES = 1u << 10,
+    GPU_CASCADE_TINT = 1u << 11,
     GPU_PROFILE_FRAMES = 4,
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
@@ -54,6 +54,7 @@ struct game {
     gltf_gpu_t *block_gpu;
     texture_t white;
     nn_ref_t ground;
+    uint32_t cascade_count;
     gpu_frame_t baseline;
     gpu_frame_t candidate;
     perf_t perf;

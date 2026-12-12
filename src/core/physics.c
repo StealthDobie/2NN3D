@@ -79,6 +79,14 @@ static void physics_fill_body(physics_body_t *body, nn_ref_t node, uint64_t gene
 /* Excludes trailing vacancies from the iteration range. */
 static void physics_trim_slots(physics_world_t *world);
 
+/* Copy the active slots, making every peer a fixed obstacle with no velocity. */
+static void physics_copy_peers(const physics_world_t *world, physics_world_t *scratch,
+                               size_t player);
+
+/* Resolve the selected body's pairs in the same slot order as a full step. */
+static void physics_solve_player(physics_world_t *scratch, vec3_t *positions, size_t player,
+                                 const terrain_t *terrain);
+
 /* Recover the index of an occupied body borrowed from this world's array. */
 static size_t physics_body_index(const physics_world_t *world, const physics_body_t *body);
 
@@ -366,6 +374,71 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     physics_solve_all(world, positions, terrain);
     physics_triggers(world, positions, terrain);
     return physics_push(world, positions);
+}
+
+physics_status_t physics_step_single(physics_world_t *world, nn_ref_t ref,
+                                     physics_step_context_t context, float dt_s)
+{
+    physics_world_t *scratch = context.scratch;
+    if (scratch == NULL || scratch == world)
+        return PHYSICS_ERR_ARG;
+    PHYSICS_TRY(physics_validate_step(world, dt_s));
+    size_t idx = NN_NONE;
+    PHYSICS_TRY(physics_resolve_ref(world, &idx, ref));
+    physics_body_t *live = &world->bodies[idx];
+    if (live->trigger || !(live->inverse_mass > 0))
+        return PHYSICS_ERR_ARG;
+    vec3_t positions[PHYSICS_MAX_BODIES] = {0};
+    PHYSICS_TRY(physics_pull(world, positions));
+    physics_copy_peers(world, scratch, idx);
+    physics_integrate_one(scratch, positions, idx, dt_s);
+    if (context.terrain != NULL)
+        physics_resolve_terrain(scratch, &positions[idx], idx, context.terrain);
+    for (size_t pass = 0; pass < (size_t)PHYSICS_SOLVE_ITERS; ++pass)
+        physics_solve_player(scratch, positions, idx, context.terrain);
+
+    physics_body_t *body = &scratch->bodies[idx];
+    physics_finish_motion(body);
+    PHYSICS_TRY(physics_write_root(world->scene, body->node.slot, positions[idx]));
+    /* A former trigger may still own a pair until the next full simulation tick. */
+    memcpy(body->pairs, live->pairs, sizeof(body->pairs));
+    *live = *body;
+    return PHYSICS_OK;
+}
+
+static void physics_copy_peers(const physics_world_t *world, physics_world_t *scratch,
+                               size_t player)
+{
+    assert(world && scratch && player < world->count);
+    scratch->scene = world->scene;
+    scratch->count = world->count;
+    scratch->gravity_mps2 = world->gravity_mps2;
+    scratch->report.count = 0;
+    scratch->report.overflow = false;
+    memcpy(scratch->bodies, world->bodies, world->count * sizeof(physics_body_t));
+    for (size_t i = 0; i < world->count; ++i) {
+        physics_body_t *fixed = &scratch->bodies[i];
+        if (i == player || !fixed->occupied)
+            continue;
+        fixed->inverse_mass = 0;
+        fixed->velocity_mps = vec_zero();
+        fixed->accel_mps2 = vec_zero();
+    }
+}
+
+static void physics_solve_player(physics_world_t *scratch, vec3_t *positions, size_t player,
+                                 const terrain_t *terrain)
+{
+    assert(scratch && positions && player < scratch->count);
+    physics_participant_t self = {.body = &scratch->bodies[player], .position = &positions[player]};
+    for (size_t i = 0; i < player; ++i) {
+        physics_body_t *other = &scratch->bodies[i];
+        if (!other->occupied || other->trigger)
+            continue;
+        physics_participant_t before = {.body = other, .position = &positions[i]};
+        physics_solve_pair(scratch, before, self, terrain);
+    }
+    physics_solve_neighbors(scratch, positions, player, terrain);
 }
 
 static size_t physics_body_index(const physics_world_t *world, const physics_body_t *body)

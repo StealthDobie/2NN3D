@@ -21,9 +21,8 @@ _Static_assert(SHADOW_MAX_CASCADES == RENDER_SHADOW_ATLAS_SIDE * RENDER_SHADOW_A
 static const float RENDER_SHADOW_SLOPE_FACTOR = 3.0f;
 static const float RENDER_SHADOW_DEPTH_UNITS = 4.0f;
 
-/* Set the first receiver transform and, when enabled, fit every slice. */
-static render_status_t render_shadow_prepare(renderer_t *renderer, const render_pass_t *pass,
-                                              mat4_t view);
+/* Fit receiver transforms to a borrowed, validated view. Reject invalid shadow volumes. */
+static render_status_t render_shadow_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* Allocates a depth-only framebuffer on first use. Caller restores framebuffer bindings. */
 static render_status_t render_shadow_ensure_target(renderer_t *renderer, uint32_t size);
@@ -43,8 +42,7 @@ static void render_shadow_submit(renderer_t *renderer, const scene_node_t *node,
 /* Writes nearest caster depths, including meshes outside the camera frustum. */
 static void render_shadow_draw_casters(renderer_t *renderer, const scene_t *scene, uint32_t count);
 
-render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pass,
-                                   mat4_t view)
+render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer != NULL && pass != NULL);
     if (pass->env.shadow.strength == 0)
@@ -53,7 +51,7 @@ render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pas
     uint32_t tile = cfg.size_px ? cfg.size_px : SHADOW_DEFAULT_SIZE;
     if (tile > INT32_MAX / RENDER_SHADOW_ATLAS_SIDE)
         return RENDER_ERR_ARG;
-    render_status_t status = render_shadow_prepare(renderer, pass, view);
+    render_status_t status = render_shadow_prepare(renderer, pass);
     if (status != RENDER_OK)
         return status;
     renderer->shadow_tile_px = (int32_t)tile;
@@ -105,8 +103,7 @@ void render_shadow_deinit(renderer_t *renderer)
     renderer->shadow_atlas_px = 0;
 }
 
-static render_status_t render_shadow_prepare(renderer_t *renderer, const render_pass_t *pass,
-                                              mat4_t view)
+static render_status_t render_shadow_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer != NULL && pass != NULL && pass->camera != NULL);
     assert(pass->height_px > 0 && pass->width_px > 0);
@@ -116,17 +113,17 @@ static render_status_t render_shadow_prepare(renderer_t *renderer, const render_
         shadow_status_t status = shadow_projection(&renderer->shadow_clip, cfg, light);
         return status == SHADOW_OK ? RENDER_OK : RENDER_ERR_ARG;
     }
+    /* camera_view already checked the node generation. Use the original pose instead
+     * of inverting the view a second time near a texel boundary. */
     const camera_t *camera = pass->camera;
-    camera_lens_t lens = camera->cfg.lens;
-    shadow_camera_t receiver = {
-        .lens = {
-            .near_m = lens.near_m, .far_m = lens.far_m, .fov_y_rad = lens.fov_y_rad,
-            .aspect = (float)pass->width_px / (float)pass->height_px
-        }
-    };
-    mat_status_t inverse = mat_rigid_inverse(&receiver.world, view);
-    if (inverse != MAT_OK)
-        return RENDER_ERR_ARG;
+    shadow_camera_t receiver = {0};
+    scene_status_t pose = scene_world(pass->scene, &receiver.world, camera->node.slot);
+    if (pose != SCENE_OK)
+        return RENDER_ERR_CAMERA;
+    float aspect = (float)pass->width_px / (float)pass->height_px;
+    camera_status_t lens = camera_frustum(camera, &receiver.lens, aspect);
+    if (lens != CAMERA_OK)
+        return RENDER_ERR_CAMERA;
     shadow_status_t status = shadow_fit(&renderer->shadow_fit, cfg, light, receiver);
     if (status != SHADOW_OK)
         return RENDER_ERR_ARG;
@@ -190,6 +187,9 @@ static void render_shadow_upload_splits(renderer_t *renderer, shadow_cfg_t cfg)
         map[i][RENDER_SHADOW_UNIFORM_WIDTH - 1] = scale;
         splits[i] = s->far_m;
     }
+    /* Inactive lanes cross only past the final split, where shading is disabled. */
+    for (size_t i = cfg.cascades; i < SHADOW_MAX_CASCADES; ++i)
+        splits[i] = cfg.distance_m;
     glUniform4fv(renderer->mesh_shadow_splits, 1, splits);
     glUniform4fv(renderer->mesh_shadow_transform, (GLsizei)cfg.cascades, map[0]);
 }
