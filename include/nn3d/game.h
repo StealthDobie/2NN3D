@@ -26,7 +26,9 @@ typedef struct game game_t;
 game_status_t game_create(game_t **out_game, int argc, char **argv);
 
 /* The input the engine feeds platform events into, or NULL for none.
- * The engine clears its one-frame edges after each game_frame. */
+ * The engine clears its one-frame edges after each game_frame. One controller is
+ * active. When it leaves, an already connected replacement can take over. Its axes
+ * are sampled immediately and buttons held before the handoff require a fresh press. */
 input_t *game_input(game_t *game);
 
 /* Runs one presented frame: read input, step, draw, swap.

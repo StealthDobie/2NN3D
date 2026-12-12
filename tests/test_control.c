@@ -107,6 +107,15 @@ static void test_control_look(void);
 /* Frame-driven mouse rotation is immediate while fixed-step position still interpolates. */
 static void test_control_between_steps(void);
 
+/* The same held stick and one mouse delta give the same rotation at two rates. */
+static void test_control_pad(void);
+
+/* Drive a borrowed free node using only the forward stick binding. */
+static void test_control_pad_drive(control_rig_t *rig, size_t node);
+
+/* Integrate one second of stick look on a borrowed rig at a given frame rate. */
+static void test_control_pad_rate(control_rig_t *rig, size_t node, size_t rate);
+
 /* Kinematic flight moves along the view and clamps pitch. */
 static void test_control_free(void);
 
@@ -163,6 +172,7 @@ void test_control_run(const char *dir)
     test_control_replaced();
     test_control_jump_latch();
     test_control_look();
+    test_control_pad();
     test_control_between_steps();
     test_control_free();
     test_control_errors();
@@ -644,6 +654,62 @@ static void test_control_between_steps(void)
         input_end_frame(&rig.input);
     }
     test_control_rig_deinit(&rig);
+}
+
+static void test_control_pad(void)
+{
+    static const input_axis_bind_t axes[] = {
+        { .action = CONTROL_TEST_FORWARD, .source = INPUT_SOURCE_PAD_FORWARD },
+        { .action = CONTROL_TEST_LOOK_X, .source = INPUT_SOURCE_MOUSE_X },
+        { .action = CONTROL_TEST_LOOK_X, .source = INPUT_SOURCE_PAD_RIGHT_X },
+        { .action = CONTROL_TEST_LOOK_Y, .source = INPUT_SOURCE_PAD_RIGHT_Y }
+    };
+    input_map_t map = { .axes = axes, .axis_count = sizeof(axes) / sizeof(axes[0]) };
+    control_rig_t rig = {0};
+    size_t node = 0;
+    if (!test_control_rig_init(&rig) ||
+        !test_check(test_add_root(&rig.scene, &node, vec_zero()), "pad look node") ||
+        !test_check(control_attach(&rig.control, node, NN_NONE, CONTROL_DRIVE_KINEMATIC)
+                    == CONTROL_OK, "attach pad") ||
+        !test_check(input_init(&rig.input, map) == INPUT_OK, "bind pad")) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    rig.control.cfg.pad_look.yaw_rad_s = 2.0f;
+    rig.control.cfg.pad_look.pitch_rad_s = 1.0f;
+    test_control_pad_drive(&rig, node);
+    test_control_pad_rate(&rig, node, 60);
+    test_control_pad_rate(&rig, node, 120);
+    test_check(control_look_frame(&rig.control, -1.0f, NULL) == CONTROL_ERR_ARG, "negative dt");
+    test_check(control_look_frame(&rig.control, NAN, NULL) == CONTROL_ERR_ARG, "NaN dt");
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_pad_drive(control_rig_t *rig, size_t node)
+{
+    vec3_t position = vec_zero();
+    scene_update(&rig->scene);
+    input_feed_pad_axis(&rig->input, INPUT_SOURCE_PAD_LEFT_Y, -1);
+    test_check(control_drive(&rig->control, 1) == CONTROL_OK, "pad drive");
+    test_check(scene_position(&rig->scene, &position, node) == SCENE_OK &&
+               test_near(position.z, -CONTROL_TEST_TUNING.fly_mps), "pad forward follows -Z");
+    input_clear_pad(&rig->input);
+}
+
+static void test_control_pad_rate(control_rig_t *rig, size_t node, size_t rate)
+{
+    vec3_t applied = vec_zero();
+    test_check(scene_set_euler_immediate(&rig->scene, node, vec_zero()) == SCENE_OK, "reset");
+    input_feed_pad_axis(&rig->input, INPUT_SOURCE_PAD_RIGHT_X, 0.5f);
+    input_feed_pad_axis(&rig->input, INPUT_SOURCE_PAD_RIGHT_Y, -0.5f);
+    input_feed_motion(&rig->input, (input_motion_t){ .delta_x = 10.0f });
+    float dt = 1.0f / (float)rate;
+    for (size_t frame = 0; frame < rate; frame++) {
+        test_check(control_look_frame(&rig->control, dt, &applied) == CONTROL_OK, "look frame");
+        input_end_frame(&rig->input);
+    }
+    test_check(fabsf(applied.x - 0.5f) < 0.00001f && fabsf(applied.y + 1.1f) < 0.00001f,
+               "one second of stick plus one mouse delta");
 }
 
 static void test_control_free(void)

@@ -262,7 +262,7 @@ static selftest_status_t selftest_shadow_toggle(rover_t *rover)
     input_script_enable(&rover->input, false);
     for (size_t idx = 0; idx < sizeof(modes) / sizeof(modes[0]); idx++) {
         input_feed_key(&rover->input, INPUT_KEY_F3, true);
-        demo_status_t status = demo_begin_frame(&rover->demo);
+        demo_status_t status = demo_begin_frame(&rover->demo, 0);
         input_feed_key(&rover->input, INPUT_KEY_F3, false);
         input_end_frame(&rover->input);
         if (status != DEMO_OK || demo_env(&rover->demo).shadow.filtered != modes[idx] ||

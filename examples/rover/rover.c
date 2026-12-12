@@ -1,6 +1,7 @@
 /* rover.c: owns the window, the engine objects, and the fixed-step frame. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -156,7 +157,7 @@ rover_status_t rover_tick(rover_t *rover)
 {
     if (rover == NULL)
         return ROVER_ERR_ARG;
-    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
+    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo, ROVER_STEP_S)));
     rover->render_alpha = 1;
     ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
     return rover_from_demo(demo_finish_frame(&rover->demo, ROVER_STEP_S));
@@ -376,7 +377,8 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
 
     if (timestep_advance(&rover->timestep, &steps, frame_s) != TIMESTEP_OK)
         return rover_report(ROVER_ERR_STEP, "timestep", 0);
-    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
+    float look_s = fminf(frame_s, ROVER_FRAME_MAX_S);
+    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo, look_s)));
     rover->render_alpha = timestep_alpha(&rover->timestep);
     for (size_t step = 0; step < steps; step++) {
         if (scene_snapshot(&rover->scene) != SCENE_OK)
