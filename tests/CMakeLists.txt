@@ -1,6 +1,11 @@
 # Headless tests: they link only nn3d_core, so they need no window, no GPU,
 # and no SDL. The argument is a scratch directory for generated fixtures.
 
+if(EMSCRIPTEN)
+    # Check the default stack in every Node and browser test in this directory tree.
+    add_link_options(-sSTACK_OVERFLOW_CHECK=2)
+endif()
+
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c
@@ -21,7 +26,9 @@ add_executable(nn3d_core_test
     test_terrain.c
     test_particle.c
     test_mesh.c
+    test_gltf.c
 )
+target_compile_definitions(nn3d_core_test PRIVATE NN3D_TEST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(nn3d_core_test PRIVATE nn3d_core)
 target_compile_options(nn3d_core_test PRIVATE ${NN3D_WARNINGS})
 

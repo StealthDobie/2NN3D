@@ -4,6 +4,7 @@ target_link_libraries(nn3d_storage_test PRIVATE nn3d)
 target_include_directories(nn3d_storage_test PRIVATE "${PROJECT_SOURCE_DIR}/src/platform")
 target_compile_options(nn3d_storage_test PRIVATE ${NN3D_WARNINGS})
 if(EMSCRIPTEN)
+    target_link_options(nn3d_storage_test PRIVATE -sSTACK_OVERFLOW_CHECK=2)
     # Keep the application's normal MEMFS backend, including under Node.
     add_test(NAME nn3d_storage_session COMMAND nn3d_storage_test session)
 else()
