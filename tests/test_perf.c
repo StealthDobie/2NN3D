@@ -26,8 +26,8 @@ static void test_perf_scopes(void);
 /* Checks actual glyph geometry, including the missing GPU measurement and capacity rollback. */
 static void test_perf_overlay(void);
 
-/* Checks four expected text rows against the geometry the overlay actually submitted. */
-static void test_perf_rows(const hud_batch_t *actual, const char *const *rows);
+/* Checks the expected text rows against the geometry the overlay actually submitted. */
+static void test_perf_rows(const hud_batch_t *actual, const char *const *rows, size_t count);
 
 void test_perf_run(void)
 {
@@ -113,7 +113,7 @@ static void test_perf_overlay(void)
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build overlay");
     const char *missing[] = { "MEAN 0.00 P99 0.00 WORST 0.00 MS", "FPS 0.0  STEPS 0",
                               "CPU 3.00 MS  GPU N/A", "DRAWS 0  TRIS 0" };
-    test_perf_rows(&batch, missing);
+    test_perf_rows(&batch, missing, 4);
     stats.mean_ns = 8 * TEST_MS;
     stats.p99_ns = 12 * TEST_MS;
     stats.worst_ns = 12 * TEST_MS;
@@ -124,19 +124,26 @@ static void test_perf_overlay(void)
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build timed overlay");
     const char *timed[] = { "MEAN 8.00 P99 12.00 WORST 12.00 MS", "FPS 125.0  STEPS 1",
                             "CPU 3.00 MS  GPU 0.50 MS", "DRAWS 5  TRIS 49" };
-    test_perf_rows(&batch, timed);
+    test_perf_rows(&batch, timed, 4);
+    stats.latest.render.stages_requested = true;
+    stats.latest.render.stages[PERF_BLOOM] = (perf_stage_t){TEST_MS, true};
+    stats.latest.render.stages[PERF_OUTPUT] = (perf_stage_t){TEST_MS / 4, true};
+    const char *groups[] = {timed[0], timed[1], timed[2], timed[3],
+                            "BLOOM 1.00 OUT 0.25 FX N/A MS"};
+    batch.count = 0;
+    test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build stage overlay");
+    test_perf_rows(&batch, groups, 5);
     batch.capacity = batch.count;
     batch.count = 1;
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_ERR_CAPACITY && batch.count == 1,
                "overlay rolls back all rows");
 }
 
-static void test_perf_rows(const hud_batch_t *actual, const char *const *rows)
+static void test_perf_rows(const hud_batch_t *actual, const char *const *rows, size_t count)
 {
-    enum { TEST_ROWS = 4 };
     hud_batch_t expected = { .vertices = test_perf_expected, .capacity = TEST_OVERLAY_VERTS };
     hud_text_style_t style = { .pixel_size = 1 };
-    for (size_t i = 0; i < TEST_ROWS; i++) {
+    for (size_t i = 0; i < count; i++) {
         test_check(hud_append_text(&expected, rows[i], strlen(rows[i]), style) == HUD_OK,
                    "HUD row");
         style.y += 7;

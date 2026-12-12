@@ -204,7 +204,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
-    bool timing = pass->measure_gpu && render_timer_begin(renderer);
+    bool timing = pass->measure_gpu && !pass->measure_stages && render_timer_begin(renderer);
     render_status_t status = render_view(renderer, pass);
     if (timing)
         render_timer_end(&renderer->timer);
@@ -240,9 +240,7 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
-    render_target_deinit(&renderer->post_target);
-    render_target_deinit(&renderer->scene_target);
-    render_post_deinit(&renderer->output);
+    render_output_deinit(renderer);
     render_shadow_deinit(renderer);
     shader_deinit(&renderer->mesh);
     shader_deinit(&renderer->sky);
@@ -348,8 +346,18 @@ static render_status_t render_validate(const render_pass_t *pass)
         !isfinite(env->sun_intensity) || env->sun_intensity < 0 ||
         !isfinite(env->sky_intensity) || env->sky_intensity < 0 ||
         !isfinite(env->ambient) || env->ambient < 0 ||
+        !isfinite(env->bloom_strength) || env->bloom_strength < 0 || env->bloom_strength > 1 ||
+        !isfinite(pass->time_s) || pass->stage_count > RENDER_GAME_STAGES ||
+        (pass->stage_count != 0 && pass->stages == NULL) ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
         return RENDER_ERR_ARG;
+    for (size_t i = 0; i < pass->stage_count; i++) {
+        const render_stage_t *stage = &pass->stages[i];
+        if (!render_post_is_live(stage->program) || stage->divisor == 0 ||
+            (stage->input != RENDER_DISPLAY && stage->input != RENDER_PREVIOUS) ||
+            (i + 1 == pass->stage_count && pass->post == NULL && stage->divisor != 1))
+            return RENDER_ERR_ARG;
+    }
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
     if (pass->width_px <= 0 || pass->height_px <= 0)

@@ -7,7 +7,7 @@
 #include "nn3d/perf.h"
 
 enum {
-    PERF_OVERLAY_ROWS = 4,
+    PERF_OVERLAY_ROWS = 5,
     PERF_ROW_PARTS = 7,
     PERF_LINE_HEIGHT = HUD_ROWS + 2,
     PERF_DECIMAL_BASE = 10,
@@ -55,15 +55,24 @@ perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summa
     perf_decimal_t gpu = perf_milliseconds((double)draw->gpu_ns);
     perf_decimal_t calls = perf_decimal(draw->draw_calls, 0);
     perf_decimal_t triangles = perf_decimal(draw->triangles, 0);
+    perf_decimal_t times[PERF_POST_GROUPS];
+    const char *labels[PERF_POST_GROUPS];
+    for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
+        times[i] = perf_milliseconds((double)draw->stages[i].ns);
+        labels[i] = draw->stages[i].available ? times[i].text : "N/A";
+    }
     const char *rows[PERF_OVERLAY_ROWS][PERF_ROW_PARTS] = {
         { "MEAN ", mean.text, " P99 ", p99.text, " WORST ", worst.text, " MS" },
         { "FPS ", fps.text, "  STEPS ", steps.text },
         { "CPU ", cpu.text, " MS  GPU ", draw->gpu_available ? gpu.text : "N/A",
           draw->gpu_available ? " MS" : NULL },
-        { "DRAWS ", calls.text, "  TRIS ", triangles.text }
+        { "DRAWS ", calls.text, "  TRIS ", triangles.text },
+        { "BLOOM ", labels[PERF_BLOOM], " OUT ", labels[PERF_OUTPUT],
+          " FX ", labels[PERF_EFFECTS], " MS" }
     };
     size_t start = batch->count;
-    for (size_t i = 0; i < PERF_OVERLAY_ROWS; i++) {
+    size_t count = draw->stages_requested ? PERF_OVERLAY_ROWS : PERF_OVERLAY_ROWS - 1;
+    for (size_t i = 0; i < count; i++) {
         perf_status_t status = perf_append_row(batch, rows[i], style);
         if (status != PERF_OK) {
             batch->count = start;

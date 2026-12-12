@@ -18,6 +18,7 @@ enum {
     GPU_FOG = 2,
     GPU_POST = 4,
     GPU_TIMER = 8,
+    GPU_STAGE_TIMES = 16,
     GPU_PROFILE_FRAMES = 4,
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
@@ -78,6 +79,9 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
 
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
+
+/* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
+gpu_status_t gpu_check_bloom(game_t *game);
 
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);

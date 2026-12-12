@@ -23,6 +23,13 @@ typedef enum {
     PERF_SCOPE_COUNT
 } perf_scope_t;
 
+/* Latest completed elapsed-time samples in the stage profiler. */
+typedef enum { PERF_BLOOM, PERF_OUTPUT, PERF_EFFECTS, PERF_POST_GROUPS } perf_post_group_t;
+typedef struct {
+    uint64_t ns;
+    bool available;
+} perf_stage_t;
+
 /* Submissions in one scene draw. GPU time is the latest completed measurement,
  * possibly from an earlier draw. Zero time is valid when gpu_available is true. */
 typedef struct {
@@ -32,6 +39,8 @@ typedef struct {
     uint64_t texture_binds;
     uint64_t gpu_ns;
     bool gpu_available;
+    bool stages_requested;
+    perf_stage_t stages[PERF_POST_GROUPS];
 } perf_render_t;
 
 typedef struct {
@@ -88,7 +97,8 @@ perf_status_t perf_frame_end(perf_t *perf, uint64_t now_ns, size_t fixed_steps, 
  * nearest rank. Hitches strictly exceed median times the configured multiplier. */
 perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out);
 
-/* Appends four rows of text to caller-owned triangles. style sets the origin and cell size.
+/* Appends four rows, plus a fifth when stage timing was requested.
+ * style sets the origin and cell size.
  * The renderer supplies the colour at submission. Failure leaves batch->count unchanged. */
 perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summary,
                                  hud_text_style_t style);
