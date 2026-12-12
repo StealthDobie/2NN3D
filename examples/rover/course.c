@@ -57,7 +57,7 @@ static const course_name_t COURSE_EDGES[] = {
     {"debug", DEMO_ACTION_DEBUG}, {"quit", DEMO_ACTION_QUIT}, {"gust", DEMO_ACTION_GUST},
     {"daylight", DEMO_ACTION_DAYLIGHT},
     {"shadows", DEMO_ACTION_SHADOWS}, {"impacts", DEMO_ACTION_IMPACTS},
-    {"output", DEMO_ACTION_OUTPUT}
+    {"cascades", DEMO_ACTION_CASCADES}, {"output", DEMO_ACTION_OUTPUT}
 };
 static const course_name_t COURSE_SOURCES[] = {
     {"keys", INPUT_SOURCE_KEYS}, {"mouse-x", INPUT_SOURCE_MOUSE_X},

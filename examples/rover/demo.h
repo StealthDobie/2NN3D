@@ -44,6 +44,14 @@ typedef struct {
     bool force_rgba8;
 } demo_preset_t;
 
+/* Shadow coverage cycles independently of the F3 filter selection. */
+typedef enum {
+    DEMO_SHADOW_FIXED = 0,
+    DEMO_SHADOW_FITTED,
+    DEMO_SHADOW_TINT,
+    DEMO_SHADOW_COUNT
+} demo_shadow_mode_t;
+
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
     size_t node;
@@ -99,6 +107,8 @@ typedef struct {
     bool chase;
     bool show_colliders;
     bool filtered_shadows;
+    demo_shadow_mode_t shadow_mode;
+    bool cascade_notice;
     float shadow_notice_s;
     demo_output_t output;
     bool daylight_active;
@@ -108,7 +118,7 @@ typedef struct {
 /* Look up one F7 mode. Unknown selectors use the neutral preset. */
 demo_preset_t demo_preset(demo_output_t output);
 
-/* Return the selected lighting and output settings, or the defaults for NULL. */
+/* Return the selected lighting, shadow and output settings, or the defaults for NULL. */
 render_env_t demo_env(const demo_t *demo);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
