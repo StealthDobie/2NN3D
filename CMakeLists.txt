@@ -42,6 +42,7 @@ add_library(nn3d_core STATIC
     src/core/quat.c
     src/core/vec.c
     src/core/mat.c
+    src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
     src/core/perf_overlay.c
@@ -133,6 +134,7 @@ target_link_libraries(nn3d_main PUBLIC nn3d)
 
 if(NN3D_BUILD_TESTS)
     add_subdirectory(tests/gpu)
+    add_subdirectory(tests/audio)
 endif()
 
 if(NN3D_BUILD_EXAMPLES)

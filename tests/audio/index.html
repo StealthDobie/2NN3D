@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Audio device test</title>
+<button disabled>Play two voices</button>
+<p>After playback, switch tabs and return. A second pair should play without a click.</p>
+<pre>Loading</pre>
+<script src="nn3d_audio_test.js"></script>
+<script>
+const button = document.querySelector('button'), log = document.querySelector('pre')
+createAudioTest().then(api => {
+    button.disabled = false
+    log.textContent = 'Ready'
+    let first = false, away = false
+    function run(start, label) {
+        log.textContent = 'Playing ' + label
+        if (!start()) { log.textContent = 'Start failed'; return }
+        const timer = setInterval(() => {
+            const result = api._device_poll()
+            if (!result) return
+            clearInterval(timer)
+            log.textContent = result > 0 ? 'Pass ' + label : 'Playback failed'
+            if (result > 0 && !first) first = true
+            else api._device_end()
+        }, 20)
+    }
+    button.onclick = () => {
+        button.disabled = true
+        run(api._device_start, 'after click')
+    }
+    window.onblur = () => { if (first) away = true }
+    window.onfocus = () => {
+        if (!away) return
+        away = false
+        window.onfocus = window.onblur = null
+        run(api._device_repeat, 'after focus')
+    }
+})
+</script>
