@@ -156,6 +156,43 @@ typedef struct {
     size_t count;
 } physics_overlaps_t;
 
+/* The simulation owns the world. Supply disjoint caller-owned scratch storage.
+ * Its contents after a step are unspecified. Terrain is optional. */
+typedef struct {
+    physics_world_t *scratch;
+    const terrain_t *terrain;
+} physics_step_context_t;
+
+typedef struct {
+    nn_ref_t ref;
+    vec3_t center;
+    vec3_t half_m;
+    float radius_m;
+    physics_shape_t shape;
+    bool trigger;
+} physics_collider_t;
+
+typedef struct {
+    physics_collider_t colliders[PHYSICS_MAX_BODIES];
+    size_t count;
+} physics_frame_t;
+
+/* Supply cap + 1 frames for a rewind limit of cap ticks. Ticks are the server's
+ * extended fixed-step clock. Reset the history when replacing the world. */
+typedef struct {
+    physics_frame_t *frames;
+    size_t capacity;
+    size_t count;
+    size_t latest;
+    uint64_t tick;
+} physics_history_t;
+
+typedef struct {
+    uint64_t tick; /* Requested server tick. */
+    nn_ref_t ignore; /* Exact body lifetime, or NN_REF_NONE. */
+    uint64_t sampled; /* Output. Actual tick after clamping. */
+} physics_rewind_t;
+
 /* Writes the earliest hit fraction in [0,1], or one when clear. Returns exactly zero when
  * the start lies inside an included inflated collider. Scene matrices must be current. */
 physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t *world,
@@ -217,5 +254,35 @@ physics_status_t physics_grounded(const physics_world_t *world, bool *out_ground
  * When changing flags, a pair stays tracked if it still has a trigger. Disabling the
  * last trigger forgets the overlap without an end event, as removal does. */
 physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, float dt_s);
+
+/* Re-step one live, dynamic non-trigger body against fixed peers. Only that body's
+ * root and state change. Live reports and trigger transitions stay untouched.
+ * Call scene_update before a query. */
+physics_status_t physics_step_single(physics_world_t *world, nn_ref_t ref,
+                                     physics_step_context_t context, float dt_s);
+
+/* Borrow nonempty writable storage for the life of the history. */
+physics_status_t physics_history_init(physics_history_t *history, physics_frame_t *frames,
+                                      size_t capacity);
+
+/* Capture consecutive ticks after scene_update. Stale or invalid poses fail without
+ * evicting the oldest available tick. The first tick can have any value. */
+physics_status_t physics_history_record(physics_history_t *history, const physics_world_t *world,
+                                        uint64_t tick);
+
+/* Clamp older requests to the oldest available tick. Reject future ticks.
+ * Set ray.ignore_node to NN_NONE. Ignore a specific lifetime with rewind->ignore.
+ * Resolve the returned reference before use in the current world. On error, leave
+ * both the hit and the sampled tick unchanged. */
+physics_status_t physics_history_cast(const physics_history_t *history, physics_segment_hit_t *out,
+                                      physics_rewind_t *rewind, physics_ray_t ray);
+
+/* Same tick and exact body filter as physics_history_cast. Set sphere.ignore_node
+ * to NN_NONE. Like physics_overlap_sphere, include triggers and tangent contacts
+ * in original slot order. A short buffer receives a prefix and PHYSICS_ERR_FULL.
+ * Return the full count and sampled tick on success or truncation only. */
+physics_status_t physics_history_overlap_sphere(const physics_history_t *history,
+                                                physics_overlaps_t *out,
+                                                physics_rewind_t *rewind, physics_sphere_t sphere);
 
 #endif /* NN_PHYSICS_H */

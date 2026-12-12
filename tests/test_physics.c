@@ -12,9 +12,11 @@ enum {
     PHYSICS_TEST_CROSS_STEPS = 8,
     PHYSICS_TEST_CROSS_ENTER = 3,
     PHYSICS_TEST_CROSS_EXIT = 6,
-    PHYSICS_TEST_HALF_ULP = -53
+    PHYSICS_TEST_HALF_ULP = -53,
+    PHYSICS_TEST_HISTORY = 3
 };
 
+static const uint64_t PHYSICS_TEST_WRAP = UINT16_MAX;
 static const float PHYSICS_TEST_STEP_S = 1.0f / 60.0f;
 static const float PHYSICS_TEST_RADIUS_M = 0.5f;
 static const float PHYSICS_TEST_RISER_X_M = 1.48f;
@@ -185,8 +187,19 @@ static void test_physics_tie(size_t first);
 /* The reported surface normal follows the smoothed velocity response on a mild slope. */
 static void test_physics_slope_event(const physics_world_t *world, const terrain_t *terrain);
 
+/* Rewind a moving collider over a short bounded history and replace its slot. */
+static void test_physics_rewind(void);
+
+/* Query a previous allocation and preserve output sentinels on invalid time. */
+static void test_physics_past(const physics_history_t *history, nn_ref_t old, nn_ref_t current);
+
+/* Preserve the order and exact trigger flags of a past tied pair. */
+static void test_physics_recorded_order(void);
+
 void test_physics_run(void)
 {
+    test_physics_rewind();
+    test_physics_recorded_order();
     test_physics_stale_node();
     test_physics_reference();
     test_physics_manual_box();
@@ -1334,4 +1347,108 @@ static void test_physics_slope_event(const physics_world_t *world, const terrain
                world->report.count == 1 && contact->kind == PHYSICS_CONTACT &&
                nn_ref_is_none(contact->b) && test_near_vec(contact->normal, normal),
                "vertical separation reports the smoothed terrain response normal");
+}
+
+static void test_physics_rewind(void)
+{
+    physics_world_t *world = &test_physics_report_world;
+    scene_t *scene = &test_physics_report_scene;
+    physics_frame_t frames[PHYSICS_TEST_HISTORY] = {0};
+    physics_history_t history = {0};
+    physics_desc_t shape = { .radius_m = 1 };
+    nn_ref_t old = NN_REF_NONE;
+    nn_ref_t current = NN_REF_NONE;
+    size_t body = NN_NONE;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    physics_history_init(&history, frames, PHYSICS_TEST_HISTORY) == PHYSICS_OK &&
+                    test_add_root(scene, &shape.node, vec_zero()) &&
+                    physics_add(world, &body, shape) == PHYSICS_OK &&
+                    physics_capture_ref(world, &old, body) == PHYSICS_OK, "rewind setup"))
+        return;
+    for (uint64_t i = 0; i < 4; ++i) {
+        vec3_t center = vec_make(2 * ((float)i - 1), 0, 0);
+        if (!test_check(scene_set_position(scene, shape.node, center) == SCENE_OK,
+                        "move recorded collider"))
+            return;
+        scene_update(scene);
+        test_check(physics_history_record(&history, world, PHYSICS_TEST_WRAP - 1 + i) == PHYSICS_OK,
+                   "retain consecutive ticks through the short sequence wrap");
+    }
+    if (!test_check(physics_remove(world, body) == PHYSICS_OK &&
+                    physics_add(world, &body, shape) == PHYSICS_OK &&
+                    physics_capture_ref(world, &current, body) == PHYSICS_OK &&
+                    current.slot == old.slot && current.generation != old.generation,
+                    "replace the original collider"))
+        return;
+    uint64_t next = PHYSICS_TEST_WRAP + 3;
+    test_check(scene_remove(scene, shape.node) == SCENE_OK &&
+               physics_history_record(&history, world, next) == PHYSICS_ERR_SCENE &&
+               history.tick == next - 1, "a stale recording never evicts retained poses");
+    test_physics_past(&history, old, current);
+}
+
+static void test_physics_past(const physics_history_t *history, nn_ref_t old, nn_ref_t current)
+{
+    physics_rewind_t rewind = { .tick = PHYSICS_TEST_WRAP + 2, .ignore = current };
+    physics_segment_hit_t hit = {0};
+    physics_ray_t ray = {.start = {.z = 2}, .delta = {.z = -4}, .ignore_node = NN_NONE};
+    test_check(physics_history_cast(history, &hit, &rewind, ray) == PHYSICS_OK &&
+               nn_ref_is_none(hit.body), "miss the current position");
+    rewind.tick = 0;
+    test_check(physics_history_cast(history, &hit, &rewind, ray) == PHYSICS_OK &&
+               rewind.sampled == PHYSICS_TEST_WRAP && hit.body.generation == old.generation &&
+               test_near(hit.fraction, 0.25f), "clamped query finds the original lifetime");
+    physics_sphere_t ball = { .radius_m = 1, .ignore_node = NN_NONE };
+    physics_overlaps_t rows = {0};
+    test_check(physics_history_overlap_sphere(history, &rows, &rewind, ball) == PHYSICS_ERR_FULL &&
+               rows.count == 1 && rewind.sampled == PHYSICS_TEST_WRAP,
+               "measure historical overlap");
+    rewind.ignore = old;
+    test_check(physics_history_cast(history, &hit, &rewind, ray) == PHYSICS_OK &&
+               nn_ref_is_none(hit.body) &&
+               physics_history_overlap_sphere(history, &rows, &rewind, ball) == PHYSICS_OK &&
+               rows.count == 0, "only an exact original handle hides the recorded body");
+    rewind.tick = PHYSICS_TEST_WRAP + 3;
+    hit.fraction = -1;
+    test_check(physics_history_cast(history, &hit, &rewind, ray) == PHYSICS_ERR_ARG &&
+               hit.fraction == -1 && rewind.sampled == PHYSICS_TEST_WRAP,
+               "reject future ticks atomically");
+}
+
+static void test_physics_recorded_order(void)
+{
+    physics_world_t *world = &test_physics_report_world;
+    scene_t *scene = &test_physics_report_scene;
+    physics_frame_t frame = {0};
+    physics_history_t history = {0};
+    size_t first = NN_NONE;
+    size_t second = NN_NONE;
+    physics_desc_t sensor = {.trigger = true, .radius_m = 1};
+    physics_desc_t wall = {.shape = PHYSICS_SHAPE_AABB, .half_m = {.x = 1, .y = 1, .z = 1}};
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    physics_history_init(&history, &frame, 1) == PHYSICS_OK &&
+                    test_add_root(scene, &sensor.node, vec_zero()) &&
+                    test_add_root(scene, &wall.node, vec_zero()) &&
+                    physics_add(world, &first, sensor) == PHYSICS_OK &&
+                    physics_add(world, &second, wall) == PHYSICS_OK, "tied history setup"))
+        return;
+    scene_update(scene);
+    if (!test_check(physics_history_record(&history, world, 0) == PHYSICS_OK, "record the tie"))
+        return;
+    world->bodies[first].trigger = false;
+    physics_rewind_t rewind = {.ignore = NN_REF_NONE};
+    physics_segment_hit_t hit = {0};
+    physics_ray_t ray = {.start = {.z = 2}, .delta = {.z = -1}, .ignore_node = NN_NONE};
+    test_check(physics_history_cast(&history, &hit, &rewind, ray) == PHYSICS_OK &&
+               hit.body.slot == first && hit.fraction == 1, "past endpoint tie uses lower slot");
+    ray.ignore_triggers = true;
+    test_check(physics_history_cast(&history, &hit, &rewind, ray) == PHYSICS_OK &&
+               hit.body.slot == second, "past trigger exclusion uses recorded flags");
+    physics_sphere_t ball = {.center = {.x = 2}, .radius_m = 1, .ignore_node = NN_NONE};
+    nn_ref_t rows[] = {NN_REF_NONE, NN_REF_NONE};
+    physics_overlaps_t results = {.bodies = rows, .capacity = 1};
+    test_check(physics_history_overlap_sphere(&history, &results, &rewind, ball) ==
+                   PHYSICS_ERR_FULL &&
+               results.count == 2 && rows[0].slot == first && nn_ref_is_none(rows[1]),
+               "truncated history includes the first tangent and preserves its next slot");
 }

@@ -1,4 +1,4 @@
-/* physics_ray.c: read-only segment and sphere queries against occupied bodies. */
+/* physics_ray.c: segment and sphere queries against live or recorded colliders. */
 
 #include <assert.h>
 #include <float.h>
@@ -41,6 +41,40 @@ typedef struct {
     size_t slots[PHYSICS_MAX_BODIES];
     size_t count;
 } physics_matches_t;
+
+/* Build an occupied geometry view for the common kernel. The historical
+ * reference belongs to the record, never to a live world slot. */
+static physics_body_t physics_restore_shape(const physics_collider_t *collider);
+
+/* Update the closest hit without changing the order of equal-distance hits. */
+static void physics_test_shape(physics_cast_t *cast, const physics_body_t *body,
+                               vec3_t center, nn_ref_t ref);
+
+/* Resolve all live positions before evicting a retained tick. */
+static physics_status_t physics_capture_centers(const physics_world_t *world, vec3_t *centers);
+
+/* Store the resolved shapes in ascending slot order. */
+static void physics_store_frame(physics_frame_t *frame, const physics_world_t *world,
+                                const vec3_t *centers);
+
+/* Both time domains start with a miss, including at the endpoint. */
+static physics_cast_t physics_start_cast(physics_ray_t ray);
+
+/* Validate caller-owned storage before doing any address arithmetic. */
+static bool physics_is_valid_history(const physics_history_t *history);
+
+/* Select a retained tick or return NULL for future, empty or invalid history. */
+static const physics_frame_t *physics_select_frame(const physics_history_t *history,
+                                                   uint64_t *selected, uint64_t tick);
+
+/* True when the exact lifetime was excluded, including a slot later reused. */
+static bool physics_is_ignored(nn_ref_t ref, nn_ref_t ignore);
+
+/* Require a finite ray start, delta and nonnegative clearance. */
+static bool physics_is_valid_ray(physics_ray_t ray);
+
+/* Check buffer storage and the closed sphere common to both query paths. */
+static bool physics_is_valid_sphere(const physics_overlaps_t *out, physics_sphere_t sphere);
 
 /* The caller may probe the total with a null, zero-capacity output buffer. */
 static bool physics_is_valid_overlap(const physics_overlaps_t *out,
@@ -137,14 +171,176 @@ physics_status_t physics_cast_segment_at(float *out_fraction, const physics_worl
     return status;
 }
 
+physics_status_t physics_history_init(physics_history_t *history, physics_frame_t *frames,
+                                      size_t capacity)
+{
+    if (!history || !frames || !capacity || capacity > SIZE_MAX / sizeof(*frames))
+        return PHYSICS_ERR_ARG;
+    *history = (physics_history_t){.frames = frames, .capacity = capacity};
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_history_record(physics_history_t *history, const physics_world_t *world,
+                                        uint64_t tick)
+{
+    if (!physics_is_valid_history(history) || !world || !world->scene ||
+        world->count > PHYSICS_MAX_BODIES ||
+        (history->count && (history->tick == UINT64_MAX || tick != history->tick + 1)))
+        return PHYSICS_ERR_ARG;
+    vec3_t centers[PHYSICS_MAX_BODIES] = {0};
+    physics_status_t status = physics_capture_centers(world, centers);
+    if (status != PHYSICS_OK)
+        return status;
+    size_t next = history->count ? (history->latest + 1) % history->capacity : 0;
+    physics_store_frame(&history->frames[next], world, centers);
+    history->latest = next;
+    history->tick = tick;
+    if (history->count < history->capacity)
+        ++history->count;
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_history_cast(const physics_history_t *history, physics_segment_hit_t *out,
+                                      physics_rewind_t *rewind, physics_ray_t ray)
+{
+    if (!out || !rewind || ray.ignore_node != NN_NONE || !physics_is_valid_ray(ray))
+        return PHYSICS_ERR_ARG;
+    uint64_t selected = 0;
+    const physics_frame_t *frame = physics_select_frame(history, &selected, rewind->tick);
+    if (frame == NULL)
+        return PHYSICS_ERR_ARG;
+    physics_cast_t cast = physics_start_cast(ray);
+    for (size_t i = 0; i < frame->count; ++i) {
+        const physics_collider_t *item = &frame->colliders[i];
+        if (physics_is_ignored(item->ref, rewind->ignore) || (ray.ignore_triggers && item->trigger))
+            continue;
+        physics_body_t body = physics_restore_shape(item);
+        physics_test_shape(&cast, &body, item->center, item->ref);
+    }
+    physics_publish_hit(out, &cast);
+    rewind->sampled = selected;
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_history_overlap_sphere(const physics_history_t *history,
+                                                physics_overlaps_t *out,
+                                                physics_rewind_t *rewind, physics_sphere_t sphere)
+{
+    if (!rewind || sphere.ignore_node != NN_NONE || !physics_is_valid_sphere(out, sphere))
+        return PHYSICS_ERR_ARG;
+    uint64_t selected = 0;
+    const physics_frame_t *frame = physics_select_frame(history, &selected, rewind->tick);
+    if (frame == NULL)
+        return PHYSICS_ERR_ARG;
+    size_t count = 0;
+    for (size_t i = 0; i < frame->count; ++i) {
+        const physics_collider_t *item = &frame->colliders[i];
+        physics_body_t body = physics_restore_shape(item);
+        if (physics_is_ignored(item->ref, rewind->ignore) ||
+            !physics_touches(sphere, &body, item->center))
+            continue;
+        if (count < out->capacity)
+            out->bodies[count] = item->ref;
+        ++count;
+    }
+    rewind->sampled = selected;
+    out->count = count;
+    return count > out->capacity ? PHYSICS_ERR_FULL : PHYSICS_OK;
+}
+
+static physics_status_t physics_capture_centers(const physics_world_t *world, vec3_t *centers)
+{
+    assert(world && world->scene && centers && world->count <= PHYSICS_MAX_BODIES);
+    for (size_t i = 0; i < world->count; ++i) {
+        const physics_body_t *body = &world->bodies[i];
+        if (!body->occupied)
+            continue;
+        size_t node = NN_NONE;
+        if (scene_resolve_ref(world->scene, &node, body->node) != SCENE_OK ||
+            scene_world_position(world->scene, &centers[i], node) != SCENE_OK ||
+            !physics_is_finite(centers[i]))
+            return PHYSICS_ERR_SCENE;
+    }
+    return PHYSICS_OK;
+}
+
+static void physics_store_frame(physics_frame_t *frame, const physics_world_t *world,
+                                const vec3_t *centers)
+{
+    assert(frame && world && centers && world->count <= PHYSICS_MAX_BODIES);
+    frame->count = 0;
+    for (size_t i = 0; i < world->count; ++i) {
+        const physics_body_t *body = &world->bodies[i];
+        if (!body->occupied)
+            continue;
+        frame->colliders[frame->count++] = (physics_collider_t){
+            .ref = { .slot = i, .generation = body->generation },
+            .center = centers[i], .half_m = body->half_m, .radius_m = body->radius_m,
+            .shape = body->shape, .trigger = body->trigger
+        };
+    }
+}
+
+static physics_cast_t physics_start_cast(physics_ray_t ray)
+{
+    return (physics_cast_t){
+        .ray = ray, .hit = {.body = NN_REF_NONE, .fraction = 1}, .closest = 1
+    };
+}
+
+static bool physics_is_valid_ray(physics_ray_t ray)
+{
+    return physics_is_finite(ray.start) && physics_is_finite(ray.delta) &&
+           isfinite(ray.clearance_m) && ray.clearance_m >= 0;
+}
+
+static bool physics_is_valid_sphere(const physics_overlaps_t *out, physics_sphere_t sphere)
+{
+    return out != NULL && (out->bodies != NULL || out->capacity == 0) &&
+           physics_is_finite(sphere.center) && isfinite(sphere.radius_m) && sphere.radius_m >= 0;
+}
+
+static bool physics_is_ignored(nn_ref_t ref, nn_ref_t ignore)
+{
+    return ref.slot == ignore.slot && ref.generation == ignore.generation;
+}
+
+static physics_body_t physics_restore_shape(const physics_collider_t *collider)
+{
+    assert(collider != NULL);
+    return (physics_body_t){
+        .occupied = true,
+        .shape = collider->shape, .radius_m = collider->radius_m, .half_m = collider->half_m
+    };
+}
+
+static bool physics_is_valid_history(const physics_history_t *history)
+{
+    return history && history->frames && history->capacity <= SIZE_MAX / sizeof(physics_frame_t) &&
+           history->latest < history->capacity && history->count <= history->capacity &&
+           (!history->count || history->count - 1 <= history->tick);
+}
+
+static const physics_frame_t *physics_select_frame(const physics_history_t *history,
+                                                   uint64_t *selected, uint64_t tick)
+{
+    assert(selected != NULL);
+    if (!physics_is_valid_history(history) || !history->count || tick > history->tick)
+        return NULL;
+    uint64_t age = history->tick - tick;
+    if (age >= history->count)
+        age = history->count - 1;
+    size_t index = (history->latest + history->capacity - (size_t)age) % history->capacity;
+    const physics_frame_t *frame = &history->frames[index];
+    *selected = history->tick - age;
+    return frame->count <= PHYSICS_MAX_BODIES ? frame : NULL;
+}
+
 static bool physics_is_valid_overlap(const physics_overlaps_t *out,
                                       const physics_world_t *world, physics_sphere_t sphere)
 {
-    if (!out || (!out->bodies && out->capacity != 0))
-        return false;
-    if (!world || !world->scene || world->count > PHYSICS_MAX_BODIES)
-        return false;
-    return physics_is_finite(sphere.center) && isfinite(sphere.radius_m) && sphere.radius_m >= 0;
+    return world && world->scene && world->count <= PHYSICS_MAX_BODIES &&
+           physics_is_valid_sphere(out, sphere);
 }
 
 static physics_status_t physics_collect_matches(physics_matches_t *matches,
@@ -187,9 +383,7 @@ static physics_status_t physics_hit_at(physics_segment_hit_t *out, const physics
 {
     if (!physics_is_valid_cast(out, world, poses, ray))
         return PHYSICS_ERR_ARG;
-    physics_cast_t cast = {
-        .ray = ray, .hit = {.body = NN_REF_NONE, .fraction = 1}, .closest = 1
-    };
+    physics_cast_t cast = physics_start_cast(ray);
     physics_status_t status = physics_find_closest(&cast, world, poses);
     if (status == PHYSICS_OK)
         physics_publish_hit(out, &cast);
@@ -199,10 +393,8 @@ static physics_status_t physics_hit_at(physics_segment_hit_t *out, const physics
 static bool physics_is_valid_cast(const physics_segment_hit_t *out, const physics_world_t *world,
                                   const scene_t *poses, physics_ray_t ray)
 {
-    if (!out || !world || !poses || world->count > PHYSICS_MAX_BODIES)
-        return false;
-    return physics_is_finite(ray.start) && physics_is_finite(ray.delta) &&
-           isfinite(ray.clearance_m) && ray.clearance_m >= 0;
+    return out && world && poses && world->count <= PHYSICS_MAX_BODIES &&
+           physics_is_valid_ray(ray);
 }
 
 static physics_status_t physics_find_closest(physics_cast_t *cast,
@@ -251,15 +443,23 @@ static physics_status_t physics_consider(physics_cast_t *cast, const scene_t *po
     if (node == cast->ray.ignore_node)
         return PHYSICS_OK;
     vec3_t center = mat_translation(poses->nodes[node].world);
-    physics_interval_t interval = {.leave = 1};
-    if (!physics_find_hit(&interval, cast->ray, body, center))
-        return PHYSICS_OK;
-    if (interval.enter >= cast->closest && !nn_ref_is_none(cast->hit.body))
-        return PHYSICS_OK;
-    cast->closest = interval.enter;
-    cast->hit.body = (nn_ref_t){.slot = slot, .generation = body->generation};
-    cast->hit.normal = interval.normal;
+    nn_ref_t ref = { .slot = slot, .generation = body->generation };
+    physics_test_shape(cast, body, center, ref);
     return PHYSICS_OK;
+}
+
+static void physics_test_shape(physics_cast_t *cast, const physics_body_t *body,
+                               vec3_t center, nn_ref_t ref)
+{
+    assert(cast && body && body->occupied);
+    physics_interval_t interval = { .leave = 1 };
+    if (!physics_find_hit(&interval, cast->ray, body, center))
+        return;
+    if (interval.enter >= cast->closest && !nn_ref_is_none(cast->hit.body))
+        return;
+    cast->closest = interval.enter;
+    cast->hit.body = ref;
+    cast->hit.normal = interval.normal;
 }
 
 static vec3_t physics_unit(double x, double y, double z)
