@@ -7,6 +7,7 @@
 #include "generation.h"
 #include "nn3d/id.h"
 #include "nn3d/scene.h"
+#include "scene_internal.h"
 
 enum { SCENE_BASIS_AXES = MAT_ORDER - 1 };
 
@@ -232,6 +233,11 @@ scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t 
         return SCENE_ERR_ARG;
     scene->nodes[node].material = material;
     return SCENE_OK;
+}
+
+bool scene_has_valid_lod_range(const scene_detail_t *detail)
+{
+    return detail && detail->count < SCENE_MAX_LODS && detail->finest <= detail->count;
 }
 
 scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail)
@@ -460,7 +466,7 @@ static scene_status_t scene_validate_detail(const scene_detail_t *detail)
 {
     if (!detail)
         return SCENE_OK;
-    if (detail->count >= SCENE_MAX_LODS || detail->finest > detail->count ||
+    if (!scene_has_valid_lod_range(detail) ||
         !isfinite(detail->max_distance_m) || detail->max_distance_m < 0 ||
         !isfinite(detail->min_radius_px) || detail->min_radius_px < 0)
         return SCENE_ERR_ARG;

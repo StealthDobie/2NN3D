@@ -16,6 +16,7 @@ typedef enum {
     DEMO_ACTION_GUST = 10,
     DEMO_ACTION_SHADOWS = 11,
     DEMO_ACTION_IMPACTS = 12,
+    /* Keep this binding distinct from the other pending Rover previews. */
     DEMO_ACTION_QUEUE = 23,
     DEMO_ACTION_COUNT = DEMO_ACTION_QUEUE + 1
 } demo_action_t;

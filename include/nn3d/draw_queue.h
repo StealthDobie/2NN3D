@@ -10,7 +10,7 @@ typedef enum {
 
 /* The high bit selects the blended layer. Full program, texture and mesh names are retained.
  * Opaque textures group in order of first submission, independent of GL names.
- * Depth is the signed distance along camera forward. Equal keys retain scene order. */
+ * Depth is signed along camera forward. Blended ties retain scene order across all states. */
 typedef struct {
     uint64_t layer_program;
     uint64_t texture_mesh;
@@ -56,13 +56,13 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px);
 
 /* A fresh level uses the nominal thresholds. Subsequent samples use a five-percent band.
  * Pass SCENE_MAX_LODS when there is no prior level. A NULL descriptor selects the base
- * mesh. A supplied cap also applies to an earlier level from a finer preset. */
+ * mesh, as does a malformed level range. A cap also applies to an earlier, finer level. */
 size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px);
 
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
  * unchanged through submission. Off-camera casters stay in the list when shadows are on.
- * No allocation. DRAW_ERR_ARG indicates an invalid view or missing storage. On failure
- * an existing queue has no submissions. Its history belongs to that viewport. */
+ * No allocation. An invalid view, missing storage or malformed borrowed level range returns
+ * DRAW_ERR_ARG. On failure an existing queue is empty. Its history belongs to that viewport. */
 draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view);
 
 #endif /* NN_DRAW_QUEUE_H */

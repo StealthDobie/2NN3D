@@ -24,9 +24,6 @@ enum {
     ROVER_PROBE_SCALE = 2,
     ROVER_TITLE_BYTES = 128,
     ROVER_QUEUE_BYTES = 64,
-    ROVER_LOD_FINE = 0,
-    ROVER_LOD_TRIM,
-    ROVER_LOD_BOX,
     ROVER_SETTINGS_BYTES = 4096
 };
 
@@ -82,7 +79,10 @@ static rover_status_t rover_set_crate(rover_t *rover, size_t node);
 /* Count visible crates by submitted level. Requires ROVER_LOD_BOX + 1 zeroed counters. */
 static void rover_count_crates(const rover_t *rover, size_t *counts);
 
-/* Labels the shadow selection, gust or camera mode. Returns ROVER_ERR_DRAW on failure. */
+/* Format the live preview counters in the required buffer. Fail on truncation. */
+static rover_status_t rover_queue_label(const rover_t *rover, char *out, size_t capacity);
+
+/* Label the active HUD mode. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
 
 /* Draw the live physics readout under the main HUD. */
@@ -371,24 +371,30 @@ static void rover_count_crates(const rover_t *rover, size_t *counts)
     }
 }
 
+static rover_status_t rover_queue_label(const rover_t *rover, char *out, size_t capacity)
+{
+    assert(rover && rover->demo.show_queue);
+    assert(out && capacity);
+    const perf_render_t *stats = &rover->renderer.stats;
+    const char *preset = rover->lean_lod ? "LEAN" : "FULL";
+    size_t counts[ROVER_LOD_BOX + 1] = {0};
+    rover_count_crates(rover, counts);
+    int length = snprintf(out, capacity, "%s DRAWS %" PRIu64 " BINDS %" PRIu64 " LOD %zu/%zu/%zu",
+                          preset, stats->draw_calls, stats->texture_binds, counts[ROVER_LOD_FINE],
+                          counts[ROVER_LOD_TRIM], counts[ROVER_LOD_BOX]);
+    return rover_is_complete_line(length, capacity) ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
+    assert(rover);
     hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
-    char queue[ROVER_QUEUE_BYTES];
+    char queue[ROVER_QUEUE_BYTES] = {0};
     const char *mode = windsock_label(&rover->demo.windsock);
     if (rover->demo.show_queue && !mode && rover->impact_notice_s <= 0) {
-        const perf_render_t *stats = &rover->renderer.stats;
-        const char *preset = rover->lean_lod ? "LEAN" : "FULL";
-        size_t counts[ROVER_LOD_BOX + 1] = {0};
-        rover_count_crates(rover, counts);
-        int n = snprintf(queue, sizeof(queue),
-                         "%s DRAWS %" PRIu64 " BINDS %" PRIu64 " LOD %zu/%zu/%zu",
-                         preset, stats->draw_calls, stats->texture_binds, counts[ROVER_LOD_FINE],
-                         counts[ROVER_LOD_TRIM], counts[ROVER_LOD_BOX]);
-        if (n < 0 || (size_t)n >= sizeof(queue))
-            return ROVER_ERR_DRAW;
-        panel.width = (float)n * (float)HUD_ADVANCE * label.pixel_size + panel.x;
+        ROVER_TRY(rover_queue_label(rover, queue, sizeof(queue)));
+        panel.width = (float)strlen(queue) * (float)HUD_ADVANCE * label.pixel_size + panel.x;
         mode = queue;
     }
     if (rover->demo.shadow_notice_s > 0) {
