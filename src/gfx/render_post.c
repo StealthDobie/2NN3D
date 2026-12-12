@@ -1,4 +1,4 @@
-/* render_post.c: maps linear scene light to display space before an optional game effect. */
+/* render_post.c: owns the scaled target pool, HDR bloom and display-stage chain. */
 
 #include <assert.h>
 #include <stdio.h>
@@ -114,9 +114,12 @@ static render_status_t render_fit_pool(renderer_t *renderer, const render_pass_t
 /* Exchange two target records without reallocating their attachments. */
 static void render_swap_targets(renderer_t *renderer, size_t left, size_t right);
 
+/* True when the existing target can serve this output without allocation. */
+static bool render_is_target_match(const render_target_t *target, render_request_t request);
+
 /* Reserve an exact size/format match before any new allocations. */
 static bool render_reserve_target(renderer_t *renderer, const bool *reserved, size_t slot,
-                              render_request_t size);
+                                  render_request_t request);
 
 /* Fit a single missing scaled output. Report attachment failures as RENDER_ERR_GL. */
 static render_status_t render_fit_output(renderer_t *renderer, const render_pass_t *pass,
@@ -226,16 +229,15 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
     assert(renderer != NULL && pass != NULL && renderer->scene_target.color != 0);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
+    /* Every fullscreen draw uses gl_VertexID. A core context still needs one live VAO. */
+    glBindVertexArray(renderer->line_vao);
     renderer->stats.stages_requested = pass->measure_stages;
     GLuint scene = renderer->scene_target.color;
     size_t next = 0;
     /* Only a complete bloom pyramid puts float targets first in the active chain. */
     if (renderer->pool_used && renderer->pool[0].floating) {
-        bool timing = render_begin_group(renderer, PERF_BLOOM);
         scene = render_draw_bloom(renderer, pass->env.bloom_strength);
         next = RENDER_BLOOM_STAGES;
-        if (timing)
-            render_timer_end(&renderer->stage_timers[PERF_BLOOM]);
     }
 
     size_t count = render_count_stages(pass);
@@ -251,6 +253,8 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
 
     if (count > 0)
         render_draw_stages(renderer, pass, (GLuint)destination, next);
+    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+    glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
 }
@@ -295,8 +299,7 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
                                          const render_pass_t *pass, bool floating)
 {
     assert(renderer != NULL && target != NULL && pass != NULL);
-    if (target->width_px == pass->width_px && target->height_px == pass->height_px &&
-        target->floating == floating)
+    if (render_is_target_match(target, render_plan_target(pass, 1, floating)))
         return RENDER_OK;
     bool scene = target == &renderer->scene_target;
     render_target_t replacement = {.floating = floating};
@@ -370,7 +373,7 @@ static void render_collect_bloom(render_request_t *requests, size_t count,
 static render_request_t render_plan_target(const render_pass_t *pass, uint32_t divisor,
                                            bool floating)
 {
-    assert(divisor > 0);
+    assert(pass != NULL && divisor > 0);
     return (render_request_t){
         .width_px = 1 + (pass->width_px - 1) / (int32_t)divisor,
         .height_px = 1 + (pass->height_px - 1) / (int32_t)divisor,
@@ -415,14 +418,23 @@ static void render_swap_targets(renderer_t *renderer, size_t left, size_t right)
     renderer->pool[right] = target;
 }
 
+static bool render_is_target_match(const render_target_t *target, render_request_t request)
+{
+    assert(target != NULL && request.width_px > 0 && request.height_px > 0);
+    return target->width_px == request.width_px && target->height_px == request.height_px &&
+           target->floating == request.floating;
+}
+
 static bool render_reserve_target(renderer_t *renderer, const bool *reserved, size_t slot,
-                              render_request_t size)
+                                  render_request_t request)
 {
     assert(renderer != NULL && reserved != NULL && slot < RENDER_POOL_TARGETS);
+    assert(!reserved[slot]);
+    /* A stable chain already owns the right output in every slot. */
+    if (render_is_target_match(&renderer->pool[slot], request))
+        return true;
     for (size_t i = 0; i < RENDER_POOL_TARGETS; i++) {
-        const render_target_t *entry = &renderer->pool[i];
-        if (reserved[i] || entry->width_px != size.width_px ||
-            entry->height_px != size.height_px || entry->floating != size.floating)
+        if (reserved[i] || !render_is_target_match(&renderer->pool[i], request))
             continue;
         render_swap_targets(renderer, slot, i);
         return true;
@@ -472,6 +484,8 @@ static void render_bind_destination(const render_target_t *target)
 static GLuint render_draw_bloom(renderer_t *renderer, float strength)
 {
     assert(renderer != NULL && renderer->pool_used >= RENDER_BLOOM_STAGES);
+    assert(strength > 0 && strength <= 1);
+    bool timing = render_begin_group(renderer, PERF_BLOOM);
     GLuint source = renderer->scene_target.color;
     render_bind_program(renderer, renderer->downsample.shader);
     for (size_t i = 0; i < RENDER_BLOOM_LEVELS; i++) {
@@ -486,7 +500,8 @@ static GLuint render_draw_bloom(renderer_t *renderer, float strength)
         source = render_upscale_level(renderer, source, i, strength);
     glActiveTexture(GL_TEXTURE0 + RENDER_DETAIL_UNIT);
     render_bind_texture(renderer, GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
+    if (timing)
+        render_timer_end(&renderer->stage_timers[PERF_BLOOM]);
     return source;
 }
 
@@ -576,13 +591,9 @@ static void render_post_draw_triangle(renderer_t *renderer, const render_post_t 
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
     render_bind_texture(renderer, GL_TEXTURE_2D, texture);
     glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
-    /* A core profile needs a VAO even when every vertex comes from gl_VertexID. */
-    glBindVertexArray(renderer->line_vao);
     glDrawArrays(GL_TRIANGLES, 0, RENDER_POST_TRIANGLE_VERTICES);
     renderer->stats.draw_calls++;
     renderer->stats.triangles++;
-    glBindVertexArray(0);
-    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
 }
 
 static size_t render_count_objects(const render_target_t *target)

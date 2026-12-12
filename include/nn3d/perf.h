@@ -25,7 +25,12 @@ typedef enum {
 } perf_scope_t;
 
 /* Latest completed elapsed-time samples in the stage profiler. */
-typedef enum { PERF_BLOOM, PERF_OUTPUT, PERF_EFFECTS, PERF_POST_GROUPS } perf_post_group_t;
+typedef enum {
+    PERF_BLOOM,
+    PERF_OUTPUT,
+    PERF_EFFECTS,
+    PERF_POST_GROUPS
+} perf_post_group_t;
 typedef struct {
     uint64_t ns;
     bool available;

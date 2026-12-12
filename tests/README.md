@@ -14,6 +14,12 @@ direct and ambient highlights, ACES and AgX before and after forcing the 8-bit p
 A scene target without floating point clips values above one before tone mapping.
 A nonfinite sun or a direct radiance outside the float range must fail before drawing.
 
+The bloom check samples just outside a small quad at intensities 8 and 0.5. Both must
+produce a halo on a floating-point target. Zero strength and the RGBA8 fallback must
+match the unfiltered frame byte for byte. A timed half-size vignette tests the stage
+inputs and output scale. Two resizes must leave the target object count unchanged,
+and teardown must release every target.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel
