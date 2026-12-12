@@ -38,7 +38,11 @@ typedef enum {
  * NULL with zero stage_count to bypass game effects. A NULL sky uses the clear colour. Leave
  * draw_colliders false to skip debug lines. Leave both measurement switches off for no timing. */
 
-typedef enum { RENDER_TONE_ACES, RENDER_TONE_AGX, RENDER_TONE_NONE } render_tone_t;
+typedef enum {
+    RENDER_TONE_ACES,
+    RENDER_TONE_AGX,
+    RENDER_TONE_NONE
+} render_tone_t;
 
 /* Scene colours are linear RGB. light_dir points along the incoming sunlight.
  * Use independent nonnegative sun, ambient and sky intensities in relative units.

@@ -221,15 +221,15 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     return status;
 }
 
-bool render_device_is_ok(void)
-{
-    return glGetError() == GL_NO_ERROR;
-}
-
 const char *render_device_name(void)
 {
     const GLubyte *name = glGetString(GL_RENDERER);
     return name != NULL ? (const char *)name : "";
+}
+
+bool render_device_is_ok(void)
+{
+    return glGetError() == GL_NO_ERROR;
 }
 
 render_status_t render_read_rgba(uint8_t *out_pixels, int32_t width_px, int32_t height_px)
@@ -300,6 +300,7 @@ static render_status_t render_load(renderer_t *renderer)
 
 static void render_cache(renderer_t *renderer)
 {
+    assert(renderer && renderer->mesh.program && renderer->sky.program);
     renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
