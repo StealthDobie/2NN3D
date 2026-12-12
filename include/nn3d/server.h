@@ -12,7 +12,8 @@ typedef enum {
     SERVER_ERR_ARG,
     SERVER_ERR_PEER,
     SERVER_ERR_GENERATION,
-    SERVER_ERR_SEND
+    SERVER_ERR_SEND,
+    SERVER_ERR_POLL
 } server_status_t;
 
 /* Transport and game data are borrowed for the lifetime of this session. */
@@ -35,7 +36,8 @@ typedef struct {
 } server_event_t;
 
 /* Callbacks are synchronous. They may resolve handles and broadcast, but must not
- * advance, reinitialize or change membership while handling an event. */
+ * advance or reinitialize the server. Only SERVER_TICK may kick a client,
+ * which delivers its leave callback synchronously. */
 typedef struct {
     timestep_cfg_t timestep;
     size_t capacity; /* 1 through NET_MAX_PEERS */
@@ -43,6 +45,9 @@ typedef struct {
     uint64_t idle_ticks; /* Zero disables the timeout. */
     void (*event)(void *context, const server_event_t *event);
     void *context;
+    /* Optional poll phase after budgets reset and before idle expiry. May feed
+     * server_receive. Return false to abort the run on a transport error. */
+    bool (*poll_tick)(void *context);
 } server_cfg_t;
 
 typedef struct {
@@ -90,6 +95,11 @@ server_status_t server_resolve(const server_t *server, server_client_t *out, nn_
 
 /* Removes one live session and emits SERVER_LEAVE exactly once. */
 server_status_t server_leave(server_t *server, nn_ref_t ref);
+
+/* Sends a caller-encoded reason, removes the session and starts disconnect.
+ * A failed notification still removes the session and returns SERVER_ERR_SEND.
+ * As with net_send, enqueue success does not guarantee receipt. */
+server_status_t server_kick(server_t *server, nn_ref_t ref, const uint8_t *reason, size_t size);
 
 /* Attempts every recipient in room. Reports the number of successful net_send calls
  * and returns SERVER_ERR_SEND if any call dropped the packet or failed. */

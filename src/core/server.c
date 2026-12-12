@@ -38,9 +38,12 @@ server_status_t server_advance(server_t *server, float elapsed_s)
     for (size_t step = 0; step < steps; step++) {
         server->tick++;
         server->messages = 0;
+        for (size_t i = 0; i < server->cfg.capacity; i++)
+            server->slots[i].messages = 0;
+        if (server->cfg.poll_tick && !server->cfg.poll_tick(server->cfg.context))
+            return SERVER_ERR_POLL;
         for (size_t i = 0; i < server->cfg.capacity; i++) {
             server_slot_t *slot = &server->slots[i];
-            slot->messages = 0;
             if (slot->client.ref.generation != 0 && server->cfg.idle_ticks != 0 &&
                 server->tick - slot->last_message >= server->cfg.idle_ticks)
                 server_remove(server, slot, true);
@@ -114,6 +117,20 @@ server_status_t server_leave(server_t *server, nn_ref_t ref)
         return status;
     server_remove(server, &server->slots[ref.slot], false);
     return SERVER_OK;
+}
+
+server_status_t server_kick(server_t *server, nn_ref_t ref, const uint8_t *reason, size_t size)
+{
+    if (!reason || !size || size > NET_DATAGRAM_BYTES)
+        return SERVER_ERR_ARG;
+    server_client_t client;
+    server_status_t status = server_resolve(server, &client, ref);
+    if (status != SERVER_OK)
+        return status;
+    net_status_t sent = net_send(client.endpoint, client.peer, reason, size);
+    server_remove(server, &server->slots[ref.slot], false);
+    net_status_t closed = net_disconnect(client.endpoint, client.peer);
+    return sent == NET_OK && closed == NET_OK ? SERVER_OK : SERVER_ERR_SEND;
 }
 
 server_status_t server_broadcast(const server_t *server, size_t *out_sent, size_t room,
