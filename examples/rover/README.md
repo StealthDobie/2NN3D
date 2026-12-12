@@ -103,3 +103,37 @@ To save a frame from the native self-test, run `./build/examples/rover/rover --s
 ## Source
 
 [game.c](game.c) implements the nn3d callbacks. [rover.c](rover.c) manages the window and advances the simulation at a fixed timestep. [demo.c](demo.c) sets up the scene, camera, and lighting. [selftest.c](selftest.c) runs the scripted driving checks for `--self-test`.
+
+## Two-driver practice
+
+Start the optional multiplayer mode from the repository root.
+
+```sh
+./build/examples/rover/rover --multiplayer
+```
+
+For WebGL, build with Emscripten and serve the web build over HTTP. Open
+`examples/rover/rover.html?multiplayer=1`. Both builds run one fixed-tick room
+and two clients in process. They use separate seeded loopback links with 40 ms
+one-way delay and 10% packet loss. No external server is required.
+
+- Wait for the steering guide to arrive. Drive with **WASD** or the arrows.
+  Use the mouse to turn and **Tab** to take the other driver's seat. The
+  unattended rover follows a circular course using the guide sent by the host.
+- The rover with the mast is yours. Your client predicts its motion immediately
+  and reconciles it with the server. The other rover plays back six ticks behind
+  the estimated server time. **R** resets both. **C** switches to free flight.
+- This mode uses planar driving projected onto the terrain. Props stay in place.
+  Jumping and collision response belong to solo play.
+
+The first HUD row shows the selected player, round-trip time from input receipts,
+estimated input loss in percent and total bytes sent plus received in the last
+second. The second shows prediction corrections per second, mean correction
+distance in metres and the server's running count of repeated inputs.
+
+The host sends a 312-byte guide of compressed steering vectors and rotations
+on a dedicated reliable channel. Inputs and typed pose snapshots use a separate
+route. The deterministic handshake cookies are for this isolated simulation only.
+
+Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
+a display or an offscreen GL driver to exercise both views and draw the HUD.
