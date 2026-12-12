@@ -251,6 +251,8 @@ edge debug f1
 edge gust f2
 edge shadows f3
 edge impacts f4
+edge cascades f5
+edge cascades v
 edge pennant b
 edge quit escape
 """

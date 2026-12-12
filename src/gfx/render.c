@@ -329,6 +329,8 @@ static render_status_t render_index_skin(renderer_t *renderer, const scene_t *sc
     if (!mesh->skin_vbo || mesh->joint_count != skin->count)
         return RENDER_ERR_ARG;
     renderer->skin_by_slot[slot] = index + 1;
+    float radius = anim_compute_radius(mesh->radius_m, skin->matrices, skin->count);
+    renderer->skin_radius_m[slot] = radius;
     return RENDER_OK;
 }
 
@@ -386,6 +388,10 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
+    renderer->mesh_shadow_splits = shader_uniform(renderer->mesh, "u_shadow_splits");
+    renderer->mesh_shadow_layers = shader_uniform(renderer->mesh, "u_shadow_layers");
+    renderer->mesh_shadow_debug = shader_uniform(renderer->mesh, "u_shadow_debug");
+    renderer->mesh_shadow_transform = shader_uniform(renderer->mesh, "u_shadow_transform[0]");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
     renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
@@ -399,6 +405,7 @@ static void render_cache(renderer_t *renderer)
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
+    renderer->line_clamp_near = shader_uniform(renderer->line, "u_clamp_near");
     renderer->line_color = shader_uniform(renderer->line, "u_color");
 }
 
@@ -599,9 +606,7 @@ static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t 
         return;
     const render_skin_t *skin = render_skin_at(renderer, pass, slot);
     mat4_t mvp = mat_mul(view_proj, node->world);
-    float radius = node->mesh.radius_m;
-    if (skin != NULL)
-        radius = anim_compute_radius(radius, skin->matrices, skin->count);
+    float radius = skin ? renderer->skin_radius_m[slot] : node->mesh.radius_m;
     if (!mat_is_sphere_visible(mvp, radius))
         return;
     float normal[MAT_NORMAL_FLOATS] = {0};

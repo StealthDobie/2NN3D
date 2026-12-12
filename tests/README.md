@@ -7,8 +7,9 @@
 The generated two-joint bar compares an ordinary rigid upload with a weighted bind pose
 byte for byte. It then bends the second joint by a quarter turn and checks silhouette
 movement and both gained and lost shadow pixels on the white floor.
-With the node outside the frustum, a palette that moves the bar into view must still
-produce a draw. Removing the palette must restore rigid culling on the next frame.
+With the node outside both the frustum and the fitted shadow slices, a palette that
+moves the bar into view must produce a colour draw and a caster per slice. The shadow
+must darken the white floor. Removing the palette restores rigid culling on the next frame.
 Short, oversized, stale and duplicate skin bindings must fail before drawing.
 The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
 from the original glTF buffers. Its silhouette and shadow must both move.
@@ -17,6 +18,20 @@ Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow compar
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
 At each viewport size the harness checks that only filtered edges contain partially shaded
 pixels, open slopes stay clear and zero strength bypasses shadows even with filtering selected.
+
+The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
+Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
+crest unchanged. The harness subtracts the bypass counters for two, three and four 512-pixel
+tiles. With both meshes in every tile, each tile adds two caster draws and 24 triangles.
+Moving the ridge into just the last tile or beyond all four reduces the caster draws to five
+or four. Setting strength to zero must restore the bypass image and counters even with debug
+tint. A separate check moves the block 200 m toward the light. Its shadow must stay on
+the same patch in fitted mode and disappear in fixed mode. The harness also switches
+between 512-pixel tiles and the default 1024-pixel tiles to exercise atlas resizing.
+
+The headless suite covers split order, tight sphere bounds for both narrow and wide
+lenses, corner containment, snapping, rotation and invalid inputs. Both suites check
+that the fitted tiles follow the chase camera's wider field of view.
 
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the

@@ -19,7 +19,8 @@ enum {
 };
 
 static const float BAR_BEND_RAD = 1.570796327f;
-static const float BAR_OFFSCREEN_M = 32.0f;
+static const float BAR_OFFSCREEN_M = 64.0f;
+static const float BAR_SHADOW_DISTANCE_M = 12.0f;
 /* Enlarge the tapered strip so its short shadow is measurable at 320 x 180. */
 static const vec3_t BAR_STRIP_SCALE = {.x = 1.5f, .y = 1.5f, .z = 1.5f};
 static const vec3_t BAR_EYE = {.y = 3, .z = 5};
@@ -59,6 +60,9 @@ static bool bar_check_limits(renderer_t *renderer, render_pass_t pass, render_sk
 
 /* Move an offscreen object's vertices back into view, then drop its palette. */
 static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, mat4_t *palette);
+
+/* Only the posed bar overlaps the fitted slices. Its shadow must reach the receiver. */
+static bool bar_check_fitted_shadow(game_t *game, render_pass_t pass);
 
 /* Compare the rigid, bind and bent poses on a prepared scene. */
 static bool bar_check(game_t *game, scene_t *scene, mesh_t rigid, mesh_t skinned);
@@ -250,6 +254,9 @@ static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, m
     scene_update(scene);
     for (size_t i = 0; i < BAR_JOINTS; i++)
         palette[i] = mat_translate(vec_make(-BAR_OFFSCREEN_M, 0, 0));
+    bool casts = bar_check_fitted_shadow(game, pass);
+    if (!casts)
+        return false;
     pass.env.shadow.strength = 0;
     render_status_t drawn = render_draw(&game->renderer, &pass);
     if (drawn != RENDER_OK)
@@ -262,6 +269,35 @@ static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, m
         return false;
     printf("PASS animated bounds and rigid culling after removing the palette\n");
     return true;
+}
+
+static bool bar_check_fitted_shadow(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.skins && pass.skin_count == 1);
+    pass.env.shadow.cascades = SHADOW_MIN_CASCADES;
+    pass.env.shadow.distance_m = BAR_SHADOW_DISTANCE_M;
+    bool captured = bar_capture(game, &pass, &game->candidate);
+    if (!captured)
+        return false;
+    uint64_t posed = game->renderer.stats.draw_calls;
+    pass.skins = NULL;
+    pass.skin_count = 0;
+    captured = bar_capture(game, &pass, &game->baseline);
+    if (!captured)
+        return false;
+    uint64_t rigid = game->renderer.stats.draw_calls;
+    /* Count darkened white floor pixels only. The red silhouette cannot pass. */
+    size_t shadow = 0;
+    for (size_t i = 0; i < GPU_PIXELS; ++i) {
+        const uint8_t *lit = game->baseline.pixels[i];
+        const uint8_t *cast = game->candidate.pixels[i];
+        if (lit[0] == lit[1] && cast[0] == cast[1] && lit[0] > cast[0] + BAR_THRESHOLD)
+            ++shadow;
+    }
+    /* One colour draw plus one caster per slice. The rigid bar misses all three. */
+    bool submitted = posed == rigid + 1 + pass.env.shadow.cascades;
+    printf("Fitted skinned bar shadow pixels %zu\n", shadow);
+    return submitted && shadow > BAR_MIN_PIXELS;
 }
 
 static bool bar_check(game_t *game, scene_t *scene, mesh_t rigid, mesh_t skinned)

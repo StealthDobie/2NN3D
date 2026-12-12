@@ -19,6 +19,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
+| V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | B | Show or hide the animated trail flag |
 | R | Reset |
 | Esc | Quit |
@@ -80,6 +81,12 @@ airflow, inflation and heading, and springs for stretch, pitch and the trailing 
 It reads the rover's motion at each fixed step. Its three bands have no colliders.
 
 ## Shadow filtering
+
+Press **V** once to fit three shadow maps to the first 50 metres of the view.
+Press it again to tint the near, middle and far layers red, green and blue. Drive forward
+and watch each boundary follow the camera. A third press restores the fixed map.
+**F5** also cycles modes on desktop. Use **V** in a browser to avoid a page refresh.
+**F3** works in each mode.
 
 Park beside the crate and press **F3** to compare the edges of its shadow. The HUD
 briefly shows the selected mode. Nearest is the default. Filtered blends four
