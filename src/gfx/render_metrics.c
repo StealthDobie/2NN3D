@@ -20,6 +20,9 @@ enum { RENDER_TRIANGLE_INDICES = 3 };
 #define RENDER_COUNTER_BITS GL_QUERY_COUNTER_BITS
 #endif
 
+/* Record one draw of the supplied mesh, repeated count times in that draw. */
+static void render_count_draw(renderer_t *renderer, mesh_t mesh, size_t count);
+
 /* Allocates a reusable query only when the elapsed-time counter has usable bits. */
 static void render_timer_probe(render_timer_t *timer);
 
@@ -60,9 +63,14 @@ void render_bind_texture(renderer_t *renderer, GLenum target, GLuint name)
 
 void render_count_mesh(renderer_t *renderer, mesh_t mesh)
 {
-    assert(renderer != NULL && mesh.index_count >= 0);
-    renderer->stats.draw_calls++;
-    renderer->stats.triangles += (uint64_t)mesh.index_count / RENDER_TRIANGLE_INDICES;
+    render_count_draw(renderer, mesh, 1);
+}
+
+void render_count_instances(renderer_t *renderer, mesh_t mesh, size_t count)
+{
+    assert(renderer && count);
+    render_count_draw(renderer, mesh, count);
+    renderer->stats.instances_drawn += count;
 }
 
 bool render_timer_begin(renderer_t *renderer)
@@ -95,6 +103,13 @@ void render_timer_deinit(render_timer_t *timer)
     if (timer->query != 0)
         glDeleteQueries(1, &timer->query);
     *timer = (render_timer_t){0};
+}
+
+static void render_count_draw(renderer_t *renderer, mesh_t mesh, size_t count)
+{
+    assert(renderer && count && mesh.index_count >= 0);
+    renderer->stats.draw_calls++;
+    renderer->stats.triangles += count * ((uint64_t)mesh.index_count / RENDER_TRIANGLE_INDICES);
 }
 
 static void render_timer_probe(render_timer_t *timer)

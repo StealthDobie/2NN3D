@@ -1,8 +1,7 @@
 #ifndef ROVER_TURF_H
 #define ROVER_TURF_H
 
-#include "course.h"
-#include "nn3d/render.h"
+#include "demo.h"
 
 typedef struct turf turf_t;
 
@@ -14,11 +13,11 @@ typedef enum {
     TURF_ERR_UPLOAD
 } turf_status_t;
 
-/* Build the preview once from a loaded course and terrain in the current GL context.
- * On failure *out stays NULL. Does not retain either input. */
-turf_status_t turf_create(turf_t **out, const course_t *course, const terrain_t *terrain);
+/* Build from a loaded game, borrowing its stone mesh and texture until turf_destroy.
+ * Both pointers are required. On failure *out stays NULL. */
+turf_status_t turf_create(turf_t **out, const demo_t *demo);
 
-/* Supply a borrowed batch and wind for this pass. Both pointers are required. */
+/* Supply two borrowed batches and wind for this pass. Both pointers are required. */
 void turf_apply(const turf_t *turf, render_pass_t *pass, float elapsed_s);
 
 /* Release the preview in its original context. Safe on NULL. */

@@ -3,8 +3,11 @@
 
 #include "nn3d/render.h"
 
+/* Recommended alpha threshold for the built-in blade mask. */
+extern const float GRASS_CUTOFF;
+
 /* A one-metre tuft made of three crossed quads and an original cutout mask.
- * Use these handles in a render_batch_t with grass=true, SCENE_CUTOUT and cutoff 0.45.
+ * Use these handles in a render_batch_t with grass=true, SCENE_CUTOUT and GRASS_CUTOFF.
  * Instances use positive uniform scale to set height in metres. */
 typedef struct {
     mesh_t mesh;

@@ -51,6 +51,21 @@ void mesh_deinit(mesh_t *mesh)
     *mesh = mesh_empty();
 }
 
+void mesh_bind_attribs(void)
+{
+    GLsizei stride = (GLsizei)sizeof(mesh_vertex_t);
+
+    glEnableVertexAttribArray(MESH_ATTRIB_POSITION);
+    glVertexAttribPointer(MESH_ATTRIB_POSITION, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, px));
+    glEnableVertexAttribArray(MESH_ATTRIB_NORMAL);
+    glVertexAttribPointer(MESH_ATTRIB_NORMAL, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, nx));
+    glEnableVertexAttribArray(MESH_ATTRIB_UV);
+    glVertexAttribPointer(MESH_ATTRIB_UV, MESH_UV_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, u));
+}
+
 static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
 {
     GLuint vao = 0;
@@ -82,21 +97,6 @@ static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     out_mesh->index_count = (int32_t)cpu->index_count;
     assert(out_mesh->index_count > 0);
     return MESH_OK;
-}
-
-void mesh_bind_attribs(void)
-{
-    GLsizei stride = (GLsizei)sizeof(mesh_vertex_t);
-
-    glEnableVertexAttribArray(MESH_ATTRIB_POSITION);
-    glVertexAttribPointer(MESH_ATTRIB_POSITION, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, px));
-    glEnableVertexAttribArray(MESH_ATTRIB_NORMAL);
-    glVertexAttribPointer(MESH_ATTRIB_NORMAL, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, nx));
-    glEnableVertexAttribArray(MESH_ATTRIB_UV);
-    glVertexAttribPointer(MESH_ATTRIB_UV, MESH_UV_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, u));
 }
 
 static void mesh_delete_names(uint32_t vao, uint32_t vbo, uint32_t ebo)

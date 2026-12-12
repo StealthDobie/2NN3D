@@ -1,11 +1,12 @@
 #ifndef NN_GFX_GLSL_SHADOW_H
 #define NN_GFX_GLSL_SHADOW_H
 
-/* Shared fragment source for ordinary and instanced receivers. Both provide
- * v_shadow, u_shadow_map, u_shadow_bias and u_shadow_filtered. */
+/* Shared receiver shading. Call shadow_gradient before any alpha discard so
+ * derivatives see all four fragments. Rejected texels can skip the taps. */
 #define GLSL_SHADOW_TEST \
     "vec2 shadow_gradient()\n" \
     "{\n" \
+    "    if (u_shadow_strength <= 0.0) return vec2(0.0);\n" \
     "    vec3 dx = dFdx(v_shadow);\n" \
     "    vec3 dy = dFdy(v_shadow);\n" \
     "    float det = dx.x * dy.y - dx.y * dy.x;\n" \
@@ -34,6 +35,18 @@
     "    float c = shadow_tap(vec2(low.x, high.y), size, gradient);\n" \
     "    float d = shadow_tap(high, size, gradient);\n" \
     "    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" \
+    "}\n" \
+    "float shadow_attenuation(vec2 gradient)\n" \
+    "{\n" \
+    "    if (u_shadow_strength > 0.0 && all(greaterThanEqual(v_shadow, vec3(0.0))) &&\n" \
+    "        all(lessThanEqual(v_shadow, vec3(1.0))))\n" \
+    "        return 1.0 - u_shadow_strength * shadow_coverage(gradient);\n" \
+    "    return 1.0;\n" \
+    "}\n" \
+    "vec3 fog_color(vec3 lit)\n" \
+    "{\n" \
+    "    float visibility = exp(-u_fog_density / gl_FragCoord.w);\n" \
+    "    return mix(u_fog_color, lit, visibility);\n" \
     "}\n"
 
 #endif /* NN_GFX_GLSL_SHADOW_H */

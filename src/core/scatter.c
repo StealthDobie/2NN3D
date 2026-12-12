@@ -12,7 +12,7 @@ enum {
 };
 static const uint32_t SCATTER_MULTIPLIER = UINT32_C(1664525);
 static const uint32_t SCATTER_INCREMENT = UINT32_C(1013904223);
-static const float SCATTER_UNIT = 1.0f / 16777216.0f;
+static const float SCATTER_UNIT = 1.0f / ((UINT32_MAX >> SCATTER_DROP_BITS) + UINT32_C(1));
 static const float SCATTER_TURN = 6.28318530718f;
 static const double SCATTER_HALF = 0.5;
 static const double SCATTER_MARGIN = 2.0 * FLT_EPSILON;
@@ -56,6 +56,9 @@ static bool scatter_place(vec3_t *p, const terrain_t *terrain, const scatter_kin
 /* Store a nonempty cell in borrowed output, returning false on capacity exhaustion. */
 static bool scatter_cell(scatter_grid_t *grid, scatter_buffer_t *out, size_t x, size_t z);
 
+/* Bound the origins in a completed, nonempty span of the caller's sample buffer. */
+static instance_cell_t scatter_bound_cell(const scatter_buffer_t *out, scatter_bounds_t bounds);
+
 /* Append one row of this cell. False signals insufficient capacity. */
 static bool scatter_row(scatter_grid_t *grid, scatter_buffer_t *out, scatter_bounds_t *bounds,
                         size_t z);
@@ -77,7 +80,8 @@ scatter_status_t scatter_generate(scatter_buffer_t *out, const terrain_t *terrai
         return SCATTER_ERR_ARG;
     double width = (double)(terrain->grid - 1) * terrain->cell_m;
     double side = floor(width * sqrt(kind.density_m2));
-    if (width > FLT_MAX || side > (double)SCATTER_SIDE_LIMIT)
+    /* Require an ordered, bounded side before converting the grid size to size_t. */
+    if (width > FLT_MAX || !(side <= (double)SCATTER_SIDE_LIMIT))
         return SCATTER_ERR_LIMIT;
     if (side < 1)
         return SCATTER_OK;
@@ -145,7 +149,8 @@ static bool scatter_is_spaced(const scatter_grid_t *grid)
     assert(grid && grid->kind && grid->jitter == 0);
     double offset = SCATTER_HALF - (double)grid->side * SCATTER_HALF;
     float last = (float)(offset * grid->step);
-    float gap = grid->kind->min_gap_m;
+    const scatter_kind_t *kind = grid->kind;
+    float gap = kind->min_gap_m;
     for (size_t i = 1; i < grid->side; ++i) {
         float next = (float)(((double)i + offset) * grid->step);
         if ((double)next - last < gap)
@@ -158,7 +163,8 @@ static bool scatter_is_spaced(const scatter_grid_t *grid)
 static bool scatter_fill(scatter_grid_t *grid, scatter_buffer_t *out)
 {
     assert(grid && grid->kind && out);
-    size_t span = grid->kind->cell_side;
+    const scatter_kind_t *kind = grid->kind;
+    size_t span = kind->cell_side;
     size_t across = (grid->side - 1) / span + 1;
     for (size_t i = 0; i < across * across; i++) {
         bool filled = scatter_cell(grid, out, (i % across) * span, (i / across) * span);
@@ -217,6 +223,14 @@ static bool scatter_cell(scatter_grid_t *grid, scatter_buffer_t *out, size_t x, 
         return true;
     if (out->cell_count >= out->cell_capacity)
         return false;
+    out->cells[out->cell_count] = scatter_bound_cell(out, bounds);
+    out->cell_count++;
+    return true;
+}
+
+static instance_cell_t scatter_bound_cell(const scatter_buffer_t *out, scatter_bounds_t bounds)
+{
+    assert(out && bounds.first < out->count);
     vec3_t low = vec_scale(bounds.low, (float)SCATTER_HALF);
     vec3_t centre = vec_add(low, vec_scale(bounds.high, (float)SCATTER_HALF));
     float radius_squared = 0;
@@ -224,11 +238,10 @@ static bool scatter_cell(scatter_grid_t *grid, scatter_buffer_t *out, size_t x, 
         vec3_t offset = vec_sub(out->instances[i].position, centre);
         radius_squared = fmaxf(radius_squared, vec_dot(offset, offset));
     }
-    out->cells[out->cell_count++] = (instance_cell_t){
+    return (instance_cell_t){
         .first = bounds.first, .count = out->count - bounds.first, .centre = centre,
         .radius_m = sqrtf(radius_squared), .max_scale = bounds.largest
     };
-    return true;
 }
 
 static bool scatter_row(scatter_grid_t *grid, scatter_buffer_t *out, scatter_bounds_t *bounds,

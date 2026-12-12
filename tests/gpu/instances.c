@@ -1,0 +1,254 @@
+/* instances.c: isolated image checks for a single instance on a black background. */
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gpu.h"
+#include "nn3d/grass.h"
+#include "nn3d/mesh_gpu.h"
+
+static const float GPU_INSTANCE_FOV_RAD = 1.57079633f;
+static const float GPU_INSTANCE_REVERSED_RAD = 3.14159265f;
+static const float GPU_INSTANCE_DEPTH_M = 5;
+static const float GPU_INSTANCE_HALF = 0.5f;
+static const float GPU_INSTANCE_FADE_M = 5.5f;
+static const float GPU_INSTANCE_EDGE_M = 12;
+static const float GPU_INSTANCE_BEND_M = 6;
+static const float GPU_INSTANCE_TIME_S = 0.5f;
+static const vec3_t GPU_INSTANCE_WHITE = {.x = 1, .y = 1, .z = 1};
+
+/* Keep the scene off the WebAssembly stack. The batch borrows the embedded cell and item. */
+typedef struct {
+    scene_t scene;
+    camera_t camera;
+    instance_t item;
+    instance_cell_t cell;
+    render_batch_t batch;
+    render_pass_t pass;
+} gpu_instance_t;
+
+/* Inclusive tolerances for lit area and the brightest red sample on black. */
+typedef struct {
+    size_t least;
+    size_t most;
+    uint8_t low;
+    uint8_t high;
+} gpu_picture_t;
+
+/* Set up an empty scene looking down -Z. Return GPU_ERR_SCENE on camera setup failure. */
+static gpu_status_t gpu_instance_scene(gpu_instance_t *test);
+
+/* Upload a one-sided quad with a constant alpha below the grass cutoff. */
+static gpu_status_t gpu_instance_quad(gpu_instance_t *test);
+
+/* Compare opaque and two-sided geometry. The fixture owns both scratch frames. */
+static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game);
+
+/* Check projected size at fixed distance for two scales and the fade interval. */
+static gpu_status_t gpu_instance_size(gpu_instance_t *test, game_t *game);
+
+/* Isolate the wrapped diffuse term from the upward normal bias using two light directions. */
+static gpu_status_t gpu_instance_light(gpu_instance_t *test, game_t *game);
+
+/* Bend a previously invisible tuft through the right frustum plane. */
+static gpu_status_t gpu_instance_edge(gpu_instance_t *test, game_t *game);
+
+/* Read the whole frame. Return GPU_ERR_PICTURE when the measured range misses the target. */
+static gpu_status_t gpu_instance_expect(const gpu_instance_t *test, game_t *game,
+                                        gpu_picture_t target, const char *label);
+
+gpu_status_t gpu_check_instances(game_t *game)
+{
+    if (game == NULL)
+        return GPU_ERR_ARG;
+    gpu_instance_t *test = calloc(1, sizeof(*test));
+    if (test == NULL)
+        return GPU_ERR_ALLOC;
+    gpu_status_t status = gpu_instance_scene(test);
+    if (status == GPU_OK)
+        status = gpu_instance_quad(test);
+    if (status == GPU_OK)
+        status = gpu_instance_faces(test, game);
+    if (status == GPU_OK)
+        status = gpu_instance_size(test, game);
+    if (status == GPU_OK)
+        status = gpu_instance_light(test, game);
+    if (status == GPU_OK)
+        status = gpu_instance_edge(test, game);
+    texture_deinit(&test->batch.texture);
+    mesh_deinit(&test->batch.mesh);
+    free(test);
+    return status;
+}
+
+static gpu_status_t gpu_instance_scene(gpu_instance_t *test)
+{
+    assert(test);
+    scene_status_t scene = scene_init(&test->scene);
+    if (scene != SCENE_OK)
+        return GPU_ERR_SCENE;
+    size_t eye = NN_NONE;
+    scene = scene_add(&test->scene, &eye, NN_NONE);
+    if (scene != SCENE_OK)
+        return GPU_ERR_SCENE;
+    camera_cfg_t cfg = {
+        .lens = {.fov_y_rad = GPU_INSTANCE_FOV_RAD, .near_m = 0.1f, .far_m = 50},
+        .chase = {.min_length_m = 1, .terrain_samples = 1}
+    };
+    camera_status_t camera = camera_init(&test->camera, cfg);
+    if (camera != CAMERA_OK)
+        return GPU_ERR_SCENE;
+    scene = scene_capture_ref(&test->scene, &test->camera.node, eye);
+    if (scene != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(&test->scene);
+    test->pass = (render_pass_t){
+        .scene = &test->scene, .camera = &test->camera, .batches = &test->batch, .batch_count = 1,
+        .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
+        .env = {.light_dir = {.z = -1}, .ambient = 1}
+    };
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_instance_quad(gpu_instance_t *test)
+{
+    assert(test);
+    test->item = (instance_t){
+        .position = {.z = -GPU_INSTANCE_DEPTH_M}, .tint = GPU_INSTANCE_WHITE, .scale = 1
+    };
+    test->cell = (instance_cell_t){.centre = test->item.position, .max_scale = 1, .count = 1};
+    test->batch = (render_batch_t){
+        .instances = &test->item, .count = 1, .cells = &test->cell, .cell_count = 1,
+        .material = {.tint = GPU_INSTANCE_WHITE, .blend = SCENE_OPAQUE, .cutoff = GRASS_CUTOFF}
+    };
+    mesh_vertex_t vertices[] = {
+        {.px = -1, .nz = 1}, {.px = 1, .nz = 1},
+        {.px = 1, .py = 1, .nz = 1}, {.px = -1, .py = 1, .nz = 1}
+    };
+    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .indices = indices,
+        .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
+        .index_count = sizeof(indices) / sizeof(indices[0])
+    };
+    mesh_status_t uploaded = mesh_upload(&test->batch.mesh, &cpu);
+    if (uploaded != MESH_OK)
+        return GPU_ERR_ASSET;
+    const uint8_t pixel[GPU_RGBA] = {255, 255, 255, 96};
+    texture_status_t texture = texture_upload_rgba(&test->batch.texture, pixel, 1, 1);
+    return texture == TEXTURE_OK ? GPU_OK : GPU_ERR_ASSET;
+}
+
+static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    /* At 5 metres a 2 by 1 metre quad covers 36 by 18 pixels. */
+    const gpu_picture_t full = {.least = 630, .most = 666, .low = 254, .high = 255};
+    const gpu_picture_t empty = {0};
+    gpu_status_t status = gpu_instance_expect(test, game, full, "opaque front");
+    if (status != GPU_OK)
+        return status;
+    game->baseline = game->candidate;
+    test->pass.env.wind_dir.x = 1;
+    test->pass.env.wind_strength_m = GPU_INSTANCE_BEND_M;
+    test->pass.env.wind_time_s = GPU_INSTANCE_TIME_S;
+    status = gpu_instance_expect(test, game, full, "opaque in wind");
+    if (status != GPU_OK)
+        return status;
+    if (memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
+        return GPU_ERR_PICTURE;
+    test->pass.env.wind_strength_m = 0;
+    test->item.yaw_rad = GPU_INSTANCE_REVERSED_RAD;
+    status = gpu_instance_expect(test, game, empty, "opaque back face");
+    if (status != GPU_OK)
+        return status;
+    test->batch.grass = true;
+    status = gpu_instance_expect(test, game, full, "grass back face");
+    if (status != GPU_OK)
+        return status;
+    test->batch.material.blend = SCENE_CUTOUT;
+    return gpu_instance_expect(test, game, empty, "cutout rejects low alpha");
+}
+
+static gpu_status_t gpu_instance_size(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    test->batch.material.blend = SCENE_OPAQUE;
+    test->item.yaw_rad = 0;
+    test->item.scale = GPU_INSTANCE_HALF;
+    const gpu_picture_t small = {.least = 150, .most = 175, .low = 254, .high = 255};
+    gpu_status_t status = gpu_instance_expect(test, game, small, "half-scale area");
+    if (status != GPU_OK)
+        return status;
+    test->item.scale = 1;
+    test->batch.max_distance_m = GPU_INSTANCE_FADE_M;
+    const gpu_picture_t faded = {.least = 100, .most = 140, .low = 254, .high = 255};
+    status = gpu_instance_expect(test, game, faded, "distance shrink");
+    if (status != GPU_OK)
+        return status;
+    test->batch.max_distance_m = GPU_INSTANCE_DEPTH_M;
+    return gpu_instance_expect(test, game, (gpu_picture_t){0}, "zero size at range limit");
+}
+
+static gpu_status_t gpu_instance_light(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    test->batch.max_distance_m = 0;
+    test->pass.env.ambient = 0;
+    test->pass.env.light_dir = vec_make(1, 0, 0);
+    /* A side light is perpendicular to both the original and up-biased normals. */
+    const gpu_picture_t side = {.least = 630, .most = 666, .low = 80, .high = 90};
+    gpu_status_t status = gpu_instance_expect(test, game, side, "wrapped side light");
+    if (status != GPU_OK)
+        return status;
+    test->pass.env.light_dir = vec_make(0, -1, 0);
+    const gpu_picture_t top = {.least = 630, .most = 666, .low = 235, .high = 250};
+    return gpu_instance_expect(test, game, top, "up-biased grass normal");
+}
+
+static gpu_status_t gpu_instance_edge(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    test->pass.env.ambient = 1;
+    test->item.position.x = GPU_INSTANCE_EDGE_M;
+    test->cell.centre = test->item.position;
+    /* At this depth the right edge is x = 8.89. Only the bent tip can enter. */
+    gpu_status_t status = gpu_instance_expect(test, game, (gpu_picture_t){0}, "outside frustum");
+    if (status != GPU_OK)
+        return status;
+    if (game->renderer.stats.cells_visible != 0)
+        return GPU_ERR_PICTURE;
+    test->pass.env.wind_dir.x = 1;
+    test->pass.env.wind_time_s = GPU_INSTANCE_TIME_S;
+    test->pass.env.wind_strength_m = GPU_INSTANCE_BEND_M;
+    const gpu_picture_t tip = {.least = 1, .most = GPU_PIXELS, .low = 254, .high = 255};
+    return gpu_instance_expect(test, game, tip, "wind bends tip into view");
+}
+
+static gpu_status_t gpu_instance_expect(const gpu_instance_t *test, game_t *game,
+                                        gpu_picture_t target, const char *label)
+{
+    assert(test && game && label);
+    render_status_t drawn = render_draw(&game->renderer, &test->pass);
+    if (drawn != RENDER_OK)
+        return GPU_ERR_RENDER;
+    uint8_t *pixels = (uint8_t *)game->candidate.pixels;
+    render_status_t captured = render_read_rgba(pixels, GPU_WIDTH, GPU_HEIGHT);
+    if (captured != RENDER_OK)
+        return GPU_ERR_RENDER;
+    size_t count = 0;
+    uint8_t peak = 0;
+    for (size_t i = 0; i < GPU_PIXELS; i++) {
+        uint8_t red = game->candidate.pixels[i][0];
+        if (red)
+            count++;
+        if (red > peak)
+            peak = red;
+    }
+    bool passed = count >= target.least && count <= target.most &&
+                  peak >= target.low && peak <= target.high;
+    printf("%s %s (%zu pixels, peak %u)\n", passed ? "PASS" : "FAIL", label, count, (unsigned)peak);
+    return passed ? GPU_OK : GPU_ERR_PICTURE;
+}

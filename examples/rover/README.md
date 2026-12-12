@@ -19,7 +19,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
-| G | Toggle the grass preview |
+| G | Toggle grass and stones |
 | Y | Toggle the draw queue preview |
 | R | Reset |
 | Esc | Quit |
@@ -128,12 +128,12 @@ See the shipped course for all action names. To change the default course, follo
 
 ## Grass preview
 
-Press **G** to scatter grass over the course. The first press uploads one tuft and keeps
-the field for later toggles. Spawn and prop positions stay clear. Walk close to see the
-tips move in the wind and the bases stay planted. In free flight (**C**), back away to
-see the grass shrink and disappear by 24 metres. Press **G** again to hide it.
-The HUD shows the number of grass instances submitted and visible cells. The **Y**
-preview takes precedence while both previews are active.
+Press **G** to scatter grass and small stones over the course. The first press uploads
+one tuft and reuses the existing box mesh with the rock texture. Spawn and prop positions
+stay clear. Walk close to see the grass tips bend in the wind while the opaque stones stay
+still. In free flight (**C**), back away to see both shrink and disappear by 24 metres.
+Press **G** again to hide them. The HUD totals submitted instances and visible cells
+across both batches. The **Y** preview takes precedence while both previews are active.
 
 ## Draw queue and mesh detail
 

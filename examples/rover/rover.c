@@ -316,7 +316,7 @@ static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
     assert(rover && pass && rover->demo.show_grass);
     const demo_t *demo = &rover->demo;
     if (rover->turf == NULL) {
-        turf_status_t status = turf_create(&rover->turf, &demo->course, &demo->terrain);
+        turf_status_t status = turf_create(&rover->turf, demo);
         if (status != TURF_OK)
             return rover_report(ROVER_ERR_DRAW, "grass preview", (int)status);
     }
@@ -399,7 +399,7 @@ static int rover_format_counts(char *out, size_t capacity, const rover_t *rover)
     assert(out && capacity && rover && (rover->demo.show_queue || rover->demo.show_grass));
     const perf_render_t *stats = &rover->renderer.stats;
     if (!rover->demo.show_queue)
-        return snprintf(out, capacity, "GRASS %" PRIu64 " CELLS %" PRIu64,
+        return snprintf(out, capacity, "INSTANCES %" PRIu64 " CELLS %" PRIu64,
                         stats->instances_drawn, stats->cells_visible);
     const char *preset = rover->lean_lod ? "LEAN" : "FULL";
     size_t counts[ROVER_LOD_BOX + 1] = {0};
@@ -414,7 +414,7 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     assert(rover != NULL);
     hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
-    char counters[ROVER_COUNTER_BYTES];
+    char counters[ROVER_COUNTER_BYTES] = {0};
     const char *mode = windsock_label(&rover->demo.windsock);
     bool preview = rover->demo.show_queue || rover->demo.show_grass;
     if (preview && !mode && rover->impact_notice_s <= 0) {

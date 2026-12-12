@@ -13,6 +13,8 @@ enum {
     GRASS_ALPHA = GRASS_RGBA - 1
 };
 
+const float GRASS_CUTOFF = 0.45f;
+
 /* Creates a clamped texture with mipmaps. The first row meets ground level. */
 static bool grass_texture(texture_t *out);
 
@@ -75,7 +77,7 @@ static bool grass_texture(texture_t *out)
     };
     /* Bake the darker roots into the same sample used for alpha testing. */
     static const uint8_t shade[GRASS_SIDE] = {102, 128, 154, 188, 210, 229, 245, 255};
-    uint8_t rgba[GRASS_SIDE][GRASS_SIDE][GRASS_RGBA];
+    uint8_t rgba[GRASS_SIDE][GRASS_SIDE][GRASS_RGBA] = {0};
     for (size_t y = 0; y < GRASS_SIDE; y++) {
         memset(rgba[y], shade[y], sizeof(rgba[y]));
         for (size_t x = 0; x < GRASS_SIDE; x++)

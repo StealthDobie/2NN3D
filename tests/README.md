@@ -16,6 +16,10 @@ motion, repeatable captures, shadow reception and fully culled batches. Compare 
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
 the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
 in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
+An isolated quad checks wind displacement at the frustum edge, shrink distance, scale,
+yaw, face culling, alpha cutoff and lighting. The opaque version stays fixed in wind.
+The core tests pin the scatter hash and check that changing an exclusion leaves all
+other samples untouched.
 
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.

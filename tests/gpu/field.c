@@ -56,7 +56,10 @@ static bool gpu_field_empty(game_t *game, render_pass_t pass);
 /* Reuses the fixture camera and block with a level patch of turf in a private scene. */
 static gpu_status_t gpu_field_run(game_t *game, gpu_field_t *field);
 
-/* Validate the batch extent before comparing wind, timing and rejection. */
+/* Require invalid ranges and wind configurations to fail before submission. */
+static gpu_status_t gpu_field_invalid(game_t *game, render_pass_t pass);
+
+/* Compare wind phases, frame costs and culling in the prepared test view. */
 static gpu_status_t gpu_field_checks(game_t *game, render_pass_t pass);
 
 /* Draws once and synchronizes by reading the actual framebuffer. */
@@ -81,7 +84,9 @@ gpu_status_t gpu_check_field(game_t *game)
     if (field == NULL)
         return GPU_ERR_ALLOC;
     bool ready = gpu_field_init(field, &terrain, &cpu);
-    gpu_status_t status = ready ? gpu_field_run(game, field) : GPU_ERR_ASSET;
+    gpu_status_t status = GPU_ERR_ASSET;
+    if (ready)
+        status = gpu_field_run(game, field);
     grass_deinit(&field->grass);
     mesh_deinit(&field->mesh);
     free(field);
@@ -128,7 +133,7 @@ static bool gpu_field_scatter(gpu_field_t *field, const terrain_t *terrain)
     field->batch = (render_batch_t){
         .mesh = field->grass.mesh, .texture = field->grass.texture, .grass = true,
         .material = {
-            .tint = {.x = 1, .y = 1, .z = 1}, .blend = SCENE_CUTOUT, .cutoff = 0.45f
+            .tint = {.x = 1, .y = 1, .z = 1}, .blend = SCENE_CUTOUT, .cutoff = GRASS_CUTOFF
         },
         .max_distance_m = FIELD_MAX_DISTANCE_M, .instances = field->items, .count = buffer.count,
         .cells = field->cells, .cell_count = buffer.cell_count
@@ -165,16 +170,36 @@ static gpu_status_t gpu_field_run(game_t *game, gpu_field_t *field)
     return receiver ? GPU_OK : GPU_ERR_PICTURE;
 }
 
+static gpu_status_t gpu_field_invalid(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.batches);
+    render_batch_t batch = *pass.batches;
+    assert(batch.count && batch.cell_count > 1);
+    pass.batches = &batch;
+    batch.count--;
+    render_status_t truncated = render_draw(&game->renderer, &pass);
+    batch.count++;
+    pass.env.wind_strength_m = -1;
+    render_status_t negative = render_draw(&game->renderer, &pass);
+    pass.env.wind_strength_m = 0;
+    instance_cell_t cells[] = {batch.cells[0], batch.cells[1]};
+    cells[1].first--;
+    batch.cells = cells;
+    batch.cell_count = sizeof(cells) / sizeof(cells[0]);
+    render_status_t overlap = render_draw(&game->renderer, &pass);
+    bool rejected = truncated == RENDER_ERR_ARG && negative == RENDER_ERR_ARG &&
+                    overlap == RENDER_ERR_ARG;
+    printf("%s truncated batch, negative wind and overlapping cells (%d, %d, %d)\n",
+           rejected ? "PASS" : "FAIL", truncated, negative, overlap);
+    return rejected ? GPU_OK : GPU_ERR_RENDER;
+}
+
 static gpu_status_t gpu_field_checks(game_t *game, render_pass_t pass)
 {
-    assert(game && pass.batches && pass.batches->count);
-    render_batch_t truncated = *pass.batches;
-    truncated.count--;
-    render_pass_t invalid = pass;
-    invalid.batches = &truncated;
-    render_status_t drawn = render_draw(&game->renderer, &invalid);
-    if (drawn != RENDER_ERR_ARG)
-        return GPU_ERR_RENDER;
+    assert(game && pass.batches);
+    gpu_status_t validation = gpu_field_invalid(game, pass);
+    if (validation != GPU_OK)
+        return validation;
     bool motion = gpu_field_wind(game, pass);
     if (!motion)
         return GPU_ERR_PICTURE;

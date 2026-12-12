@@ -24,6 +24,9 @@ void render_bind_texture(renderer_t *renderer, GLenum target, GLuint name);
 /* Counts one mesh submission. Caller supplies a live mesh that was actually drawn. */
 void render_count_mesh(renderer_t *renderer, mesh_t mesh);
 
+/* Count one instanced draw of a live mesh in the active view. Requires count > 0. */
+void render_count_instances(renderer_t *renderer, mesh_t mesh, size_t count);
+
 /* Polls the previous query once. Starts a new one only if supported and idle.
  * Returns true if the caller must end it, including on an unsuccessful render. */
 bool render_timer_begin(renderer_t *renderer);

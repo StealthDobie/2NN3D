@@ -13,8 +13,7 @@
 enum {
     INSTANCE_ROOT = 6,
     INSTANCE_SCALE = 7,
-    INSTANCE_COMPONENTS = 4,
-    INSTANCE_TRIANGLE = 3
+    INSTANCE_COMPONENTS = 4
 };
 
 _Static_assert(offsetof(instance_t, yaw_rad) == sizeof(vec3_t), "packed yaw");
@@ -32,6 +31,9 @@ typedef struct {
     bool bound;
     bool multisampled;
 } render_field_t;
+
+/* Resolve all uniform locations once for a linked instance program. */
+static void render_cache_instances(render_instances_t *state);
 
 /* Checks finite coordinates before computing a conservative bound. */
 static bool render_is_finite(vec3_t v);
@@ -79,25 +81,7 @@ render_status_t render_instances_init(render_instances_t *state)
     render_divisor(INSTANCE_ROOT, offsetof(instance_t, position));
     render_divisor(INSTANCE_SCALE, offsetof(instance_t, scale));
     glBindVertexArray(0);
-    state->view_proj = shader_uniform(state->shader, "u_view_proj");
-    state->eye = shader_uniform(state->shader, "u_eye");
-    state->wind = shader_uniform(state->shader, "u_wind");
-    state->time = shader_uniform(state->shader, "u_time");
-    state->distance = shader_uniform(state->shader, "u_distance");
-    state->grass = shader_uniform(state->shader, "u_grass");
-    state->light = shader_uniform(state->shader, "u_light");
-    state->ambient = shader_uniform(state->shader, "u_ambient");
-    state->albedo = shader_uniform(state->shader, "u_albedo");
-    state->tint = shader_uniform(state->shader, "u_tint");
-    state->cutoff = shader_uniform(state->shader, "u_cutoff");
-    state->coverage = shader_uniform(state->shader, "u_coverage");
-    state->fog_color = shader_uniform(state->shader, "u_fog_color");
-    state->fog_density = shader_uniform(state->shader, "u_fog_density");
-    state->shadow_clip = shader_uniform(state->shader, "u_shadow_clip");
-    state->shadow_map = shader_uniform(state->shader, "u_shadow_map");
-    state->shadow_strength = shader_uniform(state->shader, "u_shadow_strength");
-    state->shadow_bias = shader_uniform(state->shader, "u_shadow_bias");
-    state->shadow_filtered = shader_uniform(state->shader, "u_shadow_filtered");
+    render_cache_instances(state);
     return RENDER_OK;
 }
 
@@ -152,6 +136,30 @@ void render_instances_draw(renderer_t *renderer, const render_pass_t *pass, mat4
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     glEnable(GL_CULL_FACE);
     glBindVertexArray(0);
+}
+
+static void render_cache_instances(render_instances_t *state)
+{
+    assert(state && state->shader.program);
+    state->view_proj = shader_uniform(state->shader, "u_view_proj");
+    state->eye = shader_uniform(state->shader, "u_eye");
+    state->wind = shader_uniform(state->shader, "u_wind");
+    state->time = shader_uniform(state->shader, "u_time");
+    state->distance = shader_uniform(state->shader, "u_distance");
+    state->grass = shader_uniform(state->shader, "u_grass");
+    state->light = shader_uniform(state->shader, "u_light");
+    state->ambient = shader_uniform(state->shader, "u_ambient");
+    state->albedo = shader_uniform(state->shader, "u_albedo");
+    state->tint = shader_uniform(state->shader, "u_tint");
+    state->cutoff = shader_uniform(state->shader, "u_cutoff");
+    state->coverage = shader_uniform(state->shader, "u_coverage");
+    state->fog_color = shader_uniform(state->shader, "u_fog_color");
+    state->fog_density = shader_uniform(state->shader, "u_fog_density");
+    state->shadow_clip = shader_uniform(state->shader, "u_shadow_clip");
+    state->shadow_map = shader_uniform(state->shader, "u_shadow_map");
+    state->shadow_strength = shader_uniform(state->shader, "u_shadow_strength");
+    state->shadow_bias = shader_uniform(state->shader, "u_shadow_bias");
+    state->shadow_filtered = shader_uniform(state->shader, "u_shadow_filtered");
 }
 
 static bool render_is_finite(vec3_t v)
@@ -310,8 +318,5 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
     glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances + first, GL_STREAM_DRAW);
     glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,
                             (GLsizei)count);
-    renderer->stats.draw_calls++;
-    renderer->stats.instances_drawn += count;
-    renderer->stats.triangles += (uint64_t)count *
-                                  (uint64_t)(batch->mesh.index_count / INSTANCE_TRIANGLE);
+    render_count_instances(renderer, batch->mesh, count);
 }

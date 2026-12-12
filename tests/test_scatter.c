@@ -1,5 +1,6 @@
 /* test_scatter.c: deterministic cells and terrain constraints, without a GL context. */
 
+#include <assert.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -10,8 +11,21 @@
 enum {
     TEST_SCATTER_SIDE = 17,
     TEST_SCATTER_SAMPLES = 256,
-    TEST_SCATTER_CELLS = 16
+    TEST_SCATTER_CELLS = 16,
+    TEST_SCATTER_ROUND_SIDE = 7
 };
+
+static const uint32_t TEST_SCATTER_FNV_OFFSET = UINT32_C(2166136261);
+static const uint32_t TEST_SCATTER_FNV_PRIME = UINT32_C(16777619);
+static const uint32_t TEST_SCATTER_EXPECTED = UINT32_C(0x5b7af053);
+
+/* Each table must reject a capacity exactly one element short of a known good run. */
+static void test_scatter_capacity(const scatter_buffer_t *out, const terrain_t *terrain,
+                                  scatter_kind_t kind);
+
+/* Edit just one exclusion. The other samples must keep their positions and attributes. */
+static void test_scatter_exclusion(scatter_buffer_t *out, const terrain_t *terrain,
+                                   scatter_kind_t kind);
 
 /* Regenerate into the same storage, first with the same seed, then a changed seed. */
 static void test_scatter_seed(scatter_buffer_t *out, const terrain_t *terrain,
@@ -19,6 +33,9 @@ static void test_scatter_seed(scatter_buffer_t *out, const terrain_t *terrain,
 
 /* Confirm a twisted terrain cell uses the rendered diagonal for placement. */
 static void test_scatter_triangle(void);
+
+/* A nominally exact gap must still hold after conversion to float coordinates. */
+static void test_scatter_rounding(scatter_buffer_t *out);
 
 /* Validate capacity, filtering and nonfinite configuration failures. */
 static void test_scatter_limits(scatter_buffer_t *out, const terrain_t *terrain,
@@ -72,22 +89,63 @@ void test_scatter_run(void)
                    out.count > 32 && out.count < 200 && out.cell_count > 1, "filter terrain")) {
         test_scatter_check(&surface, kind, &out);
         test_scatter_seed(&out, &surface, kind);
+        test_scatter_exclusion(&out, &surface, kind);
     }
     test_scatter_limits(&out, &surface, kind);
     test_scatter_triangle();
+    test_scatter_rounding(&out);
     terrain_deinit(&surface);
     test_scatter_view();
+}
+
+static void test_scatter_capacity(const scatter_buffer_t *out, const terrain_t *terrain,
+                                  scatter_kind_t kind)
+{
+    assert(out && terrain && out->count && out->cell_count);
+    scatter_buffer_t limited = *out;
+    limited.capacity = out->count - 1;
+    scatter_status_t status = scatter_generate(&limited, terrain, kind);
+    test_check(status == SCATTER_ERR_LIMIT && !limited.count && !limited.cell_count,
+               "one missing instance rejects the whole field");
+    limited = *out;
+    limited.cell_capacity = out->cell_count - 1;
+    status = scatter_generate(&limited, terrain, kind);
+    test_check(status == SCATTER_ERR_LIMIT && !limited.count && !limited.cell_count,
+               "one missing cell rejects the whole field");
+}
+
+static void test_scatter_exclusion(scatter_buffer_t *out, const terrain_t *terrain,
+                                   scatter_kind_t kind)
+{
+    assert(out && terrain);
+    kind.exclusion_count = 0;
+    scatter_status_t status = scatter_generate(out, terrain, kind);
+    if (!test_check(status == SCATTER_OK && out->count > 1, "unmasked scatter"))
+        return;
+    size_t remaining = out->count - 1;
+    scatter_exclusion_t hole = {.point = out->instances[0].position, .radius_m = 0.1f};
+    scatter_buffer_t tail = {.instances = out->instances + 1, .count = remaining};
+    uint32_t expected = test_scatter_hash(&tail);
+    kind.exclusions = &hole;
+    kind.exclusion_count = 1;
+    status = scatter_generate(out, terrain, kind);
+    test_check(status == SCATTER_OK && out->count == remaining &&
+               test_scatter_hash(out) == expected, "excluding the first tuft keeps later draws");
 }
 
 static void test_scatter_seed(scatter_buffer_t *out, const terrain_t *terrain,
                               scatter_kind_t kind)
 {
+    assert(out && terrain);
     uint32_t hash = test_scatter_hash(out);
+    test_check(hash == TEST_SCATTER_EXPECTED, "seeded placement and cell order");
     printf("Scatter %zu samples %zu cells hash %08" PRIx32 "\n", out->count,
            out->cell_count, hash);
     scatter_status_t status = scatter_generate(out, terrain, kind);
     test_check(status == SCATTER_OK && test_scatter_hash(out) == hash,
                "same seed gives the same instance hash");
+    if (status == SCATTER_OK && out->count && out->cell_count)
+        test_scatter_capacity(out, terrain, kind);
     kind.seed++;
     status = scatter_generate(out, terrain, kind);
     test_check(status == SCATTER_OK && test_scatter_hash(out) != hash,
@@ -107,22 +165,50 @@ static void test_scatter_triangle(void)
         .min_height_m = 1, .max_height_m = 1, .density_m2 = 1, .min_gap_m = 1,
         .cell_side = 1, .max_up = 1, .min_scale = 1, .max_scale = 1
     };
-    test_check(scatter_generate(&out, &terrain, kind) == SCATTER_OK && out.count == 1 &&
+    scatter_status_t status = scatter_generate(&out, &terrain, kind);
+    test_check(status == SCATTER_OK && out.count == 1 &&
                test_near_vec(item.position, vec_up()),
                "mesh diagonal is at one metre, above the bilinear half metre");
+    kind.min_height_m = 0;
+    kind.max_height_m = 0.5f;
+    status = scatter_generate(&out, &terrain, kind);
+    test_check(status == SCATTER_OK && !out.count && !out.cell_count, "above height ceiling");
+    kind.min_height_m = 2;
+    kind.max_height_m = 3;
+    status = scatter_generate(&out, &terrain, kind);
+    test_check(status == SCATTER_OK && !out.count && !out.cell_count, "below height floor");
+}
+
+static void test_scatter_rounding(scatter_buffer_t *out)
+{
+    assert(out != NULL);
+    float heights[TEST_SCATTER_ROUND_SIDE * TEST_SCATTER_ROUND_SIDE] = {0};
+    terrain_t terrain = {.height_m = heights, .grid = TEST_SCATTER_ROUND_SIDE, .cell_m = 0.1f};
+    scatter_kind_t kind = {
+        .cell_side = 1, .density_m2 = 100, .min_gap_m = terrain.cell_m, .max_up = 1,
+        .min_scale = 1, .max_scale = 1
+    };
+    /* The first two centres round to -0.25 and -0.150000006. */
+    scatter_status_t status = scatter_generate(out, &terrain, kind);
+    test_check(status == SCATTER_ERR_ARG, "rounded centres cannot honour the exact gap");
 }
 
 static void test_scatter_limits(scatter_buffer_t *out, const terrain_t *terrain,
                                 scatter_kind_t kind)
 {
-    out->capacity = 1;
-    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_LIMIT &&
-               out->count == 0 && out->cell_count == 0, "no partial scatter on short buffer");
-    out->capacity = TEST_SCATTER_SAMPLES;
-    out->cell_capacity = 1;
-    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_LIMIT &&
-               out->count == 0 && out->cell_count == 0, "no partial scatter on short cell table");
-    out->cell_capacity = TEST_SCATTER_CELLS;
+    assert(out && terrain);
+    scatter_kind_t bad = kind;
+    bad.min_height_m = kind.max_height_m + 1;
+    test_check(scatter_generate(out, terrain, bad) == SCATTER_ERR_ARG, "inverted height range");
+    bad = kind;
+    bad.min_scale = 0;
+    test_check(scatter_generate(out, terrain, bad) == SCATTER_ERR_ARG, "zero minimum scale");
+    bad = kind;
+    bad.max_scale = INFINITY;
+    test_check(scatter_generate(out, terrain, bad) == SCATTER_ERR_ARG, "infinite maximum scale");
+    bad = kind;
+    bad.density_m2 = -1;
+    test_check(scatter_generate(out, terrain, bad) == SCATTER_ERR_ARG, "negative density");
     kind.min_gap_m = 2;
     test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_ARG, "infeasible gap");
     kind.min_gap_m = 1;
@@ -140,9 +226,9 @@ static void test_scatter_limits(scatter_buffer_t *out, const terrain_t *terrain,
 static uint32_t test_scatter_hash(const scatter_buffer_t *buffer)
 {
     const uint8_t *bytes = (const uint8_t *)buffer->instances;
-    uint32_t hash = UINT32_C(2166136261);
+    uint32_t hash = TEST_SCATTER_FNV_OFFSET;
     for (size_t i = 0; i < buffer->count * sizeof(instance_t); i++)
-        hash = (hash ^ bytes[i]) * UINT32_C(16777619);
+        hash = (hash ^ bytes[i]) * TEST_SCATTER_FNV_PRIME;
     return hash;
 }
 
@@ -215,6 +301,9 @@ static void test_scatter_view(void)
     view.max_distance_m = 20;
     cell.centre.z = -20.5f;
     test_check(scatter_is_visible(&view, cell), "distance intersects cell");
+    cell.count = 0;
+    test_check(!scatter_is_visible(&view, cell), "empty cell inside view");
+    cell.count = 1;
     cell.centre = vec_make(8, 0, -5);
     test_check(scatter_is_visible(&view, cell), "scaled wind extent");
     view.extent_m = 0;
