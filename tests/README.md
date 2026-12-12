@@ -12,6 +12,8 @@ check reads the parameter back, including a request beyond the reported limit an
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
+Switching between equivalent counts reuses the same framebuffer and renderbuffers.
+With MSAA off, a viewport resize must release the old multisample attachments.
 
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.

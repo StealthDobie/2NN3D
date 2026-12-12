@@ -11,7 +11,11 @@
 
 enum { GPU_SHADOW_X = 188, GPU_SHADOW_Y = 90, GPU_MIN_RED_DROP = 4 };
 
-enum { GPU_DITHER_MARGIN = 2, GPU_FXAA_SHARE = 10 };
+enum {
+    GPU_DITHER_MARGIN = 2,
+    GPU_FXAA_SHARE = 10,
+    GPU_MSAA_OBJECTS = 3
+};
 static const float GPU_ANISO_REQUEST = 8.0f;
 static const float GPU_ANISO_INVALID = -1.0f;
 
@@ -22,9 +26,9 @@ typedef struct {
 
 /* Each row enables just one effect. GPU_OFF is their common bypass. */
 static const gpu_switch_t GPU_SWITCHES[] = {
-    { "shadows", GPU_SHADOW },
-    { "filtered shadows", GPU_SHADOW | GPU_FILTER },
-    { "fog", GPU_FOG },
+    { .name = "shadows", .effect = GPU_SHADOW },
+    { .name = "filtered shadows", .effect = GPU_SHADOW | GPU_FILTER },
+    { .name = "fog", .effect = GPU_FOG },
     { .name = "post-processing", .effect = GPU_POST },
     { .name = "MSAA", .effect = GPU_MSAA },
     { .name = "FXAA", .effect = GPU_FXAA },
@@ -64,6 +68,12 @@ static bool gpu_check_msaa_chain(game_t *game);
 
 /* Reuse both renderbuffers when different requests select the same actual coverage. */
 static bool gpu_check_msaa_cache(game_t *game);
+
+/* Draw a new request on the borrowed renderer. Equal coverage keeps the same GL names. */
+static bool gpu_check_msaa_reuse(renderer_t *renderer, const render_pass_t *pass);
+
+/* A disabled cache survives toggling at the same size but must release stale storage. */
+static bool gpu_check_msaa_resize(renderer_t *renderer, render_pass_t pass);
 
 /* A borrowed texture name must stop accepting filter changes as soon as it is released. */
 static bool gpu_check_released(game_t *game);
@@ -218,24 +228,47 @@ static bool gpu_check_msaa_cache(game_t *game)
         .env = {.light_dir = {.z = -1}, .ambient = 1, .exposure = 1},
         .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT
     };
-    const uint8_t requests[] = {RENDER_MSAA_2X, RENDER_MSAA_4X, RENDER_MSAA_2X};
-    int32_t samples = 0;
-    bool reused = true;
+    const uint8_t requests[] = {RENDER_MSAA_2X, RENDER_MSAA_4X, RENDER_MSAA_2X, 0};
     for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); i++) {
-        render_msaa_t prior = renderer->msaa;
         pass.samples = requests[i];
-        render_status_t result = render_draw(renderer, &pass);
-        bool clean = render_device_is_ok();
-        if (result != RENDER_OK || !clean)
-            return false;
-        const render_msaa_t *current = &renderer->msaa;
-        if (samples && samples == renderer->scene_samples &&
-            (current->framebuffer != prior.framebuffer || current->color != prior.color ||
-             current->depth != prior.depth))
-            reused = false;
-        samples = renderer->scene_samples;
+        bool reused = gpu_check_msaa_reuse(renderer, &pass);
+        if (!reused)
+            return gpu_report("MSAA changed equivalent attachments at request", false, i);
     }
-    return gpu_report("MSAA reuse for equivalent counts, final samples", reused, (size_t)samples);
+    return gpu_check_msaa_resize(renderer, pass);
+}
+
+static bool gpu_check_msaa_reuse(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && pass);
+    render_msaa_t prior = renderer->msaa;
+    render_status_t result = render_draw(renderer, pass);
+    bool clean = render_device_is_ok();
+    if (result != RENDER_OK || !clean)
+        return false;
+    const render_msaa_t *current = &renderer->msaa;
+    if (pass->samples && prior.actual != current->actual)
+        return true;
+    return current->framebuffer == prior.framebuffer && current->color == prior.color &&
+           current->depth == prior.depth;
+}
+
+static bool gpu_check_msaa_resize(renderer_t *renderer, render_pass_t pass)
+{
+    assert(renderer && !pass.samples && !renderer->scene_samples);
+    size_t expected = renderer->target_objects;
+    if (renderer->msaa.framebuffer) {
+        if (expected < GPU_MSAA_OBJECTS)
+            return false;
+        expected -= GPU_MSAA_OBJECTS;
+    }
+    pass.width_px /= GPU_HALF_SIZE_DIVISOR;
+    pass.height_px /= GPU_HALF_SIZE_DIVISOR;
+    render_status_t result = render_draw(renderer, &pass);
+    bool clean = render_device_is_ok();
+    bool released = !renderer->msaa.framebuffer && renderer->target_objects == expected;
+    return gpu_report("MSAA reuse and release on resize, live targets",
+                      result == RENDER_OK && clean && released, renderer->target_objects);
 }
 
 static bool gpu_check_released(game_t *game)
@@ -341,6 +374,7 @@ static gpu_status_t gpu_check_restore(game_t *game, gpu_switch_t feature, uint32
 
 static bool gpu_check_fxaa(const game_t *game, uint32_t divisor, size_t changed)
 {
+    assert(game && divisor > 0);
     size_t pixels = GPU_PIXELS / (divisor * divisor);
     size_t flat = gpu_measure_patch(game, GPU_SKY, divisor, 0).changed;
     bool edges = gpu_report("FXAA changes below 10%", changed < pixels / GPU_FXAA_SHARE, changed);
@@ -350,6 +384,7 @@ static bool gpu_check_fxaa(const game_t *game, uint32_t divisor, size_t changed)
 
 static bool gpu_check_msaa(const game_t *game, uint32_t divisor)
 {
+    assert(game && divisor > 0);
     int32_t samples = game->renderer.scene_samples;
     int32_t limit = game->renderer.max_samples;
     bool clean = render_device_is_ok();

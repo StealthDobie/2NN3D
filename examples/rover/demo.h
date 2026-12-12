@@ -73,6 +73,7 @@ typedef struct {
     control_t *control;
     input_t *input;
     const char *asset_root;
+    bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
