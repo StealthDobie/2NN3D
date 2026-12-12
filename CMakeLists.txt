@@ -41,15 +41,18 @@ add_library(nn3d_core STATIC
     src/core/packet_codec.c
     src/core/fragment.c
     src/core/handshake.c
+    src/core/prediction.c
     src/core/generation.c
     src/core/id.c
     src/core/quat.c
     src/core/vec.c
+    src/core/ease.c
     src/core/mat.c
     src/core/particle.c
     src/core/perf.c
     src/core/perf_overlay.c
     src/core/path.c
+    src/core/settings.c
     src/core/timestep.c
     src/core/replay.c
     src/core/replay_file.c
@@ -137,6 +140,7 @@ target_link_libraries(nn3d_main PUBLIC nn3d)
 
 if(NN3D_BUILD_TESTS)
     add_subdirectory(tests/gpu)
+    add_subdirectory(tests/storage)
 endif()
 
 if(NN3D_BUILD_EXAMPLES)

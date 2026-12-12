@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <math.h>
 
-#include "nn3d/physics.h"
+#include "physics_ray.h"
 
 enum { PHYSICS_INTERVAL_SIZE = 2 };
 
@@ -17,7 +17,15 @@ static float physics_find_hit(physics_ray_t ray, const physics_body_t *body, vec
 physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t *world,
                                       physics_ray_t ray)
 {
-    if (out_fraction == NULL || world == NULL || world->scene == NULL ||
+    if (world == NULL)
+        return PHYSICS_ERR_ARG;
+    return physics_cast_segment_at(out_fraction, world, world->scene, ray);
+}
+
+physics_status_t physics_cast_segment_at(float *out_fraction, const physics_world_t *world,
+                                         const scene_t *poses, physics_ray_t ray)
+{
+    if (out_fraction == NULL || world == NULL || poses == NULL ||
         !isfinite(ray.clearance_m) || ray.clearance_m < 0)
         return PHYSICS_ERR_ARG;
     float fraction = 1;
@@ -26,12 +34,12 @@ physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t
         if (!body->occupied)
             continue;
         size_t node = NN_NONE;
-        if (scene_resolve_ref(world->scene, &node, body->node) != SCENE_OK)
+        if (scene_resolve_ref(poses, &node, body->node) != SCENE_OK)
             return PHYSICS_ERR_SCENE;
         if (node == ray.ignore_node)
             continue;
         vec3_t center = vec_zero();
-        scene_status_t status = scene_world_position(world->scene, &center, node);
+        scene_status_t status = scene_world_position(poses, &center, node);
         if (status != SCENE_OK)
             return PHYSICS_ERR_SCENE;
         fraction = fminf(fraction, physics_find_hit(ray, body, center));
