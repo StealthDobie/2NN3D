@@ -6,7 +6,10 @@
 #include "nn3d/light.h"
 #include "test.h"
 
-enum { LIGHT_TEST_COUNT = LIGHTS_PER_DRAW + 3, LIGHT_TEST_STEPS = 4096 };
+enum {
+    LIGHT_TEST_COUNT = LIGHTS_PER_DRAW + 3,
+    LIGHT_TEST_STEPS = 4096
+};
 static const float LIGHT_TAPER_LIMIT = 1e-6f;
 
 /* Verify the range taper, inverse square, singularity cap and invalid input. */
@@ -40,7 +43,7 @@ static void test_light_window(void)
     test_check(test_near(near, 1) && test_near(near / far, 4), "inverse square");
     float last = light_attenuation(0, 1);
     bool monotone = isfinite(last) && last > near;
-    for (int i = 1; i <= LIGHT_TEST_STEPS; i++) {
+    for (size_t i = 1; i <= LIGHT_TEST_STEPS; i++) {
         float current = light_attenuation((float)i / (float)LIGHT_TEST_STEPS, 1);
         monotone = monotone && current <= last && current >= 0;
         last = current;
@@ -72,7 +75,6 @@ static void test_light_spot(void)
     light.type = LIGHT_POINT;
     light.color.y = -1;
     test_check(!light_is_valid(&light), "negative light colour");
-    light.color.y = 1;
     light.color.y = 2;
     light.intensity = FLT_MAX;
     test_check(!light_is_valid(&light), "scaled colour outside the uniform range");

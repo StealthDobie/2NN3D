@@ -23,6 +23,10 @@ result to nearby players.
 - **Local input.** Use [client prediction](include/nn3d/prediction.h) to simulate a command
   as soon as the player acts. When the prediction error exceeds your threshold, the client
   restores the server's state and replays pending commands.
+- **Reconciliation.** [Player checkpoints](include/nn3d/control_replay.h) let a client replay
+  one body and smooth the correction on a display graph. The server can query past collider
+  poses in a bounded [physics history](include/nn3d/physics.h). See the
+  [Rover example](examples/rover/README.md#prediction-and-rewind).
 
 ## Requirements
 
@@ -111,6 +115,12 @@ void game_destroy(game_t *game);            /* release everything */
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
+For a chase camera, set the optional fields of `camera_cfg_t.motion` to lead a moving
+target, smooth its vertical motion or widen the field of view at speed. Call
+`camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
+shake and lens changes while keeping the springs. A zeroed motion configuration
+keeps the original rigid boom.
+
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
 ## Loading a glTF scene
@@ -186,7 +196,9 @@ falls off with inverse square distance, capped at 1 cm, and fades smoothly to ze
 range. Spot angles are measured from the axis in radians. Only sunlight casts shadows.
 Each mesh receives up to `LIGHTS_PER_DRAW` nearby lights, chosen by distance to the mesh
 origin among lights whose range overlaps its bounding sphere. Equal distances keep list
-order. A zero count selects a program without a local loop and skips light selection.
+order. Consecutive meshes in one view with the same ordered selection share a single
+uniform upload. A zero count selects a program without a local loop and skips light
+selection.
 
 GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission

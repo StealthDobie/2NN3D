@@ -9,9 +9,16 @@
 #include "nn3d/color.h"
 
 enum {
-    LIGHT_X = GPU_WIDTH / 2, LIGHT_Y = GPU_HEIGHT / 2, LIGHT_LEVELS = 255,
-    LIGHT_MARGIN = 2, LIGHT_CENTER = 0, LIGHT_MIDDLE = 40,
-    LIGHT_EDGE = 65, LIGHT_OUTSIDE = 85, LIGHT_CONE = 20
+    LIGHT_X = GPU_WIDTH / 2,
+    LIGHT_Y = GPU_HEIGHT / 2,
+    LIGHT_LEVELS = 255,
+    LIGHT_MARGIN = 2,
+    LIGHT_CENTER = 0,
+    LIGHT_MIDDLE = 40,
+    LIGHT_EDGE = 65,
+    LIGHT_OUTSIDE = 85,
+    LIGHT_CONE = 20,
+    LIGHT_LANE = GPU_HEIGHT / 2
 };
 static const camera_cfg_t LIGHT_CAMERA = {
     .lens = {.fov_y_rad = 1.570796327f, .near_m = 0.1f, .far_m = 20},
@@ -39,8 +46,17 @@ static bool lights_check_falloff(const game_t *game);
 /* Check the inner cone, smooth edge and exterior of the current red spot. */
 static bool lights_check_spot(const game_t *game);
 
+/* Check the sum of both point emitters in the centre pixel. */
+static bool lights_check_sum(const game_t *game);
+
 /* Check falloff, expected spot footprint, additive colour and empty-list restoration. */
-static bool lights_check_pair(game_t *game, render_pass_t *pass);
+static bool lights_check_pair(game_t *game, render_pass_t pass);
+
+/* Place a small white receiver on the borrowed scene's centre scanline. */
+static bool lights_place_receiver(scene_t *scene, size_t slot, float x);
+
+/* Each receiver needs one different light, so equal counts cannot imply equal selections. */
+static bool lights_check_adjacent(game_t *game, scene_t *scene, size_t plane, render_pass_t pass);
 
 /* A scaled parent with a rotated child must not waste the entire light budget. */
 static bool lights_check_scaled(game_t *game, scene_t *scene, size_t plane, render_pass_t pass);
@@ -82,10 +98,9 @@ static gpu_status_t lights_check_scene(game_t *game, scene_t *scene)
         .env = {.tone = RENDER_TONE_NONE, .exposure = 1}
     };
     size_t plane = 0;
-    render_pass_t ordinary = pass;
     if (!lights_set_plane(game, scene, &camera, &plane))
         return GPU_ERR_SCENE;
-    if (!lights_check_pair(game, &ordinary))
+    if (!lights_check_pair(game, pass))
         return GPU_ERR_PICTURE;
     if (!lights_check_scaled(game, scene, plane, pass))
         return GPU_ERR_PICTURE;
@@ -94,7 +109,9 @@ static gpu_status_t lights_check_scene(game_t *game, scene_t *scene)
     if (!lights_check_metal(game, scene, plane, pass))
         return GPU_ERR_PICTURE;
     pass.force_rgba8 = true;
-    return lights_check_metal(game, scene, plane, pass) ? GPU_OK : GPU_ERR_PICTURE;
+    if (!lights_check_metal(game, scene, plane, pass))
+        return GPU_ERR_PICTURE;
+    return lights_check_adjacent(game, scene, plane, pass) ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool lights_set_plane(game_t *game, scene_t *scene, camera_t *camera, size_t *out_plane)
@@ -190,48 +207,93 @@ static bool lights_check_spot(const game_t *game)
     return true;
 }
 
-static bool lights_check_pair(game_t *game, render_pass_t *pass)
+static bool lights_check_sum(const game_t *game)
 {
+    assert(game != NULL);
+    double radius = lights_predict_radius(0);
+    float gain = (float)(lights_predict_gain(radius) / hypot(1, radius));
+    return lights_match(game, 0, 0, gain * 0.5f) && lights_match(game, 0, 1, gain * 0.25f) &&
+           lights_match(game, 0, 2, gain * 0.375f);
+}
+
+static bool lights_check_pair(game_t *game, render_pass_t pass)
+{
+    assert(game && !pass.lights && !pass.light_count);
     light_t pair[] = {
         {.position = {0, 0, -1}, .color = {1, 0, 0.5f}, .intensity = 0.5f, .range_m = 2},
         {.position = {0, 0, -1}, .color = {0, 1, 0.5f}, .intensity = 0.25f, .range_m = 2}
     };
-    if (!lights_draw(game, &game->baseline, pass))
+    if (!lights_draw(game, &game->baseline, &pass))
         return false;
-    pass->light_count = 1;
-    if (render_draw(&game->renderer, pass) != RENDER_ERR_ARG)
+    pass.light_count = 1;
+    if (render_draw(&game->renderer, &pass) != RENDER_ERR_ARG)
         return false;
-    pass->lights = pair;
-    if (!lights_draw(game, &game->candidate, pass))
+    pass.lights = pair;
+    if (!lights_draw(game, &game->candidate, &pass))
         return false;
     if (!lights_check_falloff(game))
         return false;
-    pass->light_count = 2;
-    if (!lights_draw(game, &game->candidate, pass))
+    pass.light_count = 2;
+    if (!lights_draw(game, &game->candidate, &pass))
         return false;
-    double radius = lights_predict_radius(0);
-    float gain = (float)(lights_predict_gain(radius) / hypot(1, radius));
-    if (!lights_match(game, 0, 0, gain * 0.5f) || !lights_match(game, 0, 1, gain * 0.25f) ||
-        !lights_match(game, 0, 2, gain * 0.375f))
+    if (!lights_check_sum(game))
         return false;
-    pass->light_count = 1;
+    pass.light_count = 1;
     pair[0].type = LIGHT_SPOT;
     pair[0].direction = vec_make(0, 0, -2);
     pair[0].inner_rad = atanf(0.5f);
     pair[0].outer_rad = atanf(1);
-    if (!lights_draw(game, &game->candidate, pass))
+    if (!lights_draw(game, &game->candidate, &pass))
         return false;
     if (!lights_check_spot(game))
         return false;
-    pass->light_count = 0;
-    pass->lights = NULL;
-    if (!lights_draw(game, &game->candidate, pass))
+    pass.light_count = 0;
+    /* A retained list must be ignored with zero count, even when the entry is invalid. */
+    pair[0].range_m = 0;
+    if (!lights_draw(game, &game->candidate, &pass))
         return false;
     return memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) == 0;
 }
 
+static bool lights_place_receiver(scene_t *scene, size_t slot, float x)
+{
+    assert(scene && slot < scene->count);
+    scene_material_t white = {.tint = {1, 1, 1}};
+    if (scene_set_material(scene, slot, white) != SCENE_OK)
+        return false;
+    if (scene_set_position(scene, slot, vec_make(x, -0.25f, -2.25f)) != SCENE_OK)
+        return false;
+    return scene_set_scale(scene, slot, vec_make(0.5f, 0.25f, 0.5f)) == SCENE_OK;
+}
+
+static bool lights_check_adjacent(game_t *game, scene_t *scene, size_t plane, render_pass_t pass)
+{
+    assert(game && scene && plane < scene->count);
+    static const light_t lamps[] = {
+        {.position = {-2, 0, -1.5f}, .color = {1, 0, 0}, .intensity = 0.25f, .range_m = 1},
+        {.position = {2, 0, -1.5f}, .color = {0, 1, 0}, .intensity = 0.25f, .range_m = 1}
+    };
+    size_t other = NN_NONE;
+    if (scene_add(scene, &other, NN_NONE) != SCENE_OK)
+        return false;
+    if (scene_set_drawable(scene, other, game->block_mesh, game->white) != SCENE_OK)
+        return false;
+    if (!lights_place_receiver(scene, plane, lamps[0].position.x))
+        return false;
+    if (!lights_place_receiver(scene, other, lamps[1].position.x))
+        return false;
+    scene_update(scene);
+    pass.lights = lamps;
+    pass.light_count = sizeof(lamps) / sizeof(lamps[0]);
+    if (!lights_draw(game, &game->candidate, &pass))
+        return false;
+    return lights_read(game, -LIGHT_LANE, 0) > 0 && lights_read(game, -LIGHT_LANE, 1) == 0 &&
+           lights_read(game, LIGHT_LANE, 0) == 0 && lights_read(game, LIGHT_LANE, 1) > 0;
+}
+
 static bool lights_check_scaled(game_t *game, scene_t *scene, size_t plane, render_pass_t pass)
 {
+    assert(game && scene && plane < scene->count);
     mat4_t parent = mat_identity();
     if (scene_world(scene, &parent, plane) != SCENE_OK)
         return false;
@@ -282,6 +344,7 @@ static double lights_predict_gain(double radius)
 
 static bool lights_check_metal(game_t *game, scene_t *scene, size_t plane, render_pass_t pass)
 {
+    assert(game && scene && plane < scene->count);
     scene_material_t m = scene_material_default();
     m.metallic = 1;
     m.roughness = 0.5f;

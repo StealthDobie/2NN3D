@@ -6,10 +6,13 @@
 
 #include "nn3d/mat.h"
 
-/* Maximum lights per visible mesh. The submitted list can be longer. */
+/* A macro lets GLSL use the same literal array bound as the CPU selector. */
 #define LIGHTS_PER_DRAW 8
 
-typedef enum { LIGHT_POINT, LIGHT_SPOT } light_type_t;
+typedef enum {
+    LIGHT_POINT,
+    LIGHT_SPOT
+} light_type_t;
 
 /* World space, linear RGB. Intensity is the relative irradiance at one metre before
  * the range window. For a spot, direction points away from the emitter and the angles

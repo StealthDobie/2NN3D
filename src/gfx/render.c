@@ -47,10 +47,13 @@ typedef enum {
     RENDER_AXIS_Z = 2
 } render_axis_t;
 
-/* One validated pass and its selected shader, borrowed by each visible node. */
+/* One validated pass. The ordered indices describe the current uniforms only
+ * within this view, since the caller may replace any light between draws. */
 typedef struct {
     const render_pass_t *pass;
     const render_mesh_program_t *mesh;
+    size_t uploaded;
+    size_t indices[LIGHTS_PER_DRAW];
 } render_batch_t;
 
 static const float RENDER_TAU = 6.28318530718f;
@@ -176,12 +179,11 @@ static void render_apply_material(renderer_t *renderer, const render_mesh_progra
 /* Pack one emitter into three vec4 uniforms in position, radiance and axis order. */
 static void render_pack_light(float *out_data, const light_t *light);
 
-/* Upload the nearest touching lights or reset the count to zero. */
-static void render_upload_lights(const render_mesh_program_t *mesh, const render_pass_t *pass,
-                                 const scene_node_t *node);
+/* Update the active light array only when the borrowed node needs a new selection. */
+static void render_upload_lights(render_batch_t *batch, const scene_node_t *node);
 
 /* Draws one visible textured node. */
-static void render_node(renderer_t *renderer, render_batch_t batch, mat4_t view_proj,
+static void render_node(renderer_t *renderer, render_batch_t *batch, mat4_t view_proj,
                         const scene_node_t *node);
 
 /* Draws every visible node under the pass's light. */
@@ -334,6 +336,7 @@ static bool render_has_local_capacity(void)
 
 static render_status_t render_load(renderer_t *renderer)
 {
+    assert(renderer != NULL);
     shader_t *basic = &renderer->mesh.shader;
     shader_t *local = &renderer->lit_mesh.shader;
     shader_status_t status = shader_build(basic, GLSL_MESH_VERT, GLSL_MESH_FRAG);
@@ -384,6 +387,7 @@ static void render_cache_mesh(render_mesh_program_t *mesh)
 
 static void render_cache(renderer_t *renderer)
 {
+    assert(renderer != NULL);
     render_cache_mesh(&renderer->mesh);
     render_mesh_program_t *local = &renderer->lit_mesh;
     render_cache_mesh(local);
@@ -550,7 +554,7 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
 
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     const render_mesh_program_t *mesh = pass->light_count ? &renderer->lit_mesh : &renderer->mesh;
-    render_batch_t batch = {.pass = pass, .mesh = mesh};
+    render_batch_t batch = {.pass = pass, .mesh = mesh, .uploaded = SIZE_MAX};
     render_bind_program(renderer, mesh->shader);
     render_shadow_bind(renderer, mesh, pass->env.shadow);
     /* camera_view has already resolved and validated this binding. */
@@ -564,7 +568,7 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_vec3(mesh->sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
     for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied)
-            render_node(renderer, batch, view_proj, &scene->nodes[idx]);
+            render_node(renderer, &batch, view_proj, &scene->nodes[idx]);
     }
 }
 
@@ -703,17 +707,24 @@ static void render_pack_light(float *out_data, const light_t *light)
     memcpy(out_data, rows, sizeof(rows));
 }
 
-static void render_upload_lights(const render_mesh_program_t *mesh, const render_pass_t *pass,
-                                 const scene_node_t *node)
+static void render_upload_lights(render_batch_t *batch, const scene_node_t *node)
 {
-    assert(mesh != NULL && pass != NULL && node != NULL);
+    assert(batch != NULL && batch->mesh != NULL && node != NULL);
+    const render_pass_t *pass = batch->pass;
     assert(pass->light_count != 0 && pass->lights != NULL);
     size_t indices[LIGHTS_PER_DRAW] = {0};
     light_list_t list = {.lights = pass->lights, .count = pass->light_count};
     size_t count = light_select(indices, list, node->world, node->mesh.radius_m);
-    glUniform1i(mesh->local_count, (GLint)count);
+    size_t bytes = count * sizeof(indices[0]);
+    const render_mesh_program_t *mesh = batch->mesh;
+    if (count == batch->uploaded && memcmp(indices, batch->indices, bytes) == 0)
+        return;
+    if (count != batch->uploaded)
+        glUniform1i(mesh->local_count, (GLint)count);
+    batch->uploaded = count;
     if (count == 0)
         return;
+    memcpy(batch->indices, indices, bytes);
     float data[RENDER_LOCAL_VECTORS * RENDER_VECTOR_FLOATS] = {0};
     for (size_t i = 0; i < count; i++) {
         size_t offset = i * GLSL_VECTORS_PER_LIGHT * RENDER_VECTOR_FLOATS;
@@ -722,9 +733,10 @@ static void render_upload_lights(const render_mesh_program_t *mesh, const render
     glUniform4fv(mesh->local, (GLsizei)(count * GLSL_VECTORS_PER_LIGHT), data);
 }
 
-static void render_node(renderer_t *renderer, render_batch_t batch, mat4_t view_proj,
+static void render_node(renderer_t *renderer, render_batch_t *batch, mat4_t view_proj,
                         const scene_node_t *node)
 {
+    assert(renderer && batch && node);
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
     mat4_t mvp = mat_mul(view_proj, node->world);
@@ -732,12 +744,12 @@ static void render_node(renderer_t *renderer, render_batch_t batch, mat4_t view_
         return;
     float normal[MAT_NORMAL_FLOATS];
     render_fill_normal(normal, node->world);
-    const render_mesh_program_t *mesh = batch.mesh;
-    const render_pass_t *pass = batch.pass;
+    const render_mesh_program_t *mesh = batch->mesh;
+    const render_pass_t *pass = batch->pass;
     render_mat4(mesh->model, node->world);
     render_mat4(mesh->mvp, mvp);
     if (pass->light_count != 0)
-        render_upload_lights(mesh, pass, node);
+        render_upload_lights(batch, node);
     if (pass->env.shadow.strength > 0)
         render_mat4(mesh->shadow_clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(mesh->normal, normal);

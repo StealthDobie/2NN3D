@@ -6,8 +6,10 @@
 
 The local light test views the front face of the block as a white plane. It samples the
 point light's range, the inner and outer spot cone and the overlap of two colours before
-checking that an empty list restores the original bytes. The headless suite checks the
-distance window, cone interpolation and per-mesh selection separately.
+checking that a zero count restores the original bytes even with a retained light list.
+Two adjacent receivers each need one different emitter, which checks for stale uniforms
+when the count stays constant. The headless suite checks the distance window, cone
+interpolation and per-mesh selection separately.
 
 A second plane check compares overlapping GGX point and spot emitters with an independent
 half-angle prediction in floating point and forced RGBA8. The two channels isolate their

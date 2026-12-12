@@ -125,12 +125,12 @@ typedef struct {
     int32_t height_px;
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
-    /* Borrowed for render_draw. Zero count bypasses all local lighting. */
-    const light_t *lights;
-    size_t light_count;
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
+    /* Borrowed for render_draw. Zero count bypasses all local lighting. */
+    const light_t *lights;
+    size_t light_count;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
@@ -138,12 +138,33 @@ typedef vec3_t render_vert_t;
 /* The two mesh variants have separate uniform locations. */
 typedef struct {
     shader_t shader;
-    int32_t shadow_clip, shadow_map, shadow_strength, shadow_bias, shadow_filtered;
-    int32_t mvp, normal, light, tint, albedo, ambient, sun;
-    int32_t fog_color, fog_density;
-    int32_t model, local, local_count;
-    int32_t eye, sky_ambient, ggx, metallic, roughness, emissive;
-    int32_t normal_map, has_normal, packed_map, has_packed;
+    int32_t shadow_clip;
+    int32_t shadow_map;
+    int32_t shadow_strength;
+    int32_t shadow_bias;
+    int32_t shadow_filtered;
+    int32_t mvp;
+    int32_t normal;
+    int32_t light;
+    int32_t tint;
+    int32_t albedo;
+    int32_t ambient;
+    int32_t sun;
+    int32_t fog_color;
+    int32_t fog_density;
+    int32_t model;
+    int32_t local;
+    int32_t local_count;
+    int32_t eye;
+    int32_t sky_ambient;
+    int32_t ggx;
+    int32_t metallic;
+    int32_t roughness;
+    int32_t emissive;
+    int32_t normal_map;
+    int32_t has_normal;
+    int32_t packed_map;
+    int32_t has_packed;
 } render_mesh_program_t;
 
 /* Renderer-owned query state. A pending query is never read until GL reports it ready. */
