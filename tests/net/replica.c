@@ -17,6 +17,8 @@ enum {
     WORLD_COUNT = 200,
     SPARSE_COUNT = 100,
     PER_SEND = 50,
+    /* The packet layer reserves its routing and frame headers outside this payload. */
+    PACKET_BUDGET = 256,
     MINOR_STRIDE = 8,
     BUDGET = SNAPSHOT_HEADER_BYTES + PER_SEND * MINOR_STRIDE,
     MOTION_COUNT = 4,
@@ -70,7 +72,7 @@ static void test_event_alias(void);
 /* Stable priority order across disjoint ties, an excluded high wait and saturation. */
 static void test_priority(void);
 /* Verify bounded refresh, quantization and retention of local-only data. */
-static void test_budget(void);
+static void test_budget(size_t budget);
 /* Check typed sparse frames, lost receiver history and a stalled peer on a clean link. */
 static void test_sparse_link(void);
 /* Reject mutated headers and every truncated prefix without publishing a partial frame. */
@@ -103,7 +105,8 @@ int main(void)
     test_event_run();
     test_event_alias();
     test_priority();
-    test_budget();
+    test_budget(BUDGET);
+    test_budget(PACKET_BUDGET);
     test_sparse_link();
     test_validation();
     test_sample();
@@ -467,12 +470,15 @@ static void test_priority(void)
     CHECK(items[2].skipped == 0 && items[ITEMS - 1].skipped == 1);
 }
 
-static void test_budget(void)
+static void test_budget(size_t budget)
 {
     net_t *pair[2];
     net_peer_t peers[2];
-    snapshot_layout_t layout = replica_layout(&MINOR, BUDGET, WORLD_COUNT);
-    CHECK(layout.count == PER_SEND && layout.stride == MINOR_STRIDE);
+    const size_t per_send = (budget - SNAPSHOT_HEADER_BYTES) / MINOR_STRIDE;
+    const size_t full = SNAPSHOT_HEADER_BYTES + per_send * MINOR_STRIDE;
+    const size_t bound = (WORLD_COUNT + per_send - 1) / per_send;
+    snapshot_layout_t layout = replica_layout(&MINOR, budget, WORLD_COUNT);
+    CHECK(layout.count == per_send && layout.stride == MINOR_STRIDE);
     start(pair, peers, layout, 0);
     replica_item_t items[WORLD_COUNT] = {0};
     minor_t objects[WORLD_COUNT] = {0};
@@ -487,18 +493,18 @@ static void test_budget(void)
     };
     uint32_t ack = 0;
     size_t max_bytes = 0;
-    for (uint32_t tick = 1; tick <= 16; tick++) {
+    for (uint32_t tick = 1; tick <= 4 * bound; tick++) {
         for (unsigned i = 0; i < WORLD_COUNT; i++)
             objects[i].amount = (float)(i + tick) + 0.003f;
         size_t bytes = 0;
         if (tick == 1) {
-            CHECK(replica_send(&sender, tick, NULL, &queue, wire, BUDGET - 1, &bytes)
+            CHECK(replica_send(&sender, tick, NULL, &queue, wire, full - 1, &bytes)
                   == SNAPSHOT_ERR_SPACE);
             CHECK(items[WORLD_COUNT - 1].skipped == 0 && snapshot_latest(&sender, NULL) == NULL);
         }
-        CHECK(replica_send(&sender, tick, ack == 0 ? NULL : &ack, &queue, wire, BUDGET, &bytes)
+        CHECK(replica_send(&sender, tick, ack == 0 ? NULL : &ack, &queue, wire, budget, &bytes)
               == SNAPSHOT_OK);
-        CHECK(bytes <= BUDGET);
+        CHECK(bytes <= budget);
         if (bytes > max_bytes)
             max_bytes = bytes;
         CHECK(net_send(pair[0], peers[0], wire, bytes) == NET_OK);
@@ -509,7 +515,7 @@ static void test_budget(void)
                               sizeof(scratch)) == SNAPSHOT_OK);
         const uint8_t *data = snapshot_latest(&receiver, &ack);
         CHECK(ack == tick);
-        for (size_t i = 0; i < PER_SEND; i++) {
+        for (size_t i = 0; i < per_send; i++) {
             minor_t copy = {.local_only = 777};
             uint32_t id;
             replica_op_t op;
@@ -518,14 +524,15 @@ static void test_budget(void)
             CHECK(id > 0 && id <= WORLD_COUNT && op == REPLICA_UPDATE);
             CHECK(copy.local_only == 777 && copy.flag == objects[id - 1].flag);
             CHECK(fabsf(copy.amount - objects[id - 1].amount) <= 0.0051f);
-            CHECK(tick > latest[id - 1] && tick - latest[id - 1] <= 4);
+            CHECK(tick > latest[id - 1] && tick - latest[id - 1] <= bound);
             latest[id - 1] = tick;
         }
         for (size_t i = 0; i < WORLD_COUNT; i++)
-            CHECK(tick - latest[i] < 4);
+            CHECK(tick - latest[i] < bound);
     }
-    printf("PASS 200 entities, 50 per packet, max %zu bytes, refreshed within 4 sends\n",
-           max_bytes);
+    CHECK(max_bytes == full);
+    printf("PASS %u entities, %zu per send, max %zu of %zu bytes, refreshed within %zu sends\n",
+           (unsigned)WORLD_COUNT, per_send, max_bytes, budget, bound);
     net_destroy(pair[0]);
     net_destroy(pair[1]);
 }
