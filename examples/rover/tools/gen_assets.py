@@ -226,6 +226,7 @@ edge toggle c
 edge reset r
 edge debug f1
 edge gust f2
+edge shadows f3
 edge quit escape
 """
 

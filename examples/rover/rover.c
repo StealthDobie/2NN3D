@@ -19,6 +19,7 @@ enum {
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
 static const float ROVER_FRAME_MAX_S = 0.25f;
 static const float ROVER_NS_PER_S = 1000000000.0f;
+static const float ROVER_SHADOW_PANEL_WIDTH = 232.0f;
 static const char ROVER_ASSET_DIR[] = "assets";
 
 static const char ROVER_GRAYSCALE[] =
@@ -39,7 +40,7 @@ static const char ROVER_GRAYSCALE[] =
             return rover_try_s_;              \
     } while (0)
 
-/* Labels the active gust or camera mode on a live rover. Returns ROVER_ERR_DRAW on failure. */
+/* Labels the shadow selection, gust or camera mode. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
 
 /* Opens the GL window. Fails with ROVER_ERR_WINDOW. */
@@ -152,7 +153,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
         .physics = &rover->physics,
-        .env = demo_env(),
+        .env = demo_env(&rover->demo),
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
         .draw_colliders = colliders
     };
@@ -168,15 +169,19 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
 
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
-    static const hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
+    hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
     static const vec3_t background = { .x = 0.06f, .y = 0.12f, .z = 0.16f };
+    const char *mode = windsock_label(&rover->demo.windsock);
+    if (rover->demo.shadow_notice_s > 0) {
+        mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
+        panel.width = ROVER_SHADOW_PANEL_WIDTH;
+    }
+    if (mode == NULL)
+        mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
     render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel, background);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD panel", (int)status);
-    const char *mode = windsock_label(&rover->demo.windsock);
-    if (mode == NULL)
-        mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
     status = render_draw_hud_text(&rover->renderer, view, mode, label);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);

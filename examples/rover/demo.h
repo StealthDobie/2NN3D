@@ -73,10 +73,12 @@ typedef struct {
     float dust_delay_s;
     bool chase;
     bool show_colliders;
+    bool filtered_shadows;
+    float shadow_notice_s;
 } demo_t;
 
-/* Sky colour, sun direction, and collider line colour for the demo. */
-render_env_t demo_env(void);
+/* Returns the lighting with the selected shadow filter. NULL selects the defaults. */
+render_env_t demo_env(const demo_t *demo);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
  * Fails with DEMO_ERR_ARG when a host pointer is NULL.

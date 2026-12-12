@@ -17,6 +17,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | C | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
 | F2 | Preview the next easing curve with a crosswind |
+| F3 | Switch between nearest and filtered shadows |
 | R | Reset |
 | Esc | Quit |
 
@@ -33,6 +34,12 @@ wraps to linear. The gust affects only the cloth.
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
 It reads the rover's motion at each fixed step. Its three bands have no colliders.
+
+## Shadow filtering
+
+Park beside the crate and press **F3** to compare the edges of its shadow. The HUD
+briefly shows the selected mode. Nearest is the default. Filtered blends four
+samples to soften the edge.
 
 ## Browser
 
