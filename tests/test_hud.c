@@ -90,6 +90,22 @@ static void test_hud_markers(void)
                test_near(hud_bearing(vec_zero(), front, vec_make(1, 4, 0)), 1.57079633f) &&
                test_near(hud_bearing(vec_zero(), front, vec_make(-1, 0, 0)), -1.57079633f),
                "bearing is signed and ignores altitude");
+
+    mat4_t camera, view = {0}, projection = {0};
+    vec3_t heading = vec_make(1, 2, -3);
+    if (!test_check(mat_camera_world(&camera, vec_zero(), heading, vec_up()) == MAT_OK &&
+                    mat_rigid_inverse(&view, camera) == MAT_OK &&
+                    mat_perspective(&projection, lens) == MAT_OK, "rotated camera"))
+        return;
+    clip = mat_mul(projection, view);
+    vec3_t back = vec_scale(heading, -5);
+    test_check(hud_project(&m, &layout, clip, back, 10) == HUD_OK &&
+               m.behind && m.clamped && test_near(m.x, 390) && test_near(m.y, 580) &&
+               m.arrow_x == 0 && m.arrow_y == 1, "directly behind a rotated camera points down");
+    vec3_t side = vec_add(back, vec_scale(mat_right(camera), 0.01f));
+    test_check(hud_project(&m, &layout, clip, side, 10) == HUD_OK &&
+               m.behind && m.clamped && m.arrow_x > 0.99f && test_near(m.x, 750),
+               "a small lateral offset behind the camera still points right");
 }
 
 static void test_hud_labels(void)

@@ -138,11 +138,27 @@ static void test_menu_capture(void)
     if (!test_check(test_menu_frame(&menu, menu_read_input(&input), 2, MENU_NONE) &&
                     menu.current.focus == 0, "a captured direction cannot navigate while held"))
         return;
+    menu_t captured = menu;
     input_feed_key(&input, INPUT_KEY_DOWN, false);
     test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_NONE), "release down");
     input_feed_key(&input, INPUT_KEY_DOWN, true);
     test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_NONE) &&
                menu.current.focus == 1, "the next press navigates normally");
+    test_check(test_menu_frame(&captured, menu_read_input(&input), 0, MENU_NONE) &&
+               captured.current.focus == 1, "a fresh press after capture needs no idle frame");
+    input_end_frame(&input);
+    input_feed_key(&input, INPUT_KEY_DOWN, false);
+    input_feed_key(&input, INPUT_KEY_DOWN, true);
+    if (!test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_NONE) &&
+                    menu.current.focus == 0, "a quick second press has no intervening frame"))
+        return;
+    input_end_frame(&input);
+    input_feed_key(&input, INPUT_KEY_A, true);
+    test_check(test_menu_frame(&menu, menu_read_input(&input), 0.5f, MENU_NONE) &&
+               menu.current.focus == 0, "an unrelated key does not restart a held direction");
+    input_end_frame(&input);
+    test_check(test_menu_frame(&menu, menu_read_input(&input), 0.5f, MENU_NONE) &&
+               menu.current.focus == 1, "the repeat delay starts with the new press");
 }
 
 static void test_menu_draw(void)

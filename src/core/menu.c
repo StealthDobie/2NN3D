@@ -10,6 +10,12 @@
 enum { MENU_REPEAT_LIMIT = 16, MENU_VALUE_BYTES = 12 };
 static const float MENU_HALF = 0.5f;
 
+/* Match menu_direction_t order. Digital pad buttons follow the keyboard range. */
+enum { MENU_PAD_SOUTH = INPUT_KEY_COUNT, MENU_PAD_EAST, MENU_PAD_UP = MENU_PAD_SOUTH + 11,
+       MENU_PAD_DOWN, MENU_PAD_LEFT, MENU_PAD_RIGHT };
+static const size_t MENU_KEYS[] = {INPUT_KEY_UP, INPUT_KEY_DOWN, INPUT_KEY_LEFT, INPUT_KEY_RIGHT};
+static const size_t MENU_BUTTONS[] = {MENU_PAD_UP, MENU_PAD_DOWN, MENU_PAD_LEFT, MENU_PAD_RIGHT};
+
 /* Checks a page when entered. Child pages are checked lazily, without recursion. */
 static bool menu_open(menu_level_t *level, const menu_page_t *page, menu_cfg_t cfg);
 
@@ -117,24 +123,20 @@ static bool menu_down(const bool *bits, size_t count, size_t code)
 
 menu_frame_t menu_read_input(const input_t *in)
 {
-    /* Digital pad buttons start at the end of the keyboard range. The same adapter accepts
-     * a keyboard-only input_t. Its arrays end before the first button. */
-    enum { SOUTH = INPUT_KEY_COUNT, EAST, UP = SOUTH + 11, DOWN, LEFT, RIGHT };
-    static const size_t keys[] = {INPUT_KEY_UP, INPUT_KEY_DOWN, INPUT_KEY_LEFT, INPUT_KEY_RIGHT};
-    static const size_t buttons[] = {UP, DOWN, LEFT, RIGHT};
     menu_frame_t frame = {0};
     if (in == NULL)
         return frame;
     size_t count = sizeof(in->pressed) / sizeof(in->pressed[0]);
-    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-        if (in->held[keys[i]] || in->pressed[keys[i]] ||
-            menu_down(in->held, count, buttons[i]) || menu_down(in->pressed, count, buttons[i])) {
+    for (size_t i = 0; i < sizeof(MENU_KEYS) / sizeof(MENU_KEYS[0]); i++) {
+        size_t key = MENU_KEYS[i], button = MENU_BUTTONS[i];
+        if (in->held[key] || in->pressed[key] ||
+            menu_down(in->held, count, button) || menu_down(in->pressed, count, button)) {
             frame.direction = (menu_direction_t)(MENU_UP + i);
             break;
         }
     }
-    frame.accept = in->pressed[INPUT_KEY_ENTER] || menu_down(in->pressed, count, SOUTH);
-    frame.back = in->pressed[INPUT_KEY_ESCAPE] || menu_down(in->pressed, count, EAST);
+    frame.accept = in->pressed[INPUT_KEY_ENTER] || menu_down(in->pressed, count, MENU_PAD_SOUTH);
+    frame.back = in->pressed[INPUT_KEY_ESCAPE] || menu_down(in->pressed, count, MENU_PAD_EAST);
     for (size_t i = 1; i < count; i++)
         if (in->pressed[i] && hud_key_name((input_key_t)i) != NULL) {
             frame.key = (input_key_t)i;
@@ -320,6 +322,12 @@ menu_status_t menu_step(menu_t *menu, menu_event_t *out, menu_frame_t frame,
         bool left = frame.clicked && hit && frame.x < layout.bounds.x +
                     layout.bounds.width * MENU_HALF;
         return menu_accept(menu, out, left);
+    }
+    /* A release and fresh press can both arrive between consecutive frames. */
+    if (frame.direction != MENU_STILL) {
+        size_t i = (size_t)(frame.direction - MENU_UP);
+        if ((size_t)frame.key == MENU_KEYS[i] || (size_t)frame.key == MENU_BUTTONS[i])
+            menu->held = MENU_STILL;
     }
     *out = menu_repeat(menu, frame.direction, elapsed_s);
     return MENU_OK;

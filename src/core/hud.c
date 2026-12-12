@@ -1,6 +1,7 @@
 /* hud.c: builds triangles for rectangles and fixed-width text in logical units. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 
 #include "nn3d/hud.h"
@@ -29,6 +30,9 @@ static bool hud_is_valid_batch(const hud_batch_t *batch);
 
 /* True if the rectangle is finite with positive dimensions. */
 static bool hud_is_rect(hud_rect_t rect);
+
+/* Tests whether a projected component is indistinguishable from zero at float precision. */
+static bool hud_axis_zero(const float *row, vec3_t position, float value, float w);
 
 hud_status_t hud_layout_init(hud_layout_t *out, hud_view_t view, hud_layout_cfg_t cfg)
 {
@@ -77,6 +81,17 @@ float hud_pixel_size(const hud_layout_t *layout, float reference)
     return isfinite(pixels) ? fmaxf(1, roundf(pixels)) / layout->density : 0;
 }
 
+static bool hud_axis_zero(const float *row, vec3_t position, float value, float w)
+{
+    enum { Y = MAT_ORDER, Z = Y + MAT_ORDER, T = Z + MAT_ORDER };
+    /* The composed view and projection round in float. Allow for cancellation in the
+     * dot product and for small errors in camera orientation that grow with depth. */
+    const double roundoff = 2 * FLT_EPSILON;
+    double scale = fabs((double)row[0] * position.x) + fabs((double)row[Y] * position.y)
+                 + fabs((double)row[Z] * position.z) + fabs(row[T]) + fabs(w);
+    return fabs(value) <= roundoff * scale;
+}
+
 hud_status_t hud_project(hud_marker_t *out, const hud_layout_t *layout, mat4_t clip,
                           vec3_t position, float padding)
 {
@@ -101,7 +116,9 @@ hud_status_t hud_project(hud_marker_t *out, const hud_layout_t *layout, mat4_t c
     if (w > 0) {
         dx += (double)w * (layout->width * HUD_HALF - cx);
         dy += (double)w * (layout->height * HUD_HALF - cy);
-    } else if (dx == 0 && dy == 0) {
+    } else if (hud_axis_zero(&clip.m[0], position, p.x, w) &&
+               hud_axis_zero(&clip.m[1], position, p.y, w)) {
+        dx = 0;
         dy = 1;
     }
     double edge = fmax(fabs(dx) / rx, fabs(dy) / ry);
