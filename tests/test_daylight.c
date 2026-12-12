@@ -1,5 +1,7 @@
 /* test_daylight.c: clock wrapping, interpolation and integrated height fog. */
+#include <float.h>
 #include <math.h>
+#include <stdint.h>
 
 #include "nn3d/daylight.h"
 #include "test.h"
@@ -12,9 +14,17 @@ static void test_daylight_clock(void);
 /* Check the zero falloff and horizontal limits, plus the exact sloped integral. */
 static void test_daylight_fog(void);
 
+/* Resolve adjacent representable hours at sunrise and across midnight. */
+static void test_daylight_edges(void);
+
+/* Check invalid table and destination handling without changing the previous result. */
+static void test_daylight_config(void);
+
 void test_daylight_run(void)
 {
     test_daylight_clock();
+    test_daylight_edges();
+    test_daylight_config();
     test_daylight_fog();
 }
 
@@ -29,38 +39,109 @@ static void test_daylight_clock(void)
         {.hour = 22, .colors = {.intensity = 3, .zenith = {1, 0, 1}}}
     };
     daylight_t before = {0}, after = {0}, midnight = {0};
-    bool sampled = daylight_sample(&before, keys, 2, 23.999f, 6, 0) == DAYLIGHT_OK &&
-                   daylight_sample(&after, keys, 2, 0.001f, 6, 0) == DAYLIGHT_OK &&
-                   daylight_sample(&midnight, keys, 2, 24, 6, 0) == DAYLIGHT_OK;
-    test_check(sampled && daylight_valid(&midnight) && midnight.colors.intensity == 2 &&
+    daylight_cfg_t cfg = {.keys = keys, .count = 2, .sunrise_hour = 6};
+    daylight_status_t first = daylight_sample(&cfg, &before, 23.999f);
+    daylight_status_t second = daylight_sample(&cfg, &after, 0.001f);
+    daylight_status_t last = daylight_sample(&cfg, &midnight, 24);
+    bool sampled = first == DAYLIGHT_OK && second == DAYLIGHT_OK && last == DAYLIGHT_OK;
+    test_check(sampled && daylight_is_valid(&midnight) && midnight.colors.intensity == 2 &&
                vec_near(midnight.colors.zenith, vec_make(0.5f, 0.5f, 1), DAYLIGHT_TEST_EPS) &&
                vec_near(before.colors.zenith, after.colors.zenith, 0.001f), "seamless midnight");
     test_check(daylight_visibility(&midnight) == 0, "no sun at midnight");
     daylight_t day = {0};
-    test_check(daylight_sample(&day, keys, 1, 12, 6, 0) == DAYLIGHT_OK &&
+    cfg.count = 1;
+    daylight_status_t noon_status = daylight_sample(&cfg, &day, 12);
+    test_check(noon_status == DAYLIGHT_OK &&
                daylight_visibility(&day) == 1 && day.colors.intensity == 1, "one key");
-    test_check(daylight_sample(&day, keys, 1, 6.1f, 6, 0) == DAYLIGHT_OK &&
+    daylight_status_t dawn = daylight_sample(&cfg, &day, 6.1f);
+    test_check(dawn == DAYLIGHT_OK &&
                daylight_visibility(&day) > 0 && daylight_visibility(&day) < 1, "sunrise fade");
     float saved = day.colors.intensity;
     keys[1].hour = keys[0].hour;
-    test_check(daylight_sample(&day, keys, 2, 0, 6, 0) == DAYLIGHT_ERR_ARG &&
+    cfg.count = 2;
+    daylight_status_t duplicate = daylight_sample(&cfg, &day, 0);
+    test_check(duplicate == DAYLIGHT_ERR_ARG &&
                day.colors.intensity == saved, "duplicate hours rejected");
     keys[0].colors.sun.y = NAN;
-    test_check(daylight_sample(&day, keys, 1, 0, 6, 0) == DAYLIGHT_ERR_ARG, "bad colour");
+    cfg.count = 1;
+    test_check(daylight_sample(&cfg, &day, 0) == DAYLIGHT_ERR_ARG, "bad colour");
+}
+
+static void test_daylight_edges(void)
+{
+    daylight_t day = {.colors = {.intensity = 1}};
+    day.direction = daylight_sun(nextafterf(6, 0), 6, 0);
+    test_check(day.direction.y < 0 && daylight_visibility(&day) == 0, "unlit before sunrise");
+    day.direction = daylight_sun(nextafterf(6, 7), 6, 0);
+    test_check(daylight_visibility(&day) > 0, "sunrise begins smoothly");
+    test_check(daylight_sun(18, 6, 0).y == 0, "exact sunset");
+    daylight_key_t keys[] = {
+        {.hour = 1e-6f, .colors = {.intensity = 1, .ground = {0, 1, 0}}},
+        {.hour = nextafterf(24, 0)}
+    };
+    double gap = 24.0 - keys[1].hour;
+    float expected = (float)(gap / (gap + keys[0].hour));
+    daylight_cfg_t cfg = {.keys = keys, .count = 2, .sunrise_hour = 6};
+    daylight_status_t status = daylight_sample(&cfg, &day, 0);
+    test_check(status == DAYLIGHT_OK &&
+               fabsf(day.colors.intensity - expected) < DAYLIGHT_TEST_EPS &&
+               fabsf(day.colors.ground.y - expected) < DAYLIGHT_TEST_EPS,
+               "closely spaced keys across midnight");
+    float saved = day.colors.intensity;
+    test_check(daylight_sample(&cfg, &day, INFINITY) == DAYLIGHT_ERR_ARG, "infinite time");
+    cfg.sunrise_hour = NAN;
+    test_check(daylight_sample(&cfg, &day, 0) == DAYLIGHT_ERR_ARG, "nonfinite sunrise");
+    cfg.sunrise_hour = 6;
+    cfg.tilt_rad = INFINITY;
+    test_check(daylight_sample(&cfg, &day, 0) == DAYLIGHT_ERR_ARG, "infinite tilt");
+    test_check(day.colors.intensity == saved, "nonfinite clock preserves sample");
+    cfg.sunrise_hour = -FLT_MAX;
+    cfg.tilt_rad = 0;
+    status = daylight_sample(&cfg, &day, FLT_MAX);
+    test_check(status == DAYLIGHT_OK && daylight_is_valid(&day), "large finite clock stays valid");
+}
+
+static void test_daylight_config(void)
+{
+    daylight_key_t key = {.hour = 0};
+    daylight_cfg_t cfg = {.keys = &key, .count = 1};
+    daylight_t day = {.colors = {.intensity = 7}};
+    test_check(daylight_sample(NULL, &day, 12) == DAYLIGHT_ERR_ARG, "no daylight configuration");
+    test_check(daylight_sample(&cfg, NULL, 12) == DAYLIGHT_ERR_ARG, "no daylight destination");
+    cfg.count = 0;
+    test_check(daylight_sample(&cfg, &day, 12) == DAYLIGHT_ERR_ARG, "empty daylight palette");
+    cfg.count = SIZE_MAX;
+    test_check(daylight_sample(&cfg, &day, 12) == DAYLIGHT_ERR_ARG, "oversized daylight palette");
+    cfg.count = 1;
+    cfg.keys = NULL;
+    test_check(daylight_sample(&cfg, &day, 12) == DAYLIGHT_ERR_ARG, "missing daylight keys");
+    test_check(day.colors.intensity == 7, "bad configuration preserves sample");
 }
 
 static void test_daylight_fog(void)
 {
-    float low = daylight_fog(0.1f, 0.02f, 10, 0, 0);
-    float high = daylight_fog(0.1f, 0.02f, 10, 50, 50);
+    const daylight_ray_t low_ray = {10, 0, 0};
+    const daylight_ray_t high_ray = {10, 50, 50};
+    float low = daylight_fog(0.1f, 0.02f, low_ray);
+    float high = daylight_fog(0.1f, 0.02f, high_ray);
     test_check(low > high && high > 0, "ground is hazier");
-    float flat = daylight_fog(0.1f, 0, 10, -10, 50);
+    float flat = daylight_fog(0.1f, 0, (daylight_ray_t){10, -10, 50});
     test_check(fabsf(flat - (1 - expf(-1))) < DAYLIGHT_TEST_EPS, "constant density limit");
-    float sloped = daylight_fog(0.1f, 0.1f, 10, 0, 10);
-    float downhill = daylight_fog(0.1f, 0.1f, 10, 10, 0);
+    float sloped = daylight_fog(0.1f, 0.1f, (daylight_ray_t){10, 0, 10});
+    float downhill = daylight_fog(0.1f, 0.1f, (daylight_ray_t){10, 10, 0});
     test_check(fabsf(sloped - (1 - expf(-flat))) < DAYLIGHT_TEST_EPS && sloped == downhill,
                "integrated exponential density");
-    test_check(fabsf(daylight_fog(0.1f, 0.02f, 10, 0, 1e-6f) - low) < DAYLIGHT_TEST_EPS,
-               "nearly horizontal limit");
-    test_check(daylight_fog(0, 1, 1, -500, 0) == 0, "fog bypass");
+    float level = daylight_fog(0.1f, 0.02f, (daylight_ray_t){10, 0, 1e-6f});
+    test_check(fabsf(level - low) < DAYLIGHT_TEST_EPS, "nearly horizontal limit");
+    test_check(daylight_fog(0, 1, (daylight_ray_t){1, -500, 0}) == 0, "fog bypass");
+    float thin = 1e-37f;
+    double expected = -expm1(-(double)thin * exp(85));
+    float depth = daylight_fog(thin, 1, (daylight_ray_t){1, -85, -85});
+    test_check(fabs(depth - expected) < DAYLIGHT_TEST_EPS, "low altitude amplifies a thin layer");
+    const daylight_ray_t extreme = {FLT_MIN, -FLT_MAX, FLT_MAX};
+    test_check(daylight_fog(FLT_MIN, FLT_MAX, extreme) == 1,
+               "extreme finite span saturates without overflow");
+    test_check(daylight_fog(1, 1, (daylight_ray_t){0, -85, 0}) == 0, "zero depth");
+    test_check(daylight_fog(1, -1, low_ray) == 0, "negative falloff");
+    test_check(daylight_fog(1, 1, (daylight_ray_t){1, 0, NAN}) == 0, "nonfinite endpoint");
 }

@@ -88,20 +88,13 @@ gpu_status_t gpu_check_golden(game_t *game)
     if (image == NULL)
         return GPU_ERR_ALLOC;
     status = golden_process(game, image, llvmpipe, &GOLDEN_SCENE);
-    bool check_day = game->write_golden;
-#ifdef NN3D_DAY_GOLDENS
-    check_day = true;
-#else
-    if (!check_day)
-        printf("SKIP noon and midnight references pending Mesa recording\n");
-#endif
-    if (check_day && status == GPU_OK)
+    if (status == GPU_OK)
         status = gpu_day_capture(game, &game->candidate, GPU_DAY_NOON);
-    if (check_day && status == GPU_OK)
+    if (status == GPU_OK)
         status = golden_process(game, image, llvmpipe, &GOLDEN_NOON);
-    if (check_day && status == GPU_OK)
+    if (status == GPU_OK)
         status = gpu_day_capture(game, &game->candidate, GPU_DAY_MIDNIGHT);
-    if (check_day && status == GPU_OK)
+    if (status == GPU_OK)
         status = golden_process(game, image, llvmpipe, &GOLDEN_MIDNIGHT);
     free(image);
     return status;

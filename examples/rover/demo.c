@@ -1,31 +1,45 @@
 /* demo.c: loads the drive scene and steps the player, props, and chase camera. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "demo.h"
 #include "nn3d/color.h"
+#include "nn3d/gltf_gpu.h"
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
+static const float DEMO_SHADOW_NOTICE_S = 2.0f;
+static const float DEMO_MARKER_X_M = -3.9f;
+static const float DEMO_MARKER_Z_M = 14.3f;
+static const float DEMO_NOON_H = 12;
+static const float DEMO_DAY_H = 24;
+static const float DEMO_HOURS_PER_S = 0.5f;
 static const float DEMO_DUST_SIZE_M = 0.13f;
 static const float DEMO_DUST_PERIOD_S = 0.06f;
 static const float DEMO_DUST_LIFE_S = 0.65f;
 static const float DEMO_DUST_GRAVITY = -2.0f;
 static const float DEMO_DUST_SPEED_MIN = 0.6f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
-static const float DEMO_CRATE_HALF_M = 0.5f;
 static const float DEMO_MAX_SPEED_MPS = 8.0f;
 static const float DEMO_TERRAIN_CELL_M = 1.0f;
 static const float DEMO_HEIGHT_SCALE_M = 6.0f;
 static const float DEMO_FRICTION = 0.45f;
 static const float DEMO_PUSH_RESTITUTION = 0.05f;
 static const float DEMO_UNIT_MASS = 1.0f;
-static const float DEMO_MAST_Y = 0.31f;
-static const float DEMO_MAST_Z = -0.45f;
-static const float DEMO_MAST_SCALE = 0.12f;
+static const vec3_t DEMO_MAST_TIP = { .x = -0.29f, .y = 1.14f, .z = 0.32f };
+static const float DEMO_ROOF_Y = 0.25f;
+static const float DEMO_MAST_WIDTH_M = 0.045f;
+static const float DEMO_HALF = 0.5f;
+static const vec3_t DEMO_STRIPES[WINDSOCK_BANDS] = {
+    { 3.8f, 0.85f, 0.18f }, { 3.1f, 3.2f, 3.4f }, { 3.8f, 0.85f, 0.18f }
+};
+
+static const float DEMO_DOUBLE_EXPOSURE = 2.0f;
+static const float DEMO_BRIGHT_LIGHT = 4.0f;
 
 static const camera_cfg_t DEMO_CAMERA = {
     .lens = { .fov_y_rad = 1.0f, .near_m = 0.1f, .far_m = 250.0f },
@@ -58,7 +72,24 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
     .fly_mps = 8.0f,
     .yaw_per_px = 0.003f,
     .pitch_per_px = 0.003f,
-    .pitch_limit_rad = 1.2f
+    .pitch_limit_rad = 1.2f,
+    .max_speed_mps = 7.5f,
+    .friction = 6.0f,
+    .stop_speed_mps = 2.0f,
+    .air_max_speed_mps = 7.5f,
+    .air_accel_mps2 = 7.0f,
+    .air_friction = 0.4f,
+    .air_stop_speed_mps = 1.0f,
+    .slope_limit_rad = 0.8f,
+    .snap_m = 0.12f,
+    .step_height_m = 0.25f,
+    .coyote_steps = 5,
+    .jump_buffer_steps = 6,
+    .jump_cut = 0.55f,
+    .rise_gravity = 1.1f,
+    .fall_gravity = 1.7f,
+    .apex_gravity = 0.5f,
+    .apex_speed_mps = 1.0f
 };
 
 static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
@@ -70,7 +101,7 @@ static const render_env_t DEMO_ENV = {
     .shadow = { .center = {0, 0, 8}, .radius_m = 32, .bias = 0.002f, .strength = 0.75f },
     .light_dir = { 0.35f, -1.0f, 0.20f }, /* Opposite sun in tools/gen_assets.py. */
     .ambient = 0.38f,
-    .sun_color = { 1, 1, 1 }, .sky_intensity = 1,
+    .sun_color = {.x = 1, .y = 1, .z = 1}, .sky_intensity = 1,
     .exposure = 1, .tone = RENDER_TONE_NONE,
     .line_color = { 0.15f, 0.95f, 0.30f }
 };
@@ -103,7 +134,7 @@ typedef struct {
 static demo_status_t demo_init_dust(demo_t *demo);
 
 /* Emits behind a moving rover. */
-static demo_status_t demo_emit_dust(demo_t *demo, float dt_s);
+static demo_status_t demo_emit_dust(demo_t *demo, vec3_t velocity, float dt_s);
 
 /* Copies active particles to their scene drawables. */
 static demo_status_t demo_sync_dust(demo_t *demo);
@@ -132,6 +163,9 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
 /* Uploads one image into texture. */
 static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail);
 
+/* Keeps the uploaded trail marker across course rebuilds. */
+static demo_status_t demo_load_marker(demo_t *demo);
+
 /* Loads the heightfield, its colour, and its mesh. */
 static demo_status_t demo_load_terrain(demo_t *demo);
 
@@ -144,14 +178,26 @@ static demo_status_t demo_build(demo_t *demo);
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
 
+/* Anchors the marker just beyond the practice step. */
+static demo_status_t demo_add_marker(demo_t *demo);
+
 /* Spawns one crate-mesh body from the prop table. */
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
 
 /* Spawns the rover sphere. */
 static demo_status_t demo_add_player(demo_t *demo);
 
-/* Spawns the mast child. It has no physics body. */
+/* Adds the roof mast to a live demo. Propagates scene allocation or setup failures. */
 static demo_status_t demo_add_mast(demo_t *demo);
+
+/* Attaches the striped cloth to the rover frame. Propagates scene setup failures. */
+static demo_status_t demo_add_windsock(demo_t *demo);
+
+/* Advances the windsock on a live demo. Propagates scene lookup or write failures. */
+static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_s);
+
+/* Applies the cloth pose to a live demo. Returns DEMO_ERR_SCENE on a failed write. */
+static demo_status_t demo_sync_windsock(demo_t *demo);
 
 /* Appends a node under parent with a scale and a drawable. */
 static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t parent,
@@ -163,7 +209,7 @@ static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin);
 /* World position on the ground at x, z with the bottom lifted by lift_m. */
 static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
 
-/* Handles toggle, reset, and the collider key. */
+/* Consumes the live demo's frame edges. Propagates audio, camera or reset failures. */
 static demo_status_t demo_apply_edges(demo_t *demo);
 
 /* Parents the camera to the player and binds driving input to the rover. */
@@ -190,7 +236,7 @@ static demo_status_t demo_from_camera(camera_status_t status);
 /* Maps a control status onto a demo status. */
 static demo_status_t demo_from_control(control_status_t status);
 
-render_env_t demo_env(void)
+render_env_t demo_env(const demo_t *demo)
 {
     /* Preserve the authored sRGB constants and keep a sun-facing white surface at one. */
     render_env_t env = DEMO_ENV;
@@ -199,6 +245,24 @@ render_env_t demo_env(void)
     env.line_color = color_linear_rgb(env.line_color);
     env.ambient = color_srgb_to_linear(env.ambient);
     env.sun_intensity = 1 - env.ambient;
+    if (demo != NULL)
+        env.shadow.filtered = demo->filtered_shadows;
+    if (demo == NULL || demo->output == DEMO_OUTPUT_NEUTRAL)
+        return env;
+    /* Keep the light identical for the automatic and forced target previews.
+     * Any difference then comes from clipping highlights before tone mapping. */
+    if (demo->output == DEMO_OUTPUT_BRIGHT || demo->output == DEMO_OUTPUT_RGBA8) {
+        env.sun_intensity *= DEMO_BRIGHT_LIGHT;
+        env.ambient *= DEMO_BRIGHT_LIGHT;
+        env.sky_intensity *= DEMO_BRIGHT_LIGHT;
+        env.tone = RENDER_TONE_ACES;
+        return env;
+    }
+    env.exposure = DEMO_DOUBLE_EXPOSURE;
+    if (demo->output == DEMO_OUTPUT_ACES)
+        env.tone = RENDER_TONE_ACES;
+    if (demo->output == DEMO_OUTPUT_AGX)
+        env.tone = RENDER_TONE_AGX;
     return env;
 }
 
@@ -240,6 +304,10 @@ void demo_deinit(demo_t *demo)
         return;
     audio_sound_destroy(demo->switch_sound);
     demo->switch_sound = NULL;
+    gltf_gpu_destroy(demo->marker_gpu);
+    demo->marker_gpu = NULL;
+    gltf_asset_destroy(demo->marker);
+    demo->marker = NULL;
     mesh_deinit(&demo->rover_mesh);
     mesh_deinit(&demo->crate_mesh);
     mesh_deinit(&demo->terrain_mesh);
@@ -273,7 +341,10 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
     DEMO_TRY(demo_from_physics(physics_step(demo->host.physics, &demo->terrain, dt_s)));
-    DEMO_TRY(demo_emit_dust(demo, dt_s));
+    vec3_t velocity = vec_zero();
+    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
+    DEMO_TRY(demo_step_windsock(demo, velocity, dt_s));
+    DEMO_TRY(demo_emit_dust(demo, velocity, dt_s));
     DEMO_TRY(demo_from_particle(particle_step(&demo->dust, dt_s)));
     DEMO_TRY(demo_sync_dust(demo));
     scene_update(demo->host.scene);
@@ -287,6 +358,9 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     camera_obstacles_t obstacles = { .world = demo->host.physics, .terrain = &demo->terrain };
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
+    demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
+    if (demo->daylight_active)
+        demo->sky_hour = fmodf(demo->sky_hour + elapsed_s * DEMO_HOURS_PER_S, DEMO_DAY_H);
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -312,6 +386,8 @@ demo_status_t demo_reset(demo_t *demo)
     DEMO_TRY(demo_to_chase(demo));
     DEMO_TRY(demo_reset_dust(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
+    demo->windsock = (windsock_t){0};
+    DEMO_TRY(demo_sync_windsock(demo));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
@@ -319,6 +395,15 @@ demo_status_t demo_reset(demo_t *demo)
                                                       &demo->terrain, demo->host.physics)));
     scene_update(demo->host.scene);
     return demo_from_scene(scene_snapshot(demo->host.scene));
+}
+
+demo_status_t demo_set_chase(demo_t *demo, bool chase)
+{
+    if (!demo || !demo->host.camera)
+        return DEMO_ERR_ARG;
+    if (chase == demo->chase)
+        return DEMO_OK;
+    return chase ? demo_to_chase(demo) : demo_to_free(demo);
 }
 
 bool demo_is_chasing(const demo_t *demo)
@@ -372,6 +457,7 @@ static demo_status_t demo_load(demo_t *demo)
     DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp"));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp"));
+    DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
 }
@@ -402,12 +488,29 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
 
 static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail)
 {
-    char path[PATH_BYTES];
+    assert(demo != NULL && texture != NULL && tail != NULL);
+    char path[PATH_BYTES] = {0};
 
     DEMO_TRY(demo_path(demo, path, tail));
-    if (texture_load_2d(texture, path, TEXTURE_SRGB) != TEXTURE_OK)
+    texture_status_t status = texture_load_2d(texture, path, TEXTURE_SRGB);
+    if (status != TEXTURE_OK)
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
+    return DEMO_OK;
+}
+
+static demo_status_t demo_load_marker(demo_t *demo)
+{
+    assert(demo && !demo->marker && !demo->marker_gpu);
+    char path[PATH_BYTES] = {0};
+    DEMO_TRY(demo_path(demo, path, "meshes/marker.glb"));
+    gltf_status_t status = gltf_asset_create(&demo->marker, path);
+    if (status == GLTF_OK)
+        status = gltf_gpu_create(&demo->marker_gpu, demo->marker);
+    if (status != GLTF_OK) {
+        fprintf(stderr, "%s failed to load (glTF status %d)\n", path, status);
+        return DEMO_ERR_IO;
+    }
     return DEMO_OK;
 }
 
@@ -450,11 +553,13 @@ static demo_status_t demo_build(demo_t *demo)
     scene_t *scene = demo->host.scene;
 
     DEMO_TRY(demo_add_terrain(demo));
+    DEMO_TRY(demo_add_marker(demo));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
     DEMO_TRY(demo_init_dust(demo));
     DEMO_TRY(demo_add_mast(demo));
+    DEMO_TRY(demo_add_windsock(demo));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
     return demo_reset(demo);
 }
@@ -470,30 +575,46 @@ static demo_status_t demo_add_terrain(demo_t *demo)
     return demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look);
 }
 
+static demo_status_t demo_add_marker(demo_t *demo)
+{
+    assert(demo && demo->marker_gpu);
+    scene_t *scene = demo->host.scene;
+    size_t anchor = NN_NONE;
+    DEMO_TRY(demo_from_scene(scene_add(scene, &anchor, NN_NONE)));
+    vec3_t base = demo_rest(demo, DEMO_MARKER_X_M, DEMO_MARKER_Z_M, 0);
+    DEMO_TRY(demo_from_scene(scene_set_position(scene, anchor, base)));
+    gltf_placement_t place = { .parent = anchor, .gpu = demo->marker_gpu };
+    size_t needed = 0;
+    gltf_status_t status = gltf_scene_add(scene, &needed, demo->marker, place);
+    if (status == GLTF_ERR_CAPACITY)
+        return DEMO_ERR_LIMIT;
+    return status == GLTF_OK ? DEMO_OK : DEMO_ERR_SCENE;
+}
+
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)
 {
-    float half = DEMO_CRATE_HALF_M * prop.scale;
+    vec3_t half = vec_scale(prop.size_m, DEMO_HALF);
     demo_look_t look = {
-        .scale = vec_make(prop.scale, prop.scale, prop.scale),
+        .scale = prop.size_m,
         .mesh = demo->crate_mesh,
         .texture = course_skin_texture(demo, prop.skin)
     };
 
     assert(slot != NULL);
-    assert(prop.scale > 0.0f);
+    assert(half.x > 0 && half.y > 0 && half.z > 0);
     DEMO_TRY(demo_add_drawn(demo, &slot->node, NN_NONE, look));
 
     physics_desc_t desc = {
         .node = slot->node,
         .shape = PHYSICS_SHAPE_AABB,
-        .half_m = vec_make(half, half, half),
+        .half_m = half,
         .inverse_mass = prop.dynamic ? DEMO_UNIT_MASS : 0.0f,
         .restitution = prop.dynamic ? DEMO_PUSH_RESTITUTION : 0.0f,
         .friction = DEMO_FRICTION
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &slot->body, desc)));
     slot->rotation = prop.rotation;
-    slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half);
+    slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half.y);
     return demo_from_scene(scene_set_position(demo->host.scene, slot->node, slot->spawn));
 }
 
@@ -525,15 +646,68 @@ static demo_status_t demo_add_player(demo_t *demo)
 
 static demo_status_t demo_add_mast(demo_t *demo)
 {
-    vec3_t local = vec_make(0.0f, DEMO_MAST_Y, DEMO_MAST_Z);
+    assert(demo != NULL);
+    float height = DEMO_MAST_TIP.y - DEMO_ROOF_Y;
     demo_look_t look = {
-        .scale = vec_make(DEMO_MAST_SCALE, DEMO_MAST_SCALE, DEMO_MAST_SCALE),
+        .scale = vec_make(DEMO_MAST_WIDTH_M, height, DEMO_MAST_WIDTH_M),
         .mesh = demo->crate_mesh,
-        .texture = demo->rover_tex
+        .texture = demo->rock_tex
     };
+    size_t mast = NN_NONE;
+    DEMO_TRY(demo_add_drawn(demo, &mast, demo->player.node, look));
+    vec3_t centre = DEMO_MAST_TIP;
+    centre.y -= height * DEMO_HALF;
+    return demo_from_scene(scene_set_position(demo->host.scene, mast, centre));
+}
 
-    DEMO_TRY(demo_add_drawn(demo, &demo->mast, demo->player.node, look));
-    return demo_from_scene(scene_set_position(demo->host.scene, demo->mast, local));
+static demo_status_t demo_add_windsock(demo_t *demo)
+{
+    assert(demo != NULL);
+    scene_t *scene = demo->host.scene;
+    demo_look_t look = {
+        .scale = vec_make(1, 1, 1),
+        .mesh = demo->crate_mesh,
+        .texture = demo->rock_tex
+    };
+    /* Siblings share the rover frame without inheriting the pole's nonuniform scale. */
+    for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
+        size_t node = NN_NONE;
+        DEMO_TRY(demo_add_drawn(demo, &node, demo->player.node, look));
+        scene_material_t cloth = DEMO_OUTDOOR;
+        cloth.tint = DEMO_STRIPES[i];
+        DEMO_TRY(demo_from_scene(scene_set_material(scene, node, cloth)));
+        DEMO_TRY(demo_from_scene(scene_capture_ref(scene, &demo->wind_nodes[i], node)));
+    }
+    return DEMO_OK;
+}
+
+static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_s)
+{
+    assert(demo != NULL && dt_s > 0);
+    /* The air is still in world space. Project its relative velocity onto the rover axes. */
+    mat4_t world = mat_identity();
+    DEMO_TRY(demo_from_scene(scene_world(demo->host.scene, &world, demo->player.node)));
+    vec3_t wind = vec_make(-vec_dot(velocity, mat_right(world)),
+                           -vec_dot(velocity, mat_up_axis(world)),
+                            vec_dot(velocity, mat_forward(world)));
+    demo->windsock = windsock_step(demo->windsock, wind, dt_s);
+    return demo_sync_windsock(demo);
+}
+
+static demo_status_t demo_sync_windsock(demo_t *demo)
+{
+    assert(demo != NULL);
+    windsock_pose_t pose = windsock_pose(demo->windsock, DEMO_MAST_TIP);
+    scene_t *scene = demo->host.scene;
+    for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
+        size_t node = NN_NONE;
+        DEMO_TRY(demo_from_scene(scene_resolve_ref(scene, &node, demo->wind_nodes[i])));
+        windsock_transform_t band = pose.bands[i];
+        DEMO_TRY(demo_from_scene(scene_set_position(scene, node, band.position)));
+        DEMO_TRY(demo_from_scene(scene_set_rotation(scene, node, band.rotation)));
+        DEMO_TRY(demo_from_scene(scene_set_scale(scene, node, band.scale)));
+    }
+    return DEMO_OK;
 }
 
 static demo_status_t demo_add_drawn(demo_t *demo, size_t *out_node, size_t parent,
@@ -559,13 +733,14 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m)
 {
     float ground_m = 0.0f;
 
-    if (terrain_height(&demo->terrain, &ground_m, x_m, z_m) != TERRAIN_OK)
+    if (terrain_surface_height(&demo->terrain, &ground_m, x_m, z_m) != TERRAIN_OK)
         ground_m = 0.0f;
     return vec_make(x_m, ground_m + lift_m, z_m);
 }
 
 static demo_status_t demo_apply_edges(demo_t *demo)
 {
+    assert(demo != NULL && demo->host.input != NULL);
     const input_t *in = demo->host.input;
 
     bool toggle = input_is_pressed(in, DEMO_ACTION_TOGGLE);
@@ -574,12 +749,26 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         audio_status_t status = audio_sound_play(demo->switch_sound);
         if (status != AUDIO_ERR_DEVICE)
             DEMO_TRY(demo_from_audio(status));
-        DEMO_TRY(demo->chase ? demo_to_free(demo) : demo_to_chase(demo));
+        DEMO_TRY(demo_set_chase(demo, !demo->chase));
+    }
+    if (input_is_pressed(in, DEMO_ACTION_OUTPUT))
+        demo->output = (demo_output_t)((demo->output + 1) % DEMO_OUTPUT_COUNT);
+    if (input_is_pressed(in, DEMO_ACTION_DAYLIGHT)) {
+        demo->daylight_active = !demo->daylight_active;
+        demo->sky_hour = DEMO_NOON_H;
     }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
+    if (input_is_pressed(in, DEMO_ACTION_SHADOWS)) {
+        demo->filtered_shadows = !demo->filtered_shadows;
+        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
+    }
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
+    if (input_is_pressed(in, DEMO_ACTION_GUST)) {
+        demo->windsock = windsock_gust(demo->windsock);
+        demo->shadow_notice_s = 0;
+    }
     return DEMO_OK;
 }
 
@@ -662,14 +851,12 @@ static demo_status_t demo_init_dust(demo_t *demo)
     return DEMO_OK;
 }
 
-static demo_status_t demo_emit_dust(demo_t *demo, float dt_s)
+static demo_status_t demo_emit_dust(demo_t *demo, vec3_t velocity, float dt_s)
 {
     assert(demo != NULL);
     demo->dust_delay_s -= dt_s;
     if (demo->dust_delay_s > 0)
         return DEMO_OK;
-    vec3_t velocity = vec_zero();
-    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
     velocity.y = 0;
     if (vec_length(velocity) < DEMO_DUST_SPEED_MIN)
         return DEMO_OK;

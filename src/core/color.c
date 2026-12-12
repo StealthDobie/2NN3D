@@ -1,4 +1,5 @@
-/* IEC 61966-2-1 piecewise transfer functions for display-referred inputs. */
+/* color.c: IEC 61966-2-1 transfer functions for display-referred inputs. */
+
 #include <math.h>
 
 #include "nn3d/color.h"
