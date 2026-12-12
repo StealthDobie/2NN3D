@@ -7,37 +7,34 @@
 #include "nn3d/control_replay.h"
 #include "nn3d/prediction.h"
 #include "nn3d/replay.h"
+#include "control_rig.h"
 #include "test.h"
 
 enum {
-    CONTROL_TEST_FORWARD, CONTROL_TEST_STRAFE, CONTROL_TEST_RISE, CONTROL_TEST_LOOK_X,
-    CONTROL_TEST_LOOK_Y, CONTROL_TEST_JUMP,
-    CONTROL_TEST_SETTLE_STEPS = 120,
     CONTROL_TEST_REVERSE = 120,
     CONTROL_TEST_REPLAY_STEPS = CONTROL_TEST_REVERSE + CONTROL_TEST_REVERSE,
     CONTROL_TEST_REPLAY_JUMP = 80,
     CONTROL_TEST_YAW_PERIOD = 4
 };
 
-static const float CONTROL_TEST_STEP_S = 1.0f / 60.0f;
-static const float CONTROL_TEST_RADIUS_M = 0.5f;
-static const float CONTROL_TEST_GROUND_CELL_M = 8.0f;
+/* Tangent on the ground. A forward step drives the player between both spheres. */
+static const vec3_t CONTROL_TEST_LEFT_M = {.x = -0.8f, .y = 0.5f, .z = -0.6f};
+static const vec3_t CONTROL_TEST_RIGHT_M = {.x = 0.8f, .y = 0.5f, .z = -0.6f};
+static const vec3_t CONTROL_TEST_DROP_M = {.y = 0.6f};
+static const vec3_t CONTROL_TEST_FALL_MPS = {.y = -3};
 
-/* Keep the scene copies and physics scratch off both the stack and permanent storage. */
+/* Keep both the rig and the replay scratch off the WebAssembly stack. */
 typedef struct {
-    scene_t scene;
+    control_rig_t rig;
     scene_t display;
-    physics_world_t physics;
     physics_world_t scratch;
-    terrain_t terrain;
-    input_t input;
-    control_t control;
-    size_t node;
-    size_t body;
-} control_rig_t;
+} control_replay_fixture_t;
 
-/* Settle a scripted sphere on a flat grid. The caller releases the terrain on all paths. */
-static bool test_control_setup(control_rig_t *rig);
+/* Add a stationary solid to the rig and return its slot. */
+static bool test_control_fixed(control_rig_t *rig, size_t *slot, vec3_t position);
+
+/* Place fixed peers on both sides of the player's slot and start a buffered fall. */
+static bool test_control_drop(control_rig_t *rig);
 
 /* Check the entire mutable tail, including future controller fields. */
 static void test_control_saved_fields(control_rig_t *rig);
@@ -46,70 +43,67 @@ static void test_control_saved_fields(control_rig_t *rig);
 static uint64_t test_control_tick(control_rig_t *rig, physics_world_t *scratch, size_t tick);
 
 /* Compare a full step trace to isolated replay from the same checkpoint. */
-static void test_control_resimulate(control_rig_t *rig);
+static void test_control_resimulate(control_rig_t *rig, physics_world_t *scratch);
 
 /* Rendering a correction also respects a separate manual display matrix. */
 static void test_control_draw(const control_rig_t *rig, scene_t *display);
 
+/* A scratch-only contact must not become a live overlap when the solid turns into a trigger. */
+static bool test_control_contact(control_rig_t *rig, physics_world_t *scratch,
+                                 const control_state_t *saved);
+
 /* Restore and replay while a trigger is about to hand an overlap to its peer. */
-static void test_control_handoff(control_rig_t *rig);
+static void test_control_handoff(control_rig_t *rig, physics_world_t *scratch);
 
 /* A recycled player slot rejects both replay and restoration of the old lifetime. */
-static void test_control_stale(control_rig_t *rig, const control_state_t *saved);
+static void test_control_stale(control_rig_t *rig, const control_state_t *saved,
+                               physics_world_t *scratch);
 
 void test_control_replay_run(void)
 {
-    control_rig_t *rig = calloc(1, sizeof(*rig));
-    if (!test_check(rig != NULL, "allocate replay fixture"))
+    control_replay_fixture_t *fixture = calloc(1, sizeof(*fixture));
+    if (!test_check(fixture != NULL, "allocate replay fixture"))
         return;
-    if (test_control_setup(rig)) {
+    control_rig_t *rig = &fixture->rig;
+    if (test_control_rig_init(rig)) {
         test_control_saved_fields(rig);
-        test_control_resimulate(rig);
-        test_control_draw(rig, &rig->display);
+        test_control_resimulate(rig, &fixture->scratch);
+        test_control_draw(rig, &fixture->display);
     }
-    terrain_deinit(&rig->terrain);
-    if (test_control_setup(rig))
-        test_control_handoff(rig);
-    terrain_deinit(&rig->terrain);
-    free(rig);
+    test_control_rig_deinit(rig);
+    if (test_control_rig_init(rig))
+        test_control_handoff(rig, &fixture->scratch);
+    test_control_rig_deinit(rig);
+    free(fixture);
 }
 
-static bool test_control_setup(control_rig_t *rig)
+static bool test_control_fixed(control_rig_t *rig, size_t *slot, vec3_t position)
 {
-    vec3_t start = {.y = CONTROL_TEST_RADIUS_M};
-    if (!test_check(input_init(&rig->input, (input_map_t){0}) == INPUT_OK &&
-                    scene_init(&rig->scene) == SCENE_OK &&
-                    physics_init(&rig->physics, &rig->scene) == PHYSICS_OK &&
-                    terrain_init_flat(&rig->terrain, TERRAIN_MIN_GRID,
-                                      CONTROL_TEST_GROUND_CELL_M, 0) == TERRAIN_OK &&
-                    test_add_root(&rig->scene, &rig->node, start), "control rig"))
+    physics_desc_t peer = {.radius_m = CONTROL_TEST_RADIUS_M};
+    return test_add_root(&rig->scene, &peer.node, position) &&
+           physics_add(&rig->physics, slot, peer) == PHYSICS_OK;
+}
+
+static bool test_control_drop(control_rig_t *rig)
+{
+    size_t lower = NN_NONE;
+    size_t higher = NN_NONE;
+    if (physics_remove(&rig->physics, rig->body) != PHYSICS_OK ||
+        !test_control_fixed(rig, &lower, CONTROL_TEST_LEFT_M) ||
+        !test_control_add_player(rig) ||
+        !test_control_fixed(rig, &higher, CONTROL_TEST_RIGHT_M) ||
+        lower >= rig->body || higher <= rig->body)
         return false;
-    physics_desc_t desc = {
-        .node = rig->node, .shape = PHYSICS_SHAPE_SPHERE,
-        .radius_m = CONTROL_TEST_RADIUS_M, .inverse_mass = 1
-    };
-    control_cfg_t cfg = {
-        .scene = &rig->scene, .physics = &rig->physics, .input = &rig->input,
-        .actions = {.forward = CONTROL_TEST_FORWARD, .strafe = CONTROL_TEST_STRAFE,
-                    .rise = CONTROL_TEST_RISE, .look_x = CONTROL_TEST_LOOK_X,
-                    .look_y = CONTROL_TEST_LOOK_Y, .jump = CONTROL_TEST_JUMP},
-        .tuning = {.accel_mps2 = 20, .jump_mps = 5, .fly_mps = 6, .yaw_per_px = 0.01f,
-                   .pitch_per_px = 0.01f, .pitch_limit_rad = 1}
-    };
-    input_script_enable(&rig->input, true);
-    if (!test_check(physics_add(&rig->physics, &rig->body, desc) == PHYSICS_OK &&
-                    control_init(&rig->control, cfg) == CONTROL_OK &&
-                    control_attach(&rig->control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS)
-                        == CONTROL_OK, "control rig body"))
+    if (scene_set_position(&rig->scene, rig->node, CONTROL_TEST_DROP_M) != SCENE_OK ||
+        physics_set_velocity(&rig->physics, rig->body, CONTROL_TEST_FALL_MPS) != PHYSICS_OK)
         return false;
-    for (size_t i = 0; i < CONTROL_TEST_SETTLE_STEPS; ++i) {
-        scene_update(&rig->scene);
-        if (!test_check(control_drive(&rig->control, CONTROL_TEST_STEP_S) == CONTROL_OK &&
-                        physics_step(&rig->physics, &rig->terrain, CONTROL_TEST_STEP_S)
-                            == PHYSICS_OK, "rig settles"))
-            return false;
-    }
-    return true;
+    control_t *control = &rig->control;
+    control->cfg.tuning.max_speed_mps = 4;
+    control->cfg.tuning.coyote_steps = 3;
+    control->cfg.tuning.jump_buffer_steps = 4;
+    control->cfg.tuning.fall_gravity = 2;
+    input_script_press(&rig->input, CONTROL_TEST_JUMP, true);
+    return control_latch(control) == CONTROL_OK;
 }
 
 static void test_control_saved_fields(control_rig_t *rig)
@@ -118,6 +112,10 @@ static void test_control_saved_fields(control_rig_t *rig)
     _Static_assert(offsetof(control_t, jump_latched) ==
                    offsetof(control_t, drive) + sizeof(control_drive_t), "mutable tail");
     control_t *control = &rig->control;
+    control->jump_latched = true;
+    control->coyote_left = 2;
+    control->jump_buffer.remaining = 3;
+    control->rising = true;
     control_state_t initial = {0};
     if (!test_check(control_save(control, &initial) == CONTROL_OK, "save controller"))
         return;
@@ -132,7 +130,9 @@ static void test_control_saved_fields(control_rig_t *rig)
     for (size_t i = 0; i < sizeof(changed.runtime); ++i)
         complete = complete && fields[i] == 1;
     test_check(complete, "every mutable controller byte survives local rollback");
-    test_check(control_restore(control, &initial) == CONTROL_OK, "restore the starting state");
+    test_check(control_restore(control, &initial) == CONTROL_OK && control->jump_latched &&
+               control->coyote_left == 2 && control->jump_buffer.remaining == 3 &&
+               control->rising, "restore buffered jump, grace and rising state");
 }
 
 static uint64_t test_control_tick(control_rig_t *rig, physics_world_t *scratch, size_t tick)
@@ -147,10 +147,13 @@ static uint64_t test_control_tick(control_rig_t *rig, physics_world_t *scratch, 
                "fixed look and jump");
     scene_update(&rig->scene);
     test_check(control_drive(control, CONTROL_TEST_STEP_S) == CONTROL_OK, "apply command");
-    physics_step_context_t context = { .scratch = scratch, .terrain = &rig->terrain };
-    physics_status_t status = scratch == NULL
-        ? physics_step(&rig->physics, &rig->terrain, CONTROL_TEST_STEP_S)
-        : physics_step_single(&rig->physics, control->body, context, CONTROL_TEST_STEP_S);
+    physics_status_t status = PHYSICS_OK;
+    if (scratch == NULL) {
+        status = physics_step(&rig->physics, &rig->terrain, CONTROL_TEST_STEP_S);
+    } else {
+        physics_step_context_t context = {.scratch = scratch, .terrain = &rig->terrain};
+        status = physics_step_single(&rig->physics, control->body, context, CONTROL_TEST_STEP_S);
+    }
     test_check(status == PHYSICS_OK, "predicted player step");
     scene_update(&rig->scene);
     input_end_frame(&rig->input);
@@ -159,31 +162,32 @@ static uint64_t test_control_tick(control_rig_t *rig, physics_world_t *scratch, 
     return hash;
 }
 
-static void test_control_resimulate(control_rig_t *rig)
+static void test_control_resimulate(control_rig_t *rig, physics_world_t *scratch)
 {
+    if (!test_check(test_control_drop(rig), "fall between two fixed peers"))
+        return;
     control_t *control = &rig->control;
-    control->cfg.tuning.max_speed_mps = 4;
-    control->cfg.tuning.coyote_steps = 3;
-    control->cfg.tuning.jump_buffer_steps = 4;
-    control->cfg.tuning.fall_gravity = 2;
-    control->jump_latched = true;
-    control->coyote_left = 2;
-    control->jump_buffer.remaining = 3;
-    control->rising = true;
     control_state_t saved = {0};
-    if (!test_check(control_save(control, &saved) == CONTROL_OK, "checkpoint before a jump"))
+    if (!test_check(control_save(control, &saved) == CONTROL_OK, "checkpoint in flight"))
         return;
     uint64_t expected[CONTROL_TEST_REPLAY_STEPS] = {0};
-    for (size_t tick = 0; tick < CONTROL_TEST_REPLAY_STEPS; ++tick)
+    const physics_body_t *body = &rig->physics.bodies[rig->body];
+    expected[0] = test_control_tick(rig, NULL, 0);
+    test_check(body->velocity_mps.y < 0 && control->jump_buffer.remaining > 0,
+               "buffer a press while falling");
+    expected[1] = test_control_tick(rig, NULL, 1);
+    test_check(body->landing_jump && body->velocity_mps.y == control->cfg.tuning.jump_mps,
+               "launch the buffered jump on contact");
+    for (size_t tick = 2; tick < CONTROL_TEST_REPLAY_STEPS; ++tick)
         expected[tick] = test_control_tick(rig, NULL, tick);
     physics_report_t report = {0};
     memcpy(&report, &rig->physics.report, sizeof(report));
-    if (!test_check(control_restore(control, &saved) == CONTROL_OK && control->jump_latched &&
-                    control->coyote_left == 2 && control->jump_buffer.remaining == 3 &&
-                    control->rising, "restore buffered jump, grace and rising state"))
+    if (!test_check(control_restore(control, &saved) == CONTROL_OK, "restore airborne player"))
         return;
+    test_check(test_near_vec(mat_translation(rig->scene.nodes[rig->node].world), saved.position),
+               "restore refreshes the world pose before the next step");
     for (size_t tick = 0; tick < CONTROL_TEST_REPLAY_STEPS; ++tick) {
-        if (!test_check(test_control_tick(rig, &rig->scratch, tick) == expected[tick],
+        if (!test_check(test_control_tick(rig, scratch, tick) == expected[tick],
                         "single-body re-step matches the full trace"))
             return;
     }
@@ -225,7 +229,28 @@ static void test_control_draw(const control_rig_t *rig, scene_t *display)
                "reject nonfinite display poses before writing");
 }
 
-static void test_control_handoff(control_rig_t *rig)
+static bool test_control_contact(control_rig_t *rig, physics_world_t *scratch,
+                                 const control_state_t *saved)
+{
+    physics_world_t *world = &rig->physics;
+    size_t solid = NN_NONE;
+    vec3_t side = {.x = -CONTROL_TEST_RADIUS_M, .y = CONTROL_TEST_RADIUS_M};
+    physics_step_context_t step = {.scratch = scratch};
+    if (!test_control_fixed(rig, &solid, side) ||
+        control_restore(&rig->control, saved) != CONTROL_OK ||
+        physics_step_single(world, saved->ref, step, CONTROL_TEST_STEP_S) != PHYSICS_OK)
+        return false;
+    if (!test_check(rig->scene.nodes[rig->node].position.x > 0, "replay pushes off the solid"))
+        return false;
+
+    /* Move away before the next live step. This new trigger never owned an overlap. */
+    world->bodies[solid].trigger = true;
+    size_t node = world->bodies[solid].node.slot;
+    vec3_t away = {.x = -5};
+    return scene_set_position(&rig->scene, node, away) == SCENE_OK;
+}
+
+static void test_control_handoff(control_rig_t *rig, physics_world_t *scratch)
 {
     physics_world_t *world = &rig->physics;
     world->gravity_mps2 = vec_zero();
@@ -243,11 +268,7 @@ static void test_control_handoff(control_rig_t *rig)
                     world->report.events[0].a.slot == rig->body, "player owns the overlap"))
         return;
     world->bodies[rig->body].trigger = false;
-    physics_step_context_t step = {.scratch = &rig->scratch};
-    if (!test_check(control_restore(&rig->control, &saved) == CONTROL_OK &&
-                    physics_step_single(world, saved.ref, step, CONTROL_TEST_STEP_S) ==
-                        PHYSICS_OK &&
-                    world->report.count == 1 &&
+    if (!test_check(test_control_contact(rig, scratch, &saved) && world->report.count == 1 &&
                     world->report.events[0].kind == PHYSICS_TRIGGER_BEGIN,
                     "replay preserves the pending trigger handoff"))
         return;
@@ -256,10 +277,11 @@ static void test_control_handoff(control_rig_t *rig)
                physics_step(world, NULL, CONTROL_TEST_STEP_S) == PHYSICS_OK &&
                world->report.count == 1 && world->report.events[0].kind == PHYSICS_TRIGGER_END &&
                world->report.events[0].a.slot == peer, "remaining trigger reports one exit");
-    test_control_stale(rig, &saved);
+    test_control_stale(rig, &saved, scratch);
 }
 
-static void test_control_stale(control_rig_t *rig, const control_state_t *saved)
+static void test_control_stale(control_rig_t *rig, const control_state_t *saved,
+                               physics_world_t *scratch)
 {
     physics_desc_t desc = {.node = rig->node, .radius_m = CONTROL_TEST_RADIUS_M, .inverse_mass = 1};
     physics_world_t *world = &rig->physics;
@@ -267,7 +289,7 @@ static void test_control_stale(control_rig_t *rig, const control_state_t *saved)
                     physics_add(world, &rig->body, desc) == PHYSICS_OK &&
                     rig->body == saved->ref.slot, "recycle the player slot"))
         return;
-    physics_step_context_t step = {.scratch = &rig->scratch};
+    physics_step_context_t step = {.scratch = scratch};
     test_check(physics_step_single(world, saved->ref, step, CONTROL_TEST_STEP_S) ==
                    PHYSICS_ERR_STALE &&
                control_attach(&rig->control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS) ==

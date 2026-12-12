@@ -69,8 +69,10 @@ control_status_t control_correct(ease_spring_vec_t *error, vec3_t drawn, vec3_t 
     double squared = x * x + y * y + z * z;
     if (!isfinite(squared))
         return CONTROL_ERR_ARG;
-    bool snap = squared > (double)snap_m * snap_m;
-    *error = (ease_spring_vec_t){.value = snap ? vec_zero() : vec_sub(drawn, simulated)};
+    vec3_t offset = vec_zero();
+    if (squared <= (double)snap_m * snap_m)
+        offset = vec_sub(drawn, simulated);
+    *error = (ease_spring_vec_t){.value = offset};
     return CONTROL_OK;
 }
 
@@ -95,9 +97,13 @@ control_status_t control_present(const control_t *control, scene_t *display,
         return CONTROL_ERR_ARG;
     /* The display can carry a manual basis even when the simulation root uses TRS. */
     const scene_node_t *root = &display->nodes[node];
-    scene_status_t status = root->pose == SCENE_POSE_MANUAL
-        ? scene_set_local(display, node, mat_replace_translation(root->local, drawn))
-        : scene_set_position_immediate(display, node, drawn);
+    scene_status_t status = SCENE_OK;
+    if (root->pose == SCENE_POSE_MANUAL) {
+        mat4_t local = mat_replace_translation(root->local, drawn);
+        status = scene_set_local(display, node, local);
+    } else {
+        status = scene_set_position_immediate(display, node, drawn);
+    }
     if (status != SCENE_OK)
         return CONTROL_ERR_SCENE;
     scene_update(display);

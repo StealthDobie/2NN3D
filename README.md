@@ -23,6 +23,10 @@ result to nearby players.
 - **Local input.** Use [client prediction](include/nn3d/prediction.h) to simulate a command
   as soon as the player acts. When the prediction error exceeds your threshold, the client
   restores the server's state and replays pending commands.
+- **Reconciliation.** [Player checkpoints](include/nn3d/control_replay.h) let a client replay
+  one body and smooth the correction on a display graph. The server can query past collider
+  poses in a bounded [physics history](include/nn3d/physics.h). See the
+  [Rover example](examples/rover/README.md#prediction-and-rewind).
 
 ## Requirements
 

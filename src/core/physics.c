@@ -401,7 +401,6 @@ physics_status_t physics_step_single(physics_world_t *world, nn_ref_t ref,
     physics_finish_motion(body);
     PHYSICS_TRY(physics_write_root(world->scene, body->node.slot, positions[idx]));
     /* A former trigger may still own a pair until the next full simulation tick. */
-    body->was_trigger = live->was_trigger;
     memcpy(body->pairs, live->pairs, sizeof(body->pairs));
     *live = *body;
     return PHYSICS_OK;

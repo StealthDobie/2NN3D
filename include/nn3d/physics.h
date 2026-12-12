@@ -178,7 +178,10 @@ typedef struct {
 } physics_frame_t;
 
 /* Supply cap + 1 frames for a rewind limit of cap ticks. Ticks are the server's
- * extended fixed-step clock. Reset the history when replacing the world. */
+ * extended fixed-step clock. The server converts a client's replica delay to a
+ * whole tick before querying. Reset the history when replacing the world.
+ * A zero count means empty. Otherwise frames[latest] holds tick, with count - 1
+ * consecutive older ticks behind it in circular order. */
 typedef struct {
     physics_frame_t *frames;
     size_t capacity;

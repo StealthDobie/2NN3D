@@ -8,8 +8,9 @@
 
 /* Local checkpoint for a dynamic body on a TRS root. Bindings and configuration
  * remain fixed during replay. Supply fresh input each tick. The root quaternion
- * carries look angles. Keep mutable control_t fields at the end, starting at
- * jump_latched. Do not send this native representation over the network. */
+ * carries look angles. Keep the fixed binding through drive, followed by the
+ * complete mutable tail starting at jump_latched. A runtime field before drive
+ * would not be saved. Do not send this native representation over the network. */
 typedef struct {
     physics_body_t body;
     nn_ref_t ref;

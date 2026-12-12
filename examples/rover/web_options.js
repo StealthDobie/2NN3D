@@ -4,6 +4,9 @@ if (typeof window !== 'undefined') {
     if (query.get('multiplayer') === '1') {
         Module['arguments'] = [...(Module['arguments'] || []), '--multiplayer'];
     }
+    if (query.get('rewind') === '1') {
+        Module['arguments'] = [...(Module['arguments'] || []), '--rewind'];
+    }
     if (query.get('grayscale') === '1') {
         Module['arguments'] = [...(Module['arguments'] || []), '--grayscale'];
     }

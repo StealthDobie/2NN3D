@@ -13,7 +13,8 @@ enum {
     PHYSICS_TEST_CROSS_ENTER = 3,
     PHYSICS_TEST_CROSS_EXIT = 6,
     PHYSICS_TEST_HALF_ULP = -53,
-    PHYSICS_TEST_HISTORY = 3
+    PHYSICS_TEST_HISTORY = 3,
+    PHYSICS_TEST_RECORDS = PHYSICS_TEST_HISTORY + 1
 };
 
 static const uint64_t PHYSICS_TEST_WRAP = UINT16_MAX;
@@ -1365,7 +1366,7 @@ static void test_physics_rewind(void)
                     physics_add(world, &body, shape) == PHYSICS_OK &&
                     physics_capture_ref(world, &old, body) == PHYSICS_OK, "rewind setup"))
         return;
-    for (uint64_t i = 0; i < 4; ++i) {
+    for (uint64_t i = 0; i < PHYSICS_TEST_RECORDS; ++i) {
         vec3_t center = vec_make(2 * ((float)i - 1), 0, 0);
         if (!test_check(scene_set_position(scene, shape.node, center) == SCENE_OK,
                         "move recorded collider"))
@@ -1380,7 +1381,7 @@ static void test_physics_rewind(void)
                     current.slot == old.slot && current.generation != old.generation,
                     "replace the original collider"))
         return;
-    uint64_t next = PHYSICS_TEST_WRAP + 3;
+    uint64_t next = PHYSICS_TEST_WRAP + PHYSICS_TEST_HISTORY;
     test_check(scene_remove(scene, shape.node) == SCENE_OK &&
                physics_history_record(&history, world, next) == PHYSICS_ERR_SCENE &&
                history.tick == next - 1, "a stale recording never evicts retained poses");
@@ -1389,7 +1390,8 @@ static void test_physics_rewind(void)
 
 static void test_physics_past(const physics_history_t *history, nn_ref_t old, nn_ref_t current)
 {
-    physics_rewind_t rewind = { .tick = PHYSICS_TEST_WRAP + 2, .ignore = current };
+    uint64_t latest = PHYSICS_TEST_WRAP + PHYSICS_TEST_HISTORY - 1;
+    physics_rewind_t rewind = { .tick = latest, .ignore = current };
     physics_segment_hit_t hit = {0};
     physics_ray_t ray = {.start = {.z = 2}, .delta = {.z = -4}, .ignore_node = NN_NONE};
     test_check(physics_history_cast(history, &hit, &rewind, ray) == PHYSICS_OK &&
@@ -1408,7 +1410,7 @@ static void test_physics_past(const physics_history_t *history, nn_ref_t old, nn
                nn_ref_is_none(hit.body) &&
                physics_history_overlap_sphere(history, &rows, &rewind, ball) == PHYSICS_OK &&
                rows.count == 0, "only an exact original handle hides the recorded body");
-    rewind.tick = PHYSICS_TEST_WRAP + 3;
+    rewind.tick = latest + 1;
     hit.fraction = -1;
     test_check(physics_history_cast(history, &hit, &rewind, ray) == PHYSICS_ERR_ARG &&
                hit.fraction == -1 && rewind.sampled == PHYSICS_TEST_WRAP,

@@ -85,10 +85,11 @@ static physics_status_t physics_collect_matches(physics_matches_t *matches,
                                                 const physics_world_t *world,
                                                 physics_sphere_t sphere);
 
-/* Publish the available prefix and return the full count even on truncation. */
-static physics_status_t physics_publish_matches(physics_overlaps_t *out,
-                                                const physics_world_t *world,
-                                                const physics_matches_t *matches);
+/* Store only the prefix that fits. Count every match, including a size-only probe. */
+static void physics_append_match(physics_overlaps_t *out, nn_ref_t ref);
+
+/* Report truncation after the entire live or recorded set has been visited. */
+static physics_status_t physics_overlap_status(const physics_overlaps_t *out);
 
 /* Share hit selection between simulation and presentation poses. */
 static physics_status_t physics_hit_at(physics_segment_hit_t *out, const physics_world_t *world,
@@ -156,7 +157,18 @@ physics_status_t physics_overlap_sphere(physics_overlaps_t *out, const physics_w
     physics_status_t status = physics_collect_matches(&matches, world, sphere);
     if (status != PHYSICS_OK)
         return status;
-    return physics_publish_matches(out, world, &matches);
+    /* A size query need not fetch any live generations. */
+    out->count = 0;
+    for (size_t i = 0; i < matches.count; ++i) {
+        if (out->count == out->capacity) {
+            out->count = matches.count;
+            break;
+        }
+        size_t slot = matches.slots[i];
+        nn_ref_t ref = { .slot = slot, .generation = world->bodies[slot].generation };
+        physics_append_match(out, ref);
+    }
+    return physics_overlap_status(out);
 }
 
 physics_status_t physics_cast_segment_at(float *out_fraction, const physics_world_t *world,
@@ -232,20 +244,17 @@ physics_status_t physics_history_overlap_sphere(const physics_history_t *history
     const physics_frame_t *frame = physics_select_frame(history, &selected, rewind->tick);
     if (frame == NULL)
         return PHYSICS_ERR_ARG;
-    size_t count = 0;
+    out->count = 0;
     for (size_t i = 0; i < frame->count; ++i) {
         const physics_collider_t *item = &frame->colliders[i];
         physics_body_t body = physics_restore_shape(item);
         if (physics_is_ignored(item->ref, rewind->ignore) ||
             !physics_touches(sphere, &body, item->center))
             continue;
-        if (count < out->capacity)
-            out->bodies[count] = item->ref;
-        ++count;
+        physics_append_match(out, item->ref);
     }
     rewind->sampled = selected;
-    out->count = count;
-    return count > out->capacity ? PHYSICS_ERR_FULL : PHYSICS_OK;
+    return physics_overlap_status(out);
 }
 
 static physics_status_t physics_capture_centers(const physics_world_t *world, vec3_t *centers)
@@ -364,17 +373,17 @@ static physics_status_t physics_collect_matches(physics_matches_t *matches,
     return PHYSICS_OK;
 }
 
-static physics_status_t physics_publish_matches(physics_overlaps_t *out,
-                                                const physics_world_t *world,
-                                                const physics_matches_t *matches)
+static void physics_append_match(physics_overlaps_t *out, nn_ref_t ref)
 {
     assert(out != NULL && (out->bodies != NULL || out->capacity == 0));
-    assert(world != NULL && matches != NULL && matches->count <= world->count);
-    for (size_t i = 0; i < matches->count && i < out->capacity; i++) {
-        size_t slot = matches->slots[i];
-        out->bodies[i] = (nn_ref_t){.slot = slot, .generation = world->bodies[slot].generation};
-    }
-    out->count = matches->count;
+    if (out->count < out->capacity)
+        out->bodies[out->count] = ref;
+    ++out->count;
+}
+
+static physics_status_t physics_overlap_status(const physics_overlaps_t *out)
+{
+    assert(out != NULL);
     return out->count > out->capacity ? PHYSICS_ERR_FULL : PHYSICS_OK;
 }
 
