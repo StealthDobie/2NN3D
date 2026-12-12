@@ -143,6 +143,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
 
     if (scene_interpolate(&rover->scene, &rover->presentation, rover->render_alpha) != SCENE_OK)
         return ROVER_ERR_DRAW;
+    camera_obstacles_t obstacles = { .world = &rover->physics, .terrain = &rover->demo.terrain };
+    camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
+    if (camera != CAMERA_OK)
+        return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
     render_pass_t pass = {
         .scene = &rover->presentation,
         .camera = &rover->camera,

@@ -24,14 +24,15 @@ typedef struct {
 } timestep_t;
 
 /* Stores the configuration with an empty accumulator.
- * Fails with TIMESTEP_ERR_ARG on NULL, a non-positive step or frame clamp,
+ * Fails with TIMESTEP_ERR_ARG on NULL, a non-positive or nonfinite step or frame clamp,
  * or zero max_steps. */
 timestep_status_t timestep_init(timestep_t *timestep, timestep_cfg_t cfg);
 
 /* Adds one frame's time and writes how many fixed steps to run now.
  * A negative frame counts as zero. Backlog beyond max_steps is dropped so
  * a slow frame cannot snowball. A frame may yield zero steps.
- * Fails with TIMESTEP_ERR_ARG on a NULL pointer. */
+ * A NULL pointer or nonfinite frame returns TIMESTEP_ERR_ARG without
+ * changing the accumulator or the caller's step count. */
 timestep_status_t timestep_advance(timestep_t *timestep, size_t *out_steps, float frame_s);
 
 /* Fraction of the interval from the previous to the latest fixed pose.
