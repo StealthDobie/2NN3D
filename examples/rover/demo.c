@@ -11,6 +11,13 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
+/* Three 512-pixel tiles share a 1024-pixel atlas, the size of the fixed map. */
+enum {
+    DEMO_CASCADES = 3,
+    DEMO_TILE_PX = SHADOW_DEFAULT_SIZE / 2
+};
+static const float DEMO_SHADOW_DISTANCE_M = 50.0f;
+static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
@@ -237,8 +244,16 @@ static demo_status_t demo_from_control(control_status_t status);
 render_env_t demo_env(const demo_t *demo)
 {
     render_env_t env = DEMO_ENV;
-    if (demo != NULL)
-        env.shadow.filtered = demo->filtered_shadows;
+    if (demo == NULL)
+        return env;
+    env.shadow.filtered = demo->filtered_shadows;
+    if (demo->shadow_mode != DEMO_SHADOW_FIXED) {
+        env.shadow.cascades = DEMO_CASCADES;
+        env.shadow.size_px = DEMO_TILE_PX;
+        env.shadow.distance_m = DEMO_SHADOW_DISTANCE_M;
+        env.shadow.split_blend = DEMO_SPLIT_BLEND;
+        env.shadow.debug_cascades = demo->shadow_mode == DEMO_SHADOW_TINT;
+    }
     return env;
 }
 
@@ -730,8 +745,14 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
-    if (input_is_pressed(in, DEMO_ACTION_SHADOWS)) {
+    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
+    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
+    if (filter)
         demo->filtered_shadows = !demo->filtered_shadows;
+    if (cascades)
+        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
+    if (filter || cascades) {
+        demo->cascade_notice = cascades;
         demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
     }
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
