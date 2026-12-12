@@ -208,7 +208,8 @@ void render_post_deinit(render_post_t *post);
 /* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, or an empty or oversized viewport.
+ * pass, scene, or camera, an empty or oversized viewport, or a borrowed detail table
+ * whose level count or finest level is out of range.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Post-processing writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

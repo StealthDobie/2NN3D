@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "nn3d/draw_queue.h"
+#include "scene_internal.h"
 
 enum { DRAW_LAYER_BIT = 63, DRAW_NAME_BITS = 32, DRAW_FOCAL_Y = MAT_ORDER + 1 };
 enum { DRAW_SLOTS = 2 * SCENE_MAX_NODES };
@@ -74,7 +75,7 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px)
 
 size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px)
 {
-    if (!detail || detail->count >= SCENE_MAX_LODS || detail->finest > detail->count)
+    if (!scene_has_valid_lod_range(detail))
         return 0;
     bool known = previous >= detail->finest && previous <= detail->count;
     float band = known ? DRAW_BAND : 0;
@@ -124,7 +125,7 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
     if (blend && node->material.opacity == 0)
         return DRAW_OK;
     const scene_detail_t *detail = node->detail;
-    if (detail && (detail->count >= SCENE_MAX_LODS || detail->finest > detail->count))
+    if (detail && !scene_has_valid_lod_range(detail))
         return DRAW_ERR_ARG;
     float radius = draw_radius(node);
     bool caster = frame->view.shadows && !blend && !node->material.no_shadow;
@@ -142,9 +143,10 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
     draw_key_t key = {
         .layer_program = (blend ? DRAW_BLEND : 0) | frame->view.program,
         .texture_mesh = ((uint64_t)node->texture.id << DRAW_NAME_BITS) | mesh.vao,
-        .texture_order = blend ? 0 : draw_texture_order(frame, index),
         .depth_m = -bounds.centre.z
     };
+    if (!blend)
+        key.texture_order = draw_texture_order(frame, index);
     draw_entry_t entry = {
         .key = key, .node = index, .mesh = mesh, .visible = visible, .caster = caster
     };
@@ -290,7 +292,8 @@ static bool draw_is_before(draw_key_t a, draw_key_t b)
     bool blend = (a.layer_program & DRAW_BLEND) != 0;
     if (blend != ((b.layer_program & DRAW_BLEND) != 0))
         return !blend;
-    if (blend && a.depth_m != b.depth_m)
+    /* Stable insertion keeps equal-depth blends in scene order, regardless of GL names. */
+    if (blend)
         return a.depth_m > b.depth_m;
     if (a.layer_program != b.layer_program)
         return a.layer_program < b.layer_program;

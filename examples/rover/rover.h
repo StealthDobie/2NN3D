@@ -13,6 +13,7 @@
 #include "turf.h"
 
 enum { ROVER_SIM_HZ = 60 };
+enum { ROVER_LOD_FINE = 0, ROVER_LOD_TRIM, ROVER_LOD_BOX };
 
 typedef enum {
     ROVER_OK = 0,

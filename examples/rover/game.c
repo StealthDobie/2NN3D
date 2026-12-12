@@ -172,6 +172,7 @@ static game_args_t game_parse_args(int argc, char **argv)
         if (argv[idx])
             game_parse_flag(&args, argv[idx]);
     }
+    assert(args.frame_path == NULL || args.self_test);
     return args;
 }
 
@@ -273,6 +274,8 @@ static game_status_t game_tour(lod_t *tour)
 
 static game_status_t game_self_test(game_t *game, const char *frame_path)
 {
+    assert(game && game->args.self_test);
+    assert(!game->rollback && !game->rover.convoy);
     selftest_status_t verdict = selftest_run(&game->rover, frame_path);
 
     if (verdict != SELFTEST_OK) {
@@ -285,6 +288,7 @@ static game_status_t game_self_test(game_t *game, const char *frame_path)
 
 static game_status_t game_check_link(rover_t *rover)
 {
+    assert(rover && rover->convoy);
     for (size_t i = 0; i < GAME_LINK_STEPS; i++) {
         if (i == GAME_SWITCH) {
             input_feed_key(&rover->input, INPUT_KEY_TAB, true);

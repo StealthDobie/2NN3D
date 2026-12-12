@@ -40,16 +40,32 @@ static bool test_queue_item(scene_t *scene, float depth, uint32_t texture, scene
 /* Checks full-width object names, stable ties and the separate transparent key order. */
 static void test_queue_sort(test_queue_fixture_t *fixture);
 
-/* Checks screen radius, distance, all detail levels, oscillation and node reuse. */
+/* Check mesh grouping, equal-depth blends and a fully transparent surface. */
+static void test_queue_ties(test_queue_fixture_t *fixture);
+
+/* Verify invalid lens values leave the reusable queue empty. */
+static void test_queue_lens(test_queue_fixture_t *fixture);
+
+/* Exercise projected size and selection on a live one-node scene. */
 static void test_queue_detail(test_queue_fixture_t *fixture);
 
-/* Verify the culling thresholds and nonuniform scales against one perspective view. */
-static void test_queue_culls(scene_t *scene, draw_queue_t *queue, draw_view_t view,
-                             const scene_detail_t *detail);
+/* Exercise both sides of the hysteresis band across successive collections. */
+static void test_queue_hysteresis(test_queue_fixture_t *fixture, draw_view_t view);
 
-/* Replacement meshes and thresholds must not inherit a different node's history. */
-static void test_queue_reuse(scene_t *scene, draw_queue_t *queue, draw_view_t view,
-                             const scene_detail_t *detail);
+/* Verify culling thresholds on the required perspective fixture. */
+static void test_queue_culls(test_queue_fixture_t *fixture, draw_view_t view);
+
+/* The projected bound must include every mesh under scaled or sheared transforms. */
+static void test_queue_bounds(test_queue_fixture_t *fixture, draw_view_t view);
+
+/* A changed node, mesh or threshold must start from the nominal level. */
+static void test_queue_reuse(test_queue_fixture_t *fixture, draw_view_t view);
+
+/* Verify invalid detail tables leave the live node's borrowed table intact. */
+static void test_queue_invalid_detail(scene_t *scene);
+
+/* Check invalid culling limits and materials on a live node. */
+static void test_queue_invalid_limits(scene_t *scene);
 
 /* Fill the queue with colliding texture groups, check stable ties and verify invalidation. */
 static void test_queue_full(test_queue_fixture_t *fixture);
@@ -63,6 +79,8 @@ void test_queue_run(void)
     if (!test_check(fixture != NULL, "allocate queue test scene"))
         return;
     test_queue_sort(fixture);
+    test_queue_ties(fixture);
+    test_queue_lens(fixture);
     test_queue_full(fixture);
     test_queue_detail(fixture);
     test_queue_presets(fixture);
@@ -125,98 +143,227 @@ static void test_queue_sort(test_queue_fixture_t *fixture)
                queue->entries[1].key.layer_program == UINT32_MAX, "preserve full object names");
 }
 
-static void test_queue_detail(test_queue_fixture_t *fixture)
+static void test_queue_ties(test_queue_fixture_t *fixture)
 {
-    assert(fixture != NULL);
+    assert(fixture);
     if (!test_queue_reset(fixture))
         return;
     scene_t *scene = &fixture->scene;
     draw_queue_t *queue = &fixture->queue;
+    mesh_t other = TEST_QUEUE_LEVELS.levels[0].mesh;
+    texture_t texture = {.id = 1};
+    scene_material_t clear = {.blend = SCENE_BLENDED, .opacity = 0};
+    if (!test_check(test_queue_item(scene, 3, 1, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 4, 1, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 5, 1, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 6, UINT32_MAX, SCENE_BLENDED) &&
+                    test_queue_item(scene, 6, 1, SCENE_BLENDED) &&
+                    test_queue_item(scene, 6, 1, SCENE_BLENDED) &&
+                    test_queue_item(scene, 6, 1, SCENE_BLENDED), "set up tied surfaces"))
+        return;
+    test_check(scene_set_drawable(scene, 1, other, texture) == SCENE_OK &&
+               scene_set_drawable(scene, 5, other, texture) == SCENE_OK &&
+               scene_set_material(scene, 6, clear) == SCENE_OK, "install descending GL names");
+    scene_update(scene);
+    draw_status_t status = draw_collect(queue, scene, test_queue_view());
+    if (!test_check(status == DRAW_OK && queue->count == 6, "skip zero-opacity blends"))
+        return;
+    const draw_entry_t *entries = queue->entries;
+    test_check(entries[0].node == 1 && entries[1].node == 0 && entries[2].node == 2,
+               "group meshes within a texture before sorting by depth");
+    test_check(entries[3].node == 3 && entries[4].node == 4 && entries[5].node == 5,
+               "equal-depth blends retain scene order across texture and mesh names");
+}
+
+static void test_queue_lens(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    if (!test_check(test_queue_item(scene, 2, 1, SCENE_OPAQUE), "lens fixture"))
+        return;
+    scene_update(scene);
+    const float invalid[] = {0, -1, NAN, INFINITY};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        draw_view_t view = test_queue_view();
+        draw_status_t status = draw_collect(queue, scene, view);
+        test_check(status == DRAW_OK && queue->count == 1, "seed lens check with a valid draw");
+        view.projection.m[MAT_ORDER + 1] = invalid[i];
+        status = draw_collect(queue, scene, view);
+        test_check(status == DRAW_ERR_ARG && queue->count == 0, "reject invalid focal length");
+    }
+    draw_view_t view = test_queue_view();
+    view.height_px = 0;
+    draw_status_t status = draw_collect(queue, scene, view);
+    test_check(status == DRAW_ERR_ARG && queue->count == 0, "reject an empty viewport");
+}
+
+static void test_queue_detail(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
     draw_view_t view = test_queue_view();
     const scene_detail_t *detail = &TEST_QUEUE_LEVELS;
     if (!test_check(test_queue_item(scene, 10, 1, SCENE_OPAQUE) &&
                     scene_set_detail(scene, 0, detail) == SCENE_OK, "detail setup"))
         return;
-    scene_update(scene);
     test_check(draw_level(detail, SCENE_MAX_LODS, 9.9f) == 2 &&
                draw_level(detail, 2, 24) == 0 && draw_level(detail, 0, 9) == 2,
                "select fresh and skip across two thresholds");
-    size_t fine = 1;
-    size_t coarse = 2;
-    for (size_t i = 0; i < 100; i++) {
-        float radius = i % 2 ? 10.1f : 9.9f;
-        fine = draw_level(detail, fine, radius);
-        coarse = draw_level(detail, coarse, radius);
-        test_check(fine == 1 && coarse == 2, "one percent noise cannot switch either side");
-    }
-    test_queue_culls(scene, queue, view, detail);
-    test_queue_reuse(scene, queue, view, detail);
-    test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "apply scene_set_detail");
+    test_queue_hysteresis(fixture, view);
+    test_queue_culls(fixture, view);
+    test_queue_reuse(fixture, view);
+    test_queue_invalid_detail(scene);
+    test_queue_invalid_limits(scene);
+    test_queue_bounds(fixture, view);
 }
 
-static void test_queue_culls(scene_t *scene, draw_queue_t *queue, draw_view_t view,
-                             const scene_detail_t *detail)
+static void test_queue_hysteresis(test_queue_fixture_t *fixture, draw_view_t view)
 {
-    assert(scene && queue);
-    assert(detail != NULL);
+    assert(fixture);
+    /* For an on-axis unit sphere, pixels = 100 / sqrt(depth^2 - 1). */
+    const float starts[] = {8, 12};
+    const uint32_t expected[] = {7, 8};
+    for (size_t side = 0; side < 2; ++side) {
+        uint32_t mesh = test_queue_mesh(fixture, view, starts[side]);
+        test_check(mesh == expected[side], "seed hysteresis from outside the band");
+        for (size_t i = 0; i < 100; ++i) {
+            float radius = i % 2 ? 10.1f : 9.9f;
+            float span = 100 / radius;
+            mesh = test_queue_mesh(fixture, view, sqrtf(1 + span * span));
+            test_check(mesh == expected[side], "one percent noise preserves the queued mesh");
+        }
+    }
+}
+
+static void test_queue_culls(test_queue_fixture_t *fixture, draw_view_t view)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
     float radius = draw_radius_px(vec_make(0, 0, -10), 1, 100);
     test_check(fabsf(radius - 100 / sqrtf(99)) < 1e-5f &&
                draw_radius_px(vec_make(6, 0, -10), 1, 100) > radius &&
                isinf(draw_radius_px(vec_make(0, 0, -1), 1, 100)),
                "perspective projection accounts for off-axis and near-eye spheres");
-    scene_detail_t limits = *detail;
+    scene_detail_t limits = TEST_QUEUE_LEVELS;
     limits.min_radius_px = 11;
-    test_check(scene_set_detail(scene, 0, &limits) == SCENE_OK &&
-               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 0,
+    test_check(scene_set_detail(scene, 0, &limits) == SCENE_OK, "set screen cull");
+    test_check(test_queue_mesh(fixture, view, 10) == 0 && queue->count == 0,
                "small sphere culled");
-    test_check(scene_set_scale(scene, 0, vec_make(2, 1, 1)) == SCENE_OK, "apply scene_set_scale");
-    scene_update(scene);
-    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
-               queue->entries[0].mesh.vao == UINT32_MAX, "nonuniform scale keeps the sphere");
-    scene_detail_t distant = {.max_distance_m = 9};
-    test_check(scene_set_detail(scene, 0, &distant) == SCENE_OK &&
-               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 0, "distance cull");
-    scene_detail_t boundary = {.max_distance_m = 10};
-    test_check(scene_set_detail(scene, 0, &boundary) == SCENE_OK &&
-               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
-               queue->entries[0].mesh.vao == UINT32_MAX, "keep base mesh at the exact limit");
-    test_check(scene_set_detail(scene, 0, detail) == SCENE_OK, "apply scene_set_detail");
+    test_check(scene_set_scale(scene, 0, vec_make(2.2f, 1, 1)) == SCENE_OK, "stretch sphere");
+    test_check(test_queue_mesh(fixture, view, 10) == UINT32_MAX, "nonuniform scale keeps sphere");
+    scene_detail_t distant = {.max_distance_m = 10};
+    test_check(scene_set_detail(scene, 0, &distant) == SCENE_OK, "set distance limit");
+    test_check(test_queue_mesh(fixture, view, 11) == 0 && queue->count == 0, "distance cull");
+    test_check(test_queue_mesh(fixture, view, 10) == UINT32_MAX, "keep mesh at distance limit");
+    test_check(scene_set_detail(scene, 0, &TEST_QUEUE_LEVELS) == SCENE_OK, "restore levels");
 }
 
-static void test_queue_reuse(scene_t *scene, draw_queue_t *queue, draw_view_t view,
-                             const scene_detail_t *detail)
+static void test_queue_reuse(test_queue_fixture_t *fixture, draw_view_t view)
 {
-    assert(scene && queue);
-    assert(detail != NULL);
-    test_check(scene_set_scale(scene, 0, vec_make(1, 1, 1)) == SCENE_OK, "apply scene_set_scale");
-    test_check(scene_set_position(scene, 0, vec_make(0, 0, -12)) == SCENE_OK,
-               "place first occupant in coarse range");
-    scene_update(scene);
-    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->entries[0].mesh.vao == 8,
-               "first occupant switches to coarse detail");
-    test_check(scene_remove(scene, 0) == SCENE_OK, "apply scene_remove");
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    const scene_detail_t *detail = &TEST_QUEUE_LEVELS;
+    test_check(scene_set_scale(scene, 0, vec_make(1, 1, 1)) == SCENE_OK, "restore scale");
+    test_check(test_queue_mesh(fixture, view, 12) == 8, "first occupant uses coarse mesh");
+    test_check(scene_remove(scene, 0) == SCENE_OK, "remove first occupant");
     test_check(test_queue_item(scene, 10, 1, SCENE_OPAQUE) &&
                scene->nodes[0].detail == NULL && scene_set_detail(scene, 0, detail) == SCENE_OK,
                "reuse clears borrowed detail");
-    scene_update(scene);
-    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->entries[0].mesh.vao == 7,
-               "replacement ignores previous generation's hysteresis");
-    /* The same node can swap immutable descriptors without changing its base VAO.
-     * The new threshold lies in the old dead band. Start from its nominal level. */
+    test_check(test_queue_mesh(fixture, view, 10) == 7, "slot reuse discards old hysteresis");
     scene_detail_t replacement = *detail;
     replacement.levels[1].below_px = 10.2f;
-    test_check(scene_set_detail(scene, 0, &replacement) == SCENE_OK &&
-               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
-               queue->entries[0].mesh.vao == 8, "new thresholds discard old hysteresis");
-    test_check(scene_set_detail(scene, 0, detail) == SCENE_OK &&
-               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
-               queue->entries[0].mesh.vao == 7, "restored thresholds select nominal level");
-    scene_detail_t bad = *detail;
+    test_check(scene_set_detail(scene, 0, &replacement) == SCENE_OK, "change threshold");
+    test_check(test_queue_mesh(fixture, view, 10) == 8, "new thresholds discard old hysteresis");
+    test_check(scene_set_detail(scene, 0, detail) == SCENE_OK, "restore threshold");
+    test_check(test_queue_mesh(fixture, view, 10) == 7, "restored thresholds select nominal level");
+    test_check(test_queue_mesh(fixture, view, 12) == 8, "prime coarse level before mesh swap");
+    mesh_t mesh = scene->nodes[0].mesh;
+    mesh.vao = 9;
+    test_check(scene_set_drawable(scene, 0, mesh, scene->nodes[0].texture) == SCENE_OK,
+               "replace the base mesh without changing thresholds");
+    test_check(test_queue_mesh(fixture, view, 10) == 7, "a new base VAO resets hysteresis");
+}
+
+static void test_queue_invalid_detail(scene_t *scene)
+{
+    assert(scene && scene->count == 1);
+    scene_detail_t bad = TEST_QUEUE_LEVELS;
+    bad.count = SCENE_MAX_LODS;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject excessive level count");
+    test_check(draw_level(&bad, 1, 17) == 0, "invalid count selects the base mesh");
+    bad = TEST_QUEUE_LEVELS;
     bad.levels[1].below_px = 21;
-    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG &&
-               scene->nodes[0].detail == detail, "reject unordered detail thresholds");
-    scene_material_t invalid = {.blend = SCENE_BLENDED, .opacity = NAN};
-    test_check(scene_set_material(scene, 0, invalid) == SCENE_ERR_ARG, "reject NaN opacity");
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject unordered thresholds");
+    bad.levels[1].below_px = 0;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject zero threshold");
+    bad = TEST_QUEUE_LEVELS;
+    bad.levels[1].mesh.vao = 0;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject missing level mesh");
+    bad = TEST_QUEUE_LEVELS;
+    bad.levels[1].mesh.index_count = 0;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject empty mesh");
+    bad = TEST_QUEUE_LEVELS;
+    bad.levels[1].mesh.radius_m = INFINITY;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject infinite mesh radius");
+    bad.levels[1].mesh.radius_m = -1;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject negative mesh radius");
+    test_check(scene->nodes[0].detail == &TEST_QUEUE_LEVELS, "keep the last valid table");
+}
+
+static void test_queue_invalid_limits(scene_t *scene)
+{
+    assert(scene && scene->count == 1);
+    const float invalid[] = {-1, NAN, INFINITY};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        scene_detail_t distance = {.max_distance_m = invalid[i]};
+        scene_detail_t size = {.min_radius_px = invalid[i]};
+        test_check(scene_set_detail(scene, 0, &distance) == SCENE_ERR_ARG,
+                   "reject invalid draw distance");
+        test_check(scene_set_detail(scene, 0, &size) == SCENE_ERR_ARG,
+                   "reject invalid minimum radius");
+    }
+    scene_material_t invalid_mode = {.blend = (scene_blend_t)(SCENE_BLENDED + 1)};
+    test_check(scene_set_material(scene, 0, invalid_mode) == SCENE_ERR_ARG,
+               "reject invalid blend mode");
+    const float outside[] = {-1, 1.1f, NAN};
+    for (size_t i = 0; i < sizeof(outside) / sizeof(outside[0]); ++i) {
+        scene_material_t mask = {.blend = SCENE_CUTOUT, .cutoff = outside[i]};
+        scene_material_t blend = {.blend = SCENE_BLENDED, .opacity = outside[i]};
+        test_check(scene_set_material(scene, 0, mask) == SCENE_ERR_ARG, "reject invalid cutoff");
+        test_check(scene_set_material(scene, 0, blend) == SCENE_ERR_ARG, "reject invalid opacity");
+    }
+}
+
+static void test_queue_bounds(test_queue_fixture_t *fixture, draw_view_t view)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    scene_detail_t large = TEST_QUEUE_LEVELS;
+    large.levels[1].mesh.radius_m = 2.2f;
+    large.min_radius_px = 16;
+    test_check(scene_set_detail(scene, 0, &large) == SCENE_OK, "install a larger coarse mesh");
+    uint32_t base = scene->nodes[0].mesh.vao;
+    test_check(test_queue_mesh(fixture, view, 10) == base, "all levels contribute to the bound");
+    scene_detail_t limit = {.min_radius_px = 16};
+    test_check(scene_set_detail(scene, 0, &limit) == SCENE_OK, "set shear size limit");
+    /* Unit shear projects above 16 px on its major axis. Either column alone is below 15. */
+    const size_t shear[] = {4, 8, 9};
+    for (size_t i = 0; i < sizeof(shear) / sizeof(shear[0]); ++i) {
+        mat4_t local = mat_translate(vec_make(0, 0, -10));
+        local.m[shear[i]] = 1;
+        scene_status_t placed = scene_set_local(scene, 0, local);
+        test_check(placed == SCENE_OK, "install shear");
+        scene_update(scene);
+        draw_status_t status = draw_collect(&fixture->queue, scene, view);
+        test_check(status == DRAW_OK && fixture->queue.count == 1, "shear keeps the sphere");
+    }
+    test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "release local bound");
 }
 
 static void test_queue_full(test_queue_fixture_t *fixture)
@@ -288,7 +435,7 @@ static uint32_t test_queue_mesh(test_queue_fixture_t *fixture, draw_view_t view,
     scene_update(scene);
     draw_queue_t *queue = &fixture->queue;
     draw_status_t status = draw_collect(queue, scene, view);
-    if (status != DRAW_OK || queue->count != 1)
+    if (!test_check(status == DRAW_OK, "collect a one-node view") || queue->count != 1)
         return 0;
     return queue->entries[0].mesh.vao;
 }
@@ -310,6 +457,7 @@ static void test_queue_presets(test_queue_fixture_t *fixture)
     capped.finest = 1;
     capped.levels[1].below_px = 15;
     test_check(scene_set_detail(scene, 0, &capped) == SCENE_OK, "capped profile");
+    test_check(draw_level(&capped, 0, 100) == 1, "cap overrides a previously finer level");
     test_check(test_queue_mesh(fixture, view, 2) == 7, "finest cap applies close up");
     test_check(test_queue_mesh(fixture, view, 8) == 8, "lower preset switches sooner");
     view.height_px *= 2;
@@ -320,6 +468,7 @@ static void test_queue_presets(test_queue_fixture_t *fixture)
     test_check(test_queue_mesh(fixture, view, 8) == UINT32_MAX, "lifting the cap resets history");
     capped.finest = 3;
     test_check(scene_set_detail(scene, 0, &capped) == SCENE_ERR_ARG, "cap beyond final level");
+    test_check(draw_level(&capped, 1, 15) == 0, "invalid cap selects the base mesh");
     test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "return to a single mesh");
     test_check(test_queue_mesh(fixture, view, 20) == UINT32_MAX, "single mesh stays available");
 }

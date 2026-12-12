@@ -24,9 +24,6 @@ enum {
     ROVER_PROBE_SCALE = 2,
     ROVER_TITLE_BYTES = 128,
     ROVER_COUNTER_BYTES = 64,
-    ROVER_LOD_FINE = 0,
-    ROVER_LOD_TRIM,
-    ROVER_LOD_BOX,
     ROVER_SETTINGS_BYTES = 4096
 };
 
@@ -85,10 +82,10 @@ static rover_status_t rover_set_crate(rover_t *rover, size_t node);
 /* Count visible crates by submitted level. Requires ROVER_LOD_BOX + 1 zeroed counters. */
 static void rover_count_crates(const rover_t *rover, size_t *counts);
 
-/* Format the active preview's counters. Return the snprintf result, including truncation. */
-static int rover_format_counts(char *out, size_t capacity, const rover_t *rover);
+/* Format the active preview counters in the required buffer. Fail on truncation. */
+static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_t capacity);
 
-/* Labels the active preview, shadow selection, gust or camera mode. */
+/* Label the active HUD mode. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
 
 /* Draw the live physics readout under the main HUD. */
@@ -394,34 +391,37 @@ static void rover_count_crates(const rover_t *rover, size_t *counts)
     }
 }
 
-static int rover_format_counts(char *out, size_t capacity, const rover_t *rover)
+static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_t capacity)
 {
-    assert(out && capacity && rover && (rover->demo.show_queue || rover->demo.show_grass));
+    assert(rover && (rover->demo.show_queue || rover->demo.show_grass));
+    assert(out && capacity);
     const perf_render_t *stats = &rover->renderer.stats;
-    if (!rover->demo.show_queue)
-        return snprintf(out, capacity, "INSTANCES %" PRIu64 " CELLS %" PRIu64,
-                        stats->instances_drawn, stats->cells_visible);
-    const char *preset = rover->lean_lod ? "LEAN" : "FULL";
-    size_t counts[ROVER_LOD_BOX + 1] = {0};
-    rover_count_crates(rover, counts);
-    return snprintf(out, capacity, "%s DRAWS %" PRIu64 " BINDS %" PRIu64 " LOD %zu/%zu/%zu",
-                    preset, stats->draw_calls, stats->texture_binds, counts[ROVER_LOD_FINE],
-                    counts[ROVER_LOD_TRIM], counts[ROVER_LOD_BOX]);
+    int length = 0;
+    if (rover->demo.show_queue) {
+        const char *preset = rover->lean_lod ? "LEAN" : "FULL";
+        size_t counts[ROVER_LOD_BOX + 1] = {0};
+        rover_count_crates(rover, counts);
+        length = snprintf(out, capacity, "%s DRAWS %" PRIu64 " BINDS %" PRIu64 " LOD %zu/%zu/%zu",
+                          preset, stats->draw_calls, stats->texture_binds, counts[ROVER_LOD_FINE],
+                          counts[ROVER_LOD_TRIM], counts[ROVER_LOD_BOX]);
+    } else {
+        length = snprintf(out, capacity, "INSTANCES %" PRIu64 " CELLS %" PRIu64,
+                          stats->instances_drawn, stats->cells_visible);
+    }
+    return rover_is_complete_line(length, capacity) ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
-    assert(rover != NULL);
+    assert(rover);
     hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
     char counters[ROVER_COUNTER_BYTES] = {0};
     const char *mode = windsock_label(&rover->demo.windsock);
     bool preview = rover->demo.show_queue || rover->demo.show_grass;
     if (preview && !mode && rover->impact_notice_s <= 0) {
-        int n = rover_format_counts(counters, sizeof(counters), rover);
-        if (!rover_is_complete_line(n, sizeof(counters)))
-            return ROVER_ERR_DRAW;
-        panel.width = (float)n * (float)HUD_ADVANCE * label.pixel_size + panel.x;
+        ROVER_TRY(rover_preview_label(rover, counters, sizeof(counters)));
+        panel.width = (float)strlen(counters) * (float)HUD_ADVANCE * label.pixel_size + panel.x;
         mode = counters;
     }
     if (rover->demo.shadow_notice_s > 0) {

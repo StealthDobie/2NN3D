@@ -12,10 +12,7 @@
 enum {
     LOD_WARMUP = 12,
     LOD_SAMPLES = PERF_FRAME_CAPACITY,
-    LOD_P95 = (LOD_SAMPLES * 95 + 99) / 100 - 1,
-    LOD_FINE = 0,
-    LOD_TRIM,
-    LOD_BOX
+    LOD_P95 = (LOD_SAMPLES * 95 + 99) / 100 - 1
 };
 
 static const double LOD_HITCH_MULTIPLE = 2;
@@ -190,6 +187,7 @@ static lod_status_t lod_report(const lod_t *run)
                          rover->lean_lod ? "lean" : "full", rover->crate_detail.finest,
                          run->width_px, run->height_px, run->perf.count, run->triangles,
                          summary.median_ns, run->perf.sorted_ns[LOD_P95],
-                         run->levels[LOD_FINE], run->levels[LOD_TRIM], run->levels[LOD_BOX]);
+                         run->levels[ROVER_LOD_FINE], run->levels[ROVER_LOD_TRIM],
+                         run->levels[ROVER_LOD_BOX]);
     return written < 0 ? LOD_ERR_FRAME : LOD_DONE;
 }
