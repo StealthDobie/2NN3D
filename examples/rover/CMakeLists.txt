@@ -1,7 +1,7 @@
 # The rover example. Outside this repository the same file works after
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
-add_executable(rover game.c rover.c demo.c course.c selftest.c windsock.c)
+add_executable(rover game.c convoy.c convoy_link.c rover.c demo.c course.c selftest.c windsock.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 
@@ -24,7 +24,9 @@ endif()
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
-    set_tests_properties(rover_self_test rover_grayscale_test PROPERTIES LABELS gpu)
+    add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
+    set_tests_properties(rover_self_test rover_grayscale_test rover_multiplayer_test
+                         PROPERTIES LABELS gpu)
 endif()
 
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
