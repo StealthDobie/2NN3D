@@ -64,6 +64,9 @@ static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_s
 static hud_status_t hud_append_column(hud_batch_t *batch, hud_text_style_t style,
                                       const uint8_t *rows, uint32_t bit);
 
+/* Return the final lit row of a stroke in a borrowed glyph column. */
+static size_t hud_stroke_end(const uint8_t *rows, uint32_t bit, size_t first);
+
 hud_status_t hud_layout_init(hud_layout_t *out, hud_view_t view, hud_layout_cfg_t cfg)
 {
     if (!out || !hud_is_layout_view(view, cfg))
@@ -369,9 +372,7 @@ static hud_status_t hud_append_column(hud_batch_t *batch, hud_text_style_t style
         if ((rows[row] & bit) == 0)
             continue;
         size_t first = row;
-        while (row + 1 < HUD_ROWS && (rows[row + 1] & bit)) {
-            ++row;
-        }
+        row = hud_stroke_end(rows, bit, first);
         hud_rect_t rect = {.x = style.x, .y = style.y + (float)first * cell,
                            .width = cell, .height = (float)(row - first + 1) * cell};
         hud_status_t status = hud_append_rect(batch, rect);
@@ -379,4 +380,15 @@ static hud_status_t hud_append_column(hud_batch_t *batch, hud_text_style_t style
             return status;
     }
     return HUD_OK;
+}
+
+static size_t hud_stroke_end(const uint8_t *rows, uint32_t bit, size_t first)
+{
+    assert(rows && first < HUD_ROWS);
+    assert(rows[first] & bit);
+    size_t row = first;
+    while (row + 1 < HUD_ROWS && (rows[row + 1] & bit)) {
+        ++row;
+    }
+    return row;
 }

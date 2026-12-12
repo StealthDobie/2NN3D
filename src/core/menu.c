@@ -11,9 +11,13 @@
 enum {
     MENU_REPEAT_LIMIT = 16,
     MENU_VALUE_BYTES = 12, /* Signed decimal int32_t including terminator. */
-    MENU_UP_CODE = INPUT_KEY_COUNT + 11, /* First D-pad slot after the keyboard. */
     MENU_SOUTH_CODE = INPUT_KEY_COUNT,
-    MENU_EAST_CODE = MENU_SOUTH_CODE + 1
+    MENU_EAST_CODE,
+    MENU_UP_CODE = MENU_SOUTH_CODE + 11, /* First D-pad slot after the face and shoulder keys. */
+    MENU_DOWN_CODE,
+    MENU_LEFT_CODE,
+    MENU_RIGHT_CODE,
+    MENU_INPUT_CODES
 };
 
 static const float MENU_HALF = 0.5f;
@@ -26,9 +30,9 @@ typedef struct {
 
 static const menu_command_t MENU_DIRECTIONS[] = {
     {.key = INPUT_KEY_UP, .button = MENU_UP_CODE},
-    {.key = INPUT_KEY_DOWN, .button = MENU_UP_CODE + 1},
-    {.key = INPUT_KEY_LEFT, .button = MENU_UP_CODE + 2},
-    {.key = INPUT_KEY_RIGHT, .button = MENU_UP_CODE + 3}
+    {.key = INPUT_KEY_DOWN, .button = MENU_DOWN_CODE},
+    {.key = INPUT_KEY_LEFT, .button = MENU_LEFT_CODE},
+    {.key = INPUT_KEY_RIGHT, .button = MENU_RIGHT_CODE}
 };
 
 /* The scratch buffer outlives the label returned for numeric values. */
@@ -196,20 +200,22 @@ menu_status_t menu_draw(const menu_t *menu, menu_layers_t *layers, menu_layout_t
 
 static bool menu_is_configured(menu_cfg_t cfg)
 {
-    if (!cfg.strings || (cfg.binding_count && !cfg.bindings) ||
+    if (!cfg.strings || cfg.binding_count > MENU_INPUT_CODES ||
+        (cfg.binding_count && !cfg.bindings) ||
         !isfinite(cfg.delay_s) || cfg.delay_s <= 0 || !isfinite(cfg.repeat_s) || cfg.repeat_s <= 0)
         return false;
     for (size_t i = 0; i < cfg.string_count; ++i) {
         if (!cfg.strings[i] || strlen(cfg.strings[i]) > HUD_MAX_CHARS)
             return false;
     }
+    bool assigned[MENU_INPUT_CODES] = {false};
     for (size_t i = 0; i < cfg.binding_count; ++i) {
-        if (!cfg.bindings[i] || hud_key_name(*cfg.bindings[i]) == NULL)
+        if (!cfg.bindings[i])
             return false;
-        for (size_t j = 0; j < i; ++j) {
-            if (*cfg.bindings[i] == *cfg.bindings[j])
-                return false;
-        }
+        input_key_t key = *cfg.bindings[i];
+        if ((size_t)key >= MENU_INPUT_CODES || !hud_key_name(key) || assigned[key])
+            return false;
+        assigned[key] = true;
     }
     return true;
 }

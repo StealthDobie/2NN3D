@@ -13,7 +13,9 @@ enum {
     HUD_COLS = 3,
     HUD_ADVANCE = HUD_COLS + 1,
     HUD_RECT_VERTICES = 6,
-    HUD_GLYPH_VERTICES = HUD_ROWS * HUD_COLS * HUD_RECT_VERTICES, /* Storage upper bound. */
+    /* Alternating lit and blank cells give the most vertical strokes in one column. */
+    HUD_COLUMN_STROKES = (HUD_ROWS + 1) / 2,
+    HUD_GLYPH_VERTICES = HUD_COLUMN_STROKES * HUD_COLS * HUD_RECT_VERTICES,
     HUD_MAX_CHARS = 120
 };
 
@@ -52,9 +54,15 @@ typedef struct {
 } hud_batch_t;
 
 typedef enum {
-    HUD_TOP_LEFT, HUD_TOP, HUD_TOP_RIGHT,
-    HUD_LEFT, HUD_CENTER, HUD_RIGHT,
-    HUD_BOTTOM_LEFT, HUD_BOTTOM, HUD_BOTTOM_RIGHT
+    HUD_TOP_LEFT,
+    HUD_TOP,
+    HUD_TOP_RIGHT,
+    HUD_LEFT,
+    HUD_CENTER,
+    HUD_RIGHT,
+    HUD_BOTTOM_LEFT,
+    HUD_BOTTOM,
+    HUD_BOTTOM_RIGHT
 } hud_anchor_t;
 
 /* Insets are logical distances inward from each window edge. Zero means no inset. */

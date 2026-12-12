@@ -6,13 +6,35 @@
 #include "rover.h"
 
 enum {
-    PAUSE_RESUME, PAUSE_CAMERA, PAUSE_RESET, PAUSE_CAPTURE, PAUSE_TEXTS,
-    PAUSE_COLUMNS = ROVER_PAUSE_GLYPHS + 2,
+    PAUSE_RESUME,
+    PAUSE_CAMERA,
+    PAUSE_RESET,
+    PAUSE_CAPTURE,
+    PAUSE_MARKER,
+    PAUSE_SHOW,
+    PAUSE_OFF,
+    PAUSE_ON,
+    PAUSE_SIZE,
+    PAUSE_TINT,
+    PAUSE_COLOR_CYAN,
+    PAUSE_COLOR_GOLD,
+    PAUSE_BACK,
+    PAUSE_TEXTS,
+    PAUSE_ICON_DEFAULT = 3,
+    PAUSE_ICON_MAX = 4,
+    PAUSE_TIP_CELLS = PAUSE_ICON_MAX + 1,
+    /* Reserve a focus column and two spaces even when the panel rounds down. */
+    PAUSE_COLUMNS = ROVER_PAUSE_GLYPHS + 3,
     PAUSE_REFERENCE_WIDTH = 1280,
     PAUSE_REFERENCE_HEIGHT = 720
 };
 
-static const char *const PAUSE_WORDS[] = {"RESUME", "CAMERA", "RESET", "A-Z"};
+static const char *const PAUSE_WORDS[PAUSE_TEXTS] = {
+    [PAUSE_RESUME] = "RESUME", [PAUSE_CAMERA] = "CAMERA", [PAUSE_RESET] = "RESET",
+    [PAUSE_CAPTURE] = "A-Z", [PAUSE_MARKER] = "MARKER", [PAUSE_SHOW] = "SHOW",
+    [PAUSE_OFF] = "OFF", [PAUSE_ON] = "ON", [PAUSE_SIZE] = "SIZE", [PAUSE_TINT] = "TINT",
+    [PAUSE_COLOR_CYAN] = "CYAN", [PAUSE_COLOR_GOLD] = "GOLD", [PAUSE_BACK] = "BACK"
+};
 static const float PAUSE_DELAY_S = 0.4f;
 static const float PAUSE_REPEAT_S = 0.12f;
 static const float PAUSE_HALF = 0.5f;
@@ -20,8 +42,7 @@ static const float PAUSE_FONT = 4;
 static const float PAUSE_SMALL_CELL_PX = 3;
 static const float PAUSE_MARGIN = 16;
 static const float PAUSE_INSET = 2;
-static const float PAUSE_ICON = 3;
-static const float PAUSE_TIP = 5;
+static const float PAUSE_CLEARANCE = PAUSE_TIP_CELLS + PAUSE_ICON_MAX;
 static const float PAUSE_ROW_HEIGHT = 10;
 static const hud_rect_t PAUSE_PANEL = {.width = 320, .height = 176};
 static const vec3_t PAUSE_BACKGROUND = {.x = 0.04f, .y = 0.07f, .z = 0.12f};
@@ -33,22 +54,30 @@ typedef struct {
     hud_layout_t hud;
     hud_rect_t panel;
     menu_layout_t rows;
+    float marker_padding;
 } pause_layout_t;
 
 /* Prepare the root page with only the supported bindings in this course. */
 static rover_status_t pause_start(rover_pause_t *pause, course_t *course);
+/* Create the marker settings the first time the borrowed pause menu opens. */
+static void pause_init_marker(rover_pause_t *pause);
+/* Dispatch the active page's action. Propagate navigation failures as step errors. */
+static rover_status_t pause_dispatch(rover_pause_t *pause, menu_frame_t frame, menu_layout_t rows);
 /* Offer the first keyboard letter bound to this action once. */
 static void pause_add_key(rover_pause_t *pause, course_t *course, size_t action, size_t label);
 /* Preserve keys assigned to movement or to actions outside this menu. */
 static bool pause_is_available(const rover_pause_t *pause, const course_t *course, input_key_t key);
 /* Use one safe rectangle for both hit testing and drawing. */
-static bool pause_is_visible(pause_layout_t *out, const window_t *window, hud_view_t view);
+static bool pause_layout_init(pause_layout_t *out, const window_t *window, hud_view_t view);
 /* Fit readable whole-pixel text in the required layout. A tiny safe area may not fit. */
-static bool pause_has_room(pause_layout_t *layout);
+static bool pause_fit_panel(pause_layout_t *layout);
 /* Move the menu pointer with the same relative mouse used to look around. */
 static void pause_pointer(rover_t *rover, menu_frame_t *frame, hud_rect_t rows);
 /* Draw the projection of the push crate in the interpolated scene. */
 static rover_status_t pause_marker(rover_t *rover, hud_view_t view, const pause_layout_t *layout);
+/* Project the borrowed scene's target into the field beside the menu. */
+static rover_status_t pause_project(const rover_t *rover, hud_marker_t *out, hud_view_t view,
+                                    const pause_layout_t *layout);
 /* Get the live presentation's clip transform. A bad camera gives ROVER_ERR_DRAW. */
 static rover_status_t pause_clip(const rover_t *rover, mat4_t *out, hud_view_t view);
 /* Paint a square centred on a logical HUD coordinate. */
@@ -75,7 +104,8 @@ rover_status_t rover_pause_step(rover_t *rover, float elapsed_s)
     hud_view_t view = {.scale = window_display_scale(rover->window)};
     window_drawable_size(rover->window, &view.width_px, &view.height_px);
     pause_layout_t layout = {0};
-    if (!pause_is_visible(&layout, rover->window, view)) {
+    bool visible = pause_layout_init(&layout, rover->window, view);
+    if (!visible) {
         if (frame.back)
             pause->open = false;
         return ROVER_OK;
@@ -83,14 +113,8 @@ rover_status_t rover_pause_step(rover_t *rover, float elapsed_s)
     pause_pointer(rover, &frame, layout.rows.bounds);
     if (pause->menu.capturing && !pause_is_available(pause, &rover->demo.course, frame.key))
         frame.key = INPUT_KEY_NONE;
-    menu_event_t event = MENU_NONE;
     frame.elapsed_s = elapsed_s;
-    menu_status_t status = menu_step(&pause->menu, &event, frame, layout.rows);
-    if (status != MENU_OK)
-        return ROVER_ERR_STEP;
-    if (event == MENU_ACTIVATED || event == MENU_CLOSE)
-        pause->open = false;
-    return ROVER_OK;
+    return pause_dispatch(pause, frame, layout.rows);
 }
 
 rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view)
@@ -98,7 +122,10 @@ rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view)
     if (!rover || !rover->window)
         return ROVER_ERR_ARG;
     pause_layout_t layout = {0};
-    if (!rover->pause.open || !pause_is_visible(&layout, rover->window, view))
+    if (!rover->pause.open)
+        return ROVER_OK;
+    bool visible = pause_layout_init(&layout, rover->window, view);
+    if (!visible)
         return ROVER_OK;
     rover_status_t status = pause_marker(rover, view, &layout);
     if (status != ROVER_OK)
@@ -126,9 +153,15 @@ static rover_status_t pause_start(rover_pause_t *pause, course_t *course)
     pause->page = (menu_page_t){.items = pause->rows, .count = 1};
     pause_add_key(pause, course, DEMO_ACTION_TOGGLE, PAUSE_CAMERA);
     pause_add_key(pause, course, DEMO_ACTION_RESET, PAUSE_RESET);
+    if (pause->marker.count == 0)
+        pause_init_marker(pause);
+    pause->rows[pause->page.count] = (menu_item_t){
+        .kind = MENU_SUBMENU, .label = PAUSE_MARKER, .child = &pause->marker
+    };
+    ++pause->page.count;
     menu_cfg_t cfg = {
         .strings = PAUSE_WORDS, .string_count = PAUSE_TEXTS, .capture_text = PAUSE_CAPTURE,
-        .bindings = pause->bindings, .binding_count = pause->page.count - 1,
+        .bindings = pause->bindings, .binding_count = pause->page.count - ROVER_PAUSE_COMMANDS,
         .delay_s = PAUSE_DELAY_S, .repeat_s = PAUSE_REPEAT_S
     };
     menu_status_t status = menu_init(&pause->menu, cfg, &pause->page);
@@ -136,6 +169,44 @@ static rover_status_t pause_start(rover_pause_t *pause, course_t *course)
         return ROVER_ERR_STEP;
     pause->open = true;
     pause->pointer = false;
+    return ROVER_OK;
+}
+
+static void pause_init_marker(rover_pause_t *pause)
+{
+    static const menu_item_t defaults[ROVER_MARKER_ROWS] = {
+        [ROVER_MARKER_SHOW] = {.kind = MENU_TOGGLE, .label = PAUSE_SHOW, .value = 1,
+                               .first_text = PAUSE_OFF},
+        [ROVER_MARKER_SIZE] = {.kind = MENU_SLIDER, .label = PAUSE_SIZE,
+                               .value = PAUSE_ICON_DEFAULT,
+                               .minimum = 1, .maximum = PAUSE_ICON_MAX, .step = 1},
+        [ROVER_MARKER_TINT] = {.kind = MENU_CHOICE, .label = PAUSE_TINT,
+                               .first_text = PAUSE_COLOR_CYAN, .maximum = 1},
+        [ROVER_MARKER_BACK] = {.kind = MENU_ACTION, .label = PAUSE_BACK}
+    };
+    _Static_assert(ROVER_MARKER_ROWS <= ROVER_PAUSE_ROWS, "marker rows fit pause storage");
+    assert(pause && !pause->marker.count);
+    for (size_t i = 0; i < ROVER_MARKER_ROWS; ++i) {
+        pause->options[i] = defaults[i];
+    }
+    pause->marker = (menu_page_t){.items = pause->options, .count = ROVER_MARKER_ROWS};
+}
+
+static rover_status_t pause_dispatch(rover_pause_t *pause, menu_frame_t frame, menu_layout_t rows)
+{
+    assert(pause && pause->open);
+    menu_event_t event = MENU_NONE;
+    menu_status_t status = menu_step(&pause->menu, &event, frame, rows);
+    if (status != MENU_OK)
+        return ROVER_ERR_STEP;
+    if (event == MENU_ACTIVATED && pause->menu.current.page == &pause->marker) {
+        menu_frame_t back = {.back = true, .direction = frame.direction};
+        status = menu_step(&pause->menu, &event, back, rows);
+        if (status != MENU_OK)
+            return ROVER_ERR_STEP;
+    }
+    if (event == MENU_ACTIVATED || event == MENU_CLOSE)
+        pause->open = false;
     return ROVER_OK;
 }
 
@@ -176,7 +247,7 @@ static bool pause_is_available(const rover_pause_t *pause, const course_t *cours
     return true;
 }
 
-static bool pause_is_visible(pause_layout_t *out, const window_t *window, hud_view_t view)
+static bool pause_layout_init(pause_layout_t *out, const window_t *window, hud_view_t view)
 {
     assert(out != NULL);
     assert(window != NULL);
@@ -188,10 +259,18 @@ static bool pause_is_visible(pause_layout_t *out, const window_t *window, hud_vi
     hud_status_t status = hud_layout_init(&out->hud, view, cfg);
     if (status != HUD_OK)
         return false;
-    return pause_has_room(out);
+    bool fits = pause_fit_panel(out);
+    if (!fits)
+        return false;
+    /* The remaining safe area keeps the push crate's marker beside the panel. */
+    float left = out->panel.x + out->panel.width;
+    out->hud.safe.width -= left - out->hud.safe.x;
+    out->hud.safe.x = left;
+    out->marker_padding = out->rows.pixel_size * PAUSE_CLEARANCE;
+    return true;
 }
 
-static bool pause_has_room(pause_layout_t *out)
+static bool pause_fit_panel(pause_layout_t *out)
 {
     assert(out != NULL);
     assert(out->hud.density > 0);
@@ -200,7 +279,7 @@ static bool pause_has_room(pause_layout_t *out)
     float cells = (float)PAUSE_COLUMNS * (float)HUD_ADVANCE + PAUSE_INSET + PAUSE_INSET;
     float height_cells = PAUSE_ROW_HEIGHT * (float)ROVER_PAUSE_ROWS;
     /* Grow small glyphs only while the marker still fits beside the menu. */
-    float room = (safe.width * PAUSE_HALF - margin) / (cells + PAUSE_TIP + PAUSE_ICON);
+    float room = (safe.width * PAUSE_HALF - margin) / (cells + PAUSE_CLEARANCE);
     room = fminf(room, (safe.height - margin) / height_cells);
     float minimum_px = fminf(floorf(room * out->hud.density), PAUSE_SMALL_CELL_PX);
     float pixel = fmaxf(hud_pixel_size(&out->hud, PAUSE_FONT), minimum_px / out->hud.density);
@@ -260,9 +339,34 @@ static rover_status_t pause_marker(rover_t *rover, hud_view_t view, const pause_
 {
     assert(rover && layout);
     assert(view.height_px > 0);
-    size_t index = rover->demo.course.push_prop;
-    if (index >= rover->demo.course.prop_count)
+    const menu_item_t *options = rover->pause.options;
+    const course_t *course = &rover->demo.course;
+    if (!options[ROVER_MARKER_SHOW].value || course->push_prop >= course->prop_count)
         return ROVER_OK;
+    if (layout->hud.safe.width <= layout->marker_padding + layout->marker_padding)
+        return ROVER_OK;
+    hud_marker_t mark = {0};
+    ROVER_TRY(pause_project(rover, &mark, view, layout));
+    float pixel = layout->rows.pixel_size;
+    float size = pixel * (float)options[ROVER_MARKER_SIZE].value;
+    vec3_t tint = options[ROVER_MARKER_TINT].value ? PAUSE_GOLD : PAUSE_CYAN;
+    hud_rect_t dot = {.x = mark.x, .y = mark.y, .width = size};
+    ROVER_TRY(pause_dot(&rover->renderer, view, dot, tint));
+    if (!mark.clamped)
+        return ROVER_OK;
+    float offset = pixel * (float)PAUSE_TIP_CELLS;
+    dot.x += mark.arrow_x * offset;
+    dot.y += mark.arrow_y * offset;
+    dot.width = pixel;
+    return pause_dot(&rover->renderer, view, dot, tint);
+}
+
+static rover_status_t pause_project(const rover_t *rover, hud_marker_t *out, hud_view_t view,
+                                    const pause_layout_t *layout)
+{
+    assert(rover && out && layout);
+    size_t index = rover->demo.course.push_prop;
+    assert(index < rover->demo.course.prop_count);
     vec3_t target = vec_zero();
     size_t node = rover->demo.props[index].node;
     scene_status_t world = scene_world_position(&rover->presentation, &target, node);
@@ -272,28 +376,9 @@ static rover_status_t pause_marker(rover_t *rover, hud_view_t view, const pause_
     rover_status_t camera = pause_clip(rover, &clip, view);
     if (camera != ROVER_OK)
         return camera;
-    hud_marker_t mark = {0};
-    float pixel = layout->rows.pixel_size;
-    float padding = pixel * (PAUSE_TIP + PAUSE_ICON);
-    /* Keep a marker pointing left visible beside the menu even at a small size. */
-    hud_layout_t field = layout->hud;
-    float left = layout->panel.x + layout->panel.width;
-    field.safe.width -= left - field.safe.x;
-    field.safe.x = left;
-    if (field.safe.width <= padding + padding)
-        return ROVER_OK;
-    hud_marker_view_t lens = {.clip = clip, .padding = padding};
-    hud_status_t status_marker = hud_project(&mark, &field, lens, target);
-    if (status_marker != HUD_OK)
-        return ROVER_ERR_DRAW;
-    hud_rect_t dot = {.x = mark.x, .y = mark.y, .width = pixel * PAUSE_ICON};
-    rover_status_t status = pause_dot(&rover->renderer, view, dot, PAUSE_CYAN);
-    if (status != ROVER_OK || !mark.clamped)
-        return status;
-    dot.x += mark.arrow_x * pixel * PAUSE_TIP;
-    dot.y += mark.arrow_y * pixel * PAUSE_TIP;
-    dot.width = pixel;
-    return pause_dot(&rover->renderer, view, dot, PAUSE_CYAN);
+    hud_marker_view_t lens = {.clip = clip, .padding = layout->marker_padding};
+    hud_status_t status = hud_project(out, &layout->hud, lens, target);
+    return status == HUD_OK ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
 static rover_status_t pause_clip(const rover_t *rover, mat4_t *out, hud_view_t view)
@@ -330,7 +415,7 @@ static rover_status_t pause_rows(rover_t *rover, hud_view_t view, menu_layout_t 
     assert(rover != NULL);
     assert(rover->pause.open);
     rover_pause_t *pause = &rover->pause;
-    size_t focus = ROVER_PAUSE_KEYS * ROVER_PAUSE_VERTICES;
+    size_t focus = (ROVER_PAUSE_ROWS - 1) * ROVER_PAUSE_VERTICES;
     menu_layers_t layers = {
         .normal = {.vertices = pause->vertices, .capacity = focus},
         .focused = {.vertices = pause->vertices + focus, .capacity = ROVER_PAUSE_VERTICES}

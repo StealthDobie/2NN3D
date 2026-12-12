@@ -12,6 +12,9 @@ static void test_hud_projection(void);
 /* Verifies font lookup, cursor advance and rollback on a full batch. */
 static void test_hud_text(void);
 
+/* Every supported character must fit a single glyph slot. */
+static void test_hud_glyph_capacity(void);
+
 /* Check nonempty borrowed glyph geometry without changing its vertices. */
 static void test_hud_strokes(const vec3_t *vertices, size_t count);
 
@@ -37,6 +40,7 @@ void test_hud_run(void)
 {
     test_hud_projection();
     test_hud_text();
+    test_hud_glyph_capacity();
     test_hud_anchors();
     test_hud_markers();
     test_hud_labels();
@@ -222,6 +226,19 @@ static void test_hud_text(void)
     size_t saved = batch.count;
     status = hud_append_text(&batch, "88", 2, style);
     test_check(status == HUD_ERR_LIMIT && batch.count == saved, "HUD rolls back on overflow");
+}
+
+static void test_hud_glyph_capacity(void)
+{
+    static const char glyphs[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./-";
+    vec3_t vertices[HUD_GLYPH_VERTICES] = {0};
+    hud_text_style_t style = {.pixel_size = 1};
+    for (size_t i = 0; glyphs[i]; ++i) {
+        hud_batch_t batch = {.vertices = vertices, .capacity = HUD_GLYPH_VERTICES};
+        hud_status_t status = hud_append_text(&batch, &glyphs[i], 1, style);
+        test_check(status == HUD_OK && batch.count > 0 && batch.count <= batch.capacity,
+                   "each nonblank glyph fits one slot");
+    }
 }
 
 static void test_hud_strokes(const vec3_t *vertices, size_t count)

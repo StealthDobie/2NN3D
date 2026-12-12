@@ -12,16 +12,28 @@ typedef enum {
 } menu_status_t;
 
 typedef enum {
-    MENU_ACTION, MENU_TOGGLE, MENU_SLIDER, MENU_CHOICE, MENU_SUBMENU, MENU_BINDING
+    MENU_ACTION,
+    MENU_TOGGLE,
+    MENU_SLIDER,
+    MENU_CHOICE,
+    MENU_SUBMENU,
+    MENU_BINDING
 } menu_kind_t;
 
 typedef enum {
-    MENU_STILL, MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT
+    MENU_STILL,
+    MENU_UP,
+    MENU_DOWN,
+    MENU_LEFT,
+    MENU_RIGHT
 } menu_direction_t;
 
 /* ACTIVATED and CHANGED refer to the current focused item. CLOSE is Back at the root. */
 typedef enum {
-    MENU_NONE, MENU_ACTIVATED, MENU_CHANGED, MENU_CLOSE
+    MENU_NONE,
+    MENU_ACTIVATED,
+    MENU_CHANGED,
+    MENU_CLOSE
 } menu_event_t;
 
 typedef struct menu_page menu_page_t;
@@ -119,7 +131,8 @@ menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root);
  * frame. This snapshot leaves elapsed_s at zero for the host to set. */
 menu_frame_t menu_read_input(const input_t *in);
 
-/* One call per frame. The accept edge that starts capture cannot bind itself. Back cancels.
+/* Advance elapsed time once per frame. A caller can send a separate Back event with
+ * zero elapsed time for a Back row. Capture ignores the initiating press. Back cancels.
  * A direction held across capture, activation or Back must change or release before moving.
  * Clicking the left or right half of a slider steps it accordingly. A caller can update
  * item values or disabled flags between frames. Keep all other fields intact. Pass a live

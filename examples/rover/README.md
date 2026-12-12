@@ -16,10 +16,10 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | Left Ctrl | Descend in free camera |
 | C | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
-| Tab | Pause or resume in solo play, switch seats in multiplayer |
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
+| Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
 
@@ -76,11 +76,17 @@ samples to soften the edge.
 
 ## Pause menu
 
-In solo play, press **Tab** to pause. The cyan marker points out the push crate. The paused view stays still.
-Use Up and Down to focus a row, then Enter to resume or change a key. Moving the
-mouse shows a pointer for clicking a row. Pick an unused letter for Camera or Reset.
-Choosing the other action's letter swaps the bindings. Movement keys stay reserved.
-Changes last until the game exits. Escape first cancels key capture, then closes the menu.
+In solo play, press **Tab** to pause. Move the mouse to point at a row and click it,
+or use **Up** and **Down** to move the gold focus bar and **Enter** to select.
+Press **Escape** to cancel a key change, return to the previous page or resume play.
+
+- **Camera** and **Reset** accept an unused letter. Choosing the other action's letter
+  swaps the bindings. Movement keys stay reserved.
+- **Marker** points out the push crate, including when it leaves the screen.
+  Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
+  or gold. Click either half of the size row to decrease or increase it.
+
+These changes last until the game exits.
 
 ## Browser
 
@@ -91,6 +97,15 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 ```
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
+
+## Chase camera motion
+
+Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
+Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
+and jump with **Space**. The view leads the rover, widens at speed and follows
+height changes smoothly. A hard landing on the terrain adds a short shake.
+Start without the flag to keep the rigid camera. Multiplayer and scripted tests
+always use the rigid camera, regardless of flag order.
 
 ## Camera settings
 
@@ -166,3 +181,20 @@ route. The deterministic handshake cookies are for this isolated simulation only
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
 a display or an offscreen GL driver to exercise both views and draw the HUD.
+
+## Prediction and rewind
+
+Run `./build/examples/rover/rover --rewind` or open `rover.html?rewind=1` to watch a
+repeating solo example. It scripts a short drive and adds a small prediction error.
+
+- Rover saves the player at tick 40, restores that checkpoint and replays 12 steps for that
+  player alone. The HUD counts the steps.
+- A spring smooths the correction on a separate display graph. Watch the remaining error in
+  centimetres fall to zero while the corrected simulation stays still.
+- A downward probe through the checkpoint reports `HISTORY 40 HIT` alongside `LIVE 52 CLEAR`.
+  The HUD uses the tick that the stored physics history actually sampled.
+
+This scripted run repeats without input. Press Escape to quit. It uses the solo course
+and does not load camera settings. Run it separately from `--multiplayer`. For a
+one-frame check at the correction, run `rover --rewind --self-test`. To save that same
+checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.

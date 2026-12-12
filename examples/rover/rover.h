@@ -15,9 +15,18 @@
 enum {
     ROVER_SIM_HZ = 60,
     ROVER_PAUSE_KEYS = 2,
-    ROVER_PAUSE_ROWS = ROVER_PAUSE_KEYS + 1,
+    ROVER_PAUSE_COMMANDS = 2, /* Resume and marker settings. */
+    ROVER_PAUSE_ROWS = ROVER_PAUSE_KEYS + ROVER_PAUSE_COMMANDS,
     ROVER_PAUSE_GLYPHS = 9, /* CAMERA plus A-Z during capture. */
     ROVER_PAUSE_VERTICES = ROVER_PAUSE_GLYPHS * HUD_GLYPH_VERTICES + HUD_RECT_VERTICES
+};
+
+enum {
+    ROVER_MARKER_SHOW,
+    ROVER_MARKER_SIZE,
+    ROVER_MARKER_TINT,
+    ROVER_MARKER_BACK,
+    ROVER_MARKER_ROWS
 };
 
 typedef enum {
@@ -43,6 +52,8 @@ typedef struct {
     menu_t menu;
     menu_page_t page;
     menu_item_t rows[ROVER_PAUSE_ROWS];
+    menu_page_t marker;
+    menu_item_t options[ROVER_MARKER_ROWS];
     input_key_t *bindings[ROVER_PAUSE_KEYS];
     vec3_t vertices[ROVER_PAUSE_ROWS * ROVER_PAUSE_VERTICES];
     float pointer_x;
@@ -85,13 +96,19 @@ typedef struct {
     bool titled_colliders;
 } rover_t;
 
+/* Startup choices for the game. A zeroed configuration runs a rigid scripted view. */
+typedef struct {
+    bool interactive;
+    bool camera_motion;
+} rover_options_t;
+
 /* Opens the window and loads the demo. Interactive play captures the mouse and
  * restores camera settings. Scripted runs never access the user directory.
  * Reports the cause on stderr when it fails.
  * Fails with ROVER_ERR_ARG on NULL, ROVER_ERR_WINDOW when the window will
  * not open, ROVER_ERR_BOOT when the engine or the demo fails to start.
  * A failure releases everything it acquired. Pair with rover_deinit. */
-rover_status_t rover_init(rover_t *rover, bool interactive);
+rover_status_t rover_init(rover_t *rover, rover_options_t options);
 
 /* Enable a two-driver session once after boot. Discard the game on failure. */
 rover_status_t rover_enable_multiplayer(rover_t *rover);
@@ -125,5 +142,8 @@ rover_status_t rover_pause_step(rover_t *rover, float elapsed_s);
 /* Paint the pause overlay for the live Rover. A NULL game gives ROVER_ERR_ARG.
  * Overlay failures give ROVER_ERR_DRAW. */
 rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view);
+
+/* Seconds since the previous frame. Updates the clock sample. */
+float rover_elapsed_s(rover_t *rover);
 
 #endif /* ROVER_ROVER_H */

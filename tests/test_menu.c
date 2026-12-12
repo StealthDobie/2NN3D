@@ -7,6 +7,8 @@
 #include "nn3d/menu.h"
 #include "test.h"
 
+enum { MENU_TEST_PAD_RIGHT = INPUT_KEY_COUNT + 14 };
+
 static const char *const MENU_WORDS[] = {"Play", "Hold", "Audio", "Mute", "Off", "On",
                                          "Mode", "Low", "High", "Jump", "Press key"};
 static const menu_layout_t MENU_TEST_LAYOUT = {
@@ -22,6 +24,9 @@ static bool test_menu_frame(menu_t *menu, menu_frame_t frame, float elapsed_s, m
 
 /* Checks capture precedence, duplicate binding resolution, cancellation and keyboard mapping. */
 static void test_menu_capture(void);
+
+/* Duplicate or unrecognised bindings must fail before the first capture. */
+static void test_menu_bindings(void);
 
 /* Checks wrap, repeat timing, disabled items, submenu focus and pointer selection. */
 static void test_menu_navigation(void);
@@ -51,6 +56,7 @@ void test_menu_run(void)
 {
     test_menu_navigation();
     test_menu_capture();
+    test_menu_bindings();
     test_menu_chord();
     test_menu_draw();
     test_menu_mutation();
@@ -180,6 +186,28 @@ static void test_menu_capture(void)
                test_menu_frame(&menu, (menu_frame_t){.back = true}, 0, MENU_NONE) &&
                !menu.capturing && edges[0].key == INPUT_KEY_B, "back cancels capture");
     test_menu_direction(&menu, &input);
+}
+
+static void test_menu_bindings(void)
+{
+    menu_item_t item = {.kind = MENU_BINDING, .label = 9};
+    menu_page_t page = {.items = &item, .count = 1};
+    input_key_t first = INPUT_KEY_A;
+    input_key_t second = INPUT_KEY_A;
+    input_key_t *bindings[] = {&first, &second};
+    menu_cfg_t cfg = MENU_TEST_CONFIG;
+    cfg.bindings = bindings;
+    cfg.binding_count = 2;
+    menu_t menu = {0};
+    menu_status_t status = menu_init(&menu, cfg, &page);
+    test_check(status == MENU_ERR_ARG, "duplicate bindings have no unique swap target");
+    second = (input_key_t)-1;
+    status = menu_init(&menu, cfg, &page);
+    test_check(status == MENU_ERR_ARG, "reject an out-of-range key");
+    second = (input_key_t)MENU_TEST_PAD_RIGHT;
+    status = menu_init(&menu, cfg, &page);
+    test_check(status == MENU_OK && strcmp(hud_key_name(second), "Pad Right") == 0,
+               "last digital button can participate in swaps");
 }
 
 static void test_menu_direction(menu_t *menu, input_t *input)
