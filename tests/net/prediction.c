@@ -42,6 +42,8 @@ static prediction_command_t command(uint16_t tick);
 static void test_replay(void);
 /* Check duplicates, reordering, range limits and bounded repetition. */
 static void test_queue(void);
+/* Hold movement through loss while applying a one-shot action only once. */
+static void test_press(void);
 /* Check byte order, wrap, bounded decoding and packet length rejection. */
 static void test_packet(void);
 /* Preserve first arrivals interleaved with missing ticks at every user width. */
@@ -178,6 +180,34 @@ static void test_queue(void)
     }
     CHECK(server.missing == PREDICTION_WINDOW - 1 && server.repeats == 2);
     CHECK(prediction_buffer_put(&server, command(1)) == PREDICTION_STALE);
+}
+
+static void test_press(void)
+{
+    prediction_command_t first = {.tick = 1, .forward = 1, .buttons = 1, .user = {1}};
+    prediction_command_t next = {.tick = 5, .forward = -1};
+    CHECK(prediction_buffer_init(&server, 0, 2) == PREDICTION_OK);
+    CHECK(prediction_buffer_put(&server, next) == PREDICTION_OK);
+    CHECK(prediction_buffer_put(&server, first) == PREDICTION_OK);
+    unsigned presses = 0;
+    for (unsigned tick = 1; tick <= 5; tick++) {
+        prediction_command_t cmd;
+        CHECK(prediction_buffer_take(&server, &cmd) == PREDICTION_OK);
+        CHECK(cmd.tick == tick && server.synthesized == (tick > 1 && tick < 5));
+        if (!server.synthesized && cmd.user[0])
+            presses++;
+        CHECK(presses == 1);
+        if (tick <= 3) {
+            CHECK(cmd.forward == 1 && cmd.buttons == 1 && cmd.user[0] == 1);
+        } else {
+            CHECK(cmd.forward == (tick == 4 ? 0 : -1) && !cmd.buttons && !cmd.user[0]);
+        }
+        if (tick == 2) {
+            first.tick = 2;
+            CHECK(prediction_buffer_put(&server, first) == PREDICTION_STALE);
+        }
+    }
+    CHECK(server.missing == 3 && server.repeats == 2);
 }
 
 static void test_packet(void)
@@ -385,6 +415,7 @@ int main(void)
 {
     test_replay();
     test_queue();
+    test_press();
     test_packet();
     test_holes();
     test_loop(0, 0, false);

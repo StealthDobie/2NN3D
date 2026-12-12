@@ -23,7 +23,8 @@ typedef enum {
 } prediction_status_t;
 
 /* Local representation only. Serialize fields explicitly for the wire. Axes are
- * signed fixed point. The game validates buttons, look units and extra payload. */
+ * signed fixed point. Buttons are held state. The game validates buttons, look
+ * units and extra payload. Put one-shot presses in user and gate them on receipt. */
 typedef struct {
     uint16_t tick;
     int32_t forward, strafe;
@@ -88,6 +89,7 @@ typedef struct {
     prediction_command_t queue[PREDICTION_WINDOW], previous;
     bool present[PREDICTION_WINDOW];
     uint16_t last;
+    bool synthesized; /* The last take returned a repeated or neutral command. */
     unsigned hold, remaining;
     uint64_t repeats, missing;
 } prediction_buffer_t;
@@ -102,7 +104,9 @@ prediction_status_t prediction_buffer_put(prediction_buffer_t *buffer,
 
 /* Consume the next tick after a game-chosen startup delay. A missing input uses
  * the previous command for at most hold ticks, then zeroes. Acknowledge out->tick,
- * including synthesized ticks. Late inputs for them are stale. */
+ * including synthesized ticks. Late inputs for them are stale. After a successful
+ * take, apply one-shot fields only when !buffer->synthesized. Repeated commands
+ * preserve every payload byte. Clear any relative deltas before stepping again. */
 prediction_status_t prediction_buffer_take(prediction_buffer_t *buffer, prediction_command_t *out);
 
 /* Encode up to limit pending inputs, newest first. No padding or position data.

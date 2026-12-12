@@ -162,7 +162,8 @@ prediction_status_t prediction_buffer_take(prediction_buffer_t *buffer, predicti
         return PREDICTION_INVALID;
     buffer->last++;
     size_t index = buffer->last % PREDICTION_WINDOW;
-    if (buffer->present[index]) {
+    buffer->synthesized = !buffer->present[index];
+    if (!buffer->synthesized) {
         buffer->previous = buffer->queue[index];
         buffer->present[index] = false;
         buffer->remaining = buffer->hold;
