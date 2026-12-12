@@ -21,6 +21,7 @@ static const float PHYSICS_TEST_PAIR_X = 0.6f;
 static const float PHYSICS_TEST_SEPARATION_M = 0.99f;
 static const float PHYSICS_TEST_FRICTION = 0.2f;
 static const float PHYSICS_TEST_SLOPE_CELL_M = 2.0f;
+static const float PHYSICS_TEST_WALKABLE_Y = 0.7f;
 static const float PHYSICS_TEST_GROUND_CELL_M = 8.0f;
 
 /* Two overlapping shapes that one step must push apart. */
@@ -331,7 +332,7 @@ static void test_physics_steep_approach(void)
     body->velocity_mps = vec_make(3, 0, 2);
     body->on_ground = true;
     body->motion = (physics_motion_t){
-        .walkable_y = 0.7f, .follow_ground = true, .own_friction = true
+        .walkable_y = PHYSICS_TEST_WALKABLE_Y, .follow_ground = true, .own_friction = true
     };
     test_check(physics_step(&world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
                !body->on_ground && test_near_vec(body->velocity_mps, vec_make(0, 0, 2)),

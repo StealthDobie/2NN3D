@@ -64,7 +64,10 @@ static selftest_status_t selftest_forward(rover_t *rover);
 /* Resets, strafes, and checks motion along +X. */
 static selftest_status_t selftest_strafe(rover_t *rover);
 
-/* Check the course's Space bindings and drive left over the step to the steep bank. */
+/* Check that Space supplies both the jump press and the held state. */
+static selftest_status_t selftest_jump_binding(rover_t *rover);
+
+/* Drive left over the practice step to the steep bank. */
 static selftest_status_t selftest_practice_lane(rover_t *rover);
 
 /* Resets, drives into the crate, and checks it moved toward -Z. */
@@ -139,6 +142,7 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_forward(rover));
     SELFTEST_TRY(selftest_strafe(rover));
+    SELFTEST_TRY(selftest_jump_binding(rover));
     SELFTEST_TRY(selftest_practice_lane(rover));
     SELFTEST_TRY(selftest_push(rover));
     SELFTEST_TRY(selftest_picture(rover, frame_path));
@@ -178,7 +182,7 @@ static selftest_status_t selftest_strafe(rover_t *rover)
     return SELFTEST_OK;
 }
 
-static selftest_status_t selftest_practice_lane(rover_t *rover)
+static selftest_status_t selftest_jump_binding(rover_t *rover)
 {
     SELFTEST_TRY(selftest_reset(rover));
     input_t *input = &rover->input;
@@ -190,7 +194,14 @@ static selftest_status_t selftest_practice_lane(rover_t *rover)
     input_end_frame(input);
     if (!jump || input_axis(input, DEMO_ACTION_JUMP) != 0)
         return SELFTEST_ERR_RUN;
+    return SELFTEST_OK;
+}
 
+static selftest_status_t selftest_practice_lane(rover_t *rover)
+{
+    SELFTEST_TRY(selftest_reset(rover));
+    input_t *input = &rover->input;
+    input_script_enable(input, false);
     size_t node = rover->demo.player.node;
     vec3_t start = selftest_position(rover, node);
     input_feed_key(input, INPUT_KEY_A, true);
