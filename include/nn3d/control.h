@@ -29,6 +29,12 @@ typedef struct {
     size_t jump;
 } control_actions_t;
 
+/* Full stick rates for control_look_frame, in radians per second. Zero disables an axis. */
+typedef struct {
+    float yaw_rad_s;
+    float pitch_rad_s;
+} control_pad_look_t;
+
 /* How strongly input moves the node. Look rates are radians per pixel. */
 typedef struct {
     float accel_mps2;
@@ -37,8 +43,6 @@ typedef struct {
     float yaw_per_px;
     float pitch_per_px;
     float pitch_limit_rad;
-    float pad_yaw_rad_s;   /* Full stick rates for control_look_frame. Zero disables. */
-    float pad_pitch_rad_s;
 } control_tuning_t;
 
 /* scene, physics, and input are borrowed and outlive the controller. */
@@ -48,6 +52,7 @@ typedef struct {
     input_t *input;
     control_actions_t actions;
     control_tuning_t tuning;
+    control_pad_look_t pad_look;
 } control_cfg_t;
 
 /* body.slot is NN_NONE in kinematic mode. Physics mode drives a root body.

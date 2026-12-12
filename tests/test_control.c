@@ -286,8 +286,8 @@ static void test_control_pad(void)
         return;
     }
     control_attach(&rig.control, node, NN_NONE, CONTROL_DRIVE_KINEMATIC);
-    rig.control.cfg.tuning.pad_yaw_rad_s = 2.0f;
-    rig.control.cfg.tuning.pad_pitch_rad_s = 1.0f;
+    rig.control.cfg.pad_look.yaw_rad_s = 2.0f;
+    rig.control.cfg.pad_look.pitch_rad_s = 1.0f;
     for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
         vec3_t applied = vec_zero();
         scene_set_euler_immediate(&rig.scene, node, vec_zero());

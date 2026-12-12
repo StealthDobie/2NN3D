@@ -29,6 +29,9 @@ static const input_edge_bind_t INPUT_TEST_EDGE_BINDS[INPUT_TEST_EDGES] = {
 /* Exercises both stick components, thresholds, mixing and device removal. */
 static void test_input_pad(void);
 
+/* Fractional response must preserve a small diagonal beyond the inner edge. */
+static void test_input_pad_curve(void);
+
 /* The bindings above as a map. */
 static input_map_t test_input_map(void);
 
@@ -50,6 +53,7 @@ static void test_input_errors(void);
 void test_input_run(void)
 {
     test_input_pad();
+    test_input_pad_curve();
     test_input_axes();
     test_input_edges();
     test_input_mouse();
@@ -205,6 +209,31 @@ static void test_input_pad(void)
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "collapsed range");
     map.left_stick = (input_curve_t){ .exponent = INFINITY };
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "infinite exponent");
+}
+
+static void test_input_pad_curve(void)
+{
+    static const input_axis_bind_t axes[] = {
+        { 0, INPUT_SOURCE_PAD_LEFT_X, INPUT_KEY_NONE, INPUT_KEY_NONE },
+        { 1, INPUT_SOURCE_PAD_LEFT_Y, INPUT_KEY_NONE, INPUT_KEY_NONE }
+    };
+    input_map_t map = {
+        .axes = axes, .axis_count = sizeof(axes) / sizeof(axes[0]),
+        .left_stick = { .inner = 0.25f, .exponent = 0.25f }
+    };
+    input_t in;
+    if (!test_check(input_init(&in, map) == INPUT_OK, "fractional stick curve"))
+        return;
+    /* Signed counts (-8192, -2). The radius rounds to 0.25 as a float, yet
+     * the fourth root of the rescaled travel is nearly one percent. */
+    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, -0.25f);
+    test_check(input_axis(&in, 0) == 0, "on the exact inner edge");
+    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_Y, -2.0f / 32768.0f);
+    test_check(fabsf(input_axis(&in, 0) + 0.009983486f) < 1e-7f &&
+               fabsf(input_axis(&in, 1) + 0.000002437374f) < 1e-9f,
+               "radial response beyond the inner edge");
+    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_Y, 0);
+    test_check(input_axis(&in, 0) == 0 && input_axis(&in, 1) == 0, "back on the edge");
 }
 
 static void test_input_errors(void)

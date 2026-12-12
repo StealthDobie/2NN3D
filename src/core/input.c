@@ -38,7 +38,7 @@ static bool input_is_key(size_t key);
 static bool input_curve_init(input_curve_t *curve);
 
 /* Maps a nonnegative magnitude to [0, 1]. */
-static float input_response(input_curve_t curve, float magnitude);
+static float input_response(input_curve_t curve, double magnitude);
 
 /* Updates both components using a shared radius, retaining the last raw partner. */
 static void input_stick(input_t *in, size_t first, input_curve_t curve);
@@ -289,13 +289,13 @@ static bool input_curve_init(input_curve_t *curve)
            curve->exponent > 0.0f && isfinite(curve->exponent);
 }
 
-static float input_response(input_curve_t curve, float magnitude)
+static float input_response(input_curve_t curve, double magnitude)
 {
     if (magnitude <= curve.inner)
         return 0.0f;
     if (magnitude >= curve.outer)
         return 1.0f;
-    float t = (magnitude - curve.inner) / (curve.outer - curve.inner);
+    float t = (float)((magnitude - curve.inner) / ((double)curve.outer - curve.inner));
     return curve.exponent == 1.0f ? t : powf(t, curve.exponent);
 }
 
@@ -303,10 +303,12 @@ static void input_stick(input_t *in, size_t first, input_curve_t curve)
 {
     float x = in->pad_raw[first];
     float y = in->pad_raw[first + 1];
-    float radius = hypotf(x, y);
-    float magnitude = input_response(curve, radius);
-    in->pad[first] = radius > 0.0f ? x / radius * magnitude : 0.0f;
-    in->pad[first + 1] = radius > 0.0f ? y / radius * magnitude : 0.0f;
+    /* The axes are bounded. Keep the radius in double until the inner edge
+     * is subtracted. Rounding first can erase travel that a low exponent amplifies. */
+    double radius = sqrt((double)x * x + (double)y * y);
+    double scale = radius > 0 ? input_response(curve, radius) / radius : 0;
+    in->pad[first] = (float)(x * scale);
+    in->pad[first + 1] = (float)(y * scale);
 }
 
 static input_sample_t input_sample(const input_t *in, size_t action)

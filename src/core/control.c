@@ -185,9 +185,9 @@ static vec3_t control_look_delta(const control_t *control, float frame_s)
     const input_t *input = control->cfg.input;
     control_tuning_t tuning = control->cfg.tuning;
     float yaw = -input_look_delta(input, control->cfg.actions.look_x, tuning.yaw_per_px,
-                                  tuning.pad_yaw_rad_s * frame_s);
+                                  control->cfg.pad_look.yaw_rad_s * frame_s);
     float pitch = -input_look_delta(input, control->cfg.actions.look_y, tuning.pitch_per_px,
-                                    tuning.pad_pitch_rad_s * frame_s);
+                                    control->cfg.pad_look.pitch_rad_s * frame_s);
 
     if (control->drive == CONTROL_DRIVE_PHYSICS)
         pitch = 0.0f;
