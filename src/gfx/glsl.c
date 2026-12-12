@@ -27,7 +27,7 @@ const char GLSL_MESH_FRAG[] =
     "uniform highp sampler2D u_shadow_map;\n"
     "uniform float u_shadow_strength;\n"
     "uniform float u_shadow_bias;\n"
-    "uniform sampler2D u_albedo;\n"
+    "uniform highp sampler2D u_albedo;\n"
     "uniform float u_cutoff;\n"
     "uniform float u_opacity;\n"
     "uniform vec3 u_light_dir;\n"
@@ -85,7 +85,7 @@ const char GLSL_CUTOUT_VERT[] =
 
 const char GLSL_CUTOUT_FRAG[] =
     "in vec2 v_uv;\n"
-    "uniform sampler2D u_albedo;\n"
+    "uniform highp sampler2D u_albedo;\n"
     "uniform float u_cutoff;\n"
     "void main()\n"
     "{\n"

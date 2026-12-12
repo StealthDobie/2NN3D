@@ -99,9 +99,20 @@ static gpu_status_t gpu_field_run(game_t *game, const terrain_t *terrain, mesh_t
     if (!gpu_field_time(game, pass))
         return GPU_ERR_RENDER;
     batch.max_distance_m = 1;
-    if (render_draw(&game->renderer, &pass) != RENDER_OK ||
-        game->renderer.stats.instances_drawn || game->renderer.stats.cells_visible ||
-        game->renderer.stats.draw_calls != 2)
+    render_pass_t empty = pass;
+    empty.batch_count = 0;
+    if (!gpu_field_frame(game, &empty, &game->baseline))
+        return GPU_ERR_RENDER;
+    perf_render_t before = game->renderer.stats;
+    if (!gpu_field_frame(game, &pass, &game->candidate))
+        return GPU_ERR_RENDER;
+    perf_render_t after = game->renderer.stats;
+    printf("Culled field programs %" PRIu64 "/%" PRIu64 ", textures %" PRIu64 "/%" PRIu64 "\n",
+           before.program_binds, after.program_binds, before.texture_binds, after.texture_binds);
+    if (after.instances_drawn || after.cells_visible || after.draw_calls != before.draw_calls ||
+        after.triangles != before.triangles || after.program_binds != before.program_binds ||
+        after.texture_binds != before.texture_binds ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
         return GPU_ERR_PICTURE;
     batch.max_distance_m = 20;
     if (scene_set_visible(&scene, slot, false) != SCENE_OK || !gpu_field_shadow(game, pass))
