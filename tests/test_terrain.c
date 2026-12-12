@@ -30,6 +30,9 @@ static void test_terrain_bilinear(void);
 /* Compare both triangle interiors and the shared diagonal with the emitted mesh. */
 static void test_terrain_surface(void);
 
+/* An embedded sphere must rise vertically even when the smoothed normal points uphill. */
+static void test_terrain_slope(void);
+
 /* The grid mesh has the expected size and winds upward. */
 static void test_terrain_mesh(void);
 
@@ -39,6 +42,9 @@ static void test_terrain_errors(void);
 /* A 3x3 image with a white centre pixel loads as a peak at the origin. */
 static void test_terrain_image(const char *dir);
 
+/* Both constructors reject nonfinite spacing. The path names a valid height image. */
+static void test_terrain_nonfinite_cells(const char *path);
+
 /* Writes a binary PGM of TERRAIN_TEST_GRID squared pixels. */
 static bool test_terrain_write_pgm(const char *path, const unsigned char *pixels);
 
@@ -47,6 +53,7 @@ void test_terrain_run(const char *dir)
     test_terrain_flat();
     test_terrain_bilinear();
     test_terrain_surface();
+    test_terrain_slope();
     test_terrain_mesh();
     test_terrain_errors();
     test_terrain_image(dir);
@@ -126,6 +133,44 @@ static void test_terrain_surface(void)
                "invalid queries preserve output");
 }
 
+static void test_terrain_slope(void)
+{
+    /* The middle cell rises toward +X. The high left edge tips the smoothed normal
+     * toward +X too, so following it would push the sphere into higher ground. */
+    float heights[] = {
+        6, 0, 2, 2,
+        6, 0, 2, 2,
+        6, 0, 2, 2,
+        6, 0, 2, 2
+    };
+    terrain_t terrain = { .height_m = heights, .grid = 4, .cell_m = TERRAIN_TEST_CELL_M };
+    scene_t scene = {0};
+    physics_world_t world = {0};
+    size_t node = NN_NONE;
+    size_t body = NN_NONE;
+    vec3_t position = vec_zero();
+    bool grounded = false;
+    float ground_m = 0;
+
+    if (!test_check(physics_init(&world, &scene) == PHYSICS_OK &&
+                    test_add_root(&scene, &node, vec_make(0, 1, 0)), "slope setup"))
+        return;
+    world.gravity_mps2 = vec_zero();
+    physics_desc_t sphere = { .node = node, .shape = PHYSICS_SHAPE_SPHERE,
+                              .radius_m = 1, .inverse_mass = 1 };
+    if (!test_check(physics_add(&world, &body, sphere) == PHYSICS_OK &&
+                    physics_step(&world, &terrain, 1) == PHYSICS_OK &&
+                    scene_position(&scene, &position, node) == SCENE_OK, "slope step"))
+        return;
+    test_check(physics_grounded(&world, &grounded, body) == PHYSICS_OK && grounded,
+               "sphere is grounded on slope");
+    test_check(test_near(position.x, 0) && test_near(position.z, 0),
+               "terrain correction keeps the sphere over its original point");
+    test_check(terrain_surface_height(&terrain, &ground_m, position.x, position.z) == TERRAIN_OK &&
+               test_near(position.y - sphere.radius_m, ground_m),
+               "sphere bottom meets the mesh at its final position");
+}
+
 static void test_terrain_mesh(void)
 {
     terrain_t terrain;
@@ -179,6 +224,7 @@ static void test_terrain_image(const char *dir)
         return;
     if (!test_check(test_terrain_write_pgm(path, pixels), "image fixture"))
         return;
+    test_terrain_nonfinite_cells(path);
     if (test_check(terrain_init_image(&terrain, path, TERRAIN_TEST_CELL_M, TERRAIN_TEST_PEAK_M)
                    == TERRAIN_OK, "image load")) {
         test_check(terrain.grid == (size_t)TERRAIN_TEST_GRID, "grid follows the image");
@@ -188,6 +234,23 @@ static void test_terrain_image(const char *dir)
         test_check(test_near(height_m, 0.0f), "image terrain is zero past the span");
     }
     terrain_deinit(&terrain);
+}
+
+static void test_terrain_nonfinite_cells(const char *path)
+{
+    const float cells[] = { NAN, INFINITY };
+    terrain_t terrain = {0};
+
+    for (size_t i = 0; i < sizeof(cells) / sizeof(cells[0]); i++) {
+        terrain_status_t flat = terrain_init_flat(&terrain, TERRAIN_TEST_GRID, cells[i], 0);
+        test_check(flat == TERRAIN_ERR_ARG && terrain.height_m == NULL,
+                   "flat terrain rejects nonfinite cell size");
+        terrain_deinit(&terrain);
+        terrain_status_t image = terrain_init_image(&terrain, path, cells[i], TERRAIN_TEST_PEAK_M);
+        test_check(image == TERRAIN_ERR_ARG && terrain.height_m == NULL,
+                   "image terrain rejects nonfinite cell size");
+        terrain_deinit(&terrain);
+    }
 }
 
 static bool test_terrain_write_pgm(const char *path, const unsigned char *pixels)
