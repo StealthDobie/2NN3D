@@ -19,6 +19,10 @@ typedef struct {
 /* Allocates the primitive table, capping repeated references to shared buffers. */
 static gltf_status_t gltf_allocate_meshes(gltf_asset_t *asset, const cgltf_data *data);
 
+/* Writes one source mesh's primitives into its contiguous range in the asset. */
+static gltf_status_t gltf_read_primitives(gltf_mesh_t *out, size_t *remaining,
+                                          const cgltf_mesh *mesh, const cgltf_data *data);
+
 /* Converts one triangle primitive within the remaining output budget. */
 static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
                                          const cgltf_primitive *part, const cgltf_data *data);
@@ -48,15 +52,17 @@ static gltf_status_t gltf_read_values(float *out, size_t count, const cgltf_acce
 gltf_status_t gltf_read_meshes(gltf_asset_t *asset, const cgltf_data *data)
 {
     assert(asset && data);
-    GLTF_TRY(gltf_allocate_meshes(asset, data));
+    gltf_status_t status = gltf_allocate_meshes(asset, data);
+    if (status != GLTF_OK)
+        return status;
     size_t remaining = GLTF_MAX_BYTES;
     size_t index = 0;
     for (size_t i = 0; i < data->meshes_count; i++) {
         const cgltf_mesh *mesh = &data->meshes[i];
-        for (size_t j = 0; j < mesh->primitives_count; j++) {
-            gltf_mesh_t *out = &asset->meshes[index++];
-            GLTF_TRY(gltf_read_primitive(out, &remaining, &mesh->primitives[j], data));
-        }
+        status = gltf_read_primitives(&asset->meshes[index], &remaining, mesh, data);
+        if (status != GLTF_OK)
+            return status;
+        index += mesh->primitives_count;
     }
     return GLTF_OK;
 }
@@ -78,6 +84,18 @@ static gltf_status_t gltf_allocate_meshes(gltf_asset_t *asset, const cgltf_data 
     return GLTF_OK;
 }
 
+static gltf_status_t gltf_read_primitives(gltf_mesh_t *out, size_t *remaining,
+                                          const cgltf_mesh *mesh, const cgltf_data *data)
+{
+    assert(out && remaining && mesh && data);
+    for (size_t i = 0; i < mesh->primitives_count; i++) {
+        gltf_status_t status = gltf_read_primitive(&out[i], remaining, &mesh->primitives[i], data);
+        if (status != GLTF_OK)
+            return status;
+    }
+    return GLTF_OK;
+}
+
 static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
                                          const cgltf_primitive *part, const cgltf_data *data)
 {
@@ -89,12 +107,20 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
         .tangent = cgltf_find_accessor(part, cgltf_attribute_type_tangent, 0),
         .indices = part->indices
     };
-    GLTF_TRY(gltf_read_material(out, part->material, data));
-    GLTF_TRY(gltf_check_channels(&channels));
+    gltf_status_t status = gltf_read_material(out, part->material, data);
+    if (status != GLTF_OK)
+        return status;
+    status = gltf_check_channels(&channels);
+    if (status != GLTF_OK)
+        return status;
     if (!nn_is_none(out->image) && !channels.uv)
         return GLTF_ERR_FORMAT;
-    GLTF_TRY(gltf_reserve_geometry(out, remaining, &channels));
-    GLTF_TRY(gltf_read_geometry(out, &channels));
+    status = gltf_reserve_geometry(out, remaining, &channels);
+    if (status != GLTF_OK)
+        return status;
+    status = gltf_read_geometry(out, &channels);
+    if (status != GLTF_OK)
+        return status;
     return gltf_complete_frame(out, !channels.normal, channels.uv && !channels.tangent);
 }
 
@@ -152,12 +178,12 @@ static gltf_status_t gltf_reserve_geometry(gltf_mesh_t *out, size_t *remaining,
         count = indices;
     bool tangents = channels->tangent || channels->uv;
     size_t stride = sizeof(mesh_vertex_t) + (tangents ? sizeof(gltf_tangent_t) : 0);
-    if (count > *remaining / stride)
-        return GLTF_ERR_LIMIT;
-    *remaining -= count * stride;
-    if (indices > *remaining / sizeof(uint32_t))
-        return GLTF_ERR_LIMIT;
-    *remaining -= indices * sizeof(uint32_t);
+    gltf_status_t status = gltf_charge_bytes(remaining, count, stride);
+    if (status != GLTF_OK)
+        return status;
+    status = gltf_charge_bytes(remaining, indices, sizeof(uint32_t));
+    if (status != GLTF_OK)
+        return status;
     mesh_cpu_t *cpu = &out->cpu;
     cpu->vertices = calloc(count, sizeof(*cpu->vertices));
     cpu->indices = calloc(indices, sizeof(*cpu->indices));
@@ -221,7 +247,10 @@ static gltf_status_t gltf_read_values(float *out, size_t count, const cgltf_acce
     assert(out && count);
     if (!accessor)
         return GLTF_OK;
-    if (source >= accessor->count || !cgltf_accessor_read_float(accessor, source, out, count))
+    if (source >= accessor->count)
+        return GLTF_ERR_FORMAT;
+    cgltf_bool read = cgltf_accessor_read_float(accessor, source, out, count);
+    if (!read)
         return GLTF_ERR_FORMAT;
     for (size_t i = 0; i < count; i++) {
         if (!isfinite(out[i]))

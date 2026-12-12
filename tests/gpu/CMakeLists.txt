@@ -3,7 +3,7 @@ target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/llvmpipe.ppm)
-set(block "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/block.glb")
+set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
 configure_file("${block}" assets/block.glb COPYONLY)
 if(EMSCRIPTEN)
     foreach(fixture IN LISTS fixtures)
@@ -16,7 +16,7 @@ if(EMSCRIPTEN)
         set_property(TARGET nn3d_gpu_test APPEND PROPERTY LINK_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/${fixture}")
     endforeach()
-    target_link_options(nn3d_gpu_test PRIVATE "--shell-file=${shell}"
+    target_link_options(nn3d_gpu_test PRIVATE -sSTACK_OVERFLOW_CHECK=2 "--shell-file=${shell}"
         "--preload-file=${CMAKE_CURRENT_BINARY_DIR}/assets@/assets")
 else()
     # Resolve the per-configuration executable directory at generation time. The copy

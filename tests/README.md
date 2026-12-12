@@ -52,13 +52,14 @@ corpus. The single CI fuzz step runs each registered target for about 30 seconds
 ## glTF scene checks
 
 The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
-all three unsigned index widths, texture references and failed placement. The GPU harness
+all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
 loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
 base-colour factor matches the original block tint in the existing llvmpipe golden.
 
 To run the in-memory glTF loader through libFuzzer, configure the Clang build above
-and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. The two seeds live in
-`tests/fuzz/corpus/gltf/`. Mutations are written to the build directory.
+and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies the binary
+block from `tests/assets/gltf/` into the build directory alongside the generated inputs.
+The self-contained JSON triangle lives in `tests/fuzz/corpus/gltf/`.
 
 ## Fixed-step replay
 

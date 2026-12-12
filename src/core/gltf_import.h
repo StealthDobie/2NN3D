@@ -16,13 +16,23 @@ enum {
     GLTF_XYZW = GLTF_W + 1
 };
 
-/* Only for helpers whose caller owns all partial results. */
+/* A borrowed path or a borrowed byte span. Only a path permits external files. */
+typedef struct {
+    const char *path;
+    const uint8_t *bytes;
+    size_t size;
+} gltf_source_t;
+
+/* Only for functions that acquire no resources. */
 #define GLTF_TRY(expr)                             \
     do {                                           \
         gltf_status_t gltf_try_status_ = (expr);   \
         if (gltf_try_status_ != GLTF_OK)           \
             return gltf_try_status_;               \
     } while (0)
+
+/* Deducts count elements from the byte budget only if the entire span fits. */
+gltf_status_t gltf_charge_bytes(size_t *remaining, size_t count, size_t stride);
 
 /* Checks layout before cgltf or the mesh reader touches any binary accessor. */
 gltf_status_t gltf_validate(cgltf_data *data);

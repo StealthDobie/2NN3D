@@ -12,25 +12,30 @@ enum { GLTF_MAX_IMAGE_PX = 4096, GLTF_BASE64_GROUP = 4, GLTF_BASE64_BYTES = 3 };
 static const char GLTF_DATA[] = "data:";
 static const char GLTF_BASE64[] = ";base64,";
 
-typedef struct {
-    const char *path;
-    const uint8_t *bytes;
-    size_t size;
-} gltf_image_source_t;
+typedef enum {
+    GLTF_IMAGE_INFO,
+    GLTF_IMAGE_PIXELS
+} gltf_image_step_t;
 
 /* Resolves a buffer view, an embedded data URI or a local image file. */
-static gltf_status_t gltf_image_read(gltf_image_t *out, size_t *remaining,
+static gltf_status_t gltf_read_image(gltf_image_t *out, size_t *remaining,
                                      const cgltf_image *image, const char *path);
 
 /* Resolves the percent-encoded file name relative to the document. */
-static gltf_status_t gltf_image_path(char *out, const char *path, const char *uri);
+static gltf_status_t gltf_resolve_image_path(char *out, size_t capacity,
+                                             const char *path, const char *uri);
 
 /* Decodes a self-contained PNG or JPEG data URI. */
-static gltf_status_t gltf_image_uri(gltf_image_t *out, size_t *remaining, const char *uri);
+static gltf_status_t gltf_decode_image_uri(gltf_image_t *out, size_t *remaining,
+                                           const char *uri);
 
 /* Checks dimensions against the pixel budget before committing a decoded image. */
-static gltf_status_t gltf_image_decode(gltf_image_t *out, size_t *remaining,
-                                       gltf_image_source_t source);
+static gltf_status_t gltf_decode_image(gltf_image_t *out, size_t *remaining,
+                                       gltf_source_t source);
+
+/* Adapts the two stb input forms for the header and pixel passes. */
+static gltf_status_t gltf_read_bitmap(gltf_image_t *out, gltf_source_t source,
+                                      gltf_image_step_t step);
 
 gltf_status_t gltf_read_images(gltf_asset_t *asset, const cgltf_data *data, const char *path)
 {
@@ -42,34 +47,41 @@ gltf_status_t gltf_read_images(gltf_asset_t *asset, const cgltf_data *data, cons
         return GLTF_ERR_ALLOC;
     asset->info.images = data->images_count;
     size_t remaining = GLTF_MAX_BYTES;
-    for (size_t i = 0; i < data->images_count; i++)
-        GLTF_TRY(gltf_image_read(&asset->images[i], &remaining, &data->images[i], path));
+    for (size_t i = 0; i < data->images_count; i++) {
+        const cgltf_image *image = &data->images[i];
+        gltf_status_t status = gltf_read_image(&asset->images[i], &remaining, image, path);
+        if (status != GLTF_OK)
+            return status;
+    }
     return GLTF_OK;
 }
 
-static gltf_status_t gltf_image_read(gltf_image_t *out, size_t *remaining,
+static gltf_status_t gltf_read_image(gltf_image_t *out, size_t *remaining,
                                      const cgltf_image *image, const char *path)
 {
     assert(out && remaining && image);
     if (image->buffer_view) {
         if (image->uri)
             return GLTF_ERR_FORMAT;
-        gltf_image_source_t source = {
+        gltf_source_t source = {
             .bytes = cgltf_buffer_view_data(image->buffer_view), .size = image->buffer_view->size
         };
-        return gltf_image_decode(out, remaining, source);
+        return gltf_decode_image(out, remaining, source);
     }
     const char *uri = image->uri;
     if (!uri || !*uri)
         return GLTF_ERR_FORMAT;
     if (strncmp(uri, GLTF_DATA, sizeof(GLTF_DATA) - 1) == 0)
-        return gltf_image_uri(out, remaining, uri);
+        return gltf_decode_image_uri(out, remaining, uri);
     char file[PATH_BYTES] = {0};
-    GLTF_TRY(gltf_image_path(file, path, uri));
-    return gltf_image_decode(out, remaining, (gltf_image_source_t){ .path = file });
+    gltf_status_t status = gltf_resolve_image_path(file, sizeof(file), path, uri);
+    if (status != GLTF_OK)
+        return status;
+    return gltf_decode_image(out, remaining, (gltf_source_t){ .path = file });
 }
 
-static gltf_status_t gltf_image_path(char *out, const char *path, const char *uri)
+static gltf_status_t gltf_resolve_image_path(char *out, size_t capacity,
+                                             const char *path, const char *uri)
 {
     assert(out && uri);
     if (!path)
@@ -82,7 +94,7 @@ static gltf_status_t gltf_image_path(char *out, const char *path, const char *ur
         slash = back;
     size_t prefix = slash ? (size_t)(slash - path) + 1 : 0;
     size_t length = strlen(uri);
-    if (prefix >= PATH_BYTES || length >= PATH_BYTES - prefix)
+    if (prefix >= capacity || length >= capacity - prefix)
         return GLTF_ERR_LIMIT;
     memcpy(out, path, prefix);
     memcpy(out + prefix, uri, length + 1);
@@ -90,7 +102,8 @@ static gltf_status_t gltf_image_path(char *out, const char *path, const char *ur
     return GLTF_OK;
 }
 
-static gltf_status_t gltf_image_uri(gltf_image_t *out, size_t *remaining, const char *uri)
+static gltf_status_t gltf_decode_image_uri(gltf_image_t *out, size_t *remaining,
+                                           const char *uri)
 {
     assert(out && remaining && uri);
     const char *marker = strstr(uri, GLTF_BASE64);
@@ -106,37 +119,56 @@ static gltf_status_t gltf_image_uri(gltf_image_t *out, size_t *remaining, const 
     size -= last[-1] == '=';
     cgltf_options options = {0};
     void *bytes = NULL;
-    if (cgltf_load_buffer_base64(&options, size, payload, &bytes) != cgltf_result_success)
+    cgltf_result result = cgltf_load_buffer_base64(&options, size, payload, &bytes);
+    if (result != cgltf_result_success)
         return GLTF_ERR_IMAGE;
-    gltf_image_source_t source = { .bytes = bytes, .size = size };
-    gltf_status_t status = gltf_image_decode(out, remaining, source);
+    gltf_source_t source = { .bytes = bytes, .size = size };
+    gltf_status_t status = gltf_decode_image(out, remaining, source);
     free(bytes);
     return status;
 }
 
-static gltf_status_t gltf_image_decode(gltf_image_t *out, size_t *remaining,
-                                       gltf_image_source_t source)
+static gltf_status_t gltf_decode_image(gltf_image_t *out, size_t *remaining,
+                                       gltf_source_t source)
 {
     assert(out && remaining && (source.path || source.bytes));
+    gltf_status_t status = gltf_read_bitmap(out, source, GLTF_IMAGE_INFO);
+    if (status != GLTF_OK)
+        return status;
+    if (out->width_px > GLTF_MAX_IMAGE_PX || out->height_px > GLTF_MAX_IMAGE_PX)
+        return GLTF_ERR_LIMIT;
+    size_t stride = (size_t)out->width_px * GLTF_RGBA;
+    status = gltf_charge_bytes(remaining, (size_t)out->height_px, stride);
+    if (status != GLTF_OK)
+        return status;
+    return gltf_read_bitmap(out, source, GLTF_IMAGE_PIXELS);
+}
+
+static gltf_status_t gltf_read_bitmap(gltf_image_t *out, gltf_source_t source,
+                                      gltf_image_step_t step)
+{
+    assert(out && (source.path || source.bytes));
     int width = 0;
     int height = 0;
     int size = (int)source.size;
-    int valid = source.path ? stbi_info(source.path, &width, &height, NULL) :
-                stbi_info_from_memory(source.bytes, size, &width, &height, NULL);
-    if (!valid || width <= 0 || height <= 0)
-        return GLTF_ERR_IMAGE;
-    if (width > GLTF_MAX_IMAGE_PX || height > GLTF_MAX_IMAGE_PX)
-        return GLTF_ERR_LIMIT;
-    size_t bytes = (size_t)width * (size_t)height * GLTF_RGBA;
-    if (bytes > *remaining)
-        return GLTF_ERR_LIMIT;
+    if (step == GLTF_IMAGE_INFO) {
+        int valid;
+        if (source.path)
+            valid = stbi_info(source.path, &width, &height, NULL);
+        else
+            valid = stbi_info_from_memory(source.bytes, size, &width, &height, NULL);
+        if (!valid || width <= 0 || height <= 0)
+            return GLTF_ERR_IMAGE;
+        out->width_px = width;
+        out->height_px = height;
+        return GLTF_OK;
+    }
     stbi_set_flip_vertically_on_load(0);
-    out->pixels = source.path ? stbi_load(source.path, &width, &height, NULL, GLTF_RGBA) :
-                  stbi_load_from_memory(source.bytes, size, &width, &height, NULL, GLTF_RGBA);
-    if (!out->pixels)
+    if (source.path)
+        out->pixels = stbi_load(source.path, &width, &height, NULL, GLTF_RGBA);
+    else
+        out->pixels = stbi_load_from_memory(source.bytes, size, &width, &height, NULL, GLTF_RGBA);
+    if (!out->pixels || width != out->width_px || height != out->height_px)
         return GLTF_ERR_IMAGE;
-    out->width_px = width;
-    out->height_px = height;
-    *remaining -= bytes;
     return GLTF_OK;
 }

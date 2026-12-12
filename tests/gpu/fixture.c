@@ -3,6 +3,7 @@
 #include <assert.h>
 
 #include "gpu.h"
+#include "nn3d/gltf_gpu.h"
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 

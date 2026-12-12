@@ -4,6 +4,9 @@
 
 #include "gltf_import.h"
 
+/* Checks the document version, supported features and table limits. */
+static gltf_status_t gltf_check_header(const cgltf_data *data);
+
 /* Rejects unsupported geometry before cgltf validates accessors for that geometry. */
 static gltf_status_t gltf_check_mesh(const cgltf_mesh *mesh);
 
@@ -18,15 +21,7 @@ static gltf_status_t gltf_check_textures(const cgltf_data *data);
 
 gltf_status_t gltf_validate(cgltf_data *data)
 {
-    if (!data || !data->asset.version || strcmp(data->asset.version, "2.0") != 0)
-        return GLTF_ERR_FORMAT;
-    if (data->extensions_required_count || data->skins_count || data->animations_count)
-        return GLTF_ERR_UNSUPPORTED;
-    if (data->nodes_count > GLTF_MAX_ITEMS || data->meshes_count > GLTF_MAX_ITEMS ||
-        data->images_count > GLTF_MAX_ITEMS)
-        return GLTF_ERR_LIMIT;
-    if (data->bin && (uintptr_t)data->bin % _Alignof(float) != 0)
-        return GLTF_ERR_FORMAT;
+    GLTF_TRY(gltf_check_header(data));
     for (size_t i = 0; i < data->buffers_count; i++) {
         if (!data->buffers[i].size || data->buffers[i].size > GLTF_MAX_BYTES)
             return GLTF_ERR_LIMIT;
@@ -38,7 +33,20 @@ gltf_status_t gltf_validate(cgltf_data *data)
         GLTF_TRY(gltf_check_view(&data->buffer_views[i]));
     for (size_t i = 0; i < data->accessors_count; i++)
         GLTF_TRY(gltf_check_accessor(&data->accessors[i]));
-    return cgltf_validate(data) == cgltf_result_success ? GLTF_OK : GLTF_ERR_FORMAT;
+    cgltf_result result = cgltf_validate(data);
+    return result == cgltf_result_success ? GLTF_OK : GLTF_ERR_FORMAT;
+}
+
+static gltf_status_t gltf_check_header(const cgltf_data *data)
+{
+    if (!data || !data->asset.version || strcmp(data->asset.version, "2.0") != 0)
+        return GLTF_ERR_FORMAT;
+    if (data->extensions_required_count || data->skins_count || data->animations_count)
+        return GLTF_ERR_UNSUPPORTED;
+    if (data->nodes_count > GLTF_MAX_ITEMS || data->meshes_count > GLTF_MAX_ITEMS ||
+        data->images_count > GLTF_MAX_ITEMS)
+        return GLTF_ERR_LIMIT;
+    return GLTF_OK;
 }
 
 static gltf_status_t gltf_check_mesh(const cgltf_mesh *mesh)

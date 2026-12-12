@@ -16,9 +16,15 @@ blender -b tests/assets/gltf/marker.blend --python-exit-code 1 --python tests/as
 python3 examples/rover/tools/gen_assets.py
 ```
 
-[make_fixtures.py](make_fixtures.py) generates `pair.gltf`, its relative `pair.bin`
-and [four texels.png](four%20texels.png), and the two [fuzz seeds](../../fuzz/corpus/gltf/).
-The triangle uses a data URI. The block packages the [GPU occluder](../../gpu/assets/block.obj)
-and the same four texels into a GLB. Rebuild them with
+[make_fixtures.py](make_fixtures.py) generates three scenes.
+
+- [pair.gltf](pair.gltf) loads `pair.bin` and [four texels.png](four%20texels.png) by relative
+  path. Its mirrored UVs produce a left-handed tangent frame on the first primitive. The
+  second primitive supplies its own tangents.
+- [triangle.gltf](../../fuzz/corpus/gltf/triangle.gltf) embeds its data in URIs.
+- [block.glb](block.glb) packages the [GPU occluder](../../gpu/assets/block.obj) and the
+  same four texels in one file.
+
+Rebuild them with
 `python3 tests/assets/gltf/make_fixtures.py`. Check the exports in the
 [Khronos validator](https://github.khronos.org/glTF-Validator/).

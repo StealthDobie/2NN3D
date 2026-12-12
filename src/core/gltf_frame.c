@@ -16,11 +16,11 @@ typedef struct {
 } gltf_basis_t;
 
 /* Distributes one face's vectors to its three corners. */
-static gltf_status_t gltf_face(gltf_mesh_t *mesh, vec3_t *bitangents,
-                               const uint32_t *indices, bool normals);
+static gltf_status_t gltf_accumulate_face(gltf_mesh_t *mesh, vec3_t *bitangents,
+                                          const uint32_t *indices, bool normals);
 
 /* Returns the triangle basis in the original glTF coordinate system. */
-static gltf_basis_t gltf_basis(mesh_vertex_t a, mesh_vertex_t b, mesh_vertex_t c);
+static gltf_basis_t gltf_compute_basis(mesh_vertex_t a, mesh_vertex_t b, mesh_vertex_t c);
 
 /* Accumulates one face's contribution at a shared texture vertex. */
 static void gltf_accumulate(gltf_tangent_t *tangent, vec3_t *bitangent, gltf_basis_t basis);
@@ -36,12 +36,15 @@ gltf_status_t gltf_complete_frame(gltf_mesh_t *mesh, bool normals, bool tangents
     assert(mesh && mesh->cpu.index_count % GLTF_TRIANGLE == 0);
     if (!normals && !tangents)
         return GLTF_OK;
-    vec3_t *bitangents = tangents ? calloc(mesh->cpu.vertex_count, sizeof(vec3_t)) : NULL;
-    if (tangents && !bitangents)
-        return GLTF_ERR_ALLOC;
+    vec3_t *bitangents = NULL;
+    if (tangents) {
+        bitangents = calloc(mesh->cpu.vertex_count, sizeof(*bitangents));
+        if (!bitangents)
+            return GLTF_ERR_ALLOC;
+    }
     gltf_status_t status = GLTF_OK;
     for (size_t i = 0; i < mesh->cpu.index_count; i += GLTF_TRIANGLE) {
-        status = gltf_face(mesh, bitangents, &mesh->cpu.indices[i], normals);
+        status = gltf_accumulate_face(mesh, bitangents, &mesh->cpu.indices[i], normals);
         if (status != GLTF_OK)
             break;
     }
@@ -51,13 +54,13 @@ gltf_status_t gltf_complete_frame(gltf_mesh_t *mesh, bool normals, bool tangents
     return status;
 }
 
-static gltf_status_t gltf_face(gltf_mesh_t *mesh, vec3_t *bitangents,
-                               const uint32_t *indices, bool normals)
+static gltf_status_t gltf_accumulate_face(gltf_mesh_t *mesh, vec3_t *bitangents,
+                                          const uint32_t *indices, bool normals)
 {
     assert(mesh && indices);
     mesh_vertex_t *vertices = mesh->cpu.vertices;
-    gltf_basis_t basis = gltf_basis(vertices[indices[0]], vertices[indices[1]],
-                                    vertices[indices[GLTF_LAST_CORNER]]);
+    mesh_vertex_t last = vertices[indices[GLTF_LAST_CORNER]];
+    gltf_basis_t basis = gltf_compute_basis(vertices[indices[0]], vertices[indices[1]], last);
     if (normals && !(vec_length(basis.normal) > 0))
         return GLTF_ERR_FORMAT;
     for (size_t i = 0; i < GLTF_TRIANGLE; i++) {
@@ -73,7 +76,7 @@ static gltf_status_t gltf_face(gltf_mesh_t *mesh, vec3_t *bitangents,
     return GLTF_OK;
 }
 
-static gltf_basis_t gltf_basis(mesh_vertex_t a, mesh_vertex_t b, mesh_vertex_t c)
+static gltf_basis_t gltf_compute_basis(mesh_vertex_t a, mesh_vertex_t b, mesh_vertex_t c)
 {
     vec3_t ab = vec_make(b.px - a.px, b.py - a.py, b.pz - a.pz);
     vec3_t ac = vec_make(c.px - a.px, c.py - a.py, c.pz - a.pz);

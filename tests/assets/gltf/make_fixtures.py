@@ -1,4 +1,4 @@
-"""Regenerate the small geometry fixtures and the two self-contained fuzz seeds."""
+"""Regenerate the small geometry fixtures and the self-contained triangle."""
 
 import base64
 import json
@@ -68,9 +68,22 @@ def triangles():
                        + base64.b64encode(data).decode()}]
     doc["images"] = [{"uri": "data:image/png;base64," + base64.b64encode(texels()).decode()}]
     (CORPUS / "triangle.gltf").write_bytes(encode(doc) + b"\n")
-    doc["buffers"][0]["uri"] = "pair.bin"
+    # Swap the UV axes. The first primitive generates a left-handed frame and
+    # the second supplies its own frame without UVs to generate it from.
+    struct.pack_into("<2f", data, 32, 0.25, 0.75)
+    struct.pack_into("<2f", data, 52, 0.75, 0.25)
+    data.extend(bytes(-len(data) % 4))
+    frames = struct.pack("<7f", 0, 0, 1, 0, 1, 0, -1) * 3
+    doc["bufferViews"].append({"buffer": 0, "byteOffset": len(data), "byteLength": len(frames),
+                               "byteStride": 28, "target": 34962})
+    data.extend(frames)
+    doc["accessors"].extend([
+        {"bufferView": 2, "componentType": 5126, "type": "VEC3", "count": 3},
+        {"bufferView": 2, "componentType": 5126, "type": "VEC4", "count": 3, "byteOffset": 12}])
+    doc["buffers"] = [{"byteLength": len(data), "uri": "pair.bin"}]
     doc["images"][0]["uri"] = "four%20texels.png"
-    doc["meshes"][0]["primitives"].append({"attributes": {"POSITION": 0}})
+    doc["meshes"][0]["primitives"].append({
+        "attributes": {"POSITION": 0, "NORMAL": 3, "TANGENT": 4}})
     (HERE / "pair.gltf").write_text(json.dumps(doc, indent=2) + "\n")
     (HERE / "pair.bin").write_bytes(data)
     (HERE / "four texels.png").write_bytes(texels())
@@ -95,7 +108,7 @@ def block():
     data.extend(texels())
     doc["buffers"] = [{"byteLength": len(data)}]
     body = chunk(b"JSON", encode(doc), b" ") + chunk(b"BIN\0", data, b"\0")
-    (CORPUS / "block.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, len(body) + 12) + body)
+    (HERE / "block.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, len(body) + 12) + body)
 
 
 triangles()

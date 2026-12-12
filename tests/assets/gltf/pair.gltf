@@ -48,7 +48,9 @@
         },
         {
           "attributes": {
-            "POSITION": 0
+            "POSITION": 0,
+            "NORMAL": 3,
+            "TANGENT": 4
           }
         }
       ]
@@ -103,6 +105,19 @@
       "componentType": 5121,
       "type": "SCALAR",
       "count": 3
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "type": "VEC3",
+      "count": 3
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5126,
+      "type": "VEC4",
+      "count": 3,
+      "byteOffset": 12
     }
   ],
   "bufferViews": [
@@ -117,11 +132,18 @@
       "byteOffset": 60,
       "byteLength": 3,
       "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 64,
+      "byteLength": 84,
+      "byteStride": 28,
+      "target": 34962
     }
   ],
   "buffers": [
     {
-      "byteLength": 63,
+      "byteLength": 148,
       "uri": "pair.bin"
     }
   ],

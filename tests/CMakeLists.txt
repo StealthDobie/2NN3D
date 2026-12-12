@@ -1,6 +1,11 @@
 # Headless tests: they link only nn3d_core, so they need no window, no GPU,
 # and no SDL. The argument is a scratch directory for generated fixtures.
 
+if(EMSCRIPTEN)
+    # Check the default stack in every Node and browser test in this directory tree.
+    add_link_options(-sSTACK_OVERFLOW_CHECK=2)
+endif()
+
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c
@@ -31,10 +36,7 @@ target_compile_options(nn3d_core_test PRIVATE ${NN3D_WARNINGS})
 # files, so the test alone gets Node's real filesystem. This flag must not
 # reach a browser target.
 if(EMSCRIPTEN)
-    # Optimized suites can inline multiple scene fixtures into one frame. Check
-    # the test stack explicitly so an overflow cannot pass under a different layout.
-    target_link_options(nn3d_core_test PRIVATE -sNODERAWFS=1 -sSTACK_SIZE=131072
-        -sSTACK_OVERFLOW_CHECK=2)
+    target_link_options(nn3d_core_test PRIVATE -sNODERAWFS=1)
 endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})

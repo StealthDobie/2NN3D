@@ -41,15 +41,23 @@ typedef struct {
 } gltf_mesh_t;
 
 typedef struct {
+    uint8_t *pixels;
+    int32_t width_px;
+    int32_t height_px;
+} gltf_image_t;
+
+typedef struct {
     size_t parent; /* Live slot or NN_NONE. */
     const gltf_gpu_t *gpu; /* NULL for a headless instance. */
 } gltf_placement_t;
 
-/* Loads a static glTF 2.0 scene. Resolves external files relative to path.
+/* Loads a static glTF 2.0 scene from a trusted path. Relative buffer and image
+ * paths can reach outside the document's directory.
  * Both constructors set *out to NULL on failure. Release a success with gltf_asset_destroy. */
 gltf_status_t gltf_asset_create(gltf_asset_t **out, const char *path);
 
-/* Loads self-contained JSON or GLB without opening files. The input is borrowed for this call. */
+/* Loads self-contained JSON or GLB without opening files. The input is borrowed
+ * for this call and may start at any byte address. */
 gltf_status_t gltf_asset_create_memory(gltf_asset_t **out, const uint8_t *bytes, size_t size);
 
 /* Returns the imported counts, or zero counts for NULL. */
@@ -57,6 +65,9 @@ gltf_info_t gltf_asset_info(const gltf_asset_t *asset);
 
 /* Borrows a primitive until asset destruction. NULL for a missing asset or invalid index. */
 const gltf_mesh_t *gltf_asset_mesh(const gltf_asset_t *asset, size_t index);
+
+/* Borrows top-row-first RGBA pixels until asset destruction. NULL for an invalid index. */
+const gltf_image_t *gltf_asset_image(const gltf_asset_t *asset, size_t index);
 
 /* Releases all CPU meshes, images and transforms. Accepts NULL. */
 void gltf_asset_destroy(gltf_asset_t *asset);
@@ -67,12 +78,5 @@ void gltf_asset_destroy(gltf_asset_t *asset);
  * unchanged. Call scene_update after placement. Uploaded handles must outlive the nodes. */
 gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asset_t *asset,
                              gltf_placement_t placement);
-
-/* Uploads the asset once in a current graphics context. The asset must outlive the upload.
- * On failure *out is NULL. */
-gltf_status_t gltf_gpu_create(gltf_gpu_t **out, const gltf_asset_t *asset);
-
-/* Releases GPU resources with their context current. Accepts NULL. */
-void gltf_gpu_destroy(gltf_gpu_t *gpu);
 
 #endif /* NN_GLTF_H */

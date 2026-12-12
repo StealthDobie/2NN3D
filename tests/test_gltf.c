@@ -1,6 +1,7 @@
 /* Checks glTF decoding and scene placement without a graphics context. */
 
-#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -8,8 +9,10 @@
 #include "nn3d/path.h"
 #include "test.h"
 
+enum { GLTF_TEST_BOX_CAPACITY = 2048 };
+
 static const char GLTF_TEST_TRIANGLE[] = NN3D_TEST_ROOT "/fuzz/corpus/gltf/triangle.gltf";
-static const char GLTF_TEST_BLOCK[] = NN3D_TEST_ROOT "/fuzz/corpus/gltf/block.glb";
+static const char GLTF_TEST_BLOCK[] = NN3D_TEST_ROOT "/assets/gltf/block.glb";
 static const char GLTF_TEST_PAIR[] = NN3D_TEST_ROOT "/assets/gltf/pair.gltf";
 static const char GLTF_TEST_BOX[] = NN3D_TEST_ROOT "/assets/gltf/Box.glb";
 static const char GLTF_TEST_MARKER[] = NN3D_TEST_ROOT "/assets/gltf/marker.glb";
@@ -24,6 +27,56 @@ typedef struct {
 } gltf_test_case_t;
 
 static const gltf_test_case_t GLTF_TEST_INVALID[] = {
+    {
+        /* Three interleaved vertices with normals and UVs, followed by indices 0, 1, 255. */
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+                "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,"
+                "\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3}]}],"
+                "\"buffers\":[{\"byteLength\":99,\"uri\":\"data:application/octet-stream;base64,"
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAA"
+                "AAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAIA/AAH/\"}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteLength\":96,\"byteStride\":32},"
+                "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":3}],"
+                "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+                "\"type\":\"VEC3\"},{\"bufferView\":0,\"componentType\":5126,\"count\":3,"
+                "\"type\":\"VEC3\",\"byteOffset\":12},{\"bufferView\":0,\"componentType\":5126,"
+                "\"count\":3,\"type\":\"VEC2\",\"byteOffset\":24},{\"bufferView\":1,"
+                "\"componentType\":5121,\"type\":\"SCALAR\",\"count\":3}]}",
+        .status = GLTF_ERR_FORMAT, .label = "index 255 exceeds three vertices with normals and UVs"
+    },
+#if SIZE_MAX > UINT32_MAX
+    {
+        /* A four-byte stride times (count - 1) wraps to zero on 64-bit hosts. */
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],"
+                "\"buffers\":[{\"byteLength\":4,\"uri\":\"data:;base64,AAAAAA==\"}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteLength\":4}],"
+                "\"accessors\":[{\"bufferView\":0,\"type\":\"SCALAR\",\"componentType\":5126,"
+                "\"count\":4611686018427387905}]}",
+        .status = GLTF_ERR_FORMAT, .label = "unused strided accessor exceeds 64-bit range"
+    },
+#endif
+    {
+        /* Adding offset and length would put the end of the view at byte 4 on wasm32. */
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],"
+                "\"buffers\":[{\"byteLength\":4,\"uri\":\"data:;base64,AAAAAA==\"}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":4294967292,\"byteLength\":8}]}",
+        .status = GLTF_ERR_FORMAT, .label = "unused view exceeds 32-bit range"
+    },
+    {
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"translation\":[0,0,0],"
+                "\"matrix\":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}]}",
+        .status = GLTF_ERR_FORMAT, .label = "node cannot combine matrix and translation"
+    },
+    {
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],"
+                "\"buffers\":[{\"byteLength\":8,\"uri\":\"data:;base64,AAAAAAAAAAA=\"}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteLength\":1},"
+                "{\"buffer\":0,\"byteOffset\":4,\"byteLength\":4}],"
+                "\"accessors\":[{\"type\":\"SCALAR\",\"componentType\":5126,\"count\":1,"
+                "\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":0,\"componentType\":5121},"
+                "\"values\":{\"bufferView\":1}}}]}",
+        .status = GLTF_ERR_UNSUPPORTED, .label = "sparse accessor"
+    },
     {
         .json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36}],"
                 "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],"
@@ -51,6 +104,13 @@ static const gltf_test_case_t GLTF_TEST_INVALID[] = {
         .status = GLTF_ERR_UNSUPPORTED, .label = "unsupported image"
     },
     {
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],"
+                "\"images\":[{\"uri\":\"data:image/png;base64,"
+                "iVBORw0KGgoAAAANSUhEUgAAEAEAAAABCAIAAAA+gZcVAAAAI0lEQVR4nO3BAQ0AAADCoPdPbQ43"
+                "oAAAAAAAAAAAAAAAgAcDMAQAAfU3Lf4AAAAASUVORK5CYII=\"}]}",
+        .status = GLTF_ERR_LIMIT, .label = "4097 by 1 PNG exceeds the image width limit"
+    },
+    {
         .json = "{\"asset\":{\"version\":\"2.0\"},\"images\":[{\"uri\":\"pair.bin\"}],"
                 "\"nodes\":[{}]}",
         .status = GLTF_ERR_FILE, .label = "memory import never opens external images"
@@ -75,6 +135,9 @@ static void test_gltf_block(void);
 /* Exercises a matrix node and 16-bit indices in the Khronos sample. */
 static void test_gltf_box(scene_t *scene);
 
+/* Imports a GLB at an odd address, as it might appear inside a packed file. */
+static void test_gltf_unaligned(void);
+
 /* Pins the Blender export's authored tangents and multi-material hierarchy. */
 static void test_gltf_marker(void);
 
@@ -91,6 +154,7 @@ void test_gltf_run(const char *dir)
     test_gltf_pair(scene);
     test_gltf_block();
     test_gltf_box(scene);
+    test_gltf_unaligned();
     test_gltf_marker();
     free(scene);
     test_gltf_failures(dir);
@@ -151,6 +215,13 @@ static void test_gltf_pair(scene_t *scene)
         return;
     gltf_info_t info = gltf_asset_info(asset);
     test_check(info.nodes == 2 && info.slots == 3 && info.meshes == 2, "split primitives");
+    const gltf_mesh_t *generated = gltf_asset_mesh(asset, 0);
+    const gltf_mesh_t *authored = gltf_asset_mesh(asset, 1);
+    test_check(generated && generated->tangents && generated->tangents[0].sign == -1 &&
+               test_near_vec(generated->tangents[0].direction, vec_make(0, 1, 0)),
+               "mirrored UVs generate a left-handed tangent frame");
+    test_check(authored && authored->tangents && authored->tangents[0].sign == -1,
+               "authored tangent retains negative handedness");
     test_check(scene_init(scene) == SCENE_OK, "clear glTF test scene");
     size_t needed = 0;
     gltf_placement_t place = { .parent = NN_NONE };
@@ -198,6 +269,11 @@ static void test_gltf_block(void)
     test_check(mesh && mesh->cpu.index_count == 36 && mesh->image == 0,
                "32-bit block indices and embedded image");
     test_check(gltf_asset_mesh(asset, 1) == NULL, "invalid primitive index");
+    const gltf_image_t *image = gltf_asset_image(asset, 0);
+    test_check(image && image->width_px == 2 && image->height_px == 2 &&
+               image->pixels && image->pixels[0] == 255 && image->pixels[1] == 170 &&
+               image->pixels[2] == 85 && image->pixels[3] == 255, "top-left block texel");
+    test_check(gltf_asset_image(asset, 1) == NULL, "invalid image index");
     gltf_asset_destroy(asset);
 }
 
@@ -224,6 +300,25 @@ static void test_gltf_box(scene_t *scene)
     }
 }
 
+static void test_gltf_unaligned(void)
+{
+    _Alignas(float) static uint8_t bytes[GLTF_TEST_BOX_CAPACITY + 1];
+    FILE *file = fopen(GLTF_TEST_BOX, "rb");
+    if (!test_check(file != NULL, "open Box bytes"))
+        return;
+    size_t size = fread(bytes + 1, 1, GLTF_TEST_BOX_CAPACITY, file);
+    bool complete = feof(file) && !ferror(file);
+    fclose(file);
+    if (!test_check(complete && size, "read complete Box bytes"))
+        return;
+    gltf_asset_t *asset = NULL;
+    gltf_status_t status = gltf_asset_create_memory(&asset, bytes + 1, size);
+    const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
+    test_check(status == GLTF_OK && mesh && mesh->cpu.index_count == 36 &&
+               mesh->cpu.vertex_count == 24, "unaligned Box imports from memory");
+    gltf_asset_destroy(asset);
+}
+
 static void test_gltf_marker(void)
 {
     gltf_asset_t *asset = NULL;
@@ -234,7 +329,7 @@ static void test_gltf_marker(void)
     test_check(info.nodes == 2 && info.meshes == 7 && info.materials == 4 && info.slots == 7,
                "Blender marker counts");
     const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
-    test_check(mesh && mesh->tangents && fabsf(mesh->tangents[0].sign) == 1,
+    test_check(mesh && mesh->tangents && mesh->tangents[0].sign == 1,
                "Blender tangent handedness");
     gltf_asset_destroy(asset);
 }
@@ -251,7 +346,10 @@ static void test_gltf_failures(const char *dir)
         gltf_asset_destroy(asset);
     }
     char path[PATH_BYTES] = {0};
-    bool written = test_path(path, dir, "missing.gltf") && test_write_text(path, GLTF_TEST_MISSING);
+    bool resolved = test_path(path, dir, "missing.gltf");
+    if (!test_check(resolved, "resolve missing-buffer fixture path"))
+        return;
+    bool written = test_write_text(path, GLTF_TEST_MISSING);
     if (!test_check(written, "write missing-buffer fixture"))
         return;
     gltf_asset_t *asset = NULL;

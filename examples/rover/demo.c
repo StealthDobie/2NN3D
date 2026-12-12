@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "demo.h"
+#include "nn3d/gltf_gpu.h"
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"

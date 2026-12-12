@@ -3,8 +3,9 @@
 #include <assert.h>
 #include <stdlib.h>
 
+#include "nn3d/gltf_gpu.h"
 #include "nn3d/mesh_gpu.h"
-#include "../core/gltf_internal.h"
+#include "../gltf_gpu_internal.h"
 
 static const uint8_t GLTF_WHITE[] = {255, 255, 255, 255};
 
@@ -40,12 +41,13 @@ void gltf_gpu_destroy(gltf_gpu_t *gpu)
 {
     if (!gpu)
         return;
+    gltf_info_t info = gltf_asset_info(gpu->asset);
     if (gpu->meshes) {
-        for (size_t i = 0; i < gpu->asset->info.meshes; i++)
+        for (size_t i = 0; i < info.meshes; i++)
             mesh_deinit(&gpu->meshes[i]);
     }
     if (gpu->images) {
-        for (size_t i = 0; i < gpu->asset->info.images; i++)
+        for (size_t i = 0; i < info.images; i++)
             texture_deinit(&gpu->images[i]);
     }
     texture_deinit(&gpu->white);
@@ -57,14 +59,14 @@ void gltf_gpu_destroy(gltf_gpu_t *gpu)
 static gltf_status_t gltf_upload_images(gltf_gpu_t *gpu)
 {
     assert(gpu && gpu->asset);
-    size_t count = gpu->asset->info.images;
+    size_t count = gltf_asset_info(gpu->asset).images;
     if (!count)
         return GLTF_OK;
     gpu->images = calloc(count, sizeof(*gpu->images));
     if (!gpu->images)
         return GLTF_ERR_ALLOC;
     for (size_t i = 0; i < count; i++) {
-        const gltf_image_t *image = &gpu->asset->images[i];
+        const gltf_image_t *image = gltf_asset_image(gpu->asset, i);
         texture_status_t status = texture_upload_rgba(&gpu->images[i], image->pixels,
                                                       image->width_px, image->height_px);
         if (status != TEXTURE_OK)
@@ -76,7 +78,7 @@ static gltf_status_t gltf_upload_images(gltf_gpu_t *gpu)
 static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu)
 {
     assert(gpu && gpu->asset);
-    size_t count = gpu->asset->info.meshes;
+    size_t count = gltf_asset_info(gpu->asset).meshes;
     if (!count)
         return GLTF_OK;
     gpu->meshes = calloc(count, sizeof(*gpu->meshes));
@@ -84,12 +86,14 @@ static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu)
         return GLTF_ERR_ALLOC;
     bool needs_white = false;
     for (size_t i = 0; i < count; i++) {
-        const gltf_mesh_t *part = &gpu->asset->meshes[i];
-        if (mesh_upload(&gpu->meshes[i], &part->cpu) != MESH_OK)
+        const gltf_mesh_t *part = gltf_asset_mesh(gpu->asset, i);
+        mesh_status_t status = mesh_upload(&gpu->meshes[i], &part->cpu);
+        if (status != MESH_OK)
             return GLTF_ERR_UPLOAD;
         needs_white |= nn_is_none(part->image);
     }
-    if (needs_white && texture_upload_rgba(&gpu->white, GLTF_WHITE, 1, 1) != TEXTURE_OK)
-        return GLTF_ERR_UPLOAD;
-    return GLTF_OK;
+    if (!needs_white)
+        return GLTF_OK;
+    texture_status_t status = texture_upload_rgba(&gpu->white, GLTF_WHITE, 1, 1);
+    return status == TEXTURE_OK ? GLTF_OK : GLTF_ERR_UPLOAD;
 }

@@ -118,7 +118,8 @@ The engine includes built-in shaders. Use `shader_build` or `shader_build_files`
 [gltf.h](include/nn3d/gltf.h) imports static glTF 2.0 triangle meshes with opaque base
 colours and optional PNG or JPEG textures. Use `gltf_asset_create` for a local `.gltf` or
 `.glb` and its relative files. Use `gltf_asset_create_memory` for self-contained bytes.
-Both paths work headlessly. Inspect the primitive arrays with `gltf_asset_mesh`.
+Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA pixels with
+`gltf_asset_image`. For rendering, include [gltf_gpu.h](include/nn3d/gltf_gpu.h).
 
 1. With a graphics context current, call `gltf_gpu_create` once per asset. Skip this step
    for a headless scene.

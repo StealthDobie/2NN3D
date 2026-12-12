@@ -2,15 +2,10 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "gltf_import.h"
 #include "stb_image.h"
-
-typedef struct {
-    const char *path;
-    const uint8_t *bytes;
-    size_t size;
-} gltf_source_t;
 
 /* Deviation: cgltf's allocator callbacks take an untyped context. Charge all parser
  * allocations, including temporary tokens, to one budget for the duration of a load. */
@@ -31,6 +26,9 @@ static gltf_status_t gltf_parse(cgltf_data **out, gltf_source_t source, size_t *
 
 /* Fills a zeroed asset. The caller destroys partial results on failure. */
 static gltf_status_t gltf_import(gltf_asset_t *asset, cgltf_data *data, const char *path);
+
+/* Makes an aligned copy only when the first buffer borrows unaligned GLB bytes. */
+static gltf_status_t gltf_align_bin(cgltf_data *data);
 
 gltf_status_t gltf_asset_create(gltf_asset_t **out, const char *path)
 {
@@ -54,6 +52,13 @@ const gltf_mesh_t *gltf_asset_mesh(const gltf_asset_t *asset, size_t index)
     return &asset->meshes[index];
 }
 
+const gltf_image_t *gltf_asset_image(const gltf_asset_t *asset, size_t index)
+{
+    if (!asset || index >= asset->info.images)
+        return NULL;
+    return &asset->images[index];
+}
+
 void gltf_asset_destroy(gltf_asset_t *asset)
 {
     if (!asset)
@@ -70,13 +75,21 @@ void gltf_asset_destroy(gltf_asset_t *asset)
     free(asset);
 }
 
+gltf_status_t gltf_charge_bytes(size_t *remaining, size_t count, size_t stride)
+{
+    assert(remaining && stride);
+    if (count > *remaining / stride)
+        return GLTF_ERR_LIMIT;
+    *remaining -= count * stride;
+    return GLTF_OK;
+}
+
 static void *gltf_allocate(void *context, cgltf_size size)
 {
     assert(context != NULL);
-    size_t *remaining = context;
-    if (size > *remaining)
+    gltf_status_t status = gltf_charge_bytes(context, size, 1);
+    if (status != GLTF_OK)
         return NULL;
-    *remaining -= size;
     return malloc(size ? size : 1);
 }
 
@@ -101,7 +114,10 @@ static gltf_status_t gltf_load(gltf_asset_t **out, gltf_source_t source)
     if (status != GLTF_OK)
         return status;
     gltf_asset_t *asset = calloc(1, sizeof(*asset));
-    status = asset ? gltf_import(asset, data, source.path) : GLTF_ERR_ALLOC;
+    if (asset)
+        status = gltf_import(asset, data, source.path);
+    else
+        status = GLTF_ERR_ALLOC;
     cgltf_free(data);
     if (status == GLTF_OK)
         *out = asset;
@@ -115,8 +131,11 @@ static gltf_status_t gltf_parse(cgltf_data **out, gltf_source_t source, size_t *
     assert(out && remaining);
     cgltf_options options = { .memory = GLTF_MEMORY };
     options.memory.user_data = remaining;
-    cgltf_result result = source.path ? cgltf_parse_file(&options, source.path, out) :
-                          cgltf_parse(&options, source.bytes, source.size, out);
+    cgltf_result result;
+    if (source.path)
+        result = cgltf_parse_file(&options, source.path, out);
+    else
+        result = cgltf_parse(&options, source.bytes, source.size, out);
     if (result == cgltf_result_file_not_found || result == cgltf_result_io_error)
         return GLTF_ERR_FILE;
     if (result == cgltf_result_out_of_memory)
@@ -127,7 +146,9 @@ static gltf_status_t gltf_parse(cgltf_data **out, gltf_source_t source, size_t *
 static gltf_status_t gltf_import(gltf_asset_t *asset, cgltf_data *data, const char *path)
 {
     assert(asset && data);
-    GLTF_TRY(gltf_validate(data));
+    gltf_status_t status = gltf_validate(data);
+    if (status != GLTF_OK)
+        return status;
     cgltf_options options = { .memory = data->memory };
     cgltf_result result = cgltf_load_buffers(&options, data, path);
     if (result == cgltf_result_out_of_memory)
@@ -138,8 +159,34 @@ static gltf_status_t gltf_import(gltf_asset_t *asset, cgltf_data *data, const ch
         if (!data->buffers[i].data)
             return GLTF_ERR_FILE;
     }
+    status = gltf_align_bin(data);
+    if (status != GLTF_OK)
+        return status;
     asset->info.materials = data->materials_count;
-    GLTF_TRY(gltf_read_nodes(asset, data));
-    GLTF_TRY(gltf_read_meshes(asset, data));
+    status = gltf_read_nodes(asset, data);
+    if (status != GLTF_OK)
+        return status;
+    status = gltf_read_meshes(asset, data);
+    if (status != GLTF_OK)
+        return status;
     return gltf_read_images(asset, data, path);
+}
+
+static gltf_status_t gltf_align_bin(cgltf_data *data)
+{
+    assert(data);
+    if (!data->buffers_count || !data->bin || (uintptr_t)data->bin % _Alignof(float) == 0)
+        return GLTF_OK;
+    cgltf_buffer *buffer = &data->buffers[0];
+    if (buffer->data != data->bin)
+        return GLTF_OK;
+    /* cgltf_load_buffers checked the declared byte count against the BIN chunk.
+     * Transfer the copy to the document so cgltf_free releases it on every exit. */
+    void *copy = gltf_allocate(data->memory.user_data, buffer->size);
+    if (!copy)
+        return GLTF_ERR_ALLOC;
+    memcpy(copy, buffer->data, buffer->size);
+    buffer->data = copy;
+    buffer->data_free_method = cgltf_data_free_method_memory_free;
+    return GLTF_OK;
 }

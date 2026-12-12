@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "gltf_import.h"
+#include "../gltf_gpu_internal.h"
 
 typedef struct {
     const cgltf_node *source;
@@ -20,33 +21,38 @@ typedef struct {
 } gltf_stage_t;
 
 /* Seeds the queue with the selected scene's roots, or every root for a scene-less file. */
-static gltf_status_t gltf_roots(gltf_visit_t *queue, size_t *out_count, const cgltf_data *data);
+static gltf_status_t gltf_queue_roots(gltf_visit_t *queue, size_t *out_count,
+                                      const cgltf_data *data);
 
 /* Traverses a validated forest in breadth-first order. */
 static gltf_status_t gltf_walk(gltf_asset_t *asset, gltf_visit_t *queue, const cgltf_data *data,
                                const size_t *first);
 
 /* Records one transform with its span of mesh primitives. */
-static gltf_status_t gltf_transform(gltf_node_t *out, gltf_visit_t visit, const cgltf_data *data,
-                                    const size_t *first);
+static gltf_status_t gltf_read_transform(gltf_node_t *out, gltf_visit_t visit,
+                                         const cgltf_data *data, const size_t *first);
 
 /* Retains editable TRS channels for nodes without an authored matrix. */
 static gltf_status_t gltf_read_pose(gltf_node_t *out, const cgltf_node *node);
+
+/* Copies a finite column-major transform without decomposition. */
+static gltf_status_t gltf_read_matrix(gltf_node_t *out, const cgltf_node *node);
 
 /* Inserts each transform after its parent. Slots stay live throughout this append-only pass. */
 static gltf_status_t gltf_populate(gltf_stage_t *stage);
 
 /* Allocates one slot, translating capacity errors separately. */
-static gltf_status_t gltf_slot(scene_t *scene, size_t *out, size_t parent);
+static gltf_status_t gltf_add_slot(scene_t *scene, size_t *out, size_t parent);
 
 /* Sets the local pose without decomposing or transposing a supplied matrix. */
 static gltf_status_t gltf_set_pose(scene_t *scene, size_t slot, const gltf_node_t *node);
 
 /* Places the first primitive on the node itself, then adds identity children for the rest. */
-static gltf_status_t gltf_surfaces(gltf_stage_t *stage, const gltf_node_t *node, size_t slot);
+static gltf_status_t gltf_attach_surfaces(gltf_stage_t *stage, const gltf_node_t *node,
+                                          size_t slot);
 
 /* Binds one material, borrowing handles only for an uploaded instance. */
-static gltf_status_t gltf_surface(gltf_stage_t *stage, size_t slot, size_t mesh);
+static gltf_status_t gltf_attach_surface(gltf_stage_t *stage, size_t slot, size_t mesh);
 
 gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asset_t *asset,
                              gltf_placement_t placement)
@@ -95,7 +101,8 @@ gltf_status_t gltf_read_nodes(gltf_asset_t *asset, const cgltf_data *data)
     return status;
 }
 
-static gltf_status_t gltf_roots(gltf_visit_t *queue, size_t *out_count, const cgltf_data *data)
+static gltf_status_t gltf_queue_roots(gltf_visit_t *queue, size_t *out_count,
+                                      const cgltf_data *data)
 {
     assert(queue && out_count && data);
     const cgltf_scene *scene = data->scene;
@@ -109,7 +116,8 @@ static gltf_status_t gltf_roots(gltf_visit_t *queue, size_t *out_count, const cg
             continue;
         if (count >= data->nodes_count)
             return GLTF_ERR_FORMAT;
-        queue[count++] = (gltf_visit_t){ .source = node, .parent = NN_NONE };
+        queue[count] = (gltf_visit_t){ .source = node, .parent = NN_NONE };
+        count++;
     }
     *out_count = count;
     return count ? GLTF_OK : GLTF_ERR_FORMAT;
@@ -120,23 +128,24 @@ static gltf_status_t gltf_walk(gltf_asset_t *asset, gltf_visit_t *queue, const c
 {
     assert(asset && queue && data && first);
     size_t count = 0;
-    GLTF_TRY(gltf_roots(queue, &count, data));
+    GLTF_TRY(gltf_queue_roots(queue, &count, data));
     for (size_t i = 0; i < count; i++) {
         gltf_node_t *node = &asset->nodes[i];
-        GLTF_TRY(gltf_transform(node, queue[i], data, first));
+        GLTF_TRY(gltf_read_transform(node, queue[i], data, first));
         asset->info.slots += node->mesh_count ? node->mesh_count : 1;
         const cgltf_node *source = queue[i].source;
         if (source->children_count > data->nodes_count - count)
             return GLTF_ERR_FORMAT;
         for (size_t j = 0; j < source->children_count; j++)
-            queue[count++] = (gltf_visit_t){ .source = source->children[j], .parent = i };
+            queue[count + j] = (gltf_visit_t){ .source = source->children[j], .parent = i };
+        count += source->children_count;
     }
     asset->info.nodes = count;
     return GLTF_OK;
 }
 
-static gltf_status_t gltf_transform(gltf_node_t *out, gltf_visit_t visit, const cgltf_data *data,
-                                    const size_t *first)
+static gltf_status_t gltf_read_transform(gltf_node_t *out, gltf_visit_t visit,
+                                         const cgltf_data *data, const size_t *first)
 {
     assert(out && visit.source && data && first);
     const cgltf_node *node = visit.source;
@@ -155,15 +164,8 @@ static gltf_status_t gltf_transform(gltf_node_t *out, gltf_visit_t visit, const 
 static gltf_status_t gltf_read_pose(gltf_node_t *out, const cgltf_node *node)
 {
     assert(out && node);
-    if (node->has_matrix) {
-        out->pose = SCENE_POSE_MANUAL;
-        memcpy(out->matrix.m, node->matrix, sizeof(out->matrix.m));
-        for (size_t i = 0; i < MAT_FLOATS; i++) {
-            if (!isfinite(out->matrix.m[i]))
-                return GLTF_ERR_FORMAT;
-        }
-        return GLTF_OK;
-    }
+    if (node->has_matrix)
+        return gltf_read_matrix(out, node);
     out->pose = SCENE_POSE_TRS;
     const float *p = node->translation;
     const float *s = node->scale;
@@ -175,8 +177,21 @@ static gltf_status_t gltf_read_pose(gltf_node_t *out, const cgltf_node *node)
     out->position = vec_make(p[0], p[1], p[GLTF_Z]);
     out->scale = vec_make(s[0], s[1], s[GLTF_Z]);
     quat_t rotation = { .imaginary = {q[0], q[1], q[GLTF_Z]}, .w = q[GLTF_W] };
-    if (quat_normalize(&out->rotation, rotation) != QUAT_OK)
+    quat_status_t status = quat_normalize(&out->rotation, rotation);
+    if (status != QUAT_OK)
         return GLTF_ERR_FORMAT;
+    return GLTF_OK;
+}
+
+static gltf_status_t gltf_read_matrix(gltf_node_t *out, const cgltf_node *node)
+{
+    assert(out && node && node->has_matrix);
+    for (size_t i = 0; i < MAT_FLOATS; i++) {
+        if (!isfinite(node->matrix[i]))
+            return GLTF_ERR_FORMAT;
+    }
+    out->pose = SCENE_POSE_MANUAL;
+    memcpy(out->matrix.m, node->matrix, sizeof(out->matrix.m));
     return GLTF_OK;
 }
 
@@ -187,14 +202,14 @@ static gltf_status_t gltf_populate(gltf_stage_t *stage)
         const gltf_node_t *node = &stage->asset->nodes[i];
         size_t parent = nn_is_none(node->parent) ? stage->placement.parent :
                         stage->slots[node->parent];
-        GLTF_TRY(gltf_slot(&stage->scene, &stage->slots[i], parent));
+        GLTF_TRY(gltf_add_slot(&stage->scene, &stage->slots[i], parent));
         GLTF_TRY(gltf_set_pose(&stage->scene, stage->slots[i], node));
-        GLTF_TRY(gltf_surfaces(stage, node, stage->slots[i]));
+        GLTF_TRY(gltf_attach_surfaces(stage, node, stage->slots[i]));
     }
     return GLTF_OK;
 }
 
-static gltf_status_t gltf_slot(scene_t *scene, size_t *out, size_t parent)
+static gltf_status_t gltf_add_slot(scene_t *scene, size_t *out, size_t parent)
 {
     assert(scene && out);
     scene_status_t status = scene_add(scene, out, parent);
@@ -210,36 +225,40 @@ static gltf_status_t gltf_set_pose(scene_t *scene, size_t slot, const gltf_node_
         scene_status_t status = scene_set_local(scene, slot, node->matrix);
         return status == SCENE_OK ? GLTF_OK : GLTF_ERR_SCENE;
     }
-    if (scene_set_position(scene, slot, node->position) != SCENE_OK ||
-        scene_set_rotation(scene, slot, node->rotation) != SCENE_OK ||
-        scene_set_scale(scene, slot, node->scale) != SCENE_OK)
+    scene_status_t status = scene_set_position(scene, slot, node->position);
+    if (status != SCENE_OK)
         return GLTF_ERR_SCENE;
-    return GLTF_OK;
+    status = scene_set_rotation(scene, slot, node->rotation);
+    if (status != SCENE_OK)
+        return GLTF_ERR_SCENE;
+    status = scene_set_scale(scene, slot, node->scale);
+    return status == SCENE_OK ? GLTF_OK : GLTF_ERR_SCENE;
 }
 
-static gltf_status_t gltf_surfaces(gltf_stage_t *stage, const gltf_node_t *node, size_t slot)
+static gltf_status_t gltf_attach_surfaces(gltf_stage_t *stage, const gltf_node_t *node,
+                                          size_t slot)
 {
     assert(stage && node);
     for (size_t i = 0; i < node->mesh_count; i++) {
         size_t surface = slot;
         if (i)
-            GLTF_TRY(gltf_slot(&stage->scene, &surface, slot));
-        GLTF_TRY(gltf_surface(stage, surface, node->first_mesh + i));
+            GLTF_TRY(gltf_add_slot(&stage->scene, &surface, slot));
+        GLTF_TRY(gltf_attach_surface(stage, surface, node->first_mesh + i));
     }
     return GLTF_OK;
 }
 
-static gltf_status_t gltf_surface(gltf_stage_t *stage, size_t slot, size_t mesh)
+static gltf_status_t gltf_attach_surface(gltf_stage_t *stage, size_t slot, size_t mesh)
 {
     assert(stage && mesh < stage->asset->info.meshes);
     const gltf_mesh_t *part = &stage->asset->meshes[mesh];
-    if (scene_set_material(&stage->scene, slot, part->material) != SCENE_OK)
+    scene_status_t status = scene_set_material(&stage->scene, slot, part->material);
+    if (status != SCENE_OK)
         return GLTF_ERR_SCENE;
     const gltf_gpu_t *gpu = stage->placement.gpu;
     if (!gpu)
         return GLTF_OK;
     texture_t texture = nn_is_none(part->image) ? gpu->white : gpu->images[part->image];
-    if (scene_set_drawable(&stage->scene, slot, gpu->meshes[mesh], texture) != SCENE_OK)
-        return GLTF_ERR_SCENE;
-    return GLTF_OK;
+    status = scene_set_drawable(&stage->scene, slot, gpu->meshes[mesh], texture);
+    return status == SCENE_OK ? GLTF_OK : GLTF_ERR_SCENE;
 }
