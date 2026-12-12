@@ -4,6 +4,8 @@
 
 #include "test.h"
 
+static const float SCENE_QUARTER_TURN_RAD = 1.57079633f;
+
 /* A child's world position is its parent's plus its own offset. */
 static void test_scene_parenting(void);
 
@@ -36,11 +38,10 @@ void test_scene_run(void)
     test_scene_reuse();
 }
 
-/* Applying the normal matrix must preserve perpendicularity under scaled rotation. */
 static void test_scene_normal(void)
 {
     float normal[MAT_NORMAL_FLOATS] = {0};
-    mat4_t rotation = mat_rotate_z(1.57079633f);
+    mat4_t rotation = mat_rotate_z(SCENE_QUARTER_TURN_RAD);
     mat4_t scale = mat_scale(vec_make(2.0f, 3.0f, 4.0f));
     mat4_t model = mat_mul(rotation, scale);
     if (!test_check(mat_normal(normal, MAT_NORMAL_FLOATS, model) == MAT_OK, "normal matrix"))
