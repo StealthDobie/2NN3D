@@ -92,6 +92,9 @@ static bool render_is_chain_valid(const render_pass_t *pass);
 /* True for a finite nonnegative light component or gain. */
 static bool render_is_light_value(float value);
 
+/* True for a finite nonnegative light colour. */
+static bool render_is_light_color(vec3_t color);
+
 /* Require finite radiance after combining the sun colour and intensity. */
 static bool render_is_sun_valid(const render_env_t *env);
 
@@ -160,8 +163,12 @@ static void render_apply_material(renderer_t *renderer, const scene_material_t *
 static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
                         bool receives_shadow);
 
+/* Recover the camera origin from a validated rigid view matrix. */
+static vec3_t render_eye(mat4_t view);
+
 /* Draws every visible node under the pass's light. */
-static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
+static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
+                         vec3_t eye);
 
 /* Draws the sky cube at the far plane. */
 static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t view,
@@ -284,10 +291,11 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     render_clear(pass->env.clear_color);
     if (pass->sky != NULL)
         render_sky(renderer, pass, view, projection);
-    render_scene(renderer, pass, mat_mul(projection, view));
+    mat4_t view_proj = mat_mul(projection, view);
+    render_scene(renderer, pass, view_proj, render_eye(view));
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
-        render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
+        render_flush_lines(renderer, view_proj, pass->env.line_color);
     }
     render_post_present(renderer, pass, destination);
     return RENDER_OK;
@@ -385,8 +393,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
-        !render_is_light_value(env->sky_ambient.x) || !render_is_light_value(env->sky_ambient.y) ||
-        !render_is_light_value(env->sky_ambient.z) || !render_is_chain_valid(pass))
+        !render_is_light_color(env->sky_ambient) || !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
@@ -424,12 +431,17 @@ static bool render_is_light_value(float value)
     return isfinite(value) && value >= 0;
 }
 
+static bool render_is_light_color(vec3_t color)
+{
+    return render_is_light_value(color.x) && render_is_light_value(color.y) &&
+           render_is_light_value(color.z);
+}
+
 static bool render_is_sun_valid(const render_env_t *env)
 {
     assert(env != NULL);
     vec3_t color = env->sun_color;
-    if (!render_is_light_value(env->sun_intensity) || !render_is_light_value(color.x) ||
-        !render_is_light_value(color.y) || !render_is_light_value(color.z))
+    if (!render_is_light_value(env->sun_intensity) || !render_is_light_color(color))
         return false;
     /* Promote before the multiply so the validation itself cannot overflow. */
     double intensity = env->sun_intensity;
@@ -484,15 +496,22 @@ static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t v
     glEnable(GL_CULL_FACE);
 }
 
-static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj)
+static vec3_t render_eye(mat4_t view)
+{
+    /* The view translation is -R * eye. Forward is the negative Z column. */
+    vec3_t offset = mat_translation(view);
+    return vec_make(-vec_dot(mat_right(view), offset), -vec_dot(mat_up_axis(view), offset),
+                    vec_dot(mat_forward(view), offset));
+}
+
+static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
+                         vec3_t eye)
 {
     const scene_t *scene = pass->scene;
 
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     render_bind_program(renderer, renderer->mesh);
     render_shadow_bind(renderer, pass->env.shadow);
-    /* camera_view has already resolved and validated this binding. */
-    vec3_t eye = mat_translation(scene->nodes[pass->camera->node.slot].world);
     render_vec3(renderer->mesh_eye, eye);
     render_vec3(renderer->mesh_sky_ambient, pass->env.sky_ambient);
     render_vec3(renderer->mesh_light, pass->env.light_dir);

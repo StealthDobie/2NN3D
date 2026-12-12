@@ -45,6 +45,25 @@ typedef struct {
     uint8_t pixels[GPU_PIXELS][GPU_RGBA]; /* Bottom row first, as read from GL. */
 } gpu_frame_t;
 
+typedef struct {
+    scene_t scene;
+    camera_t camera;
+    size_t surface;
+    mesh_t mesh;
+} gpu_quad_t;
+
+/* Start a caller-owned scene with the borrowed game's camera at the origin.
+ * Supply live pointers. A scene setup failure returns GPU_ERR_SCENE. */
+gpu_status_t gpu_scene_init(scene_t *scene, camera_t *camera, const game_t *game);
+
+/* Build a white quad at z with half extents (x, y), using the borrowed game's lens.
+ * Release quad->mesh with mesh_deinit even after partial initialization. */
+gpu_status_t gpu_quad_init(gpu_quad_t *quad, const game_t *game, vec3_t shape);
+
+/* Upload a quad with optional mirrored U or reversed winding for an X reflection.
+ * The caller owns the resulting mesh. Invalid dimensions return GPU_ERR_ARG. */
+gpu_status_t gpu_quad_upload(mesh_t *out, vec3_t shape, bool mirror_u, bool reverse);
+
 struct game {
     window_t *window;
     renderer_t renderer;

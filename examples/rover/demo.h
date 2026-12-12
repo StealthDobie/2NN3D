@@ -93,6 +93,7 @@ typedef struct {
     mesh_t crate_mesh;
     mesh_t terrain_mesh;
     texture_t rover_tex;
+    scene_material_t metal_finish; /* Owns the three optional rover maps. */
     texture_t crate_tex;
     texture_t rock_tex;
     texture_t terrain_tex;

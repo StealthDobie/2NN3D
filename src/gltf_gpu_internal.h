@@ -5,8 +5,7 @@
 
 /* glTF can use one image for both colour and data. Upload once per required encoding. */
 typedef struct {
-    texture_t color;
-    texture_t data;
+    texture_t by_space[TEXTURE_SPACE_COUNT];
 } gltf_maps_t;
 
 /* An upload owns its handles. Scene placement borrows them by asset index. */

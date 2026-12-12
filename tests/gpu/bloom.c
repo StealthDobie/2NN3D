@@ -41,17 +41,12 @@ static const char GPU_BLOOM_VIGNETTE[] =
  * The post program and white source texture on game are borrowed throughout. */
 typedef struct {
     renderer_t renderer;
-    scene_t scene;
-    camera_t camera;
-    mesh_t quad;
+    gpu_quad_t quad;
     render_post_t vignette;
 } gpu_bloom_t;
 
 /* Build an isolated unlit quad fixture. Partial setup is owned by the caller. */
 static gpu_status_t gpu_bloom_init(gpu_bloom_t *fixture, const game_t *game);
-
-/* Upload one front-facing square under a fixed perspective camera. */
-static gpu_status_t gpu_bloom_upload(mesh_t *quad);
 
 /* Compare the automatic target with the forced fallback, then exercise chains. */
 static gpu_status_t gpu_bloom_run(gpu_bloom_t *fixture, game_t *game);
@@ -104,7 +99,7 @@ gpu_status_t gpu_check_bloom(game_t *game)
     gpu_status_t status = gpu_bloom_init(fixture, game);
     if (status == GPU_OK)
         status = gpu_bloom_run(fixture, game);
-    mesh_deinit(&fixture->quad);
+    mesh_deinit(&fixture->quad.mesh);
     render_post_deinit(&fixture->vignette);
     render_deinit(&fixture->renderer);
     size_t objects = fixture->renderer.target_objects;
@@ -126,50 +121,8 @@ static gpu_status_t gpu_bloom_init(gpu_bloom_t *fixture, const game_t *game)
     status = render_post_init(&fixture->vignette, GPU_BLOOM_VIGNETTE);
     if (status != RENDER_OK)
         return GPU_ERR_RENDER;
-    gpu_status_t uploaded = gpu_bloom_upload(&fixture->quad);
-    if (uploaded != GPU_OK)
-        return uploaded;
-    scene_t *scene = &fixture->scene;
-    scene_status_t result = scene_init(scene);
-    if (result != SCENE_OK)
-        return GPU_ERR_SCENE;
-    size_t eye = NN_NONE;
-    result = scene_add(scene, &eye, NN_NONE);
-    if (result != SCENE_OK)
-        return GPU_ERR_SCENE;
-    fixture->camera = game->camera;
-    result = scene_capture_ref(scene, &fixture->camera.node, eye);
-    if (result != SCENE_OK)
-        return GPU_ERR_SCENE;
-    size_t node = NN_NONE;
-    result = scene_add(scene, &node, NN_NONE);
-    if (result != SCENE_OK)
-        return GPU_ERR_SCENE;
-    result = scene_set_drawable(scene, node, fixture->quad, game->white);
-    if (result != SCENE_OK)
-        return GPU_ERR_SCENE;
-    scene_update(scene);
-    return GPU_OK;
-}
-
-static gpu_status_t gpu_bloom_upload(mesh_t *quad)
-{
-    assert(quad != NULL);
-    mesh_vertex_t vertices[] = {
-        {.px = -0.1f, .py = -0.1f, .pz = -3, .nz = 1},
-        {.px =  0.1f, .py = -0.1f, .pz = -3, .nz = 1, .u = 1},
-        {.px =  0.1f, .py =  0.1f, .pz = -3, .nz = 1, .u = 1, .v = 1},
-        {.px = -0.1f, .py =  0.1f, .pz = -3, .nz = 1, .v = 1}
-    };
-    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    mesh_cpu_t cpu = {
-        .vertices = vertices, .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
-        .indices = indices, .index_count = sizeof(indices) / sizeof(indices[0])
-    };
-    if (mesh_cpu_tangents(&cpu) != MESH_OK)
-        return GPU_ERR_ASSET;
-    mesh_status_t status = mesh_upload(quad, &cpu);
-    return status == MESH_OK ? GPU_OK : GPU_ERR_ASSET;
+    const vec3_t shape = {0.1f, 0.1f, -3};
+    return gpu_quad_init(&fixture->quad, game, shape);
 }
 
 static gpu_status_t gpu_bloom_run(gpu_bloom_t *fixture, game_t *game)
@@ -177,7 +130,7 @@ static gpu_status_t gpu_bloom_run(gpu_bloom_t *fixture, game_t *game)
     assert(fixture != NULL && game != NULL);
     renderer_t *renderer = &fixture->renderer;
     render_pass_t pass = {
-        .scene = &fixture->scene, .camera = &fixture->camera,
+        .scene = &fixture->quad.scene, .camera = &fixture->quad.camera,
         .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT, .force_rgba8 = true,
         .env = {.light_dir = {.z = -1}, .ambient = 8, .exposure = 1}
     };

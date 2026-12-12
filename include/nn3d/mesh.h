@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum { MESH_TRIANGLE_CORNERS = 3 };
+
 typedef enum {
     MESH_OK = 0,
     MESH_ERR_ARG = -1,

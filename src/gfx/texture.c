@@ -17,8 +17,7 @@ enum {
     /* Shared EXT and ARB tokens, absent from some core headers. */
     TEXTURE_ANISOTROPY = 0x84FE,
     TEXTURE_ANISOTROPY_LIMIT = 0x84FF,
-    TEXTURE_MAX_DIM_PX = 4096,
-    TEXTURE_CHANNELS = 4
+    TEXTURE_MAX_DIM_PX = 4096
 };
 
 typedef struct {

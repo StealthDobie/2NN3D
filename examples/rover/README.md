@@ -41,9 +41,11 @@ four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4
 with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
 unavailable. The next press restores the original view.
 
-Press **M** to switch the rover to a GGX metal with roughness 0.32. Orbit the camera
-to move the highlight across the body. The blue tint in shadow comes from the sky
-colour. Press **M** again to restore the original finish.
+Press **M** to see the metal finish. Orbit the camera to catch highlights on the
+raised edges of the blue panels. A normal map shapes those edges. A packed map
+alternates polished and rough metal and keeps the yellow stripe painted. Three
+amber bars use an emissive map and stay lit in shadow. Press **M** again to
+restore the original finish.
 
 ## Movement practice
 

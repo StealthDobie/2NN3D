@@ -51,6 +51,65 @@ static gpu_status_t gpu_add_ground(game_t *game);
 /* Places a free camera looking at the block from above the near end of the slope. */
 static gpu_status_t gpu_place_camera(game_t *game);
 
+gpu_status_t gpu_scene_init(scene_t *scene, camera_t *camera, const game_t *game)
+{
+    if (!scene || !camera || !game)
+        return GPU_ERR_ARG;
+    *camera = game->camera;
+    size_t eye = NN_NONE;
+    if (scene_init(scene) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_add(scene, &eye, NN_NONE) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_capture_ref(scene, &camera->node, eye) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    return GPU_OK;
+}
+
+gpu_status_t gpu_quad_init(gpu_quad_t *quad, const game_t *game, vec3_t shape)
+{
+    if (!quad || !game)
+        return GPU_ERR_ARG;
+    gpu_status_t status = gpu_quad_upload(&quad->mesh, shape, false, false);
+    if (status != GPU_OK)
+        return status;
+    scene_t *scene = &quad->scene;
+    status = gpu_scene_init(scene, &quad->camera, game);
+    if (status != GPU_OK)
+        return status;
+    if (scene_add(scene, &quad->surface, NN_NONE) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_set_drawable(scene, quad->surface, quad->mesh, game->white) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    return GPU_OK;
+}
+
+gpu_status_t gpu_quad_upload(mesh_t *out, vec3_t shape, bool mirror_u, bool reverse)
+{
+    if (!out || !(shape.x > 0 && shape.y > 0 && shape.z < 0))
+        return GPU_ERR_ARG;
+    float left = mirror_u ? 1 : 0;
+    float right = 1 - left;
+    mesh_vertex_t vertices[] = {
+        {.px = -shape.x, .py = -shape.y, .pz = shape.z, .nz = 1, .u = left},
+        {.px =  shape.x, .py = -shape.y, .pz = shape.z, .nz = 1, .u = right},
+        {.px =  shape.x, .py =  shape.y, .pz = shape.z, .nz = 1, .u = right, .v = 1},
+        {.px = -shape.x, .py =  shape.y, .pz = shape.z, .nz = 1, .u = left, .v = 1}
+    };
+    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    uint32_t reversed[] = {0, 2, 1, 0, 3, 2};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
+        .indices = reverse ? reversed : indices,
+        .index_count = sizeof(indices) / sizeof(indices[0])
+    };
+    if (mesh_cpu_tangents(&cpu) != MESH_OK)
+        return GPU_ERR_ASSET;
+    mesh_status_t status = mesh_upload(out, &cpu);
+    return status == MESH_OK ? GPU_OK : GPU_ERR_ASSET;
+}
+
 gpu_status_t gpu_fixture_init(game_t *game)
 {
     if (game == NULL)

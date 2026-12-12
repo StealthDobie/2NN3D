@@ -1,46 +1,59 @@
 /* Controlled GGX samples on a front-facing plane and one authored texture set. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "gpu.h"
+#include "nn3d/color.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/mesh_gpu.h"
 
 enum {
-    CENTER = GPU_WIDTH * (GPU_HEIGHT / 2) + GPU_WIDTH / 2,
-    AWAY = CENTER + 112,
-    LAMBERT_TOLERANCE = 4,
-    LAMBERT_MIN = 186,
-    LAMBERT_MAX = 189,
-    HALF_LINEAR = 188,
-    QUARTER_LINEAR = 137,
-    TRIANGLE_SLOTS = 2,
-    MIN_AUTHORED_PIXELS = 1000
+    MATERIAL_CENTER = GPU_WIDTH * (GPU_HEIGHT / 2) + GPU_WIDTH / 2,
+    MATERIAL_OFFSET = 112,
+    MATERIAL_AWAY = MATERIAL_CENTER + MATERIAL_OFFSET,
+    MATERIAL_TILT_PX = 39,
+    MATERIAL_REFERENCE_TOLERANCE = 2,
+    MATERIAL_LAMBERT_TOLERANCE = 4,
+    MATERIAL_LAMBERT_MIN = 186,
+    MATERIAL_LAMBERT_MAX = 189,
+    MATERIAL_HALF_LINEAR = 188,
+    MATERIAL_QUARTER_LINEAR = 137,
+    MATERIAL_TRIANGLE_SLOTS = 2,
+    MATERIAL_MIN_AUTHORED_PIXELS = 1000
 };
 
 static const float MATERIAL_POLISHED = 0.2f;
+static const float MATERIAL_F0 = 0.04f;
+static const float MATERIAL_HALF = 0.5f;
+static const float MATERIAL_REFERENCE_LIGHT = 24;
+static const float MATERIAL_BYTE = 255;
+static const vec3_t MATERIAL_GRAZING = {-1, 0, -0.2f};
+static const scene_material_t MATERIAL_REFERENCE = {
+    .ggx = true, .tint = {0.06f, 0.06f, 0.06f}, .metallic = 0.4f, .roughness = 0.45f
+};
 
 enum {
-    FLAT,
-    TILTED,
-    SMOOTH,
-    DIELECTRIC,
-    GENERATED,
-    BASE = GENERATED,
-    PACKED,
-    NORMAL,
-    MAPS
+    MATERIAL_FLAT,
+    MATERIAL_TILT_X,
+    MATERIAL_TILT_Y,
+    MATERIAL_SMOOTH,
+    MATERIAL_DIELECTRIC,
+    MATERIAL_GENERATED,
+    MATERIAL_BASE = MATERIAL_GENERATED,
+    MATERIAL_PACKED,
+    MATERIAL_NORMAL,
+    MATERIAL_MAPS
 };
 
 typedef struct {
-    scene_t scene;
-    camera_t camera;
-    size_t surface;
-    mesh_t quad;
-    texture_t maps[MAPS];
+    gpu_quad_t quad;
+    mesh_t mirrored;
+    mesh_t reflected;
+    texture_t maps[MATERIAL_MAPS];
     gltf_asset_t *triangle;
     gltf_gpu_t *upload;
     render_pass_t pass;
@@ -48,9 +61,6 @@ typedef struct {
 
 /* Set up the fixture once and compare the standard and forced RGBA8 paths. */
 static gpu_status_t material_check_paths(material_test_t *test, game_t *game);
-
-/* Assemble a unit-facing quad and compute its tangent frame before upload. */
-static bool material_build_plane(mesh_t *out_plane);
 
 /* Build the front-facing plane and its camera. The caller releases partial resources. */
 static bool material_init(material_test_t *test, game_t *game);
@@ -73,6 +83,18 @@ static bool material_is_bounded(const gpu_frame_t *sample, const gpu_frame_t *re
 
 /* Compare smooth and rough metals, normal decoding and both packed channels. */
 static bool material_check_direct(material_test_t *test, game_t *game);
+
+/* Check the side of each highlight on standard, mirrored-UV and reflected planes. */
+static bool material_check_directions(material_test_t *test, game_t *game);
+
+/* Read both axes on a borrowed quad. A negative scale reverses model handedness. */
+static bool material_check_axes(material_test_t *test, game_t *game, mesh_t mesh, float scale_x);
+
+/* Evaluate the red channel at the centre of the off-axis pixel using the camera lens. */
+static int material_reference_code(float fov_y_rad, float exposure);
+
+/* Check an unclipped grazing sample before restoring the original light. */
+static bool material_check_reference(material_test_t *test, game_t *game);
 
 /* Compare the authored base texture with and without its packed and normal maps. */
 static bool material_check_authored(material_test_t *test, game_t *game);
@@ -100,9 +122,11 @@ gpu_status_t gpu_check_material(game_t *game)
     gpu_status_t status = material_check_paths(test, game);
     gltf_gpu_destroy(test->upload);
     gltf_asset_destroy(test->triangle);
-    for (size_t i = 0; i < MAPS; i++)
+    for (size_t i = 0; i < MATERIAL_MAPS; i++)
         texture_deinit(&test->maps[i]);
-    mesh_deinit(&test->quad);
+    mesh_deinit(&test->reflected);
+    mesh_deinit(&test->mirrored);
+    mesh_deinit(&test->quad.mesh);
     free(test);
     if (!render_device_is_ok())
         return GPU_ERR_RENDER;
@@ -125,52 +149,27 @@ static gpu_status_t material_check_paths(material_test_t *test, game_t *game)
     if (!material_check_direct(test, game))
         return GPU_ERR_PICTURE;
     test->pass.force_rgba8 = false;
+    if (!material_check_directions(test, game))
+        return GPU_ERR_PICTURE;
     if (!material_check_indirect(test, game))
         return GPU_ERR_PICTURE;
     return material_check_import(test, game);
 }
 
-static bool material_build_plane(mesh_t *out_plane)
-{
-    assert(out_plane != NULL);
-    mesh_vertex_t vertices[] = {
-        {.px = -2, .py = -1, .pz = -3, .nz = 1},
-        {.px =  2, .py = -1, .pz = -3, .nz = 1, .u = 1},
-        {.px =  2, .py =  1, .pz = -3, .nz = 1, .u = 1, .v = 1},
-        {.px = -2, .py =  1, .pz = -3, .nz = 1, .v = 1}
-    };
-    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    mesh_cpu_t cpu = {
-        .vertices = vertices, .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
-        .indices = indices, .index_count = sizeof(indices) / sizeof(indices[0])
-    };
-    if (mesh_cpu_tangents(&cpu) != MESH_OK)
-        return false;
-    return mesh_upload(out_plane, &cpu) == MESH_OK;
-}
-
 static bool material_init(material_test_t *test, game_t *game)
 {
     assert(test != NULL && game != NULL);
-    if (!material_build_plane(&test->quad))
+    const vec3_t shape = {2, 1, -3};
+    if (gpu_quad_init(&test->quad, game, shape) != GPU_OK)
         return false;
-    test->camera = game->camera;
-    scene_t *scene = &test->scene;
-    size_t eye = 0;
-    if (scene_init(scene) != SCENE_OK)
+    if (gpu_quad_upload(&test->mirrored, shape, true, false) != GPU_OK)
         return false;
-    if (scene_add(scene, &eye, NN_NONE) != SCENE_OK)
+    /* Reverse winding before reflecting X so the test stays front-facing. */
+    if (gpu_quad_upload(&test->reflected, shape, false, true) != GPU_OK)
         return false;
-    if (scene_capture_ref(scene, &test->camera.node, eye) != SCENE_OK)
-        return false;
-    if (scene_add(scene, &test->surface, NN_NONE) != SCENE_OK)
-        return false;
-    if (scene_set_drawable(scene, test->surface, test->quad, game->white) != SCENE_OK)
-        return false;
-    scene_update(scene);
     /* Half exposure keeps the white Lambert reference below display clipping. */
     test->pass = (render_pass_t){
-        .scene = scene, .camera = &test->camera,
+        .scene = &test->quad.scene, .camera = &test->quad.camera,
         .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
         .env = {.light_dir = {0, 0, -1}, .sun_color = {1, 1, 1}, .sun_intensity = 1,
                 .exposure = 0.5f, .tone = RENDER_TONE_NONE}
@@ -181,26 +180,28 @@ static bool material_init(material_test_t *test, game_t *game)
 static bool material_load_maps(material_test_t *test)
 {
     assert(test != NULL);
-    static const uint8_t pixels[GENERATED][GPU_RGBA] = {
-        [FLAT] = {128, 128, 255, 255}, [TILTED] = {204, 128, 230, 255},
-        [SMOOTH] = {37, 51, 255, 255}, [DIELECTRIC] = {11, 255, 0, 255}
+    static const uint8_t pixels[MATERIAL_GENERATED][GPU_RGBA] = {
+        [MATERIAL_FLAT] = {128, 128, 255, 255},
+        [MATERIAL_TILT_X] = {141, 128, 254, 255},
+        [MATERIAL_TILT_Y] = {128, 141, 254, 255},
+        [MATERIAL_SMOOTH] = {37, 51, 255, 255}, [MATERIAL_DIELECTRIC] = {11, 255, 0, 255}
     };
     static const char *const files[] = {
         "assets/ToyCar/ToyCar_basecolor.png",
         "assets/ToyCar/ToyCar_occlusion_roughness_metallic.png",
         "assets/ToyCar/ToyCar_normal.png"
     };
-    for (size_t i = 0; i < GENERATED; i++) {
+    for (size_t i = 0; i < MATERIAL_GENERATED; i++) {
         texture_rgba8_t texel = {
             .pixels = pixels[i], .bytes = sizeof(pixels[i]), .width_px = 1, .height_px = 1
         };
         if (texture_upload_rgba(&test->maps[i], texel, TEXTURE_LINEAR) != TEXTURE_OK)
             return false;
     }
-    for (size_t i = BASE; i < MAPS; i++) {
+    for (size_t i = MATERIAL_BASE; i < MATERIAL_MAPS; i++) {
         char path[PATH_BYTES] = {0};
-        texture_space_t space = i == BASE ? TEXTURE_SRGB : TEXTURE_LINEAR;
-        if (gpu_asset_path(path, sizeof(path), files[i - BASE]) != GPU_OK)
+        texture_space_t space = i == MATERIAL_BASE ? TEXTURE_SRGB : TEXTURE_LINEAR;
+        if (gpu_asset_path(path, sizeof(path), files[i - MATERIAL_BASE]) != GPU_OK)
             return false;
         if (texture_load_2d(&test->maps[i], path, space) != TEXTURE_OK)
             return false;
@@ -230,7 +231,7 @@ static bool material_read(material_test_t *test, renderer_t *renderer, gpu_frame
                           scene_material_t material)
 {
     assert(test != NULL && renderer != NULL && frame != NULL);
-    if (scene_set_material(&test->scene, test->surface, material) != SCENE_OK)
+    if (scene_set_material(&test->quad.scene, test->quad.surface, material) != SCENE_OK)
         return false;
     if (render_draw(renderer, &test->pass) != RENDER_OK)
         return false;
@@ -242,25 +243,25 @@ static bool material_read(material_test_t *test, renderer_t *renderer, gpu_frame
 static bool material_check_dielectric(material_test_t *test, game_t *game, int *out_rough)
 {
     assert(test != NULL && game != NULL && out_rough != NULL);
-    scene_material_t m = scene_material_default();
-    gpu_frame_t *a = &game->baseline;
-    gpu_frame_t *b = &game->candidate;
-    renderer_t *r = &game->renderer;
-    m.ggx = false;
-    if (!material_read(test, r, a, m))
+    scene_material_t material = scene_material_default();
+    gpu_frame_t *baseline = &game->baseline;
+    gpu_frame_t *candidate = &game->candidate;
+    renderer_t *renderer = &game->renderer;
+    material.ggx = false;
+    if (!material_read(test, renderer, baseline, material))
         return false;
-    m.ggx = true;
-    if (!material_read(test, r, b, m))
+    material.ggx = true;
+    if (!material_read(test, renderer, candidate, material))
         return false;
-    int lambert = a->pixels[CENTER][0];
-    int rough = b->pixels[CENTER][0];
+    int lambert = baseline->pixels[MATERIAL_CENTER][0];
+    int rough = candidate->pixels[MATERIAL_CENTER][0];
     printf("%s Lambert %d, rough dielectric %d\n",
-           r->scene_target.floating ? "RGBA16F" : "RGBA8", lambert, rough);
-    if (lambert < LAMBERT_MIN || lambert > LAMBERT_MAX ||
-        abs(rough - lambert) > LAMBERT_TOLERANCE)
+           renderer->scene_target.floating ? "RGBA16F" : "RGBA8", lambert, rough);
+    if (lambert < MATERIAL_LAMBERT_MIN || lambert > MATERIAL_LAMBERT_MAX ||
+        abs(rough - lambert) > MATERIAL_LAMBERT_TOLERANCE)
         return false;
     *out_rough = rough;
-    return material_is_bounded(b, a);
+    return material_is_bounded(candidate, baseline);
 }
 
 static bool material_is_bounded(const gpu_frame_t *sample, const gpu_frame_t *reference)
@@ -278,53 +279,156 @@ static bool material_is_bounded(const gpu_frame_t *sample, const gpu_frame_t *re
 static bool material_check_direct(material_test_t *test, game_t *game)
 {
     assert(test != NULL && game != NULL);
-    scene_material_t m = scene_material_default();
-    gpu_frame_t *a = &game->baseline;
-    gpu_frame_t *b = &game->candidate;
-    renderer_t *r = &game->renderer;
+    scene_material_t material = scene_material_default();
+    gpu_frame_t *baseline = &game->baseline;
+    gpu_frame_t *candidate = &game->candidate;
+    renderer_t *renderer = &game->renderer;
     int rough = 0;
     if (!material_check_dielectric(test, game, &rough))
         return false;
-    m.metallic = 1;
-    if (!material_read(test, r, a, m))
+    material.metallic = 1;
+    if (!material_read(test, renderer, baseline, material))
         return false;
-    m.roughness = MATERIAL_POLISHED;
-    if (!material_read(test, r, b, m))
+    material.roughness = MATERIAL_POLISHED;
+    if (!material_read(test, renderer, candidate, material))
         return false;
-    int bright = b->pixels[CENTER][0];
-    int dark = b->pixels[AWAY][0];
+    int bright = candidate->pixels[MATERIAL_CENTER][0];
+    int dark = candidate->pixels[MATERIAL_AWAY][0];
     printf("Metal rough -> smooth, mirror %d -> %d, away %d -> %d\n",
-           a->pixels[CENTER][0], bright, a->pixels[AWAY][0], dark);
-    if (bright <= a->pixels[CENTER][0] || dark >= a->pixels[AWAY][0])
+           baseline->pixels[MATERIAL_CENTER][0], bright, baseline->pixels[MATERIAL_AWAY][0], dark);
+    if (bright <= baseline->pixels[MATERIAL_CENTER][0] ||
+        dark >= baseline->pixels[MATERIAL_AWAY][0])
         return false;
-    m.normal_map = test->maps[FLAT];
-    if (!material_read(test, r, a, m) || memcmp(a, b, sizeof(*a)) != 0)
+    material.normal_map = test->maps[MATERIAL_FLAT];
+    if (!material_read(test, renderer, baseline, material))
         return false;
-    m.normal_map = test->maps[TILTED];
-    if (!material_read(test, r, a, m) || a->pixels[CENTER][0] >= bright)
+    if (memcmp(baseline, candidate, sizeof(*baseline)) != 0)
         return false;
-    printf("Flat normal byte-identical, tilted normal mirror %d\n", a->pixels[CENTER][0]);
-    m.normal_scale = 0;
-    if (!material_read(test, r, a, m) || memcmp(a, b, sizeof(*a)) != 0)
+    material.normal_map = test->maps[MATERIAL_TILT_X];
+    material.normal_scale = 0;
+    if (!material_read(test, renderer, baseline, material))
         return false;
-    return material_check_packed(test, game, rough);
+    if (memcmp(baseline, candidate, sizeof(*baseline)) != 0)
+        return false;
+    puts("PASS flat normal and zero scale byte-identical");
+    if (!material_check_packed(test, game, rough))
+        return false;
+    return material_check_reference(test, game);
+}
+
+static bool material_check_directions(material_test_t *test, game_t *game)
+{
+    assert(test && game);
+    if (!material_check_axes(test, game, test->quad.mesh, 1))
+        return false;
+    if (!material_check_axes(test, game, test->mirrored, 1))
+        return false;
+    if (!material_check_axes(test, game, test->reflected, -1))
+        return false;
+    gpu_quad_t *quad = &test->quad;
+    if (scene_set_scale(&quad->scene, quad->surface, vec_make(1, 1, 1)) != SCENE_OK)
+        return false;
+    if (scene_set_drawable(&quad->scene, quad->surface, quad->mesh, game->white) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    return true;
+}
+
+static bool material_check_axes(material_test_t *test, game_t *game, mesh_t mesh, float scale_x)
+{
+    assert(test && game);
+    gpu_quad_t *quad = &test->quad;
+    if (scene_set_scale(&quad->scene, quad->surface, vec_make(scale_x, 1, 1)) != SCENE_OK)
+        return false;
+    if (scene_set_drawable(&quad->scene, quad->surface, mesh, game->white) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    scene_material_t material = scene_material_default();
+    material.roughness = MATERIAL_POLISHED;
+    material.metallic = 1;
+    gpu_frame_t *frame = &game->candidate;
+    /* A +X tilt reflects toward a viewer on the left of the quad's centre.
+     * Mirroring U or reflecting the model across X moves that peak to the right. */
+    material.normal_map = test->maps[MATERIAL_TILT_X];
+    if (!material_read(test, &game->renderer, frame, material))
+        return false;
+    int left = frame->pixels[MATERIAL_CENTER - MATERIAL_TILT_PX][0];
+    int right = frame->pixels[MATERIAL_CENTER + MATERIAL_TILT_PX][0];
+    bool flipped = mesh.vao == test->mirrored.vao || scale_x < 0;
+    material.normal_map = test->maps[MATERIAL_TILT_Y];
+    if (!material_read(test, &game->renderer, frame, material))
+        return false;
+    int below = frame->pixels[MATERIAL_CENTER - MATERIAL_TILT_PX * GPU_WIDTH][0];
+    int above = frame->pixels[MATERIAL_CENTER + MATERIAL_TILT_PX * GPU_WIDTH][0];
+    printf("Tilt X left/right %d/%d, Y below/above %d/%d, mirror U %d, scale X %.0f\n",
+           left, right, below, above, mesh.vao == test->mirrored.vao, scale_x);
+    return below > above && (flipped ? right > left : left > right);
+}
+
+static int material_reference_code(float fov_y_rad, float exposure)
+{
+    /* For a +Z plane, pixel centres determine the view ray. The projected GGX
+     * distribution below includes pi to match the engine's Lambert light units. */
+    float focal = (float)GPU_HEIGHT * MATERIAL_HALF / tanf(fov_y_rad * MATERIAL_HALF);
+    vec3_t view = vec_normalize(vec_make(-MATERIAL_OFFSET - MATERIAL_HALF, -MATERIAL_HALF, focal));
+    vec3_t light = vec_normalize(vec_scale(MATERIAL_GRAZING, -1));
+    vec3_t halfway = vec_normalize(vec_add(view, light));
+    float alpha = MATERIAL_REFERENCE.roughness * MATERIAL_REFERENCE.roughness;
+    float alpha_sq = alpha * alpha;
+    float denominator = 1 + (alpha_sq - 1) * halfway.z * halfway.z;
+    float distribution = alpha_sq / (denominator * denominator);
+    float masking = sqrtf(1 + alpha_sq * (1 / (view.z * view.z) - 1));
+    float shadowing = sqrtf(1 + alpha_sq * (1 / (light.z * light.z) - 1));
+    float visibility = MATERIAL_HALF / (view.z * light.z * (masking + shadowing));
+    float base = MATERIAL_REFERENCE.tint.x;
+    float metal = MATERIAL_REFERENCE.metallic;
+    float f0 = MATERIAL_F0 + metal * (base - MATERIAL_F0);
+    float grazing = 1 - vec_dot(halfway, view);
+    float square = grazing * grazing;
+    float fresnel = f0 + (1 - f0) * square * square * grazing;
+    float diffuse = (1 - metal) * (1 - fresnel) * base;
+    float direct = (diffuse + distribution * visibility * fresnel) * light.z;
+    float encoded = color_linear_to_srgb(direct * MATERIAL_REFERENCE_LIGHT * exposure);
+    return (int)lroundf(MATERIAL_BYTE * encoded);
+}
+
+static bool material_check_reference(material_test_t *test, game_t *game)
+{
+    assert(test && game);
+    render_env_t original = test->pass.env;
+    test->pass.env.light_dir = MATERIAL_GRAZING;
+    test->pass.env.sun_intensity = MATERIAL_REFERENCE_LIGHT;
+    bool drawn = material_read(test, &game->renderer, &game->candidate, MATERIAL_REFERENCE);
+    test->pass.env = original;
+    if (!drawn)
+        return false;
+    float lens = test->quad.camera.cfg.lens.fov_y_rad;
+    int expected = material_reference_code(lens, original.exposure);
+    int actual = game->candidate.pixels[MATERIAL_AWAY][0];
+    printf("Unclipped GGX red, CPU %d GPU %d\n", expected, actual);
+    return actual > 0 && actual < UINT8_MAX &&
+           abs(expected - actual) <= MATERIAL_REFERENCE_TOLERANCE;
 }
 
 static bool material_check_packed(material_test_t *test, game_t *game, int rough)
 {
     assert(test != NULL && game != NULL);
-    scene_material_t m = scene_material_default();
-    gpu_frame_t *a = &game->baseline;
-    renderer_t *r = &game->renderer;
-    int bright = game->candidate.pixels[CENTER][0];
-    int dark = game->candidate.pixels[AWAY][0];
-    m.metallic = 1;
-    m.metallic_roughness = test->maps[SMOOTH];
-    if (!material_read(test, r, a, m) || abs(a->pixels[CENTER][0] - bright) > 1 ||
-        abs(a->pixels[AWAY][0] - dark) > 1)
+    scene_material_t material = scene_material_default();
+    gpu_frame_t *baseline = &game->baseline;
+    renderer_t *renderer = &game->renderer;
+    int bright = game->candidate.pixels[MATERIAL_CENTER][0];
+    int dark = game->candidate.pixels[MATERIAL_AWAY][0];
+    material.metallic = 1;
+    material.metallic_roughness = test->maps[MATERIAL_SMOOTH];
+    if (!material_read(test, renderer, baseline, material))
         return false;
-    m.metallic_roughness = test->maps[DIELECTRIC];
-    if (!material_read(test, r, a, m) || abs(a->pixels[CENTER][0] - rough) > 1)
+    if (abs(baseline->pixels[MATERIAL_CENTER][0] - bright) > 1 ||
+        abs(baseline->pixels[MATERIAL_AWAY][0] - dark) > 1)
+        return false;
+    material.metallic_roughness = test->maps[MATERIAL_DIELECTRIC];
+    if (!material_read(test, renderer, baseline, material))
+        return false;
+    if (abs(baseline->pixels[MATERIAL_CENTER][0] - rough) > 1)
         return false;
     puts("PASS packed G roughness and B metallic agree with scalar factors");
     return true;
@@ -333,22 +437,22 @@ static bool material_check_packed(material_test_t *test, game_t *game, int rough
 static bool material_check_indirect(material_test_t *test, game_t *game)
 {
     assert(test != NULL && game != NULL);
-    scene_material_t m = scene_material_default();
-    m.metallic = 1;
-    m.emissive = vec_make(1, 0, 0);
-    m.emissive_strength = 1;
+    scene_material_t material = scene_material_default();
+    material.metallic = 1;
+    material.emissive = vec_make(1, 0, 0);
+    material.emissive_strength = 1;
     render_env_t *env = &test->pass.env;
     env->sun_intensity = 0;
     env->ambient = 1;
     env->sky_ambient = vec_make(0, 0, 0.5f);
-    gpu_frame_t *a = &game->baseline;
-    renderer_t *r = &game->renderer;
-    if (!material_read(test, r, a, m))
+    gpu_frame_t *baseline = &game->baseline;
+    renderer_t *renderer = &game->renderer;
+    if (!material_read(test, renderer, baseline, material))
         return false;
-    const uint8_t *center = a->pixels[CENTER];
+    const uint8_t *center = baseline->pixels[MATERIAL_CENTER];
     printf("Emission plus sky RGB %d %d %d\n", center[0], center[1], center[2]);
-    if (abs(center[0] - HALF_LINEAR) > 1 || center[1] != 0 ||
-        abs(center[2] - QUARTER_LINEAR) > 1)
+    if (abs(center[0] - MATERIAL_HALF_LINEAR) > 1 || center[1] != 0 ||
+        abs(center[2] - MATERIAL_QUARTER_LINEAR) > 1)
         return false;
     return material_check_authored(test, game);
 }
@@ -356,31 +460,32 @@ static bool material_check_indirect(material_test_t *test, game_t *game)
 static bool material_check_authored(material_test_t *test, game_t *game)
 {
     assert(test != NULL && game != NULL);
-    scene_material_t m = scene_material_default();
-    m.metallic = 1;
+    scene_material_t material = scene_material_default();
+    material.metallic = 1;
     render_env_t *env = &test->pass.env;
-    gpu_frame_t *a = &game->baseline;
-    gpu_frame_t *b = &game->candidate;
-    renderer_t *r = &game->renderer;
+    gpu_frame_t *baseline = &game->baseline;
+    gpu_frame_t *candidate = &game->candidate;
+    renderer_t *renderer = &game->renderer;
     env->sun_intensity = 1;
     env->ambient = 0.1f;
     env->sky_ambient = vec_make(0.2f, 0.25f, 0.3f);
-    if (scene_set_drawable(&test->scene, test->surface, test->quad, test->maps[BASE]) !=
-        SCENE_OK)
+    gpu_quad_t *quad = &test->quad;
+    texture_t base = test->maps[MATERIAL_BASE];
+    if (scene_set_drawable(&quad->scene, quad->surface, quad->mesh, base) != SCENE_OK)
         return false;
-    if (!material_read(test, r, a, m))
+    if (!material_read(test, renderer, baseline, material))
         return false;
-    m.normal_map = test->maps[NORMAL];
-    m.metallic_roughness = test->maps[PACKED];
-    if (!material_read(test, r, b, m))
+    material.normal_map = test->maps[MATERIAL_NORMAL];
+    material.metallic_roughness = test->maps[MATERIAL_PACKED];
+    if (!material_read(test, renderer, candidate, material))
         return false;
     size_t changed = 0;
     for (size_t i = 0; i < GPU_PIXELS; i++) {
-        if (memcmp(a->pixels[i], b->pixels[i], GPU_RGBA) != 0)
+        if (memcmp(baseline->pixels[i], candidate->pixels[i], GPU_RGBA) != 0)
             changed++;
     }
     printf("Toy Car data maps changed %zu pixels\n", changed);
-    return changed > MIN_AUTHORED_PIXELS;
+    return changed > MATERIAL_MIN_AUTHORED_PIXELS;
 }
 
 static gpu_status_t material_check_import(material_test_t *test, game_t *game)
@@ -395,22 +500,24 @@ static gpu_status_t material_check_import(material_test_t *test, game_t *game)
         return GPU_ERR_ASSET;
     gltf_placement_t placement = {.parent = NN_NONE, .gpu = test->upload};
     size_t needed = 0;
-    scene_t *scene = &test->scene;
+    scene_t *scene = &test->quad.scene;
     if (gltf_scene_add(scene, &needed, test->triangle, placement) != GLTF_OK)
         return GPU_ERR_SCENE;
-    if (needed != TRIANGLE_SLOTS)
+    if (needed != MATERIAL_TRIANGLE_SLOTS)
         return GPU_ERR_SCENE;
     size_t slot = scene->count - 1;
     const scene_node_t *node = &scene->nodes[slot];
-    scene_material_t m = node->material;
-    if (!m.ggx || !texture_is_live(m.normal_map) || !texture_is_live(m.emissive_map) ||
-        m.normal_map.id != m.metallic_roughness.id || m.emissive_map.id != node->texture.id ||
-        m.normal_map.id == m.emissive_map.id)
+    scene_material_t material = node->material;
+    if (!material.ggx || !texture_is_live(material.normal_map) ||
+        !texture_is_live(material.emissive_map) ||
+        material.normal_map.id != material.metallic_roughness.id ||
+        material.emissive_map.id != node->texture.id ||
+        material.normal_map.id == material.emissive_map.id)
         return GPU_ERR_SCENE;
     if (scene_set_visible(scene, slot, false) != SCENE_OK)
         return GPU_ERR_SCENE;
     scene_update(scene);
-    return material_check_encoding(test, game, m) ? GPU_OK : GPU_ERR_PICTURE;
+    return material_check_encoding(test, game, material) ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool material_check_encoding(material_test_t *test, game_t *game, scene_material_t material)
@@ -426,8 +533,8 @@ static bool material_check_encoding(material_test_t *test, game_t *game, scene_m
     material.emissive_map = material.normal_map;
     if (!material_read(test, &game->renderer, &game->candidate, material))
         return false;
-    int color = game->baseline.pixels[CENTER][1];
-    int data = game->candidate.pixels[CENTER][1];
+    int color = game->baseline.pixels[MATERIAL_CENTER][1];
+    int data = game->candidate.pixels[MATERIAL_CENTER][1];
     printf("Shared glTF PNG, green through sRGB %d, linear %d\n", color, data);
     return color > 0 && data > color;
 }

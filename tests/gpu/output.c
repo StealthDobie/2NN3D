@@ -231,6 +231,9 @@ static gpu_status_t gpu_output_invalid_light(game_t *game, render_pass_t pass)
         {.sun_color.x = FLT_MAX, .sun_intensity = 4},
         {.ambient = -1},
         {.sky_intensity = INFINITY},
+        {.sky_ambient.x = -1},
+        {.sky_ambient.y = INFINITY},
+        {.sky_ambient.z = NAN},
         {.exposure = -1},
         {.exposure = NAN},
         {.tone = (render_tone_t)(RENDER_TONE_NONE + 1)}

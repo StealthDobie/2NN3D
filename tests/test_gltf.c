@@ -1,5 +1,6 @@
 /* Checks glTF decoding and scene placement without a graphics context. */
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -141,8 +142,8 @@ static void test_gltf_triangle(scene_t *scene);
 /* Checks the world frame after adding a child-first hierarchy beneath a rotated parent. */
 static void test_gltf_hierarchy(scene_t *scene, const gltf_asset_t *asset);
 
-/* Check the exact per-vertex data consumed by mesh_upload, including handedness. */
-static bool test_gltf_has_vertex_tangents(const gltf_mesh_t *mesh);
+/* Rebuild a borrowed Blender primitive without its authored tangents. */
+static void test_gltf_marker_frames(const gltf_mesh_t *part);
 
 /* Checks file-relative resources and the second primitive's identity attachment. */
 static void test_gltf_pair(scene_t *scene);
@@ -208,13 +209,13 @@ static void test_gltf_triangle(scene_t *scene)
                    "triangle geometry")) {
         mesh_vertex_t tip = mesh->cpu.vertices[2];
         test_check(tip.py == 1 && tip.nz == 1 && tip.v == 0.75f, "interleaved flat triangle");
-        test_check(mesh->tangents && mesh->tangents[0].sign == 1 &&
-                   test_near_vec(mesh->tangents[0].direction, vec_make(1, 0, 0)),
-                   "generated tangent follows u");
-        test_check(mesh->image == 0 && test_near_vec(mesh->material.tint,
-                   vec_make(0.85f, 0.495f, 0.51f)), "base colour factor multiplies texture");
-        test_check(mesh->metallic_roughness_image == 0 && mesh->normal_image == 0 &&
-                   mesh->emissive_image == 0, "all material views share one source image");
+        mesh_tangent_t frame = tip.tangent;
+        test_check(frame.w == -1 && frame.x == 1 && frame.y == 0 && frame.z == 0,
+                   "generated tangent follows U with green facing up the image");
+        test_check(test_near_vec(mesh->material.tint, vec_make(0.85f, 0.495f, 0.51f)),
+                   "base colour factor multiplies texture");
+        for (size_t i = 0; i < GLTF_MAP_COUNT; i++)
+            test_check(mesh->maps[i].image == 0, "all maps share one source image");
         scene_material_t material = mesh->material;
         test_check(material.ggx && material.metallic == 0.625f && material.roughness == 0.375f &&
                    material.normal_scale == 0.5f, "import GGX factors and normal scale");
@@ -249,20 +250,6 @@ static void test_gltf_hierarchy(scene_t *scene, const gltf_asset_t *asset)
     test_check(test_near_vec(front, vec_make(0, 0, -2)), "scaled glTF front faces engine -Z");
 }
 
-static bool test_gltf_has_vertex_tangents(const gltf_mesh_t *mesh)
-{
-    if (!mesh || !mesh->tangents || !mesh->cpu.vertices || mesh->cpu.vertex_count == 0)
-        return false;
-    for (size_t i = 0; i < mesh->cpu.vertex_count; i++) {
-        gltf_tangent_t frame = mesh->tangents[i];
-        mesh_tangent_t vertex = mesh->cpu.vertices[i].tangent;
-        if (vertex.x != frame.direction.x || vertex.y != frame.direction.y ||
-            vertex.z != frame.direction.z || vertex.w != frame.sign)
-            return false;
-    }
-    return true;
-}
-
 static void test_gltf_pair(scene_t *scene)
 {
     gltf_asset_t *asset = NULL;
@@ -273,17 +260,19 @@ static void test_gltf_pair(scene_t *scene)
     test_check(info.nodes == 2 && info.slots == 3 && info.meshes == 2, "split primitives");
     const gltf_mesh_t *generated = gltf_asset_mesh(asset, 0);
     const gltf_mesh_t *authored = gltf_asset_mesh(asset, 1);
-    test_check(generated && generated->tangents && generated->tangents[0].sign == -1 &&
-               test_near_vec(generated->tangents[0].direction, vec_make(0, 1, 0)),
-               "mirrored UVs generate a left-handed tangent frame");
-    test_check(authored && authored->tangents && authored->tangents[0].sign == -1,
-               "authored tangent retains negative handedness");
-    test_check(test_gltf_has_vertex_tangents(generated), "upload mirrored tangent frame");
-    test_check(test_gltf_has_vertex_tangents(authored), "upload authored negative frame");
-    test_check(authored && authored->material.metallic == 1 && authored->material.roughness == 1 &&
-               nn_is_none(authored->image) && nn_is_none(authored->metallic_roughness_image) &&
-               nn_is_none(authored->normal_image) && nn_is_none(authored->emissive_image),
-               "missing glTF material supplies an untextured rough metal");
+    if (test_check(generated && generated->cpu.vertex_count == 3, "generated triangle")) {
+        mesh_tangent_t frame = generated->cpu.vertices[0].tangent;
+        test_check(frame.w == 1 && frame.x == 0 && frame.y == 1 && frame.z == 0,
+                   "mirrored UVs produce a right-handed glTF frame");
+    }
+    if (test_check(authored && authored->cpu.vertex_count == 3, "authored triangle")) {
+        test_check(authored->cpu.vertices[0].tangent.w == -1,
+                   "authored tangent retains negative handedness");
+        test_check(authored->material.metallic == 1 && authored->material.roughness == 1,
+                   "missing glTF material supplies a rough metal");
+        for (size_t i = 0; i < GLTF_MAP_COUNT; i++)
+            test_check(nn_is_none(authored->maps[i].image), "missing material has no maps");
+    }
     test_check(scene_init(scene) == SCENE_OK, "clear glTF test scene");
     size_t needed = 0;
     gltf_placement_t place = { .parent = NN_NONE };
@@ -328,7 +317,7 @@ static void test_gltf_block(void)
     if (!test_check(status == GLTF_OK, "textured binary block"))
         return;
     const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
-    test_check(mesh && mesh->cpu.index_count == 36 && mesh->image == 0,
+    test_check(mesh && mesh->cpu.index_count == 36 && mesh->maps[GLTF_MAP_BASE_COLOR].image == 0,
                "32-bit block indices and embedded image");
     test_check(gltf_asset_mesh(asset, 1) == NULL, "invalid primitive index");
     const gltf_image_t *image = gltf_asset_image(asset, 0);
@@ -397,14 +386,32 @@ static void test_gltf_marker(void)
     gltf_info_t info = gltf_asset_info(asset);
     test_check(info.nodes == 2 && info.meshes == 7 && info.materials == 4 && info.slots == 7,
                "Blender marker counts");
-    const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
-    test_check(mesh && mesh->tangents && mesh->tangents[0].sign == 1,
-               "Blender tangent handedness");
-    for (size_t i = 0; i < info.meshes; i++) {
-        const gltf_mesh_t *part = gltf_asset_mesh(asset, i);
-        test_check(test_gltf_has_vertex_tangents(part), "upload all Blender marker tangents");
-    }
+    for (size_t i = 0; i < info.meshes; i++)
+        test_gltf_marker_frames(gltf_asset_mesh(asset, i));
     gltf_asset_destroy(asset);
+}
+
+static void test_gltf_marker_frames(const gltf_mesh_t *part)
+{
+    if (!test_check(part && part->cpu.vertex_count, "marker primitive has vertices"))
+        return;
+    gltf_mesh_t generated = *part;
+    size_t bytes = part->cpu.vertex_count * sizeof(mesh_vertex_t);
+    generated.cpu.vertices = malloc(bytes);
+    if (!test_check(generated.cpu.vertices != NULL, "allocate marker frame scratch"))
+        return;
+    memcpy(generated.cpu.vertices, part->cpu.vertices, bytes);
+    for (size_t i = 0; i < generated.cpu.vertex_count; i++)
+        generated.cpu.vertices[i].tangent = (mesh_tangent_t){0};
+    gltf_status_t status = gltf_complete_frame(&generated, false, true);
+    if (test_check(status == GLTF_OK, "generate marker frames from UVs")) {
+        for (size_t i = 0; i < generated.cpu.vertex_count; i++) {
+            float authored = part->cpu.vertices[i].tangent.w;
+            test_check(authored == 1 && generated.cpu.vertices[i].tangent.w == authored,
+                       "generated marker handedness matches Blender");
+        }
+    }
+    free(generated.cpu.vertices);
 }
 
 static void test_gltf_budgets(void)
@@ -421,10 +428,9 @@ static void test_gltf_budgets(void)
     }
     result = cgltf_load_buffers(&options, data, GLTF_TEST_PAIR);
     if (test_check(result == cgltf_result_success, "load paired triangle buffers")) {
-        /* Each triangle owns three vertices, three tangents and three 32-bit indices. */
-        size_t vertices = 3 * (sizeof(mesh_vertex_t) + sizeof(gltf_tangent_t));
+        size_t vertices = 3 * sizeof(mesh_vertex_t);
         size_t meshes = 2 * (vertices + 3 * sizeof(uint32_t));
-        size_t image = 2 * 2 * GLTF_RGBA;
+        size_t image = 2 * 2 * TEXTURE_CHANNELS;
         test_gltf_mesh_budget(data, vertices - 1, GLTF_ERR_LIMIT);
         test_gltf_mesh_budget(data, meshes - 1, GLTF_ERR_LIMIT);
         test_gltf_mesh_budget(data, meshes, GLTF_OK);
@@ -454,9 +460,24 @@ static void test_gltf_bad_material(cgltf_data *data, size_t bytes)
     material->emissive_factor[0] = 2;
     test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
     *material = original;
+    material->pbr_metallic_roughness.roughness_factor = 2;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    *material = original;
+    material->normal_texture.scale = NAN;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    *material = original;
+    material->pbr_metallic_roughness.metallic_roughness_texture.has_transform = true;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_UNSUPPORTED);
+    *material = original;
     material->normal_texture.texcoord = 1;
     test_gltf_mesh_budget(data, bytes, GLTF_ERR_UNSUPPORTED);
     *material = original;
+    /* Only the second primitive lacks UVs. Give it just the normal map. */
+    cgltf_primitive *bare = &data->meshes[0].primitives[1];
+    cgltf_material normal_only = {.normal_texture = original.normal_texture};
+    bare->material = &normal_only;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    bare->material = NULL;
 }
 
 static void test_gltf_mesh_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected)

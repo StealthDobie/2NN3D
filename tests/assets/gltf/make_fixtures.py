@@ -74,7 +74,7 @@ def triangles():
     material.update(normalTexture={"index": 0, "scale": 0.5},
                     emissiveFactor=[0.125, 0.25, 0.5], emissiveTexture={"index": 0})
     (CORPUS / "triangle.gltf").write_bytes(encode(doc) + b"\n")
-    # Swap the UV axes. The first primitive generates a left-handed frame and
+    # Swap the UV axes. The first primitive generates a right-handed frame and
     # the second supplies its own frame without UVs to generate it from.
     struct.pack_into("<2f", data, 32, 0.25, 0.75)
     struct.pack_into("<2f", data, 52, 0.75, 0.25)

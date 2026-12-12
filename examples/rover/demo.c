@@ -99,9 +99,7 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
 
 static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
 
-static const scene_material_t DEMO_METAL = {
-    .tint = {1, 1, 1}, .fog_per_m = 0.008f, .ggx = true, .metallic = 1, .roughness = 0.32f
-};
+static const float DEMO_LAMP_STRENGTH = 2;
 
 static const render_env_t DEMO_ENV = {
     /* RGB of the generated sky horizon, expressed as normalized texture samples. */
@@ -173,7 +171,14 @@ static demo_status_t demo_path(const demo_t *demo, char *buf, const char *tail);
 static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char *tail);
 
 /* Uploads one image into texture. */
-static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail);
+static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail,
+                                       texture_space_t space);
+
+/* Load the rover finish into the borrowed demo. demo_deinit releases partial uploads. */
+static demo_status_t demo_load_finish(demo_t *demo);
+
+/* Change the player's finish. A failed assignment preserves the previous HUD state. */
+static demo_status_t demo_set_metal(demo_t *demo, bool enabled);
 
 /* Keeps the uploaded trail marker across course rebuilds. */
 static demo_status_t demo_load_marker(demo_t *demo);
@@ -258,8 +263,6 @@ render_env_t demo_env(const demo_t *demo)
         return demo_linear_env();
     render_env_t env = demo->linear_env;
     env.shadow.filtered = demo->filtered_shadows;
-    if (demo->metal)
-        env.sky_ambient = vec_scale(env.fog_color, env.ambient);
     if (demo->output == DEMO_OUTPUT_NEUTRAL)
         return env;
     /* Keep the light identical for the automatic and forced target previews.
@@ -325,6 +328,9 @@ void demo_deinit(demo_t *demo)
     mesh_deinit(&demo->rover_mesh);
     mesh_deinit(&demo->crate_mesh);
     mesh_deinit(&demo->terrain_mesh);
+    texture_deinit(&demo->metal_finish.emissive_map);
+    texture_deinit(&demo->metal_finish.normal_map);
+    texture_deinit(&demo->metal_finish.metallic_roughness);
     texture_deinit(&demo->rover_tex);
     texture_deinit(&demo->crate_tex);
     texture_deinit(&demo->rock_tex);
@@ -439,6 +445,7 @@ static render_env_t demo_linear_env(void)
     env.fog_color = color_linear_rgb(env.fog_color);
     env.line_color = color_linear_rgb(env.line_color);
     env.ambient = color_srgb_to_linear(env.ambient);
+    env.sky_ambient = vec_scale(env.fog_color, env.ambient);
     /* A white surface facing the sun should remain white under the neutral preset. */
     env.sun_intensity = 1 - env.ambient;
     return env;
@@ -483,9 +490,10 @@ static demo_status_t demo_load(demo_t *demo)
         return demo_from_audio(loaded);
     DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
-    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
-    DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp"));
-    DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp"));
+    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_finish(demo));
     DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
@@ -515,16 +523,46 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
     return DEMO_OK;
 }
 
-static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail)
+static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail,
+                                       texture_space_t space)
 {
     assert(demo != NULL && texture != NULL && tail != NULL);
     char path[PATH_BYTES] = {0};
 
     DEMO_TRY(demo_path(demo, path, tail));
-    texture_status_t status = texture_load_2d(texture, path, TEXTURE_SRGB);
+    texture_status_t status = texture_load_2d(texture, path, space);
     if (status != TEXTURE_OK)
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
+    return DEMO_OK;
+}
+
+static demo_status_t demo_load_finish(demo_t *demo)
+{
+    assert(demo);
+    scene_material_t *finish = &demo->metal_finish;
+    *finish = DEMO_OUTDOOR;
+    finish->ggx = true;
+    finish->metallic = 1;
+    finish->roughness = 1;
+    finish->normal_scale = 1;
+    finish->emissive = vec_make(1, 1, 1);
+    finish->emissive_strength = DEMO_LAMP_STRENGTH;
+    DEMO_TRY(demo_load_texture(demo, &finish->normal_map, "textures/rover_normal.bmp",
+                               TEXTURE_LINEAR));
+    DEMO_TRY(demo_load_texture(demo, &finish->metallic_roughness, "textures/rover_packed.bmp",
+                               TEXTURE_LINEAR));
+    return demo_load_texture(demo, &finish->emissive_map, "textures/rover_lamps.bmp", TEXTURE_SRGB);
+}
+
+static demo_status_t demo_set_metal(demo_t *demo, bool enabled)
+{
+    assert(demo && demo->host.scene);
+    scene_material_t finish = enabled ? demo->metal_finish : DEMO_OUTDOOR;
+    scene_status_t status = scene_set_material(demo->host.scene, demo->player.node, finish);
+    if (status != SCENE_OK)
+        return demo_from_scene(status);
+    demo->metal = enabled;
     return DEMO_OK;
 }
 
@@ -552,7 +590,8 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     if (terrain_init_image(&demo->terrain, path, DEMO_TERRAIN_CELL_M, DEMO_HEIGHT_SCALE_M)
         != TERRAIN_OK)
         return DEMO_ERR_IO;
-    DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_color.bmp"));
+    DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_color.bmp",
+                               TEXTURE_SRGB));
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
 
@@ -657,6 +696,8 @@ static demo_status_t demo_add_player(demo_t *demo)
     };
 
     DEMO_TRY(demo_add_drawn(demo, &player->node, NN_NONE, look));
+    if (demo->metal)
+        DEMO_TRY(demo_set_metal(demo, true));
 
     physics_desc_t desc = {
         .node = player->node,
@@ -801,11 +842,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         demo->bloom = (demo_bloom_t)((demo->bloom + 1) % DEMO_BLOOM_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_FILTER))
         DEMO_TRY(demo_cycle_filter(demo));
-    if (input_is_pressed(in, DEMO_ACTION_MATERIAL)) {
-        scene_material_t finish = demo->metal ? DEMO_OUTDOOR : DEMO_METAL;
-        DEMO_TRY(demo_from_scene(scene_set_material(demo->host.scene, demo->player.node, finish)));
-        demo->metal = !demo->metal;
-    }
+    if (input_is_pressed(in, DEMO_ACTION_MATERIAL))
+        DEMO_TRY(demo_set_metal(demo, !demo->metal));
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
     if (input_is_pressed(in, DEMO_ACTION_SHADOWS)) {

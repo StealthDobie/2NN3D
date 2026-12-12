@@ -8,8 +8,10 @@ For GGX materials the GPU harness lights a white plane head-on. Half exposure av
 clipping the reference. The rough dielectric must be within four sRGB codes of Lambert
 at the centre and no pixel can exceed its Lambert counterpart. The polished metal must
 brighten at the mirror direction and darken away from it. A flat normal map must restore
-every byte while a tilted one moves the highlight. Setting the normal scale to zero
-must also restore every byte. Single-texel linear maps exercise
+every byte, as must a zero normal scale. Separate X and Y tilts test which side of
+the quad brightens with ordinary UVs, mirrored U and a reflected model. An unclipped
+sample under a grazing light must agree with the CPU evaluation within two sRGB codes.
+Single-texel linear maps exercise
 green roughness and blue metallic independently in HDR and forced RGBA8. An additional
 check loads the authored [Toy Car maps](assets/ToyCar/README.md). Only base colour uses sRGB.
 The CPU tests exercise UV orientation, singular charts and generated frames on decoded
@@ -88,7 +90,9 @@ corpus. The single CI fuzz step runs each registered target for about 30 seconds
 ## glTF scene checks
 
 The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
-all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
+all three unsigned index widths, mirrored UVs, texture references and failed placement.
+The frame test clears every tangent in a copy of the Blender marker, regenerates the
+frames and compares handedness against each exported vertex. The GPU harness
 loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
 base-colour factor matches the original block tint in the existing llvmpipe golden.
 The switch tests keep that block on Lambert. The GGX check imports the embedded triangle,

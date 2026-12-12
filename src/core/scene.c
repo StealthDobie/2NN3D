@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #include "generation.h"
+#include "scene_material.h"
 #include "nn3d/id.h"
 #include "nn3d/scene.h"
 
@@ -21,6 +22,9 @@ enum { SCENE_BASIS_AXES = MAT_ORDER - 1 };
 
 /* Presents one slot after its parent, marking a vacant slot without copying stale fields. */
 static void scene_present_slot(scene_t *view, size_t idx, const scene_node_t *source, float alpha);
+
+/* Check a borrowed material before updating a node. */
+static bool scene_is_material_valid(const scene_material_t *material);
 
 /* RGB radiances and colour factors must be finite and nonnegative. */
 static bool scene_is_color_valid(vec3_t color);
@@ -238,13 +242,7 @@ scene_material_t scene_material_default(void)
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material)
 {
     SCENE_TRY(scene_validate(scene, node));
-    if (!isfinite(material.fog_per_m) || material.fog_per_m < 0 ||
-        !isfinite(material.metallic) || material.metallic < 0 || material.metallic > 1 ||
-        !isfinite(material.roughness) || material.roughness < 0 || material.roughness > 1 ||
-        !isfinite(material.normal_scale) || !scene_is_color_valid(material.tint) ||
-        !scene_is_emission_valid(material.emissive, material.emissive_strength) ||
-        !scene_is_map_valid(material.metallic_roughness) ||
-        !scene_is_map_valid(material.normal_map) || !scene_is_map_valid(material.emissive_map))
+    if (!scene_is_material_valid(&material))
         return SCENE_ERR_ARG;
     scene->nodes[node].material = material;
     return SCENE_OK;
@@ -449,6 +447,22 @@ static mat4_t scene_local_trs(const scene_node_t *node)
             local.m[axis * MAT_ORDER + row] *= scale[axis];
     }
     return mat_replace_translation(local, node->position);
+}
+
+bool scene_is_unit_factor(float value)
+{
+    return value >= 0 && value <= 1;
+}
+
+static bool scene_is_material_valid(const scene_material_t *material)
+{
+    assert(material);
+    return isfinite(material->fog_per_m) && material->fog_per_m >= 0 &&
+           scene_is_unit_factor(material->metallic) && scene_is_unit_factor(material->roughness) &&
+           isfinite(material->normal_scale) && scene_is_color_valid(material->tint) &&
+           scene_is_emission_valid(material->emissive, material->emissive_strength) &&
+           scene_is_map_valid(material->metallic_roughness) &&
+           scene_is_map_valid(material->normal_map) && scene_is_map_valid(material->emissive_map);
 }
 
 static bool scene_is_color_valid(vec3_t color)
