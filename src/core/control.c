@@ -1,6 +1,7 @@
 /* control.c: maps actions onto one scene node, either a body or a free pose. */
 
 #include <assert.h>
+#include <math.h>
 
 #include "nn3d/control.h"
 #include "nn3d/id.h"
@@ -25,7 +26,7 @@ static control_status_t control_from_scene(scene_status_t status);
 static control_status_t control_from_physics(physics_status_t status);
 
 /* Euler change from this frame's look axes. Pitch is zero for a body. */
-static vec3_t control_look_delta(const control_t *control);
+static vec3_t control_look_delta(const control_t *control, float frame_s);
 
 /* Adds delta to euler with the pitch held inside the tuning limit. */
 static vec3_t control_apply_look(const control_t *control, vec3_t euler, vec3_t delta);
@@ -108,12 +109,21 @@ control_status_t control_look(control_t *control)
 
 control_status_t control_look_capture(control_t *control, vec3_t *inout_euler_rad)
 {
+    return control_look_frame(control, 0.0f, inout_euler_rad);
+}
+
+control_status_t control_look_frame(control_t *control, float frame_s, vec3_t *inout_euler_rad)
+{
+    if (!isfinite(frame_s) || frame_s < 0.0f)
+        return CONTROL_ERR_ARG;
     CONTROL_TRY(control_validate_attached(control));
 
     scene_t *scene = control->cfg.scene;
     vec3_t euler = vec_zero();
     CONTROL_TRY(control_from_scene(scene_euler(scene, &euler, control->node.slot)));
-    vec3_t delta = control_look_delta(control);
+    vec3_t delta = control_look_delta(control, frame_s);
+    if (!isfinite(delta.x) || !isfinite(delta.y))
+        return CONTROL_ERR_ARG;
     if (delta.x == 0 && delta.y == 0)
         return CONTROL_OK;
     euler = control_apply_look(control, euler, delta);
@@ -170,12 +180,14 @@ static control_status_t control_from_physics(physics_status_t status)
     return CONTROL_OK;
 }
 
-static vec3_t control_look_delta(const control_t *control)
+static vec3_t control_look_delta(const control_t *control, float frame_s)
 {
     const input_t *input = control->cfg.input;
     control_tuning_t tuning = control->cfg.tuning;
-    float yaw = -input_axis(input, control->cfg.actions.look_x) * tuning.yaw_per_px;
-    float pitch = -input_axis(input, control->cfg.actions.look_y) * tuning.pitch_per_px;
+    float yaw = -input_look_delta(input, control->cfg.actions.look_x, tuning.yaw_per_px,
+                                  tuning.pad_yaw_rad_s * frame_s);
+    float pitch = -input_look_delta(input, control->cfg.actions.look_y, tuning.pitch_per_px,
+                                    tuning.pad_pitch_rad_s * frame_s);
 
     if (control->drive == CONTROL_DRIVE_PHYSICS)
         pitch = 0.0f;

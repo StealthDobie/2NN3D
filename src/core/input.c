@@ -1,6 +1,7 @@
-/* input.c: owns key, mouse, and action state fed by the platform layer. */
+/* input.c: owns keyboard, mouse, gamepad and action state fed by the platform layer. */
 
 #include <assert.h>
+#include <math.h>
 #include <string.h>
 
 #include "nn3d/input.h"
@@ -33,11 +34,23 @@ static bool input_edges_are_valid(input_map_t map);
 /* True when key indexes the held and pressed arrays. */
 static bool input_is_key(size_t key);
 
-/* Sum of every bind of one source kind for an action. */
-static float input_sum(const input_t *in, size_t action, input_source_t source);
+/* Resolves zero defaults and rejects a non-finite or degenerate range. */
+static bool input_curve_init(input_curve_t *curve);
 
-/* Current value of one bind. The bind was validated by input_init. */
-static float input_bind_value(const input_t *in, const input_axis_bind_t *bind);
+/* Maps a nonnegative magnitude to [0, 1]. */
+static float input_response(input_curve_t curve, float magnitude);
+
+/* Updates both components using a shared radius, retaining the last raw partner. */
+static void input_stick(input_t *in, size_t first, input_curve_t curve);
+
+typedef struct {
+    float keys;
+    float mouse;
+    float pad;
+} input_sample_t;
+
+/* Samples the action once, preserving units until the caller chooses its scale. */
+static input_sample_t input_sample(const input_t *in, size_t action);
 
 /* +1, -1, or 0 from the two keys of a key bind. */
 static float input_key_pair(const input_t *in, input_key_t positive, input_key_t negative);
@@ -46,6 +59,9 @@ input_status_t input_init(input_t *in, input_map_t map)
 {
     INPUT_TRY(input_validate_args(in, map));
     INPUT_TRY(input_validate_map(map));
+    if (!input_curve_init(&map.left_stick) || !input_curve_init(&map.right_stick) ||
+        !input_curve_init(&map.triggers))
+        return INPUT_ERR_MAP;
 
     memset(in, 0, sizeof(*in));
     in->map = map;
@@ -54,11 +70,50 @@ input_status_t input_init(input_t *in, input_map_t map)
 
 void input_feed_key(input_t *in, size_t key, bool down)
 {
-    if (in == NULL || !input_is_key(key))
+    if (in == NULL || key >= (size_t)INPUT_KEY_COUNT)
         return;
     in->held[key] = down;
     if (down)
         in->pressed[key] = true;
+}
+
+void input_feed_pad_button(input_t *in, input_key_t button, bool down)
+{
+    if (in == NULL || button < INPUT_PAD_SOUTH || button >= INPUT_DIGITAL_COUNT)
+        return;
+    if (down && !in->held[button])
+        in->pressed[button] = true;
+    in->held[button] = down;
+}
+
+void input_clear_pad(input_t *in)
+{
+    if (in == NULL)
+        return;
+    memset(in->pad, 0, sizeof(in->pad));
+    memset(in->pad_raw, 0, sizeof(in->pad_raw));
+    for (size_t i = INPUT_PAD_SOUTH; i < INPUT_DIGITAL_COUNT; i++) {
+        in->held[i] = false;
+        in->pressed[i] = false;
+    }
+}
+
+void input_feed_pad_axis(input_t *in, input_source_t axis, float value)
+{
+    if (in == NULL || axis < INPUT_SOURCE_PAD_LEFT_X || axis >= INPUT_SOURCE_PAD_FORWARD ||
+        !isfinite(value))
+        return;
+    size_t i = (size_t)axis - INPUT_SOURCE_PAD_LEFT_X;
+    float sample = vec_clampf(value, -1.0f, 1.0f);
+    if (in->pad_raw[i] == sample)
+        return;
+    in->pad_raw[i] = sample;
+    if (axis <= INPUT_SOURCE_PAD_LEFT_Y)
+        input_stick(in, 0, in->map.left_stick);
+    else if (axis <= INPUT_SOURCE_PAD_RIGHT_Y)
+        input_stick(in, INPUT_SOURCE_PAD_RIGHT_X - INPUT_SOURCE_PAD_LEFT_X, in->map.right_stick);
+    else
+        in->pad[i] = input_response(in->map.triggers, in->pad_raw[i]);
 }
 
 void input_feed_button(input_t *in, size_t button, bool down)
@@ -109,15 +164,19 @@ void input_end_frame(input_t *in)
 
 float input_axis(const input_t *in, size_t action)
 {
-    if (in == NULL || action >= (size_t)INPUT_MAX_ACTIONS)
-        return 0.0f;
-    if (in->scripted)
-        return in->script_axis[action];
+    if (in != NULL && in->scripted && action < (size_t)INPUT_MAX_ACTIONS)
+        return in->script_axis[action]; /* Preserve signed zero through replay. */
+    input_sample_t s = input_sample(in, action);
+    return vec_clampf(s.keys + s.pad, -1.0f, 1.0f) + s.mouse;
+}
 
-    float keys = vec_clampf(input_sum(in, action, INPUT_SOURCE_KEYS), -1.0f, 1.0f);
-    float mouse = input_sum(in, action, INPUT_SOURCE_MOUSE_X)
-                + input_sum(in, action, INPUT_SOURCE_MOUSE_Y);
-    return keys + mouse;
+float input_look_delta(const input_t *in, size_t action, float per_pixel, float per_pad)
+{
+    if (in != NULL && in->scripted && action < (size_t)INPUT_MAX_ACTIONS)
+        return in->script_axis[action] * per_pixel;
+    input_sample_t s = input_sample(in, action);
+    float pixels = vec_clampf(s.keys, -1.0f, 1.0f) + s.mouse;
+    return pixels * per_pixel + vec_clampf(s.pad, -1.0f, 1.0f) * per_pad;
 }
 
 bool input_is_pressed(const input_t *in, size_t action)
@@ -193,6 +252,8 @@ static bool input_axes_are_valid(input_map_t map)
 
         if (bind->action >= (size_t)INPUT_MAX_ACTIONS)
             return false;
+        if ((unsigned)bind->source > INPUT_SOURCE_PAD_FORWARD)
+            return false;
         if (!input_is_key((size_t)bind->positive) || !input_is_key((size_t)bind->negative))
             return false;
     }
@@ -215,37 +276,69 @@ static bool input_edges_are_valid(input_map_t map)
 
 static bool input_is_key(size_t key)
 {
-    return key < (size_t)INPUT_KEY_COUNT;
+    return key < (size_t)INPUT_DIGITAL_COUNT;
 }
 
-static float input_sum(const input_t *in, size_t action, input_source_t source)
+static bool input_curve_init(input_curve_t *curve)
 {
-    float value = 0.0f;
+    if (curve->outer == 0.0f)
+        curve->outer = 1.0f;
+    if (curve->exponent == 0.0f)
+        curve->exponent = 1.0f;
+    return curve->inner >= 0.0f && curve->inner < curve->outer && curve->outer <= 1.0f &&
+           curve->exponent > 0.0f && isfinite(curve->exponent);
+}
 
+static float input_response(input_curve_t curve, float magnitude)
+{
+    if (magnitude <= curve.inner)
+        return 0.0f;
+    if (magnitude >= curve.outer)
+        return 1.0f;
+    float t = (magnitude - curve.inner) / (curve.outer - curve.inner);
+    return curve.exponent == 1.0f ? t : powf(t, curve.exponent);
+}
+
+static void input_stick(input_t *in, size_t first, input_curve_t curve)
+{
+    float x = in->pad_raw[first];
+    float y = in->pad_raw[first + 1];
+    float radius = hypotf(x, y);
+    float magnitude = input_response(curve, radius);
+    in->pad[first] = radius > 0.0f ? x / radius * magnitude : 0.0f;
+    in->pad[first + 1] = radius > 0.0f ? y / radius * magnitude : 0.0f;
+}
+
+static input_sample_t input_sample(const input_t *in, size_t action)
+{
+    input_sample_t s = {0};
+    if (in == NULL || action >= (size_t)INPUT_MAX_ACTIONS)
+        return s;
     assert(in->map.axis_count <= (size_t)INPUT_MAX_BINDS);
     for (size_t idx = 0; idx < in->map.axis_count; idx++) {
         const input_axis_bind_t *bind = &in->map.axes[idx];
-
-        if (bind->action == action && bind->source == source)
-            value += input_bind_value(in, bind);
+        if (bind->action != action)
+            continue;
+        switch (bind->source) {
+        case INPUT_SOURCE_KEYS:
+            s.keys += input_key_pair(in, bind->positive, bind->negative);
+            break;
+        case INPUT_SOURCE_MOUSE_X:
+            s.mouse += in->delta_x;
+            break;
+        case INPUT_SOURCE_MOUSE_Y:
+            s.mouse += in->delta_y;
+            break;
+        case INPUT_SOURCE_PAD_FORWARD:
+            s.pad -= in->pad[INPUT_SOURCE_PAD_LEFT_Y - INPUT_SOURCE_PAD_LEFT_X];
+            break;
+        default:
+            if (bind->source >= INPUT_SOURCE_PAD_LEFT_X && bind->source < INPUT_SOURCE_PAD_FORWARD)
+                s.pad += in->pad[(size_t)bind->source - INPUT_SOURCE_PAD_LEFT_X];
+            break;
+        }
     }
-    return value;
-}
-
-static float input_bind_value(const input_t *in, const input_axis_bind_t *bind)
-{
-    assert(in != NULL);
-    assert(bind != NULL);
-    switch (bind->source) {
-    case INPUT_SOURCE_KEYS:
-        return input_key_pair(in, bind->positive, bind->negative);
-    case INPUT_SOURCE_MOUSE_X:
-        return in->delta_x;
-    case INPUT_SOURCE_MOUSE_Y:
-        return in->delta_y;
-    default:
-        return 0.0f;
-    }
+    return s;
 }
 
 static float input_key_pair(const input_t *in, input_key_t positive, input_key_t negative)

@@ -1,6 +1,8 @@
 #ifndef NN_GAME_H
 #define NN_GAME_H
 
+#include <stdint.h>
+
 #include "nn3d/input.h"
 
 /* game.h: the four functions a game defines so the engine can run it.
@@ -28,6 +30,12 @@ game_status_t game_create(game_t **out_game, int argc, char **argv);
 /* The input the engine feeds platform events into, or NULL for none.
  * The engine clears its one-frame edges after each game_frame. */
 input_t *game_input(game_t *game);
+
+/* Requests rumble on the active controller from the frame callback. Strengths and
+ * comfort scale are clamped to [0,1]. Zero scale or duration requests a stop.
+ * Returns true for a submitted request. A browser can still deny it asynchronously.
+ * Web rumble requires exactly one visible pad and may need a button press first. */
+bool gamepad_rumble(float low, float high, uint32_t duration_ms, float scale);
 
 /* Runs one presented frame: read input, step, draw, swap.
  * Returns GAME_OK to continue, GAME_DONE to quit, GAME_ERR to quit with a

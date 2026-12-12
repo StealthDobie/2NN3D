@@ -82,14 +82,49 @@ typedef enum {
     INPUT_KEY_LALT = 226,
     INPUT_KEY_RCTRL = 228,
     INPUT_KEY_RSHIFT = 229,
-    INPUT_KEY_RALT = 230
+    INPUT_KEY_RALT = 230,
+
+    /* Pad buttons use the same axis pairs and edge bindings, after all scancodes. */
+    INPUT_PAD_SOUTH = INPUT_KEY_COUNT,
+    INPUT_PAD_EAST,
+    INPUT_PAD_WEST,
+    INPUT_PAD_NORTH,
+    INPUT_PAD_BACK,
+    INPUT_PAD_GUIDE,
+    INPUT_PAD_START,
+    INPUT_PAD_LEFT_STICK,
+    INPUT_PAD_RIGHT_STICK,
+    INPUT_PAD_LEFT_SHOULDER,
+    INPUT_PAD_RIGHT_SHOULDER,
+    INPUT_PAD_UP,
+    INPUT_PAD_DOWN,
+    INPUT_PAD_LEFT,
+    INPUT_PAD_RIGHT,
+    INPUT_DIGITAL_COUNT
 } input_key_t;
 
 typedef enum {
     INPUT_SOURCE_KEYS = 0,
     INPUT_SOURCE_MOUSE_X = 1,
-    INPUT_SOURCE_MOUSE_Y = 2
+    INPUT_SOURCE_MOUSE_Y = 2,
+    INPUT_SOURCE_PAD_LEFT_X,
+    INPUT_SOURCE_PAD_LEFT_Y,
+    INPUT_SOURCE_PAD_RIGHT_X,
+    INPUT_SOURCE_PAD_RIGHT_Y,
+    INPUT_SOURCE_PAD_LEFT_TRIGGER,
+    INPUT_SOURCE_PAD_RIGHT_TRIGGER,
+    INPUT_SOURCE_PAD_FORWARD /* Negated left Y for a positive forward action. */
 } input_source_t;
+
+/* Applied to a stick's radius or a trigger's value. Zero outer or exponent selects 1.
+ * Require 0 <= inner < outer <= 1 and a positive effective exponent. */
+typedef struct {
+    float inner;
+    float outer;
+    float exponent;
+} input_curve_t;
+
+enum { INPUT_PAD_AXES = INPUT_SOURCE_PAD_FORWARD - INPUT_SOURCE_PAD_LEFT_X };
 
 /* One source feeding an action's axis. A key source adds +1 while positive
  * is held and -1 while negative is held; INPUT_KEY_NONE disables a side.
@@ -114,6 +149,9 @@ typedef struct {
     size_t axis_count;
     const input_edge_bind_t *edges;
     size_t edge_count;
+    input_curve_t left_stick;
+    input_curve_t right_stick;
+    input_curve_t triggers;
 } input_map_t;
 
 /* Mouse position in window pixels and the motion since the last event. */
@@ -130,8 +168,10 @@ typedef struct {
  * script arrays and ignore the devices. */
 typedef struct {
     input_map_t map;
-    bool held[INPUT_KEY_COUNT];
-    bool pressed[INPUT_KEY_COUNT];
+    bool held[INPUT_DIGITAL_COUNT];
+    bool pressed[INPUT_DIGITAL_COUNT];
+    float pad_raw[INPUT_PAD_AXES];
+    float pad[INPUT_PAD_AXES];
     bool mouse_held[INPUT_MOUSE_BUTTONS];
     bool mouse_pressed[INPUT_MOUSE_BUTTONS];
     float cursor_x;
@@ -154,6 +194,16 @@ input_status_t input_init(input_t *in, input_map_t map);
  * A NULL input or a key past INPUT_KEY_COUNT is ignored. */
 void input_feed_key(input_t *in, size_t key, bool down);
 
+/* Normalized sticks point right and down in [-1, 1]. Triggers range from 0 to 1.
+ * Feed the six physical sources only. Non-finite or unknown samples are ignored. */
+void input_feed_pad_axis(input_t *in, input_source_t axis, float value);
+
+/* Accepts INPUT_PAD_SOUTH through INPUT_PAD_RIGHT. Held repeats produce no edge. */
+void input_feed_pad_button(input_t *in, input_key_t button, bool down);
+
+/* Drops held buttons, pending edges and both halves of each stick on disconnection. */
+void input_clear_pad(input_t *in);
+
 /* Records a mouse button, numbered from 1. Unknown buttons are ignored. */
 void input_feed_button(input_t *in, size_t button, bool down);
 
@@ -170,9 +220,13 @@ void input_feed_quit(input_t *in);
  * because the platform delivers events before each frame runs. */
 void input_end_frame(input_t *in);
 
-/* Summed axis for an action. Key sources clamp to [-1, 1]; mouse sources
+/* Summed axis for an action. Keys and pad clamp to [-1, 1]; mouse sources
  * add pixel deltas on top. Returns 0 for NULL or an unknown action. */
 float input_axis(const input_t *in, size_t action);
+
+/* Keys, pixels and scripted deltas use per_pixel as before. Analog pad axes use
+ * the angle for full travel this frame (radians per second times frame seconds). */
+float input_look_delta(const input_t *in, size_t action, float per_pixel, float per_pad);
 
 /* True on the frame a bound key was freshly pressed. False for NULL or an
  * unknown action. */

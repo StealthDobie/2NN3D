@@ -1,5 +1,7 @@
 /* test_control.c: mouse look, the jump latch, and free flight. */
 
+#include <math.h>
+
 #include "nn3d/control.h"
 #include "nn3d/path.h"
 #include "nn3d/replay.h"
@@ -75,6 +77,9 @@ static void test_control_look(void);
 /* Frame-driven mouse rotation is immediate while fixed-step position still interpolates. */
 static void test_control_between_steps(void);
 
+/* The same held stick and one mouse delta give the same rotation at two rates. */
+static void test_control_pad(void);
+
 /* Kinematic flight moves along the view and clamps pitch. */
 static void test_control_free(void);
 
@@ -103,6 +108,7 @@ void test_control_run(const char *dir)
     test_control_replaced();
     test_control_jump_latch();
     test_control_look();
+    test_control_pad();
     test_control_between_steps();
     test_control_free();
     test_control_errors();
@@ -260,6 +266,45 @@ static void test_control_between_steps(void)
                    "look preserves position history");
         input_end_frame(&rig.input);
     }
+    test_control_rig_deinit(&rig);
+}
+
+static void test_control_pad(void)
+{
+    static const input_axis_bind_t axes[] = {
+        { CONTROL_TEST_LOOK_X, INPUT_SOURCE_MOUSE_X, INPUT_KEY_NONE, INPUT_KEY_NONE },
+        { CONTROL_TEST_LOOK_X, INPUT_SOURCE_PAD_RIGHT_X, INPUT_KEY_NONE, INPUT_KEY_NONE },
+        { CONTROL_TEST_LOOK_Y, INPUT_SOURCE_PAD_RIGHT_Y, INPUT_KEY_NONE, INPUT_KEY_NONE }
+    };
+    static const size_t rates[] = { 60, 120 };
+    input_map_t map = { .axes = axes, .axis_count = sizeof(axes) / sizeof(axes[0]) };
+    control_rig_t rig;
+    size_t node = 0;
+    if (!test_control_rig_init(&rig) ||
+        !test_check(test_add_root(&rig.scene, &node, vec_zero()), "pad look node")) {
+        test_control_rig_deinit(&rig);
+        return;
+    }
+    control_attach(&rig.control, node, NN_NONE, CONTROL_DRIVE_KINEMATIC);
+    rig.control.cfg.tuning.pad_yaw_rad_s = 2.0f;
+    rig.control.cfg.tuning.pad_pitch_rad_s = 1.0f;
+    for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
+        vec3_t applied = vec_zero();
+        scene_set_euler_immediate(&rig.scene, node, vec_zero());
+        input_init(&rig.input, map);
+        input_feed_pad_axis(&rig.input, INPUT_SOURCE_PAD_RIGHT_X, 0.5f);
+        input_feed_pad_axis(&rig.input, INPUT_SOURCE_PAD_RIGHT_Y, -0.5f);
+        input_feed_motion(&rig.input, (input_motion_t){ .delta_x = 10.0f });
+        float dt = 1.0f / (float)rates[i];
+        for (size_t f = 0; f < rates[i]; f++) {
+            test_check(control_look_frame(&rig.control, dt, &applied) == CONTROL_OK, "look frame");
+            input_end_frame(&rig.input);
+        }
+        test_check(fabsf(applied.x - 0.5f) < 0.00001f && fabsf(applied.y + 1.1f) < 0.00001f,
+                   "one second of stick plus one mouse delta");
+    }
+    test_check(control_look_frame(&rig.control, -1.0f, NULL) == CONTROL_ERR_ARG, "negative dt");
+    test_check(control_look_frame(&rig.control, NAN, NULL) == CONTROL_ERR_ARG, "NaN dt");
     test_control_rig_deinit(&rig);
 }
 
