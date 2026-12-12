@@ -19,6 +19,8 @@ static uint64_t finished;
 
 /* Generate half a second of mono unsigned 8-bit PCM at 24 kHz. */
 static bool fixture(void);
+/* Decode a stereo WAV with phase-opposed channels and an isolated right channel. */
+static bool stereo_fixture(void);
 /* The same four entry points run in the native test and browser harness. */
 int device_start(void);
 int device_repeat(void);
@@ -42,9 +44,35 @@ static bool fixture(void)
     return fclose(file) == 0 && ok;
 }
 
+static bool stereo_fixture(void)
+{
+    static const unsigned char wav[] = {
+        'R','I','F','F', 44,0,0,0, 'W','A','V','E', 'f','m','t',' ',
+        16,0,0,0, 1,0,2,0, 128,187,0,0, 0,238,2,0, 4,0,16,0,
+        'd','a','t','a', 8,0,0,0, 0,64,0,192, 0,0,0,32
+    };
+    FILE *file = fopen(PATH, "wbx");
+    if (!file)
+        return false;
+    bool ok = fwrite(wav, 1, sizeof(wav), file) == sizeof(wav);
+    audio_sound_t *pair = NULL;
+    ok = fclose(file) == 0 && ok && audio_sound_create(&pair, PATH) == AUDIO_OK;
+    remove(PATH);
+    static mixer_t mixer;
+    float out[4];
+    mixer_request_t r = mixer_request(audio_sound_clip(pair));
+    ok = ok && r.clips[0].frames == 2 && mixer_init(&mixer, 1) == MIXER_OK &&
+         mixer_play(&mixer, &r, NULL) == MIXER_OK && mixer_render(&mixer, out, 2) == MIXER_OK &&
+         out[0] == 0.5f && out[1] == -0.5f && out[2] == 0 && out[3] == 0.25f;
+    audio_sound_destroy(pair);
+    if (!ok)
+        fputs("stereo WAV channel separation failed\n", stderr);
+    return ok;
+}
+
 int device_start(void)
 {
-    if (sound || !fixture())
+    if (sound || !stereo_fixture() || !fixture())
         return 0;
     audio_status_t status = audio_sound_create(&sound, PATH);
     remove(PATH);

@@ -16,7 +16,8 @@ the driver withholds the timer. The reference image is captured before the overl
 
 The headless harness renders float stereo buffers in `test_mixer.c`. The full native build
 runs `ctest --test-dir build -R nn3d_audio_device -V` using SDL's dummy output. The test
-generates an 8-bit, 24 kHz WAV, plays it twice, checks that two voices were active at once
+checks that a 16-bit stereo WAV retains separate left and right samples. It then
+generates an 8-bit, 24 kHz mono WAV, plays it twice, checks that two voices were active at once
 and waits until both finish and another output block passes.
 
 For a full Emscripten build serve the build directory over HTTP, visit `tests/audio/`

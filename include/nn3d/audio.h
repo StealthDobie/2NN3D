@@ -20,7 +20,8 @@ typedef struct {
     uint64_t rendered_frames, started, rejected;
 } audio_stats_t;
 
-/* Loads an owned WAV clip. Returns AUDIO_ERR_FILE for an invalid or oversized WAV,
+/* Loads a WAV at the mix rate. Mono stays mono, other layouts convert to stereo.
+ * Returns AUDIO_ERR_FILE for an invalid or oversized WAV,
  * AUDIO_ERR_ALLOC for missing storage. No playback device is needed until play. */
 audio_status_t audio_sound_create(audio_sound_t **out_sound, const char *path);
 

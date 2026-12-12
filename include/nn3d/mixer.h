@@ -30,10 +30,12 @@ typedef enum {
     MIXER_BUSES
 } mixer_bus_t;
 
-/* Borrowed mono float samples at MIXER_RATE. Keep alive until all voices finish. */
+/* Borrowed floats at MIXER_RATE. Stereo frames contain a left, right pair.
+ * Keep the samples alive until all voices finish. */
 typedef struct {
     const float *samples;
     size_t frames;
+    bool stereo;
 } mixer_clip_t;
 
 typedef struct {
@@ -52,7 +54,9 @@ typedef struct {
     uint32_t retrigger_frames;
     float gain, gain_max;
     float pitch, pitch_max;
-    float pan; /* -1 left to +1 right. A positioned voice uses its direction instead. */
+    /* -1 left to +1 right. Stereo at zero preserves both channels. Panning moves the
+     * far channel toward the near one. Positioned voices pan a mono image instead. */
+    float pan;
     mixer_bus_t bus;
     bool loop, positioned;
     mixer_source_t source;

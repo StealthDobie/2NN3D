@@ -65,9 +65,11 @@ audio_status_t audio_sound_create(audio_sound_t **out, const char *path)
     }
     Uint8 *samples = NULL;
     int size = 0;
-    bool decoded = SDL_ConvertAudioSamples(&input, data, (int)bytes, &MONO, &samples, &size);
+    const SDL_AudioSpec *format = input.channels == 1 ? &MONO : &STEREO;
+    size_t stride = (size_t)format->channels * sizeof(float);
+    bool decoded = SDL_ConvertAudioSamples(&input, data, (int)bytes, format, &samples, &size);
     SDL_free(data);
-    if (!decoded || size <= 0 || (size_t)size % sizeof(float)) {
+    if (!decoded || size <= 0 || (size_t)size % stride) {
         SDL_free(samples);
         return AUDIO_ERR_FILE;
     }
@@ -77,7 +79,7 @@ audio_status_t audio_sound_create(audio_sound_t **out, const char *path)
         return AUDIO_ERR_ALLOC;
     }
     sound->storage = samples;
-    sound->clip = (mixer_clip_t){(const float *)samples, (size_t)size / sizeof(float)};
+    sound->clip = (mixer_clip_t){(const float *)samples, (size_t)size / stride, format == &STEREO};
     if (!output.owners)
         mixer_init(&output.mixer, 1);
     ++output.owners;

@@ -13,6 +13,11 @@ typedef struct {
     float gain, pan, pitch;
 } mixer_levels_t;
 
+/* Coefficients for the two output channels, computed once per voice per block. */
+typedef struct {
+    float left, right, to_left, to_right;
+} mixer_pan_t;
+
 /* Reject a nonfinite position before any vector arithmetic. */
 static bool mixer_finite(vec3_t v);
 /* Require a finite min and an optional ordered upper bound. */
@@ -29,8 +34,12 @@ static mixer_levels_t mixer_levels(const mixer_t *m, const mixer_voice_t *voice)
 static mixer_voice_t *mixer_slot(mixer_t *m);
 /* Resolve a live identifier, ignoring stale stop and move commands. */
 static mixer_voice_t *mixer_find(mixer_t *m, uint64_t id);
-/* Advance one gain ramp. Return false when an outgoing bed becomes silent. */
+/* Advance one pending gain ramp. Return false when an outgoing bed becomes silent. */
 static bool mixer_fade(mixer_voice_t *voice);
+/* Pan a point source or steer a stereo image without collapsing it at centre. */
+static mixer_pan_t mixer_pan(const mixer_voice_t *voice, mixer_levels_t levels);
+/* Interpolate one PCM channel, silencing invalid samples. */
+static float mixer_sample(const float *samples, size_t a, size_t b, float fraction);
 /* Add one voice, retiring it at the exact end of a non-looping clip. */
 static void mixer_mix(mixer_voice_t *voice, mixer_levels_t levels, float *out, size_t frames);
 
@@ -72,8 +81,9 @@ bool mixer_valid(const mixer_request_t *r)
         return false;
     for (unsigned i = 0; i < r->count; ++i) {
         mixer_clip_t clip = r->clips[i];
+        size_t channels = clip.stereo ? MIXER_CHANNELS : 1;
         if (!clip.samples || !clip.frames || clip.frames > INT_MAX ||
-            clip.frames > SIZE_MAX / sizeof(float))
+            clip.frames > SIZE_MAX / channels / sizeof(float))
             return false;
     }
     const mixer_source_t *s = &r->source;
@@ -286,46 +296,76 @@ mixer_status_t mixer_crossfade(mixer_t *m, const mixer_request_t *request, uint3
 
 static bool mixer_fade(mixer_voice_t *v)
 {
-    if (v->fade_left) {
-        v->envelope += (v->target - v->envelope) / (float)v->fade_left;
-        if (--v->fade_left == 0) {
-            v->envelope = v->target;
-            if (v->target == 0) {
-                v->id = 0;
-                return false;
-            }
+    v->envelope += (v->target - v->envelope) / (float)v->fade_left;
+    if (--v->fade_left == 0) {
+        v->envelope = v->target;
+        if (v->target == 0) {
+            v->id = 0;
+            return false;
         }
     }
     return true;
 }
 
+static mixer_pan_t mixer_pan(const mixer_voice_t *v, mixer_levels_t levels)
+{
+    float gain = levels.gain, pan = levels.pan;
+    if (!v->clip.stereo || v->positioned)
+        return (mixer_pan_t){gain * sqrtf((1 - pan) * HALF),
+                             gain * sqrtf((1 + pan) * HALF), 0, 0};
+    if (pan < 0)
+        return (mixer_pan_t){gain, gain * sqrtf(1 + pan), gain * sqrtf(-pan), 0};
+    return (mixer_pan_t){gain * sqrtf(1 - pan), gain, 0, gain * sqrtf(pan)};
+}
+
+static float mixer_sample(const float *samples, size_t a, size_t b, float fraction)
+{
+    float sample = samples[a] + (samples[b] - samples[a]) * fraction;
+    return isfinite(sample) ? vec_clampf(sample, -1, 1) : 0;
+}
+
 static void mixer_mix(mixer_voice_t *v, mixer_levels_t levels, float *out, size_t frames)
 {
-    float left = levels.gain * sqrtf((1 - levels.pan) * HALF);
-    float right = levels.gain * sqrtf((1 + levels.pan) * HALF);
+    mixer_pan_t pan = mixer_pan(v, levels);
+    const float *samples = v->clip.samples;
     double length = (double)v->clip.frames;
+    double cursor = v->cursor;
     for (size_t i = 0; i < frames; ++i) {
-        if (!mixer_fade(v))
-            return;
-        size_t a = (size_t)v->cursor;
-        size_t b = a + 1 < v->clip.frames ? a + 1 : (v->loop ? 0 : a);
-        float fraction = (float)(v->cursor - (double)a);
-        float first = v->clip.samples[a], last = v->clip.samples[b];
-        float sample = first + (last - first) * fraction;
-        sample = isfinite(sample) ? vec_clampf(sample, -1, 1) * v->envelope : 0;
-        out[i * MIXER_CHANNELS] += sample * left;
-        out[i * MIXER_CHANNELS + 1] += sample * right;
-        v->cursor += levels.pitch;
-        if (v->cursor >= length) {
+        if (v->fade_left && !mixer_fade(v))
+            break;
+        /* Muted and distant voices keep their exact clock without touching PCM. */
+        if (levels.gain > 0) {
+            size_t a = (size_t)cursor;
+            size_t b = a + 1 < v->clip.frames ? a + 1 : (v->loop ? 0 : a);
+            float t = (float)(cursor - (double)a);
+            float *frame = out + i * MIXER_CHANNELS;
+            if (v->clip.stereo) {
+                a *= MIXER_CHANNELS;
+                b *= MIXER_CHANNELS;
+                float l = mixer_sample(samples, a, b, t) * v->envelope;
+                float r = mixer_sample(samples, a + 1, b + 1, t) * v->envelope;
+                if (v->positioned)
+                    l = r = (l + r) * HALF;
+                frame[0] += l * pan.left + r * pan.to_left;
+                frame[1] += r * pan.right + l * pan.to_right;
+            } else {
+                float sample = mixer_sample(samples, a, b, t) * v->envelope;
+                frame[0] += sample * pan.left;
+                frame[1] += sample * pan.right;
+            }
+        }
+        cursor += levels.pitch;
+        if (cursor >= length) {
             if (!v->loop) {
                 v->id = 0;
-                return;
+                break;
             }
             do {
-                v->cursor -= length;
-            } while (v->cursor >= length);
+                cursor -= length;
+            } while (cursor >= length);
         }
     }
+    v->cursor = cursor;
 }
 
 mixer_status_t mixer_render(mixer_t *m, float *stereo, size_t frames)
@@ -334,13 +374,20 @@ mixer_status_t mixer_render(mixer_t *m, float *stereo, size_t frames)
         return MIXER_ERR_ARG;
     size_t count = frames * MIXER_CHANNELS;
     memset(stereo, 0, count * sizeof(float));
+    unsigned channels = 0;
     for (unsigned i = 0; i < MIXER_VOICES; ++i) {
         mixer_voice_t *v = &m->voices[i];
-        if (v->id)
-            mixer_mix(v, mixer_levels(m, v), stereo, frames);
+        if (v->id) {
+            mixer_levels_t levels = mixer_levels(m, v);
+            if (levels.gain > 0)
+                channels += v->clip.stereo ? MIXER_CHANNELS : 1;
+            mixer_mix(v, levels, stereo, frames);
+        }
     }
-    for (size_t i = 0; i < count; ++i)
-        stereo[i] = vec_clampf(stereo[i], -1, 1);
+    /* A single mono input is already bounded before its gain and pan. */
+    if (channels > 1)
+        for (size_t i = 0; i < count; ++i)
+            stereo[i] = vec_clampf(stereo[i], -1, 1);
     m->frames += frames;
     return MIXER_OK;
 }

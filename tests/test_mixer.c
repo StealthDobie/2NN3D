@@ -7,12 +7,16 @@
 static const float ONE[] = {1};
 static const float RAMP[] = {0, 0.25f, 0.5f, 0.75f};
 static const float NEGATIVE[] = {-1};
-static const mixer_clip_t UNIT = {ONE, 1};
-static const mixer_clip_t FOUR = {RAMP, 4};
+static const mixer_clip_t UNIT = {ONE, 1, false};
+static const mixer_clip_t FOUR = {RAMP, 4, false};
 static const float EPS = 0.00001f;
 
 /* Exercise overlapping, fractional, looping and pitch-shifted playback. */
 static void test_samples(mixer_t *m);
+/* Exercise both channels through loop interpolation, panning and positional folding. */
+static void test_stereo(mixer_t *m);
+/* Check that silent loops, fades and one-shots keep time across render calls. */
+static void test_silence(mixer_t *m);
 /* Measure equal power, a camera-relative source and clamped radial Doppler. */
 static void test_spatial(mixer_t *m);
 /* Fill the pool, test both replacement rules and bound both output channels. */
@@ -26,6 +30,8 @@ void test_mixer_run(void)
 {
     static mixer_t m;
     test_samples(&m);
+    test_stereo(&m);
+    test_silence(&m);
     test_spatial(&m);
     test_pool(&m);
     test_events(&m);
@@ -54,6 +60,59 @@ static void test_samples(mixer_t *m)
     test_check(!mixer_valid(&r) && mixer_play(m, &r, NULL) == MIXER_ERR_ARG,
                "reject nonfinite pitch");
     test_check(mixer_render(m, out, SIZE_MAX) == MIXER_ERR_ARG, "reject byte count overflow");
+}
+
+static void test_stereo(mixer_t *m)
+{
+    static const float pair[] = {0.5f, -0.5f, 0, 0.25f};
+    static const float right[] = {0, 1};
+    static const float full[] = {1, 1};
+    float out[10];
+    mixer_init(m, 1);
+    mixer_request_t r = mixer_request((mixer_clip_t){pair, 2, true});
+    r.pitch = 0.5f;
+    uint64_t bed = 0;
+    test_check(mixer_crossfade(m, &r, 0, &bed) == MIXER_OK &&
+               mixer_render(m, out, 3) == MIXER_OK && mixer_render(m, out + 6, 2) == MIXER_OK &&
+               out[0] == 0.5f && out[1] == -0.5f && out[2] == 0.25f && out[3] == -0.125f &&
+               out[4] == 0 && out[5] == 0.25f && out[6] == out[2] && out[7] == out[3] &&
+               out[8] == out[0] && out[9] == out[1] && mixer_stop(m, bed),
+               "stereo bed interpolates both channels through the loop seam");
+    r = mixer_request((mixer_clip_t){right, 1, true});
+    r.pan = -0.5f;
+    test_check(mixer_play(m, &r, NULL) == MIXER_OK && mixer_render(m, out, 1) == MIXER_OK &&
+               out[0] == out[1] && fabsf(out[0] * out[0] + out[1] * out[1] - 1) < EPS,
+               "right-only cue moves left with constant power");
+    r.pan = -1;
+    r.clips[0] = (mixer_clip_t){full, 1, true};
+    test_check(mixer_play(m, &r, NULL) == MIXER_OK && mixer_render(m, out, 1) == MIXER_OK &&
+               out[0] == 1 && out[1] == 0, "steered stereo sums saturate at the output");
+    r.clips[0] = (mixer_clip_t){right, 1, true};
+    r.positioned = true;
+    r.source = (mixer_source_t){.reference_m = 1, .maximum_m = 2, .position_m = {1, 0, 0}};
+    test_check(mixer_play(m, &r, NULL) == MIXER_OK && mixer_render(m, out, 1) == MIXER_OK &&
+               out[0] == 0 && out[1] == 0.5f, "point source spatializes the stereo average");
+}
+
+static void test_silence(mixer_t *m)
+{
+    mixer_init(m, 1);
+    float out[12];
+    mixer_request_t r = mixer_request(UNIT);
+    test_check(mixer_play(m, &r, NULL) == MIXER_OK &&
+               mixer_crossfade(m, &r, 0, NULL) == MIXER_OK, "start effect and bed");
+    r = mixer_request(FOUR);
+    r.pan = -1;
+    r.pitch = 1.5f;
+    test_check(mixer_crossfade(m, &r, 4, NULL) == MIXER_OK &&
+               mixer_volume(m, MIXER_MASTER, 0) == MIXER_OK &&
+               mixer_render(m, out, 1) == MIXER_OK && mixer_render(m, out + 2, 5) == MIXER_OK &&
+               mixer_active(m) == 1 && m->frames == 6, "muted effect and outgoing bed finish");
+    for (size_t i = 0; i < 12; ++i)
+        test_check(out[i] == 0, "master mute clears both channels");
+    test_check(mixer_volume(m, MIXER_MASTER, 1) == MIXER_OK &&
+               mixer_render(m, out, 1) == MIXER_OK && out[0] == 0.25f && out[1] == 0,
+               "unmute resumes at the current loop phase");
 }
 
 static void test_spatial(mixer_t *m)
@@ -125,7 +184,7 @@ static void test_pool(mixer_t *m)
     for (size_t i = 0; i < 16; ++i)
         test_check(out[i] == 1, "all voices saturate at +1");
     mixer_init(m, 1);
-    r.clips[0] = (mixer_clip_t){NEGATIVE, 1};
+    r.clips[0] = (mixer_clip_t){NEGATIVE, 1, false};
     for (unsigned i = 0; i < MIXER_VOICES; ++i)
         test_check(mixer_play(m, &r, NULL) == MIXER_OK, "fill with negative samples");
     mixer_render(m, out, 8);
@@ -141,7 +200,7 @@ static void test_events(mixer_t *m)
     mixer_request_t r = mixer_request(UNIT);
     r.count = 3;
     r.clips[1] = FOUR;
-    r.clips[2] = (mixer_clip_t){NEGATIVE, 1};
+    r.clips[2] = (mixer_clip_t){NEGATIVE, 1, false};
     r.gain = 0.5f;
     r.gain_max = 1;
     r.pitch = 0.8f;
