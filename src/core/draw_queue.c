@@ -109,8 +109,16 @@ static bool draw_detail(mesh_t *mesh, draw_history_t *history, const scene_node_
     if (pixels < detail->min_radius_px)
         return false;
     bool known = history->generation == node->generation && history->base_vao == mesh->vao;
+    for (size_t i = 0; i < SCENE_MAX_LODS - 1; i++) {
+        float threshold = i < detail->count ? detail->levels[i].below_px : 0;
+        if (threshold != history->below_px[i])
+            known = false;
+        history->below_px[i] = threshold;
+    }
     size_t level = draw_level(detail, known ? history->level : SCENE_MAX_LODS, pixels);
-    *history = (draw_history_t){node->generation, mesh->vao, level};
+    history->generation = node->generation;
+    history->base_vao = mesh->vao;
+    history->level = level;
     if (level)
         *mesh = detail->levels[level - 1].mesh;
     return true;

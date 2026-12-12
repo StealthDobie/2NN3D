@@ -122,6 +122,16 @@ static void test_queue_detail(void)
     scene_update(&scene);
     test_check(draw_collect(&queue, &scene, view) && queue.entries[0].mesh.vao == 7,
                "replacement ignores previous generation's hysteresis");
+    /* The same node can swap immutable descriptors without changing its base VAO.
+     * The new threshold lies in the old dead band. Start from its nominal level. */
+    scene_detail_t replacement = detail;
+    replacement.levels[1].below_px = 10.2f;
+    test_check(scene_set_detail(&scene, 0, &replacement) == SCENE_OK &&
+               draw_collect(&queue, &scene, view) && queue.count == 1 &&
+               queue.entries[0].mesh.vao == 8, "new thresholds discard old hysteresis");
+    test_check(scene_set_detail(&scene, 0, &detail) == SCENE_OK &&
+               draw_collect(&queue, &scene, view) && queue.count == 1 &&
+               queue.entries[0].mesh.vao == 7, "restored thresholds select nominal level");
     scene_detail_t bad = detail;
     bad.levels[1].below_px = 21;
     test_check(scene_set_detail(&scene, 0, &bad) == SCENE_ERR_ARG &&

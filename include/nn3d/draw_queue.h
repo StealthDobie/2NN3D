@@ -24,6 +24,8 @@ typedef struct {
     uint64_t generation;
     uint32_t base_vao;
     size_t level;
+    /* Store thresholds by value. The old borrowed descriptor may no longer exist. */
+    float below_px[SCENE_MAX_LODS - 1];
 } draw_history_t;
 
 typedef struct {
