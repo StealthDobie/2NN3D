@@ -136,6 +136,9 @@ static const char *rover_read_contacts(rover_t *rover);
 /* Keep the last transition of this gate and player. Ignore props and reused slots. */
 static void rover_track_crossing(rover_t *rover, const physics_event_t *event);
 
+/* The camera and the impact display use the same approach speed threshold. */
+static bool rover_is_hard_contact(const physics_event_t *event);
+
 /* Return a display label for a hard player contact, or NULL for all other events. */
 static const char *rover_impact_label(const physics_event_t *event, nn_ref_t player);
 
@@ -571,7 +574,7 @@ static rover_status_t rover_landing_motion(rover_t *rover)
     const physics_report_t *report = &rover->physics.report;
     for (size_t i = 0; i < report->count; ++i) {
         const physics_event_t *event = &report->events[i];
-        if (event->kind != PHYSICS_CONTACT || event->approach_mps < ROVER_IMPACT_MPS)
+        if (!rover_is_hard_contact(event))
             continue;
         if (!nn_ref_is_none(event->b) || !rover_is_same_ref(event->a, rover->control.body))
             continue;
@@ -705,10 +708,16 @@ static void rover_track_crossing(rover_t *rover, const physics_event_t *event)
         rover->gate_event = "END";
 }
 
+static bool rover_is_hard_contact(const physics_event_t *event)
+{
+    assert(event);
+    return event->kind == PHYSICS_CONTACT && event->approach_mps >= ROVER_IMPACT_MPS;
+}
+
 static const char *rover_impact_label(const physics_event_t *event, nn_ref_t player)
 {
     assert(event && !nn_ref_is_none(player));
-    if (event->kind != PHYSICS_CONTACT || event->approach_mps < ROVER_IMPACT_MPS)
+    if (!rover_is_hard_contact(event))
         return NULL;
     if (!rover_is_same_ref(event->a, player) && !rover_is_same_ref(event->b, player))
         return NULL;
