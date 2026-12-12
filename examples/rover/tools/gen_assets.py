@@ -7,6 +7,8 @@ import struct
 import wave
 from pathlib import Path
 
+from pennant import write_pennant
+
 ROOT = Path(__file__).resolve().parents[1]
 MESHES = ROOT / "assets" / "meshes"
 TEXTURES = ROOT / "assets" / "textures"
@@ -249,6 +251,7 @@ edge debug f1
 edge gust f2
 edge shadows f3
 edge impacts f4
+edge pennant b
 edge quit escape
 """
 
@@ -257,6 +260,7 @@ def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
+    write_pennant(MESHES / "pennant.gltf")
 
     (ROOT / "assets" / "course.txt").write_text(COURSE, encoding="ascii")
     crate = box_mesh((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))

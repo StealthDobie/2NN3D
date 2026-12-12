@@ -254,6 +254,8 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
         .draw_colliders = colliders
     };
+    if (!pennant_present(&rover->demo.pennant, &pass, rover->render_alpha))
+        return ROVER_ERR_DRAW;
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
 
     render_status_t drawn = render_draw(&rover->renderer, &pass);
@@ -556,8 +558,12 @@ static rover_status_t rover_step(rover_t *rover)
 {
     assert(rover);
     if (rover->convoy)
-        return convoy_step(rover->convoy);
-    return rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S));
+        ROVER_TRY(convoy_step(rover->convoy));
+    else
+        ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+    if (!pennant_step(&rover->demo.pennant, ROVER_STEP_S))
+        return ROVER_ERR_STEP;
+    return ROVER_OK;
 }
 
 static rover_status_t rover_update_impacts(rover_t *rover, float frame_s)

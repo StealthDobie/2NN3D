@@ -1,7 +1,8 @@
 # The rover example. Outside this repository the same file works after
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
-add_executable(rover game.c convoy.c convoy_link.c rover.c demo.c course.c selftest.c windsock.c)
+add_executable(rover game.c convoy.c convoy_link.c rover.c demo.c course.c selftest.c
+    windsock.c pennant.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 

@@ -19,6 +19,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
+| B | Show or hide the animated trail flag |
 | R | Reset |
 | Esc | Quit |
 
@@ -52,6 +53,13 @@ Drive through it with **W**. **GATE** shows the last crossing, **BEGIN** on entr
 **END** on exit. The gate never blocks the rover. **NEAR** counts other bodies touching
 a 3 m sphere around the rover, including the gate. **HIT** shows the first solid body slot
 and its world normal (X, Y, Z) within 8 m straight ahead. Turn away to see **CLEAR**.
+
+## Trail flag
+
+Press **B** at the starting line. A cyan pennant rises on the right. Watch the fabric
+and its shadow swing while the base stays planted. Press **B** again to hide and pause it.
+The flag is an original [two-joint glTF](assets/meshes/pennant.gltf). The clip advances
+with the fixed steps and the renderer blends the last two poses using the camera's frame alpha.
 
 ## Roof windsock
 

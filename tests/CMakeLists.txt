@@ -20,6 +20,8 @@ add_executable(nn3d_core_test
     test_input.c
     test_quat.c
     test_ease.c
+    test_animation.c
+    test_rig.c
     test_camera.c
     test_control.c
     test_physics.c

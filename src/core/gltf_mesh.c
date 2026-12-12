@@ -14,6 +14,7 @@ typedef struct {
     const cgltf_accessor *uv;
     const cgltf_accessor *tangent;
     const cgltf_accessor *indices;
+    bool skinned;
 } gltf_channels_t;
 
 /* Allocates the primitive table, capping repeated references to shared buffers. */
@@ -100,6 +101,7 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
 {
     assert(out && remaining && part && data);
     const gltf_channels_t channels = {
+        .skinned = data->skins_count != 0,
         .position = cgltf_find_accessor(part, cgltf_attribute_type_position, 0),
         .normal = cgltf_find_accessor(part, cgltf_attribute_type_normal, 0),
         .uv = cgltf_find_accessor(part, cgltf_attribute_type_texcoord, 0),
@@ -177,6 +179,8 @@ static gltf_status_t gltf_reserve_geometry(gltf_mesh_t *out, size_t *remaining,
         count = indices;
     bool tangents = channels->tangent || channels->uv;
     size_t stride = sizeof(mesh_vertex_t) + (tangents ? sizeof(gltf_tangent_t) : 0);
+    if (channels->skinned)
+        stride += sizeof(anim_weights_t);
     gltf_status_t status = gltf_charge_bytes(remaining, count, stride);
     if (status != GLTF_OK)
         return status;

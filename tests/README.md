@@ -4,6 +4,13 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The generated two-joint bar compares an ordinary rigid upload with a weighted bind pose
+byte for byte. It then bends the second joint by a quarter turn and checks silhouette
+movement and both gained and lost shadow pixels on the white floor.
+Short, oversized, stale and duplicate skin bindings must fail before drawing.
+The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
+from the original glTF buffers. Its silhouette and shadow must both move.
+
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
 At each viewport size the harness checks that only filtered edges contain partially shaded
@@ -55,6 +62,12 @@ The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hi
 all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
 loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
 base-colour factor matches the original block tint in the existing llvmpipe golden.
+
+The headless [animation tests](test_animation.c) cover key sampling, loop boundaries,
+shortest-arc rotations, interruption and planar root motion. [Imported rig tests](test_rig.c)
+check bind identity, two complete loops at 60 Hz, the strip's tip at one second, expanded
+corner weights and a reversed joint list with non-unit weights. Joint poses consume no
+scene slots. A short placement span leaves the scene untouched.
 
 To run the in-memory glTF loader through libFuzzer, configure the Clang build above
 and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies the binary

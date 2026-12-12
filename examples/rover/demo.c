@@ -12,6 +12,8 @@
 #include "nn3d/path.h"
 
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
+static const float DEMO_PENNANT_X_M = 2.4f;
+static const float DEMO_PENNANT_Z_M = 13.5f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
 static const float DEMO_DUST_SIZE_M = 0.13f;
@@ -273,6 +275,7 @@ void demo_deinit(demo_t *demo)
         return;
     audio_sound_destroy(demo->switch_sound);
     demo->switch_sound = NULL;
+    pennant_deinit(&demo->pennant);
     gltf_gpu_destroy(demo->marker_gpu);
     demo->marker_gpu = NULL;
     gltf_asset_destroy(demo->marker);
@@ -336,6 +339,7 @@ demo_status_t demo_rebuild(demo_t *demo)
 {
     if (demo == NULL)
         return DEMO_ERR_ARG;
+    pennant_deinit(&demo->pennant);
     if (scene_init(demo->host.scene) != SCENE_OK)
         return DEMO_ERR_SCENE;
     if (physics_init(demo->host.physics, demo->host.scene) != PHYSICS_OK)
@@ -721,6 +725,13 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     if (input_is_pressed(in, DEMO_ACTION_SHADOWS)) {
         demo->filtered_shadows = !demo->filtered_shadows;
         demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
+    }
+    if (input_is_pressed(in, DEMO_ACTION_PENNANT)) {
+        char path[PATH_BYTES] = {0};
+        DEMO_TRY(demo_path(demo, path, "meshes/pennant.gltf"));
+        vec3_t base = demo_rest(demo, DEMO_PENNANT_X_M, DEMO_PENNANT_Z_M, 0);
+        if (!pennant_toggle(&demo->pennant, demo->host.scene, path, base))
+            return DEMO_ERR_SCENE;
     }
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;

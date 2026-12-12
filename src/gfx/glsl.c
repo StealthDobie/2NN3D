@@ -2,8 +2,24 @@
 
 #include "glsl.h"
 
+/* The renderer substitutes the queried palette capacity for the array bound.
+ * Attribute locations are shared with the separate stream in mesh_gpu.c. */
+#define GLSL_SKIN                                                                 \
+    "layout(location=3) in vec4 a_joints;\n"                                     \
+    "layout(location=4) in vec4 a_weights;\n"                                    \
+    "uniform bool u_skinned;\n"                                                 \
+    "uniform mat4 u_skin[%zu];\n"                                                \
+    "mat4 skin_matrix() {\n"                                                    \
+    "    ivec4 j = ivec4(a_joints);\n"                                          \
+    "    return u_skin[j.x] * a_weights.x + u_skin[j.y] * a_weights.y +\n"        \
+    "           u_skin[j.z] * a_weights.z + u_skin[j.w] * a_weights.w;\n"          \
+    "}\n"
+
 const char GLSL_MESH_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
+    /* Singular blended transforms have no inverse. Keep the original normal. */
+    "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
     "in vec3 a_normal;\n"
     "in vec2 a_uv;\n"
     "uniform mat4 u_mvp;\n"
@@ -14,10 +30,19 @@ const char GLSL_MESH_VERT[] =
     "out vec2 v_uv;\n"
     "void main()\n"
     "{\n"
-    "    v_shadow = (u_shadow_clip * vec4(a_position, 1.0)).xyz * 0.5 + 0.5;\n"
-    "    v_normal = u_normal * a_normal;\n"
+    "    vec4 position = vec4(a_position, 1.0);\n"
+    "    vec3 normal = a_normal;\n"
+    "    if (u_skinned) {\n"
+    "        mat4 skin = skin_matrix();\n"
+    "        position = skin * position;\n"
+    "        mat3 basis = mat3(skin);\n"
+    "        if (abs(determinant(basis)) > SKIN_MIN_DETERMINANT)\n"
+    "            normal = transpose(inverse(basis)) * normal;\n"
+    "    }\n"
+    "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
+    "    v_normal = u_normal * normal;\n"
     "    v_uv = a_uv;\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    gl_Position = u_mvp * position;\n"
     "}\n";
 
 const char GLSL_MESH_FRAG[] =
@@ -106,11 +131,14 @@ const char GLSL_SKY_FRAG[] =
     "}\n";
 
 const char GLSL_LINE_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp;\n"
     "void main()\n"
     "{\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    vec4 position = vec4(a_position, 1.0);\n"
+    "    if (u_skinned) position = skin_matrix() * position;\n"
+    "    gl_Position = u_mvp * position;\n"
     "}\n";
 
 const char GLSL_LINE_FRAG[] =

@@ -62,6 +62,13 @@ typedef struct {
     int32_t height_px;
 } render_target_t;
 
+/* One presentation-time palette. Mesh and shadow submissions share these matrices. */
+typedef struct {
+    nn_ref_t node;
+    const mat4_t *matrices;
+    size_t count;
+} render_skin_t;
+
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
  * there is none. draw_colliders adds the body wireframe after the meshes. */
@@ -77,6 +84,10 @@ typedef struct {
     int32_t height_px;
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
+    /* Borrowed for this draw. Each node may appear at most once. Omit a palette
+     * to draw the mesh in bind pose. */
+    const render_skin_t *skins;
+    size_t skin_count;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
@@ -101,6 +112,11 @@ typedef struct {
     shader_t mesh;
     shader_t sky;
     shader_t line;
+    size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
+    int32_t mesh_skinned;
+    int32_t mesh_skin;
+    int32_t line_skinned;
+    int32_t line_skin;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
@@ -129,6 +145,7 @@ typedef struct {
 
 /* Builds the built-in mesh, sky, and line programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
+ * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
 render_status_t render_init(renderer_t *renderer);
@@ -148,7 +165,8 @@ void render_post_deinit(render_post_t *post);
 
 /* Draws the sky when the pass has one, then visible scene meshes, then
  * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, or an empty or oversized viewport.
+ * pass, scene, or camera, an empty or oversized viewport, a stale or duplicate skin
+ * reference or a mismatched palette. RENDER_ERR_LIMIT means too many skin joints.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Post-processing writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

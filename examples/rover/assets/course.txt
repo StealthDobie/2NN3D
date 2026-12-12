@@ -23,4 +23,5 @@ edge debug f1
 edge gust f2
 edge shadows f3
 edge impacts f4
+edge pennant b
 edge quit escape

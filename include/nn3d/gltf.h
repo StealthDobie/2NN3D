@@ -1,6 +1,7 @@
 #ifndef NN_GLTF_H
 #define NN_GLTF_H
 
+#include "nn3d/animation.h"
 #include "nn3d/scene.h"
 
 typedef enum {
@@ -26,6 +27,7 @@ typedef struct {
     size_t meshes; /* One CPU mesh per triangle primitive. */
     size_t materials;
     size_t images;
+    size_t clips;
 } gltf_info_t;
 
 typedef struct {
@@ -36,6 +38,7 @@ typedef struct {
 typedef struct {
     mesh_cpu_t cpu;
     gltf_tangent_t *tangents; /* One tangent per vertex when supplied or generated from UVs. */
+    anim_weights_t *weights; /* One record per emitted vertex for a skinned mesh. */
     scene_material_t material;
     size_t image; /* NN_NONE for an untextured base colour. */
 } gltf_mesh_t;
@@ -49,10 +52,14 @@ typedef struct {
 typedef struct {
     size_t parent; /* Live slot or NN_NONE. */
     const gltf_gpu_t *gpu; /* NULL for a headless instance. */
+    nn_ref_t *skin_nodes; /* Optional skinned primitive slots in mesh order. */
+    size_t skin_capacity;
 } gltf_placement_t;
 
-/* Loads a static glTF 2.0 scene from a trusted path. Relative buffer and image
+/* Loads a glTF 2.0 scene from a trusted path. Relative buffer and image
  * paths can reach outside the document's directory.
+ * Accepts static scenes or one skin with a single skinned mesh. Joint TRS channels
+ * support STEP and LINEAR. Unsupported animation layouts fail with GLTF_ERR_UNSUPPORTED.
  * Both constructors set *out to NULL on failure. Release a success with gltf_asset_destroy. */
 gltf_status_t gltf_asset_create(gltf_asset_t **out, const char *path);
 
@@ -69,13 +76,23 @@ const gltf_mesh_t *gltf_asset_mesh(const gltf_asset_t *asset, size_t index);
 /* Borrows top-row-first RGBA pixels until asset destruction. NULL for an invalid index. */
 const gltf_image_t *gltf_asset_image(const gltf_asset_t *asset, size_t index);
 
-/* Releases all CPU meshes, images and transforms. Accepts NULL. */
+/* Borrow the parent-first skeleton (including transform ancestors) for this asset.
+ * Returns zero joints for NULL and static scenes. */
+anim_skeleton_t gltf_asset_skeleton(const gltf_asset_t *asset);
+
+/* Borrow one validated clip. Returns NULL for a missing asset or unknown index. */
+const anim_clip_t *gltf_asset_clip(const gltf_asset_t *asset, size_t index);
+
+/* Releases all CPU meshes, images, transforms and clips. Accepts NULL. */
 void gltf_asset_destroy(gltf_asset_t *asset);
 
 /* Adds the default scene (otherwise the first scene) in parent order. Local matrices
  * preserve glTF's +Z front. Give the parent a half turn about Y to face engine -Z.
  * Writes the number of new slots needed even on GLTF_ERR_CAPACITY. Failure leaves scene
- * unchanged. Call scene_update after placement. Uploaded handles must outlive the nodes. */
+ * unchanged. When placing a skin, supply skin_nodes with room for info.meshes
+ * to receive generation-checked references for render_skin_t. Joint transforms
+ * live in the skeleton and consume no scene slots.
+ * Call scene_update after placement. Uploaded handles must outlive the nodes. */
 gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asset_t *asset,
                              gltf_placement_t placement);
 

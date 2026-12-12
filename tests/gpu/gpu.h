@@ -82,6 +82,9 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
 
+/* Compare rigid and skinned two-joint bars and measure shadow movement. */
+gpu_status_t gpu_check_bar(game_t *game);
+
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);
 

@@ -1,10 +1,12 @@
-add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c)
+add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c bar.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/llvmpipe.ppm)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
+set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
 configure_file("${block}" assets/block.glb COPYONLY)
+file(COPY "${strip}" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets")
 if(EMSCRIPTEN)
     foreach(fixture IN LISTS fixtures)
         configure_file("${fixture}" "${fixture}" COPYONLY)
@@ -23,7 +25,11 @@ else()
     # target can then run before the executable builds, including on CMake 3.16.
     set(stage "${CMAKE_CURRENT_BINARY_DIR}/stage-assets-$<CONFIG>.cmake")
     file(GENERATE OUTPUT "${stage}" CONTENT
-        "file(COPY [[${CMAKE_CURRENT_SOURCE_DIR}/assets]] DESTINATION [[$<TARGET_FILE_DIR:nn3d_gpu_test>]])\nfile(COPY [[${block}]] DESTINATION [[$<TARGET_FILE_DIR:nn3d_gpu_test>/assets]])\n")
+        "file(COPY [[${CMAKE_CURRENT_SOURCE_DIR}/assets]]
+            DESTINATION [[$<TARGET_FILE_DIR:nn3d_gpu_test>]])
+file(COPY [[${block}]] [[${strip}]]
+    DESTINATION [[$<TARGET_FILE_DIR:nn3d_gpu_test>/assets]])
+")
     add_custom_target(nn3d_gpu_assets COMMAND "${CMAKE_COMMAND}" -P "${stage}" VERBATIM)
     add_dependencies(nn3d_gpu_test nn3d_gpu_assets)
     add_test(NAME nn3d_gpu_test COMMAND nn3d_gpu_test)

@@ -83,6 +83,9 @@ gpu_status_t gpu_check_switches(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
+    gpu_status_t bar = gpu_check_bar(game);
+    if (bar != GPU_OK)
+        return bar;
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);

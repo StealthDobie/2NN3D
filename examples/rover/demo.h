@@ -12,6 +12,7 @@
 
 #include "demo_actions.h"
 #include "course.h"
+#include "pennant.h"
 #include "windsock.h"
 
 typedef enum {
@@ -66,6 +67,7 @@ typedef struct {
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
+    pennant_t pennant;
     windsock_t windsock;
     nn_ref_t wind_nodes[WINDSOCK_BANDS];
     size_t camera_node;

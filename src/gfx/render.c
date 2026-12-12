@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "gl.h"
@@ -11,10 +12,14 @@
 #include "render_metrics.h"
 #include "render_post.h"
 #include "render_shadow.h"
+#include "render_skin.h"
 #include "render_units.h"
 
 enum {
     RENDER_ATTRIB_POSITION = 0,
+    RENDER_VERTEX_SOURCE_BYTES = 4096,
+    RENDER_MAX_SKIN_JOINTS = 128,
+    RENDER_RESERVED_VECTORS = 16,
     RENDER_POSITION_FLOATS = 3,
     RENDER_NORMAL_STRIDE = 3,
     RENDER_RGBA_BYTES = 4,
@@ -85,6 +90,12 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
 /* Rejects a missing pass, scene or camera, or an invalid viewport. */
 static render_status_t render_validate(const render_pass_t *pass);
 
+/* Checks palette references, lengths and uniqueness before starting either pass. */
+static render_status_t render_validate_skins(const renderer_t *renderer, const render_pass_t *pass);
+
+/* Derives the safe matrix count from the current vertex uniform budget. */
+static size_t render_query_joint_limit(void);
+
 /* Maps a camera failure onto RENDER_ERR_CAMERA. */
 static render_status_t render_from_camera(camera_status_t status);
 
@@ -138,8 +149,8 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 static void render_identity_normal(float *out_normal);
 
 /* Draws one visible textured node. */
-static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
-                        bool receives_shadow);
+static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
+                        size_t slot);
 
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
@@ -198,6 +209,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
+    RENDER_TRY(render_validate_skins(renderer, pass));
     bool timing = pass->measure_gpu && render_timer_begin(renderer);
     render_status_t status = render_view(renderer, pass);
     if (timing)
@@ -265,11 +277,75 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     return RENDER_OK;
 }
 
+const render_skin_t *render_skin_at(const render_pass_t *pass, size_t slot)
+{
+    for (size_t i = 0; i < pass->skin_count; i++) {
+        if (pass->skins[i].node.slot == slot)
+            return &pass->skins[i];
+    }
+    return NULL;
+}
+
+void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *skin)
+{
+    assert(!skin || (skin->matrices && skin->count));
+    glUniform1i(enabled, skin != NULL);
+    if (skin != NULL)
+        glUniformMatrix4fv(matrices, (GLsizei)skin->count, GL_FALSE, skin->matrices[0].m);
+}
+
+static render_status_t render_validate_skins(const renderer_t *renderer, const render_pass_t *pass)
+{
+    if (pass->skin_count > SCENE_MAX_NODES || (pass->skin_count != 0 && pass->skins == NULL))
+        return RENDER_ERR_ARG;
+    for (size_t i = 0; i < pass->skin_count; i++) {
+        const render_skin_t *skin = &pass->skins[i];
+        if (skin->count > renderer->max_skin_joints)
+            return RENDER_ERR_LIMIT;
+        size_t node = NN_NONE;
+        if (skin->matrices == NULL || skin->count == 0 ||
+            scene_resolve_ref(pass->scene, &node, skin->node) != SCENE_OK ||
+            pass->scene->nodes[node].mesh.skin_vbo == 0 ||
+            pass->scene->nodes[node].mesh.joint_count != skin->count ||
+            render_skin_at(pass, node) != skin)
+            return RENDER_ERR_ARG;
+    }
+    return RENDER_OK;
+}
+
+static size_t render_query_joint_limit(void)
+{
+    GLint vectors = 0;
+#ifdef __EMSCRIPTEN__
+    glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &vectors);
+#else
+    glGetIntegerv(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &vectors);
+    vectors /= MAT_ORDER;
+#endif
+    /* Reserve the MVP, shadow clip, normal matrix and enable flag before allocating
+     * one four-vector slot per joint. Bound the shader size on high-limit devices. */
+    if (vectors <= RENDER_RESERVED_VECTORS)
+        return 0;
+    size_t count = (size_t)(vectors - RENDER_RESERVED_VECTORS) / MAT_ORDER;
+    return count < RENDER_MAX_SKIN_JOINTS ? count : RENDER_MAX_SKIN_JOINTS;
+}
+
 static render_status_t render_load(renderer_t *renderer)
 {
-    bool built = shader_build(&renderer->mesh, GLSL_MESH_VERT, GLSL_MESH_FRAG) == SHADER_OK
+    size_t count = render_query_joint_limit();
+    if (!count)
+        return RENDER_ERR_LIMIT;
+    renderer->max_skin_joints = count;
+    char mesh[RENDER_VERTEX_SOURCE_BYTES] = {0};
+    char line[RENDER_VERTEX_SOURCE_BYTES] = {0};
+    /* Deviation: snprintf returns int, including negative values on error. */
+    int a = snprintf(mesh, sizeof(mesh), GLSL_MESH_VERT, count);
+    int b = snprintf(line, sizeof(line), GLSL_LINE_VERT, count);
+    if (a < 0 || (size_t)a >= sizeof(mesh) || b < 0 || (size_t)b >= sizeof(line))
+        return RENDER_ERR_LIMIT;
+    bool built = shader_build(&renderer->mesh, mesh, GLSL_MESH_FRAG) == SHADER_OK
               && shader_build(&renderer->sky, GLSL_SKY_VERT, GLSL_SKY_FRAG) == SHADER_OK
-              && shader_build(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG) == SHADER_OK;
+              && shader_build(&renderer->line, line, GLSL_LINE_FRAG) == SHADER_OK;
 
     if (built)
         return RENDER_OK;
@@ -281,6 +357,10 @@ static render_status_t render_load(renderer_t *renderer)
 
 static void render_cache(renderer_t *renderer)
 {
+    renderer->mesh_skinned = shader_uniform(renderer->mesh, "u_skinned");
+    renderer->mesh_skin = shader_uniform(renderer->mesh, "u_skin[0]");
+    renderer->line_skinned = shader_uniform(renderer->line, "u_skinned");
+    renderer->line_skin = shader_uniform(renderer->line, "u_skin[0]");
     renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
@@ -395,7 +475,7 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_scalar(renderer->mesh_ambient, pass->env.ambient);
     for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied)
-            render_node(renderer, view_proj, &scene->nodes[idx], pass->env.shadow.strength > 0);
+            render_node(renderer, pass, view_proj, idx);
     }
 }
 
@@ -486,18 +566,25 @@ static void render_scalar(int32_t location, float value)
         glUniform1f((GLint)location, value);
 }
 
-static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
-                        bool receives_shadow)
+static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
+                        size_t slot)
 {
+    assert(renderer && pass && slot < pass->scene->count);
+    const scene_node_t *node = &pass->scene->nodes[slot];
+    const render_skin_t *skin = render_skin_at(pass, slot);
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
     mat4_t mvp = mat_mul(view_proj, node->world);
-    if (!mat_is_sphere_visible(mvp, node->mesh.radius_m))
+    float radius = node->mesh.radius_m;
+    if (skin != NULL)
+        radius = anim_compute_radius(radius, skin->matrices, skin->count);
+    if (!mat_is_sphere_visible(mvp, radius))
         return;
-    float normal[MAT_NORMAL_FLOATS];
+    float normal[MAT_NORMAL_FLOATS] = {0};
     render_fill_normal(normal, node->world);
+    render_bind_skin(renderer->mesh_skinned, renderer->mesh_skin, skin);
     render_mat4(renderer->mesh_mvp, mvp);
-    if (receives_shadow)
+    if (pass->env.shadow.strength > 0)
         render_mat4(renderer->mesh_shadow_clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(renderer->mesh_normal, normal);
     render_vec3(renderer->mesh_tint, node->material.tint);
