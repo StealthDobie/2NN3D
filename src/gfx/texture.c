@@ -242,6 +242,7 @@ static texture_status_t texture_decode(texture_image_t *out_image, const char *p
 
 static texture_status_t texture_validate_image(const texture_image_t *image)
 {
+    assert(image != NULL && image->pixels != NULL);
     if (image->width_px <= 0 || image->height_px <= 0)
         return TEXTURE_ERR_DECODE;
     if (image->width_px > TEXTURE_MAX_DIM_PX || image->height_px > TEXTURE_MAX_DIM_PX)
@@ -251,6 +252,7 @@ static texture_status_t texture_validate_image(const texture_image_t *image)
 
 static texture_status_t texture_alloc(texture_t *out_texture, int32_t width_px, int32_t height_px)
 {
+    assert(out_texture != NULL && width_px >= 0 && height_px >= 0);
     GLuint name = 0;
 
     glGenTextures(1, &name);

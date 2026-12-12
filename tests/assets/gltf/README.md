@@ -21,7 +21,9 @@ python3 examples/rover/tools/gen_assets.py
 - [pair.gltf](pair.gltf) loads `pair.bin` and [four texels.png](four%20texels.png) by relative
   path. Its mirrored UVs produce a left-handed tangent frame on the first primitive. The
   second primitive supplies its own tangents.
-- [triangle.gltf](../../fuzz/corpus/gltf/triangle.gltf) embeds its data in URIs.
+- [triangle.gltf](../../fuzz/corpus/gltf/triangle.gltf) embeds its data in URIs. Both
+  triangle fixtures use one PNG as base colour, emission, normal and packed material
+  data to exercise the two texture encodings.
 - [block.glb](block.glb) packages the [GPU occluder](../../gpu/assets/block.obj) and the
   same four texels in one file.
 

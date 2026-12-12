@@ -3,11 +3,17 @@
 
 #include "nn3d/gltf.h"
 
+/* glTF can use one image for both colour and data. Upload once per required encoding. */
+typedef struct {
+    texture_t color;
+    texture_t data;
+} gltf_maps_t;
+
 /* An upload owns its handles. Scene placement borrows them by asset index. */
 struct gltf_gpu {
     const gltf_asset_t *asset;
     mesh_t *meshes;
-    texture_t *images;
+    gltf_maps_t *images;
     texture_t white;
 };
 

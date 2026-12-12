@@ -127,6 +127,9 @@ static void render_cache_mesh(render_mesh_program_t *mesh);
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
 
+/* Cache the material uniforms in one mesh program. */
+static void render_cache_material(render_mesh_program_t *mesh);
+
 /* Creates the dynamic line buffer. */
 static render_status_t render_make_lines(renderer_t *renderer);
 
@@ -169,7 +172,7 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 /* Writes the 3x3 identity into out_normal. */
 static void render_identity_normal(float *out_normal);
 
-/* Point an absent map at the live albedo texture. Return the number of texture binds. */
+/* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
 
 /* Send one node's material factors and optional maps to the mesh program. */
@@ -258,15 +261,15 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     return status;
 }
 
-bool render_device_is_ok(void)
-{
-    return glGetError() == GL_NO_ERROR;
-}
-
 const char *render_device_name(void)
 {
     const GLubyte *name = glGetString(GL_RENDERER);
     return name != NULL ? (const char *)name : "";
+}
+
+bool render_device_is_ok(void)
+{
+    return glGetError() == GL_NO_ERROR;
 }
 
 render_status_t render_read_rgba(uint8_t *out_pixels, int32_t width_px, int32_t height_px)
@@ -357,24 +360,14 @@ static render_status_t render_load(renderer_t *renderer)
 
 static void render_cache_mesh(render_mesh_program_t *mesh)
 {
-    assert(mesh != NULL);
+    assert(mesh && mesh->shader.program);
     mesh->shadow_clip = shader_uniform(mesh->shader, "u_shadow_clip");
     mesh->shadow_map = shader_uniform(mesh->shader, "u_shadow_map");
     mesh->shadow_strength = shader_uniform(mesh->shader, "u_shadow_strength");
     mesh->shadow_bias = shader_uniform(mesh->shader, "u_shadow_bias");
     mesh->shadow_filtered = shader_uniform(mesh->shader, "u_shadow_filtered");
     mesh->mvp = shader_uniform(mesh->shader, "u_mvp");
-    mesh->model = shader_uniform(mesh->shader, "u_model");
-    mesh->eye = shader_uniform(mesh->shader, "u_eye");
-    mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
-    mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
-    mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
-    mesh->roughness = shader_uniform(mesh->shader, "u_roughness");
-    mesh->emissive = shader_uniform(mesh->shader, "u_emissive");
-    mesh->normal_map = shader_uniform(mesh->shader, "u_normal_map");
-    mesh->has_normal = shader_uniform(mesh->shader, "u_has_normal");
-    mesh->packed_map = shader_uniform(mesh->shader, "u_packed_map");
-    mesh->has_packed = shader_uniform(mesh->shader, "u_has_packed");
+    render_cache_material(mesh);
     mesh->normal = shader_uniform(mesh->shader, "u_normal");
     mesh->light = shader_uniform(mesh->shader, "u_light_dir");
     mesh->tint = shader_uniform(mesh->shader, "u_tint");
@@ -387,7 +380,7 @@ static void render_cache_mesh(render_mesh_program_t *mesh)
 
 static void render_cache(renderer_t *renderer)
 {
-    assert(renderer != NULL);
+    assert(renderer && renderer->sky.program && renderer->line.program);
     render_cache_mesh(&renderer->mesh);
     render_mesh_program_t *local = &renderer->lit_mesh;
     render_cache_mesh(local);
@@ -398,6 +391,25 @@ static void render_cache(renderer_t *renderer)
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
     renderer->line_color = shader_uniform(renderer->line, "u_color");
+}
+
+static void render_cache_material(render_mesh_program_t *mesh)
+{
+    assert(mesh && mesh->shader.program);
+    mesh->model = shader_uniform(mesh->shader, "u_model");
+    mesh->eye = shader_uniform(mesh->shader, "u_eye");
+    mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
+    mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
+    mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
+    mesh->roughness = shader_uniform(mesh->shader, "u_roughness");
+    mesh->emissive = shader_uniform(mesh->shader, "u_emissive");
+    mesh->emissive_map = shader_uniform(mesh->shader, "u_emissive_map");
+    mesh->has_emissive = shader_uniform(mesh->shader, "u_has_emissive");
+    mesh->normal_map = shader_uniform(mesh->shader, "u_normal_map");
+    mesh->has_normal = shader_uniform(mesh->shader, "u_has_normal");
+    mesh->normal_scale = shader_uniform(mesh->shader, "u_normal_scale");
+    mesh->packed_map = shader_uniform(mesh->shader, "u_packed_map");
+    mesh->has_packed = shader_uniform(mesh->shader, "u_has_packed");
 }
 
 static render_status_t render_make_lines(renderer_t *renderer)
@@ -564,6 +576,11 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_vec3(mesh->light, pass->env.light_dir);
     render_vec3(mesh->fog_color, pass->env.fog_color);
     render_sampler(mesh->albedo, RENDER_UNIT_ALBEDO);
+    /* WebGL checks every sampler. Start on a live unit once per pass. Each map
+     * bound below stays live across subsequent draws, even when unused. */
+    render_sampler(mesh->normal_map, RENDER_UNIT_ALBEDO);
+    render_sampler(mesh->packed_map, RENDER_UNIT_ALBEDO);
+    render_sampler(mesh->emissive_map, RENDER_UNIT_ALBEDO);
     render_scalar(mesh->ambient, pass->env.ambient);
     render_vec3(mesh->sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
     for (size_t idx = 0; idx < scene->count; idx++) {
@@ -661,11 +678,12 @@ static void render_scalar(int32_t location, float value)
 
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled)
 {
+    assert(unit > RENDER_UNIT_ALBEDO);
     bool present = texture_is_live(map);
     glUniform1i(enabled, present);
-    render_sampler(sampler, present ? unit : RENDER_UNIT_ALBEDO);
     if (!present)
         return 0;
+    render_sampler(sampler, unit);
     texture_bind(map, (uint32_t)unit);
     return 1;
 }
@@ -677,17 +695,19 @@ static void render_apply_material(renderer_t *renderer, const render_mesh_progra
     render_vec3(mesh->tint, material->tint);
     render_scalar(mesh->fog_density, material->fog_per_m);
     glUniform1i(mesh->ggx, material->ggx);
-    if (!material->ggx) {
-        render_sampler(mesh->normal_map, RENDER_UNIT_ALBEDO);
-        render_sampler(mesh->packed_map, RENDER_UNIT_ALBEDO);
+    if (!material->ggx)
         return;
-    }
     render_scalar(mesh->metallic, material->metallic);
     render_scalar(mesh->roughness, material->roughness);
+    render_scalar(mesh->normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
     render_vec3(mesh->emissive, emission);
     renderer->stats.texture_binds += render_bind_map(
-        material->normal_map, RENDER_UNIT_NORMAL, mesh->normal_map, mesh->has_normal);
+        material->emissive_map, RENDER_UNIT_EMISSIVE,
+        mesh->emissive_map, mesh->has_emissive);
+    renderer->stats.texture_binds += render_bind_map(
+        material->normal_map, RENDER_UNIT_NORMAL,
+        mesh->normal_map, mesh->has_normal);
     renderer->stats.texture_binds += render_bind_map(
         material->metallic_roughness, RENDER_UNIT_PACKED, mesh->packed_map, mesh->has_packed);
 }

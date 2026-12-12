@@ -83,6 +83,12 @@ render_status_t render_aa_begin(renderer_t *renderer, const render_pass_t *pass)
             return status;
     }
     renderer->scene_samples = 0;
+    /* Preserve the pair across toggles but release obsolete storage on resize,
+     * even if MSAA is now off. */
+    const render_msaa_t *cached = &renderer->msaa;
+    if (cached->framebuffer &&
+        (cached->width_px != pass->width_px || cached->height_px != pass->height_px))
+        render_msaa_release(renderer);
     if (pass->samples != 0 && renderer->max_samples >= RENDER_MSAA_2X) {
         int32_t count = pass->samples;
         if (count > renderer->max_samples)
@@ -247,8 +253,10 @@ static void render_msaa_release(renderer_t *renderer)
 static void render_msaa_delete(render_msaa_t *target)
 {
     assert(target != NULL);
-    glDeleteFramebuffers(1, &target->framebuffer);
-    glDeleteRenderbuffers(1, &target->color);
-    glDeleteRenderbuffers(1, &target->depth);
+    if (target->framebuffer || target->color || target->depth) {
+        glDeleteFramebuffers(1, &target->framebuffer);
+        glDeleteRenderbuffers(1, &target->color);
+        glDeleteRenderbuffers(1, &target->depth);
+    }
     *target = (render_msaa_t){0};
 }

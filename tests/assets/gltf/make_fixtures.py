@@ -67,6 +67,12 @@ def triangles():
     doc["buffers"] = [{"byteLength": len(data), "uri": "data:application/octet-stream;base64,"
                        + base64.b64encode(data).decode()}]
     doc["images"] = [{"uri": "data:image/png;base64," + base64.b64encode(texels()).decode()}]
+    # Shared colour and data maps need two transfer functions but only one decoded PNG.
+    material = doc["materials"][0]
+    material["pbrMetallicRoughness"].update(metallicFactor=0.625, roughnessFactor=0.375,
+                                            metallicRoughnessTexture={"index": 0})
+    material.update(normalTexture={"index": 0, "scale": 0.5},
+                    emissiveFactor=[0.125, 0.25, 0.5], emissiveTexture={"index": 0})
     (CORPUS / "triangle.gltf").write_bytes(encode(doc) + b"\n")
     # Swap the UV axes. The first primitive generates a left-handed frame and
     # the second supplies its own frame without UVs to generate it from.

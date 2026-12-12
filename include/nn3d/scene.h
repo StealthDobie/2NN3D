@@ -44,7 +44,8 @@ typedef struct {
 /* Albedo is the sRGB texture decoded to linear RGB times tint. Zero fog disables it.
  * New nodes start with scene_material_default(). Old tint-only initializers keep
  * Lambert shading. Enable ggx for the following factors and borrowed data maps.
- * Use TEXTURE_LINEAR on both maps. An empty handle means no map. */
+ * Use TEXTURE_LINEAR on normal and metallic-roughness maps, TEXTURE_SRGB on
+ * emissive colour. An empty handle means no map. */
 typedef struct {
     vec3_t tint;
     float fog_per_m;
@@ -53,8 +54,10 @@ typedef struct {
     float roughness; /* [0, 1] perceptual, multiplied by the packed green channel. */
     texture_t metallic_roughness;
     texture_t normal_map; /* Tangent space, +Y up. Flat RGB8 is (128, 128, 255). */
+    float normal_scale; /* Multiply tangent-space X and Y. Default 1, zero flattens. */
     vec3_t emissive; /* Linear colour, independent of light and shadow. */
     float emissive_strength;
+    texture_t emissive_map; /* Decoded RGB multiplies the emissive colour. */
 } scene_material_t;
 
 /* parent is NN_NONE for a root. A non-root parent index is less than this

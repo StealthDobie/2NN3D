@@ -197,6 +197,11 @@ static gpu_status_t gpu_build_scene(game_t *game)
     game->block_mesh = game->scene.nodes[block].mesh;
     if (!mesh_is_live(game->block_mesh))
         return GPU_ERR_SCENE;
+    /* Keep the switch tests on their original Lambert reference. GGX has its own fixture. */
+    scene_material_t material = game->scene.nodes[block].material;
+    material.ggx = false;
+    if (scene_set_material(&game->scene, block, material) != SCENE_OK)
+        return GPU_ERR_SCENE;
     status = gpu_place_camera(game);
     if (status != GPU_OK)
         return status;

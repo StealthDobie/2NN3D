@@ -125,9 +125,10 @@ The engine includes built-in shaders. Use `shader_build` or `shader_build_files`
 
 ## Loading a glTF scene
 
-[gltf.h](include/nn3d/gltf.h) imports static glTF 2.0 triangle meshes with opaque base
-colours and optional PNG or JPEG textures. Use `gltf_asset_create` for a local `.gltf` or
-`.glb` and its relative files. Use `gltf_asset_create_memory` for self-contained bytes.
+[gltf.h](include/nn3d/gltf.h) imports static glTF 2.0 triangle meshes with opaque
+metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
+for a local `.gltf` or `.glb` and its relative files. Use `gltf_asset_create_memory`
+for self-contained bytes.
 Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA pixels with
 `gltf_asset_image`. For rendering, include [gltf_gpu.h](include/nn3d/gltf_gpu.h).
 
@@ -145,8 +146,14 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
-generates missing ones from UVs. Shading uses the base colour only. Skins, animations,
+generates missing ones with `mesh_cpu_tangents`. Maps require untransformed `TEXCOORD_0`.
+Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
+(blue) use linear data. Each image uploads once per encoding, even when several materials
+share it. The glTF defaults for both roughness and metallic are one. Skins, animations,
 morph targets, sparse accessors, compressed geometry and KTX2 are unsupported.
+
+For a [custom material](src/gfx/README.md#ggx-materials), start with
+`scene_material_default()` for a rough non-metal.
 
 ## Recording and replaying input
 

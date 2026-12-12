@@ -37,7 +37,11 @@ typedef struct {
     mesh_cpu_t cpu;
     gltf_tangent_t *tangents; /* One tangent per vertex when supplied or generated from UVs. */
     scene_material_t material;
-    size_t image; /* NN_NONE for an untextured base colour. */
+    /* Image indices into the asset, or NN_NONE for an absent texture. */
+    size_t image; /* Base colour, sRGB. */
+    size_t metallic_roughness_image; /* Linear, G roughness and B metallic. */
+    size_t normal_image; /* Linear tangent space. */
+    size_t emissive_image; /* sRGB. */
 } gltf_mesh_t;
 
 typedef struct {

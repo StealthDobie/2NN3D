@@ -27,9 +27,19 @@ static gltf_status_t gltf_read_primitives(gltf_mesh_t *out, size_t *remaining,
 static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
                                          const cgltf_primitive *part, const cgltf_data *data);
 
-/* Resolves the base-colour tint and optional first texture coordinate set. */
+/* Resolve the borrowed opaque material or the glTF default for an absent material. */
 static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *material,
                                         const cgltf_data *data);
+
+/* Require each component of a borrowed glTF factor to be finite in [0, 1]. */
+static bool gltf_is_factor_valid(const float *values, size_t count);
+
+/* Resolve one optional texture view. Only untransformed TEXCOORD_0 is supported. */
+static gltf_status_t gltf_read_map(size_t *out, const cgltf_texture_view *view,
+                                   const cgltf_data *data);
+
+/* True if any map needs vertex UVs. The imported primitive is borrowed. */
+static bool gltf_has_maps(const gltf_mesh_t *mesh);
 
 /* Verifies each requested vertex attribute's shape before decoding. */
 static gltf_status_t gltf_check_channels(const gltf_channels_t *channels);
@@ -112,7 +122,7 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
     status = gltf_check_channels(&channels);
     if (status != GLTF_OK)
         return status;
-    if (!nn_is_none(out->image) && !channels.uv)
+    if (!channels.uv && gltf_has_maps(out))
         return GLTF_ERR_FORMAT;
     status = gltf_reserve_geometry(out, remaining, &channels);
     if (status != GLTF_OK)
@@ -120,19 +130,7 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
     status = gltf_read_geometry(out, &channels);
     if (status != GLTF_OK)
         return status;
-    status = gltf_complete_frame(out, !channels.normal, channels.uv && !channels.tangent);
-    if (status != GLTF_OK || !out->tangents)
-        return status;
-    /* The GPU uploads the interleaved vertices. Retain the imported tangent stream
-     * for inspection and copy its authored or generated handedness without recomputing. */
-    for (size_t i = 0; i < out->cpu.vertex_count; i++) {
-        gltf_tangent_t frame = out->tangents[i];
-        vec3_t t = frame.direction;
-        out->cpu.vertices[i].tangent = (mesh_tangent_t){
-            .x = t.x, .y = t.y, .z = t.z, .w = frame.sign
-        };
-    }
-    return GLTF_OK;
+    return gltf_complete_frame(out, !channels.normal, !channels.tangent);
 }
 
 static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *material,
@@ -140,26 +138,65 @@ static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *
 {
     assert(out && data);
     out->image = NN_NONE;
-    out->material.tint = vec_make(1, 1, 1);
+    out->normal_image = NN_NONE;
+    out->metallic_roughness_image = NN_NONE;
+    out->emissive_image = NN_NONE;
+    out->material = scene_material_default();
+    /* glTF defaults to a fully rough metal, including primitives with no material. */
+    out->material.metallic = 1;
+    out->material.emissive_strength = 1;
     if (!material)
         return GLTF_OK;
     if (material->alpha_mode != cgltf_alpha_mode_opaque)
         return GLTF_ERR_UNSUPPORTED;
-    if (!material->has_pbr_metallic_roughness)
-        return GLTF_OK;
     const cgltf_pbr_metallic_roughness *base = &material->pbr_metallic_roughness;
     const float *color = base->base_color_factor;
-    for (size_t i = 0; i < GLTF_RGBA; i++) {
-        if (!(color[i] >= 0 && color[i] <= 1))
-            return GLTF_ERR_FORMAT;
-    }
+    const float *emission = material->emissive_factor;
+    if (!gltf_is_factor_valid(color, GLTF_RGBA) || !gltf_is_factor_valid(emission, GLTF_XYZ) ||
+        !gltf_is_factor_valid(&base->metallic_factor, 1) ||
+        !gltf_is_factor_valid(&base->roughness_factor, 1) ||
+        !isfinite(material->normal_texture.scale))
+        return GLTF_ERR_FORMAT;
     out->material.tint = vec_make(color[0], color[1], color[GLTF_BLUE]);
-    const cgltf_texture_view *view = &base->base_color_texture;
+    out->material.metallic = base->metallic_factor;
+    out->material.roughness = base->roughness_factor;
+    out->material.emissive = vec_make(emission[0], emission[1], emission[GLTF_BLUE]);
+    if (material->normal_texture.texture)
+        out->material.normal_scale = material->normal_texture.scale;
+    GLTF_TRY(gltf_read_map(&out->image, &base->base_color_texture, data));
+    GLTF_TRY(gltf_read_map(&out->normal_image, &material->normal_texture, data));
+    GLTF_TRY(gltf_read_map(&out->metallic_roughness_image,
+                           &base->metallic_roughness_texture, data));
+    return gltf_read_map(&out->emissive_image, &material->emissive_texture, data);
+}
+
+static bool gltf_is_factor_valid(const float *values, size_t count)
+{
+    assert(values && count <= GLTF_RGBA);
+    for (size_t i = 0; i < count; i++) {
+        if (!(values[i] >= 0 && values[i] <= 1))
+            return false;
+    }
+    return true;
+}
+
+static gltf_status_t gltf_read_map(size_t *out, const cgltf_texture_view *view,
+                                   const cgltf_data *data)
+{
+    assert(out && view && data);
     if (view->texcoord != 0 || view->has_transform)
         return GLTF_ERR_UNSUPPORTED;
-    if (view->texture)
-        out->image = cgltf_image_index(data, view->texture->image);
+    const cgltf_texture *texture = view->texture;
+    if (texture)
+        *out = cgltf_image_index(data, texture->image);
     return GLTF_OK;
+}
+
+static bool gltf_has_maps(const gltf_mesh_t *mesh)
+{
+    assert(mesh);
+    return !nn_is_none(mesh->image) || !nn_is_none(mesh->metallic_roughness_image) ||
+           !nn_is_none(mesh->normal_image) || !nn_is_none(mesh->emissive_image);
 }
 
 static gltf_status_t gltf_check_channels(const gltf_channels_t *channels)
@@ -245,8 +282,8 @@ static gltf_status_t gltf_read_vertex(gltf_mesh_t *out, size_t index,
         GLTF_TRY(gltf_read_values(t, GLTF_XYZW, channels->tangent, source));
         if (fabsf(t[GLTF_W]) != 1)
             return GLTF_ERR_FORMAT;
-        out->tangents[index] = (gltf_tangent_t){
-            .direction = vec_make(t[0], t[1], t[GLTF_Z]), .sign = t[GLTF_W]
+        out->cpu.vertices[index].tangent = (mesh_tangent_t){
+            .x = t[0], .y = t[1], .z = t[GLTF_Z], .w = t[GLTF_W]
         };
     }
     return GLTF_OK;
