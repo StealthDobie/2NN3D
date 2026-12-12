@@ -57,10 +57,11 @@ static void check_settings(const char *directory, bool write_first, bool session
         {"comfort", comfort, sizeof(comfort), NULL},
         {"bind.jump", action, sizeof(action), NULL}
     };
+    settings_schema_t schema = {fields, sizeof(fields) / sizeof(fields[0])};
     size_t bytes, line;
     CHECK(path_join(path, sizeof(path), directory, "settings.txt") == PATH_OK);
     if (session || write_first) {
-        CHECK(settings_format(fields, 2, text, sizeof(text), &bytes) == SETTINGS_OK);
+        CHECK(settings_format(schema, text, sizeof(text), &bytes) == SETTINGS_OK);
         CHECK(host_write_file(path, text, bytes) == HOST_OK);
     }
     if (write_first)
@@ -68,13 +69,13 @@ static void check_settings(const char *directory, bool write_first, bool session
     memcpy(comfort, "on", sizeof("on"));
     memcpy(action, "A", sizeof("A"));
     CHECK(host_read_file(path, text, sizeof(text), &bytes) == HOST_OK);
-    CHECK(settings_parse(fields, 2, text, bytes, &line) == SETTINGS_OK);
+    CHECK(settings_parse(schema, text, bytes, &line) == SETTINGS_OK);
     CHECK(!strcmp(comfort, "off") && !strcmp(action, "Cl\xc3\xa9=A"));
 
     const char corrupt[] = "version=1\ncomfort=on\nbind.jump=\xff\n";
     CHECK(host_write_file(path, corrupt, sizeof(corrupt) - 1) == HOST_OK);
     CHECK(host_read_file(path, text, sizeof(text), &bytes) == HOST_OK);
-    CHECK(settings_parse(fields, 2, text, bytes, &line) == SETTINGS_ERR_LINE && line == 3);
+    CHECK(settings_parse(schema, text, bytes, &line) == SETTINGS_ERR_LINE && line == 3);
     CHECK(!strcmp(comfort, "off") && !strcmp(action, "Cl\xc3\xa9=A"));
     puts("Loaded UTF-8 settings and rejected corrupt data without partial updates");
 }

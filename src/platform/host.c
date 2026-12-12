@@ -2,19 +2,24 @@
 
 #include <SDL3/SDL.h>
 #include <errno.h>
-#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "host_internal.h"
 
-enum { HOST_TEMP_ATTEMPTS = 8 };
+enum { HOST_TEMP_ATTEMPTS = 8, HOST_TEMP_BYTES = sizeof(".tmp00000000") };
 
 /* Check for a single component before letting SDL create directories. */
 static bool host_name(const char *name);
 /* Open a UTF-8 path for binary input or exclusive temporary output. Keep errno. */
 static FILE *host_open(const char *path, bool write);
-/* Leave pre-existing files alone even after a crash or simultaneous write. */
+/* Count the directory prefix, including its last separator. */
+static size_t host_directory_bytes(const char *path);
+/* Write a sibling name in HOST_TEMP_BYTES. Skip a marker matching the destination. */
+static bool host_sibling_name(char *name, char first, unsigned token, size_t limit);
+/* Try exclusive creation, shortening on a non-collision error when the leaf is short. */
+static FILE *host_open_sibling(char *temporary, size_t directory, const char *leaf);
+/* Return the open stream and its allocated sibling path together or neither. */
 static FILE *host_temporary(const char *path, char **temporary);
 
 const char *host_base_path(void)
@@ -104,9 +109,8 @@ host_status_t host_read_file(const char *path, void *out, size_t capacity, size_
     return HOST_OK;
 }
 
-static FILE *host_temporary(const char *path, char **temporary)
+static size_t host_directory_bytes(const char *path)
 {
-    /* Keep the directory, not the potentially full-length destination name. */
 #ifdef _WIN32
     static const char separators[] = "/\\:";
 #else
@@ -116,39 +120,65 @@ static FILE *host_temporary(const char *path, char **temporary)
     for (size_t i = 0; path[i]; ++i)
         if (strchr(separators, path[i]))
             directory = i + 1;
-    if (directory > INT_MAX)
-        return NULL;
+    return directory;
+}
+
+static bool host_sibling_name(char *name, char first, unsigned token, size_t limit)
+{
+    /* Never open even a missing destination as its own staging file. */
+    if (limit == 1) {
+        static const char marks[] = "!@#$%&+,-=^_~";
+        name[0] = marks[token % (sizeof(marks) - 1)];
+        name[1] = 0;
+        return name[0] != first;
+    }
+    int marker = first == '.' ? '_' : '.';
+    int n = SDL_snprintf(name, HOST_TEMP_BYTES, "%ctmp%08x", marker, token);
+    if (n != HOST_TEMP_BYTES - 1)
+        return false;
+    /* Retain the marker, low digits and terminator when the full name won't fit. */
+    if (limit)
+        memmove(name + 1, name + HOST_TEMP_BYTES - limit, limit);
+    return true;
+}
+
+static FILE *host_open_sibling(char *temporary, size_t directory, const char *leaf)
+{
     size_t limit = 0;
     unsigned seed = (unsigned)SDL_GetTicksNS();
     for (unsigned i = 0; i < HOST_TEMP_ATTEMPTS; ++i) {
-        /* Never open even a missing destination as its own staging file. */
-        int marker = path[directory] == '.' ? '_' : '.';
-        if (limit == 1) {
-            static const char marks[] = "!@#$%&+,-=^_~";
-            marker = marks[(seed + i) % (sizeof(marks) - 1)];
-            if (marker == path[directory])
-                continue;
-        }
-        int n = SDL_asprintf(temporary, "%.*s%ctmp%08x", (int)directory, path, marker, seed + i);
-        if (n < 0)
-            return NULL;
-        /* Retain the marker, low digits and terminator when the full name won't fit. */
-        if (limit)
-            memmove(*temporary + directory + 1, *temporary + (size_t)n + 1 - limit, limit);
-        FILE *file = host_open(*temporary, true);
+        if (!host_sibling_name(temporary + directory, *leaf, seed + i, limit))
+            continue;
+        FILE *file = host_open(temporary, true);
         if (file)
             return file;
-        int error = errno;
-        SDL_free(*temporary);
-        if (error != EEXIST) {
-            if (limit)
-                break;
-            limit = SDL_utf8strlen(path + directory);
-            if (!limit || limit >= (size_t)n - directory)
-                break;
-        }
+        if (errno == EEXIST)
+            continue;
+        if (limit)
+            break;
+        limit = SDL_utf8strlen(leaf);
+        if (!limit || limit >= HOST_TEMP_BYTES - 1)
+            break;
     }
     return NULL;
+}
+
+static FILE *host_temporary(const char *path, char **temporary)
+{
+    size_t directory = host_directory_bytes(path);
+    if (directory > SIZE_MAX - HOST_TEMP_BYTES)
+        return NULL;
+    char *sibling = SDL_malloc(directory + HOST_TEMP_BYTES);
+    if (!sibling)
+        return NULL;
+    memcpy(sibling, path, directory);
+    FILE *file = host_open_sibling(sibling, directory, path + directory);
+    if (!file) {
+        SDL_free(sibling);
+        return NULL;
+    }
+    *temporary = sibling;
+    return file;
 }
 
 host_status_t host_write_staged(const char *path, const void *data, size_t size,

@@ -23,25 +23,26 @@ void test_settings_run(void)
         {"comfort", comfort, sizeof(comfort), test_toggle},
         {"bind.jump", action, sizeof(action), NULL}
     };
+    settings_schema_t schema = {fields, sizeof(fields) / sizeof(fields[0])};
     const char encoded[] = "version=1\ncomfort=on\nbind.jump=Pad A=B\n";
     size_t bytes = 0, line = 0;
-    if (!test_check(settings_format(fields, 2, text, sizeof(encoded), &bytes) == SETTINGS_OK &&
+    if (!test_check(settings_format(schema, text, sizeof(encoded), &bytes) == SETTINGS_OK &&
                     bytes == sizeof(encoded) - 1 && !memcmp(text, encoded, sizeof(encoded)),
                     "format exactly fills output with a terminator"))
         return;
     memcpy(comfort, "off", sizeof("off"));
     action[0] = 0;
-    test_check(settings_parse(fields, 2, text, bytes, &line) == SETTINGS_OK && !line &&
+    test_check(settings_parse(schema, text, bytes, &line) == SETTINGS_OK && !line &&
                !strcmp(comfort, "on") && !strcmp(action, "Pad A=B"), "settings round trip");
 
     text[0] = '!';
-    test_check(settings_format(fields, 2, text, bytes, &bytes) == SETTINGS_ERR_LIMIT &&
+    test_check(settings_format(schema, text, bytes, &bytes) == SETTINGS_ERR_LIMIT &&
                text[0] == '!', "short output remains untouched");
     const char mixed[] = "version=1\r\nunknown=ignored\r\ncomfort=on\r\ncomfort=off";
-    test_check(settings_parse(fields, 2, mixed, sizeof(mixed) - 1, &line) == SETTINGS_OK &&
+    test_check(settings_parse(schema, mixed, sizeof(mixed) - 1, &line) == SETTINGS_OK &&
                !strcmp(comfort, "off") && !strcmp(action, "Pad A=B"),
                "unknown ignored, last duplicate wins, no trailing newline needed");
-    test_check(settings_parse(fields, 2, NULL, 0, &line) == SETTINGS_OK && !line &&
+    test_check(settings_parse(schema, NULL, 0, &line) == SETTINGS_OK && !line &&
                !strcmp(comfort, "off") && !strcmp(action, "Pad A=B"), "empty keeps defaults");
 
     static const struct {
@@ -61,23 +62,33 @@ void test_settings_run(void)
     };
     for (size_t i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
         const char *input = failures[i].text;
-        settings_status_t status = settings_parse(fields, 2, input, strlen(input), &line);
+        settings_status_t status = settings_parse(schema, input, strlen(input), &line);
         test_check(status == failures[i].status && line == failures[i].line &&
                    !strcmp(comfort, "off") && !strcmp(action, "Pad A=B"),
                    "bad field reports its line and rolls back earlier fields");
     }
     const char nul[] = "version=1\ncomfort=on\0trailing";
-    test_check(settings_parse(fields, 2, nul, sizeof(nul) - 1, &line) == SETTINGS_ERR_LINE &&
+    test_check(settings_parse(schema, nul, sizeof(nul) - 1, &line) == SETTINGS_ERR_LINE &&
                line == 2 && !strcmp(comfort, "off"), "embedded NUL rejected");
     action[0] = '\n';
-    test_check(settings_format(fields, 2, text, sizeof(text), &bytes) == SETTINGS_ERR_VALUE,
+    test_check(settings_format(schema, text, sizeof(text), &bytes) == SETTINGS_ERR_VALUE,
                "a value cannot inject another line");
     memset(action, 'x', sizeof(action));
-    test_check(settings_format(fields, 2, text, sizeof(text), &bytes) == SETTINGS_ERR_LIMIT,
+    test_check(settings_format(schema, text, sizeof(text), &bytes) == SETTINGS_ERR_LIMIT,
                "unterminated caller value has bounded scan");
     fields[1].key = fields[0].key;
-    test_check(settings_parse(fields, 2, NULL, 0, &line) == SETTINGS_ERR_ARG && !line,
+    test_check(settings_parse(schema, NULL, 0, &line) == SETTINGS_ERR_ARG && !line,
                "ambiguous schema rejected");
+    settings_schema_t missing = {NULL, 1};
+    text[0] = '!';
+    test_check(settings_parse(missing, mixed, sizeof(mixed) - 1, &line) == SETTINGS_ERR_ARG &&
+               line == 0, "a nonempty schema requires a field table");
+    test_check(settings_format(missing, text, sizeof(text), &bytes) == SETTINGS_ERR_ARG &&
+               text[0] == '!', "a missing field table leaves the output untouched");
+    settings_schema_t empty = {0};
+    test_check(settings_parse(empty, mixed, sizeof(mixed) - 1, &line) == SETTINGS_OK &&
+               settings_format(empty, text, sizeof(text), &bytes) == SETTINGS_OK &&
+               !strcmp(text, "version=1\n"), "an empty schema writes just the header");
     test_settings_limits();
     test_settings_utf8();
 }
@@ -88,13 +99,14 @@ static void test_settings_utf8(void)
                                 "\xee\x80\x80\xf0\x90\x80\x80\xf4\x8f\xbf\xbf";
     char value[sizeof(valid)], text[64];
     settings_field_t field = {"key", value, sizeof(value), NULL};
+    settings_schema_t schema = {&field, 1};
     size_t bytes = 0, line = 0;
     memcpy(value, valid, sizeof(valid));
-    if (!test_check(settings_format(&field, 1, text, sizeof(text), &bytes) == SETTINGS_OK,
+    if (!test_check(settings_format(schema, text, sizeof(text), &bytes) == SETTINGS_OK,
                     "encode legal UTF-8 boundaries"))
         return;
     value[0] = 0;
-    test_check(settings_parse(&field, 1, text, bytes, &line) == SETTINGS_OK &&
+    test_check(settings_parse(schema, text, bytes, &line) == SETTINGS_OK &&
                !memcmp(value, valid, sizeof(valid)), "preserve UTF-8 bytes");
 
     static const char prefix[] = "version=1\nkey=";
@@ -106,13 +118,13 @@ static void test_settings_utf8(void)
         size_t length = strlen(invalid[i]);
         memcpy(value, invalid[i], length + 1);
         text[0] = '!';
-        test_check(settings_format(&field, 1, text, sizeof(text), &bytes) == SETTINGS_ERR_VALUE &&
+        test_check(settings_format(schema, text, sizeof(text), &bytes) == SETTINGS_ERR_VALUE &&
                    text[0] == '!', "invalid UTF-8 leaves output unchanged");
         memcpy(text, prefix, sizeof(prefix) - 1);
         memcpy(text + sizeof(prefix) - 1, invalid[i], length);
         memcpy(value, valid, sizeof(valid));
         bytes = sizeof(prefix) - 1 + length;
-        test_check(settings_parse(&field, 1, text, bytes, &line) == SETTINGS_ERR_LINE &&
+        test_check(settings_parse(schema, text, bytes, &line) == SETTINGS_ERR_LINE &&
                    line == 2 && !memcmp(value, valid, sizeof(valid)),
                    "invalid UTF-8 reports the damaged line and preserves defaults");
     }
@@ -130,11 +142,12 @@ static void test_settings_limits(void)
     input[size++] = '\n';
     char value[SETTINGS_LINE_MAX] = {0};
     settings_field_t field = {"k", value, sizeof(value), NULL};
+    settings_schema_t schema = {&field, 1};
     size_t line = 0;
-    test_check(settings_parse(&field, 1, input, size, &line) == SETTINGS_OK &&
+    test_check(settings_parse(schema, input, size, &line) == SETTINGS_OK &&
                strlen(value) == SETTINGS_LINE_MAX - 2, "longest legal CRLF line");
     input[size - 2] = 'y';
     value[0] = 0;
-    test_check(settings_parse(&field, 1, input, size, &line) == SETTINGS_ERR_LIMIT &&
+    test_check(settings_parse(schema, input, size, &line) == SETTINGS_ERR_LIMIT &&
                line == 2 && !value[0], "overlong line leaves destination untouched");
 }
