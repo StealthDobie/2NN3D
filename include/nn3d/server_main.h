@@ -27,7 +27,9 @@ typedef struct {
     net_t *udp; /* Endpoints are borrowed until deinit. Either may be NULL. */
     net_t *websocket;
     size_t poll_budget; /* Includes empty polls, yields and rejected events. */
-    size_t peer_budget; /* Datagrams per peer per tick. Zero uses poll_budget. */
+    /* Datagrams per peer per tick, including control traffic before admission.
+     * Zero leaves only the overall poll budget. */
+    size_t peer_budget;
     const server_routes_t *routes;
 } server_app_t;
 

@@ -13,12 +13,19 @@
 #include "nn3d/replica.h"
 
 enum {
-    CONVOY_DRIVERS = 2, CONVOY_SEED = 719, CONVOY_PROTOCOL = 107, CONVOY_STARTUP = 3,
-    CONVOY_REDUNDANCY = 2, CONVOY_HOLD = 1, CONVOY_SEGMENT = 5, CONVOY_ROOM = 0,
-    CONVOY_ROW_HEIGHT = 22, CONVOY_PERCENT = 100, CONVOY_BYTES = PACKET_PAYLOAD * SNAPSHOT_HISTORY
+    CONVOY_DRIVERS = 2,
+    CONVOY_SEED = 719,
+    CONVOY_PROTOCOL = 107,
+    CONVOY_STARTUP = 3,
+    CONVOY_REDUNDANCY = 2,
+    CONVOY_HOLD = 1,
+    CONVOY_SEGMENT = 5,
+    CONVOY_ROOM = 0,
+    CONVOY_ROW_HEIGHT = 22,
+    CONVOY_PERCENT = 100,
+    CONVOY_BYTES = PACKET_PAYLOAD * SNAPSHOT_HISTORY
 };
 static const float CONVOY_SPEED = 4.0f;
-static const float CONVOY_PI = 3.14159265f;
 static const float CONVOY_LIMIT = 30;
 static const float CONVOY_SEPARATION = 3;
 static const double CONVOY_THRESHOLD = 0.015;
@@ -175,7 +182,10 @@ rover_status_t convoy_draw(const convoy_t *convoy, renderer_t *renderer, hud_vie
         return ROVER_ERR_ARG;
     static const hud_rect_t panel = {.x = 16, .y = 52, .width = 410, .height = 54};
     static const vec3_t background = {.x = 0.04f, .y = 0.09f, .z = 0.13f};
-    hud_text_style_t line = {.x = 24, .y = 61, .pixel_size = 2, .color = {.x = 1, .y = 1, .z = 1}};
+    static const hud_text_style_t heading = {
+        .x = 24, .y = 61, .pixel_size = 2, .color = {.x = 1, .y = 1, .z = 1}
+    };
+    static const vec3_t accent = {.x = 0.45f, .y = 0.94f, .z = 0.84f};
     render_status_t status = render_draw_hud_rect(renderer, view, panel, background);
     if (status != RENDER_OK)
         return ROVER_ERR_DRAW;
@@ -186,11 +196,12 @@ rover_status_t convoy_draw(const convoy_t *convoy, renderer_t *renderer, hud_vie
     snprintf(text, sizeof(text), "P%zu  RTT %" PRIu64 " MS  LOSS %.1f PCT  %zu B/S",
              convoy->active + 1, link->rtt_ms, loss,
              link->bytes_per_s);
-    status = render_draw_hud_text(renderer, view, text, line);
+    status = render_draw_hud_text(renderer, view, text, heading);
     if (status != RENDER_OK)
         return ROVER_ERR_DRAW;
+    hud_text_style_t line = heading;
     line.y += (float)CONVOY_ROW_HEIGHT;
-    line.color = (vec3_t){.x = 0.45f, .y = 0.94f, .z = 0.84f};
+    line.color = accent;
     snprintf(text, sizeof(text), "PRED %.1f/S  ERR %.3f M  REPEAT %" PRIu64,
              driver->stats.corrections_per_s, driver->stats.mean_error, driver->stats.repeats);
     const char *label = convoy_is_live(convoy) ? text : "CONNECTING - DOWNLOADING GUIDE";

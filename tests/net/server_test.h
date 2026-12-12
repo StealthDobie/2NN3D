@@ -4,7 +4,11 @@
 #include "nn3d/server.h"
 #include "packet_test.h"
 
-enum { SERVER_TEST_PROTOCOL = 72, SERVER_TEST_VERSION = 1, SERVER_TEST_INPUT = 7 };
+enum {
+    SERVER_TEST_PROTOCOL = 72,
+    SERVER_TEST_VERSION = 1,
+    SERVER_TEST_INPUT = 7
+};
 
 typedef struct {
     net_t *endpoint;

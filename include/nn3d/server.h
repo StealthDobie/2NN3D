@@ -27,7 +27,12 @@ typedef enum {
     SERVER_ERR_SETUP = -8
 } server_status_t;
 
-typedef enum { SERVER_JOIN, SERVER_MESSAGE, SERVER_LEAVE, SERVER_TICK } server_kind_t;
+typedef enum {
+    SERVER_JOIN,
+    SERVER_MESSAGE,
+    SERVER_LEAVE,
+    SERVER_TICK
+} server_kind_t;
 
 /* The endpoint and optional game data remain borrowed until removal. */
 typedef struct {

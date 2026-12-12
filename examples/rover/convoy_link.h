@@ -7,11 +7,16 @@
 #include "rover.h"
 
 enum {
-    CONVOY_CLIENT, CONVOY_HOST, CONVOY_ENDS,
+    CONVOY_CLIENT,
+    CONVOY_HOST,
+    CONVOY_ENDS,
     CONVOY_POINTS = 48,
     CONVOY_GUIDE_BYTES = CONVOY_POINTS * (PACKET_UNIT_VECTOR_BITS + PACKET_QUATERNION_BITS)
                        / PACKET_BYTE_BITS
 };
+
+/* The steering guide and the signed yaw codec share one half-turn in radians. */
+static const float CONVOY_PI = 3.14159265f;
 
 /* One private link per driver. The host sends a reliable steering guide before
  * play. The client uses its decoded heading samples while on autopilot. */

@@ -1,15 +1,16 @@
 /* convoy_link.c: handshake, reliable driving guide and measured input traffic. */
 
 #include <assert.h>
-#include <math.h>
 
 #include "convoy_link.h"
 
 enum {
-    CONVOY_GUIDE = SERVER_DATA + 1, CONVOY_DELAY_MS = 40, CONVOY_RETRY_MS = 180,
-    CONVOY_LOSS = NET_RATE_SCALE / 10, CONVOY_BYTES_PER_S = 16384
+    CONVOY_GUIDE = SERVER_DATA + 1,
+    CONVOY_DELAY_MS = 40,
+    CONVOY_RETRY_MS = 180,
+    CONVOY_LOSS = NET_RATE_SCALE / 10,
+    CONVOY_BYTES_PER_S = 16384
 };
-static const float CONVOY_TURN_RAD = 6.2831853f;
 
 /* Encode one circuit in a dedicated reliable window. */
 static rover_status_t convoy_link_queue(convoy_link_t *link);
@@ -158,8 +159,9 @@ static rover_status_t convoy_link_queue(convoy_link_t *link)
     assert(link);
     uint8_t guide[CONVOY_GUIDE_BYTES] = {0};
     packet_stream_t stream = packet_writer(guide, sizeof(guide));
+    const float turn_rad = CONVOY_PI + CONVOY_PI;
     for (size_t i = 0; i < CONVOY_POINTS; i++) {
-        float yaw = CONVOY_TURN_RAD * (float)i / (float)CONVOY_POINTS;
+        float yaw = turn_rad * (float)i / (float)CONVOY_POINTS;
         quat_t rotation = quat_from_euler(vec_make(0, yaw, 0));
         vec3_t direction = mat_forward(quat_matrix(rotation));
         packet_status_t status = packet_unit_vector(&stream, &direction);

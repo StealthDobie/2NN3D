@@ -8,7 +8,10 @@
 
 #include "nn3d/server_main.h"
 
-enum { SERVER_ENTRY_NS_PER_S = 1000000000, SERVER_ENTRY_MAX_SLEEP_NS = 50000000 };
+enum {
+    SERVER_ENTRY_NS_PER_S = 1000000000,
+    SERVER_ENTRY_MAX_SLEEP_NS = 50000000
+};
 static volatile sig_atomic_t server_entry_stopping;
 
 /* Signal handlers only set the process stop flag. */
@@ -26,8 +29,14 @@ int main(int argc, char **argv)
         .now = server_entry_now, .sleep = server_entry_sleep, .stop = server_entry_is_stopping
     };
     struct sigaction action = {.sa_handler = server_entry_stop};
-    if (sigemptyset(&action.sa_mask) || sigaction(SIGINT, &action, NULL) ||
-        sigaction(SIGTERM, &action, NULL))
+    int result = sigemptyset(&action.sa_mask);
+    if (result != 0)
+        return EXIT_FAILURE;
+    result = sigaction(SIGINT, &action, NULL);
+    if (result != 0)
+        return EXIT_FAILURE;
+    result = sigaction(SIGTERM, &action, NULL);
+    if (result != 0)
         return EXIT_FAILURE;
     server_app_t app = {0};
     server_status_t status = server_app_init(&app, argc, argv);

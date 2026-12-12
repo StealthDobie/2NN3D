@@ -91,6 +91,8 @@ if(TARGET nn3d_server_main)
         target_link_libraries(nn3d_${name} PRIVATE nn3d_server_main)
         target_compile_options(nn3d_${name} PRIVATE ${NN3D_WARNINGS})
     endforeach()
+    target_include_directories(nn3d_server_clock PRIVATE ${PROJECT_SOURCE_DIR}/src/core)
+    target_compile_definitions(nn3d_server_clock PRIVATE _POSIX_C_SOURCE=200809L)
     add_test(NAME nn3d_server_clock COMMAND nn3d_server_clock)
     if(Python3_Interpreter_FOUND)
         add_test(NAME nn3d_server_process COMMAND "${Python3_EXECUTABLE}" -B
