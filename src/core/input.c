@@ -361,8 +361,7 @@ static void input_add_bind(const input_t *in, input_sample_t *sample,
         sample->pad -= in->pad[INPUT_SOURCE_PAD_LEFT_Y - INPUT_SOURCE_PAD_LEFT_X];
         break;
     default:
-        if (bind->source >= INPUT_SOURCE_PAD_LEFT_X && bind->source < INPUT_SOURCE_PAD_FORWARD)
-            sample->pad += in->pad[(size_t)bind->source - INPUT_SOURCE_PAD_LEFT_X];
+        sample->pad += in->pad[(size_t)bind->source - INPUT_SOURCE_PAD_LEFT_X];
         break;
     }
 }

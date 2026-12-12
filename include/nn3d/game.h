@@ -1,8 +1,6 @@
 #ifndef NN_GAME_H
 #define NN_GAME_H
 
-#include <stdint.h>
-
 #include "nn3d/input.h"
 
 /* game.h: the four functions a game defines so the engine can run it.
