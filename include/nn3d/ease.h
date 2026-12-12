@@ -18,6 +18,13 @@ typedef enum {
     EASE_COUNT
 } ease_kind_t;
 
+/* Natural frequency in Hz. Zero damping oscillates freely, a ratio of one
+ * is critical, and higher ratios are overdamped. */
+typedef struct {
+    float frequency_hz;
+    float damping_ratio;
+} ease_spring_tuning_t;
+
 /* Keep the returned state between calls. Velocity is in units per second. */
 typedef struct {
     float value;
@@ -38,18 +45,17 @@ float ease_eval(ease_kind_t kind, float t);
 float ease_damp(float value, float target, float half_life_s, float dt_s);
 vec3_t ease_damp_vec(vec3_t value, vec3_t target, float half_life_s, float dt_s);
 
-/* Advance toward a fixed target at the given natural frequency in Hz. A ratio of
- * zero oscillates freely, one is critical, and larger ratios are overdamped.
- * Nonpositive frequency or dt_s, or a negative ratio, leaves the state unchanged. */
-ease_spring_t ease_spring(ease_spring_t state, float target, float frequency_hz,
-                          float damping_ratio, float dt_s);
-ease_spring_vec_t ease_spring_vec(ease_spring_vec_t state, vec3_t target, float frequency_hz,
-                                  float damping_ratio, float dt_s);
+/* Advance toward a fixed target over dt_s seconds with the same tuning for all axes.
+ * A nonpositive frequency or dt_s, or a negative ratio, leaves the state unchanged. */
+ease_spring_t ease_spring(ease_spring_t state, float target,
+                          ease_spring_tuning_t tuning, float dt_s);
+ease_spring_vec_t ease_spring_vec(ease_spring_vec_t state, vec3_t target,
+                                  ease_spring_tuning_t tuning, float dt_s);
 
 /* Angles in radians, velocity in radians per second. Each step uses the shorter
  * arc and wraps its result to [-pi, pi]. */
 float ease_damp_angle(float value_rad, float target_rad, float half_life_s, float dt_s);
-ease_spring_t ease_spring_angle(ease_spring_t state, float target_rad, float frequency_hz,
-                                float damping_ratio, float dt_s);
+ease_spring_t ease_spring_angle(ease_spring_t state, float target_rad,
+                                ease_spring_tuning_t tuning, float dt_s);
 
 #endif /* NN_EASE_H */

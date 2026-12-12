@@ -30,7 +30,16 @@ static float ease_mix(float value, float target, ease_weights_t weights);
 static double ease_wrap(double angle);
 
 /* Computes one transition matrix for all axes of the spring. */
-static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s);
+static spring_step_t spring_step(ease_spring_tuning_t tuning, double dt_s);
+
+/* Oscillatory solution below critical damping, including free motion. */
+static spring_step_t spring_underdamped(ease_spring_tuning_t tuning, double omega, double dt_s);
+
+/* Repeated-root solution at critical damping. */
+static spring_step_t spring_critical(double omega, double dt_s);
+
+/* Two decaying modes above critical damping. */
+static spring_step_t spring_overdamped(ease_spring_tuning_t tuning, double omega, double dt_s);
 
 /* Applies the transition to one component, measuring displacement from target. */
 static ease_spring_t spring_axis(spring_step_t step, float value, float velocity, float target);
@@ -102,17 +111,17 @@ float ease_damp_angle(float value_rad, float target_rad, float half_life_s, floa
     return (float)ease_wrap(angle);
 }
 
-ease_spring_t ease_spring(ease_spring_t state, float target, float frequency_hz,
-                          float damping_ratio, float dt_s)
+ease_spring_t ease_spring(ease_spring_t state, float target,
+                          ease_spring_tuning_t tuning, float dt_s)
 {
-    spring_step_t step = spring_step(frequency_hz, damping_ratio, dt_s);
+    spring_step_t step = spring_step(tuning, dt_s);
     return spring_axis(step, state.value, state.velocity, target);
 }
 
-ease_spring_vec_t ease_spring_vec(ease_spring_vec_t state, vec3_t target, float frequency_hz,
-                                  float damping_ratio, float dt_s)
+ease_spring_vec_t ease_spring_vec(ease_spring_vec_t state, vec3_t target,
+                                  ease_spring_tuning_t tuning, float dt_s)
 {
-    spring_step_t step = spring_step(frequency_hz, damping_ratio, dt_s);
+    spring_step_t step = spring_step(tuning, dt_s);
     ease_spring_t x = spring_axis(step, state.value.x, state.velocity.x, target.x);
     ease_spring_t y = spring_axis(step, state.value.y, state.velocity.y, target.y);
     ease_spring_t z = spring_axis(step, state.value.z, state.velocity.z, target.z);
@@ -122,12 +131,12 @@ ease_spring_vec_t ease_spring_vec(ease_spring_vec_t state, vec3_t target, float 
     };
 }
 
-ease_spring_t ease_spring_angle(ease_spring_t state, float target_rad, float frequency_hz,
-                                float damping_ratio, float dt_s)
+ease_spring_t ease_spring_angle(ease_spring_t state, float target_rad,
+                                ease_spring_tuning_t tuning, float dt_s)
 {
-    if (!(dt_s > 0 && frequency_hz > 0 && damping_ratio >= 0))
+    if (!(dt_s > 0 && tuning.frequency_hz > 0 && tuning.damping_ratio >= 0))
         return state;
-    spring_step_t step = spring_step(frequency_hz, damping_ratio, dt_s);
+    spring_step_t step = spring_step(tuning, dt_s);
     double value = ease_wrap(state.value), target = ease_wrap(target_rad);
     double gap = ease_wrap(value - target);
     double angle = step.xx < step.approach ? target + gap * step.xx
@@ -198,59 +207,82 @@ static double ease_wrap(double angle)
     return atan2(sin(angle), cos(angle));
 }
 
-static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s)
+static spring_step_t spring_step(ease_spring_tuning_t tuning, double dt_s)
 {
-    if (!(dt_s > 0 && frequency_hz > 0 && ratio >= 0))
+    double ratio = tuning.damping_ratio;
+    if (!(dt_s > 0 && tuning.frequency_hz > 0 && ratio >= 0))
         return (spring_step_t){ .xx = 1, .vv = 1 };
 
     /* x'' + 2 ratio omega x' + omega^2 x = 0. Double intermediates keep
      * products finite even when a long frame underflows the decay to zero. */
-    const double half = 0.5, quarter = 0.25, third = 1.0 / 3.0;
-    double omega = EASE_TURN_RAD * frequency_hz;
-    double decay = ratio * omega;
+    double omega = EASE_TURN_RAD * tuning.frequency_hz;
     spring_step_t step;
-    if (ratio > 1) {
-        /* Avoid subtracting nearly equal roots at high damping and avoid
-         * growing hyperbolic terms multiplied by a vanishing exponential. */
-        double factor = ratio + sqrt(ratio * ratio - 1);
-        double slow = omega / factor;
-        double fast = omega * factor;
-        double tail = exp(-slow * dt_s);
-        double s = -tail * expm1(-(fast - slow) * dt_s) / (fast - slow);
-        step = (spring_step_t){
-            .xx = tail + slow * s, .xv = s,
-            .vx = -omega * omega * s, .vv = exp(-fast * dt_s) - slow * s,
-            .approach = -expm1(-slow * dt_s) - slow * s
-        };
-    } else {
-        double envelope = exp(-decay * dt_s);
-        double c = envelope;
-        double s = envelope * dt_s;
-        if (ratio < 1) {
-            double factor = sqrt(1 - ratio * ratio);
-            double turns = frequency_hz * dt_s;
-            double phase = turns * factor;
-            /* Float inputs give an exact turn count in double. For long, lightly
-             * damped steps reduce it first, then subtract the small frequency shift
-             * using 1 - factor = ratio^2 / (1 + factor). */
-            if (turns >= half && ratio < half)
-                phase = remainder(turns, 1) - turns * ratio * ratio / (1 + factor);
-            double angle = EASE_TURN_RAD * phase;
-            c = fabs(phase) == quarter ? 0 : envelope * cos(angle);
-            s = fabs(phase) == half ? 0 : envelope * sin(angle) / (omega * factor);
-        }
-        step = (spring_step_t){
-            .xx = c + decay * s, .xv = s, .vx = -omega * omega * s, .vv = c - decay * s
-        };
-        step.approach = 1 - step.xx;
-    }
+    if (ratio < 1)
+        step = spring_underdamped(tuning, omega, dt_s);
+    else if (ratio > 1)
+        step = spring_overdamped(tuning, omega, dt_s);
+    else
+        step = spring_critical(omega, dt_s);
+
     /* Near rest, 1 - xx can lose every bit. The first two nonzero Taylor terms
      * have relative error below float precision when both products are small. */
-    const double small = 1e-4;
-    double x = omega * dt_s, y = decay * dt_s;
+    const double small = 1e-4, half = 0.5, third = 1.0 / 3.0;
+    double x = omega * dt_s, y = ratio * omega * dt_s;
     if (x < small && y < small)
         step.approach = x * x * (half - third * y);
     return step;
+}
+
+static spring_step_t spring_underdamped(ease_spring_tuning_t tuning, double omega, double dt_s)
+{
+    const double half = 0.5, quarter = 0.25;
+    double ratio = tuning.damping_ratio;
+    double decay = ratio * omega;
+    double envelope = exp(-decay * dt_s);
+    double factor = sqrt(1 - ratio * ratio);
+    double turns = tuning.frequency_hz * dt_s;
+    double phase = turns * factor;
+    /* Float inputs give an exact turn count in double. For long, lightly
+     * damped steps reduce it first, then subtract the small frequency shift
+     * using 1 - factor = ratio^2 / (1 + factor). */
+    if (turns >= half && ratio < half)
+        phase = remainder(turns, 1) - turns * ratio * ratio / (1 + factor);
+    double angle = EASE_TURN_RAD * phase;
+    double c = fabs(phase) == quarter ? 0 : envelope * cos(angle);
+    double s = fabs(phase) == half ? 0 : envelope * sin(angle) / (omega * factor);
+    double xx = c + decay * s;
+    return (spring_step_t){
+        .xx = xx, .xv = s, .vx = -omega * omega * s, .vv = c - decay * s,
+        .approach = 1 - xx
+    };
+}
+
+static spring_step_t spring_critical(double omega, double dt_s)
+{
+    double envelope = exp(-omega * dt_s);
+    double s = envelope * dt_s;
+    double xx = envelope + omega * s;
+    return (spring_step_t){
+        .xx = xx, .xv = s, .vx = -omega * omega * s, .vv = envelope - omega * s,
+        .approach = 1 - xx
+    };
+}
+
+static spring_step_t spring_overdamped(ease_spring_tuning_t tuning, double omega, double dt_s)
+{
+    /* Avoid subtracting nearly equal roots at high damping and avoid
+     * growing hyperbolic terms multiplied by a vanishing exponential. */
+    double ratio = tuning.damping_ratio;
+    double factor = ratio + sqrt(ratio * ratio - 1);
+    double slow = omega / factor;
+    double fast = omega * factor;
+    double tail = exp(-slow * dt_s);
+    double s = -tail * expm1(-(fast - slow) * dt_s) / (fast - slow);
+    return (spring_step_t){
+        .xx = tail + slow * s, .xv = s,
+        .vx = -omega * omega * s, .vv = exp(-fast * dt_s) - slow * s,
+        .approach = -expm1(-slow * dt_s) - slow * s
+    };
 }
 
 static ease_spring_t spring_axis(spring_step_t step, float value, float velocity, float target)
