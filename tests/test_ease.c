@@ -2,6 +2,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stddef.h>
 
 #include "nn3d/ease.h"
 #include "test.h"
@@ -19,6 +20,9 @@ static const ease_spring_tuning_t FREE_SPRING = { .frequency_hz = 2, .damping_ra
 /* Sample every curve, including both sides of the input interval. */
 static void test_ease_curves(void);
 
+/* Verify one curve against its expected quarter point and shape. */
+static void test_ease_curve(ease_kind_t kind, float quarter);
+
 /* Check the half-life and composition of scalar and vector damping. */
 static void test_ease_damping(void);
 
@@ -27,6 +31,9 @@ static void test_ease_steps(float ratio);
 
 /* Check frequency units, critical damping and overshoot from rest. */
 static void test_ease_response(void);
+
+/* Exact component comparisons reject NaN in a preserved spring state. */
+static bool test_ease_is_same_vector(vec3_t a, vec3_t b);
 
 /* Inactive springs preserve every component, including unwrapped angles. */
 static void test_ease_inactive(void);
@@ -56,26 +63,29 @@ static void test_ease_curves(void)
         0.25f, 0.0625f, 0.4375f, 0.125f, 0.015625f, 0.578125f, 0.0625f,
         0.15625f, 0.8174097f, 0.9116117f, 0.47265625f
     };
-    for (int k = 0; k < EASE_COUNT; k++) {
-        ease_kind_t kind = (ease_kind_t)k;
-        test_check(ease_eval(kind, -1) == 0 && ease_eval(kind, 0) == 0, "curve start");
-        test_check(ease_eval(kind, 1) == 1 && ease_eval(kind, 2) == 1, "curve end");
-        test_check(fabsf(ease_eval(kind, 0.25f) - quarter[k]) < DAMP_EPS, "curve at quarter");
-        bool overshot = false;
-        bool decreased = false;
-        float previous = 0;
-        for (int i = 1; i <= EASE_SAMPLES; i++) {
-            float sample = ease_eval(kind, (float)i / (float)EASE_SAMPLES);
-            test_check(isfinite(sample), "finite curve");
-            decreased |= sample < previous;
-            overshot |= sample > 1;
-            previous = sample;
-        }
-        test_check(decreased == (kind == EASE_BACK_OUT || kind == EASE_ELASTIC_OUT ||
-                                 kind == EASE_BOUNCE_OUT), "curve monotonicity");
-        test_check(overshot == (kind == EASE_BACK_OUT || kind == EASE_ELASTIC_OUT),
-                   "curve overshoot");
+    for (size_t idx = 0; idx < EASE_COUNT; idx++)
+        test_ease_curve((ease_kind_t)idx, quarter[idx]);
+}
+
+static void test_ease_curve(ease_kind_t kind, float quarter)
+{
+    test_check(ease_eval(kind, -1) == 0 && ease_eval(kind, 0) == 0, "curve start");
+    test_check(ease_eval(kind, 1) == 1 && ease_eval(kind, 2) == 1, "curve end");
+    test_check(isnan(ease_eval(kind, NAN)), "curve preserves NaN");
+    test_check(fabsf(ease_eval(kind, 0.25f) - quarter) < DAMP_EPS, "curve at quarter");
+    bool overshot = false;
+    bool decreased = false;
+    float previous = 0;
+    for (size_t idx = 1; idx <= EASE_SAMPLES; idx++) {
+        float sample = ease_eval(kind, (float)idx / (float)EASE_SAMPLES);
+        test_check(isfinite(sample), "finite curve");
+        decreased |= sample < previous;
+        overshot |= sample > 1;
+        previous = sample;
     }
+    bool can_overshoot = kind == EASE_BACK_OUT || kind == EASE_ELASTIC_OUT;
+    test_check(decreased == (can_overshoot || kind == EASE_BOUNCE_OUT), "curve monotonicity");
+    test_check(overshot == can_overshoot, "curve overshoot");
 }
 
 static void test_ease_damping(void)
@@ -138,7 +148,7 @@ static void test_ease_response(void)
     ease_spring_t critical = {0};
     ease_spring_t bouncy = {0};
     bool overshot = false;
-    for (int i = 0; i < EASE_SAMPLES; i++) {
+    for (size_t i = 0; i < EASE_SAMPLES; i++) {
         critical = ease_spring(critical, 1, CRITICAL, STEP_S);
         bouncy = ease_spring(bouncy, 1, UNDERDAMPED, STEP_S);
         test_check(critical.value <= 1, "critical spring stays below target");
@@ -154,6 +164,11 @@ static void test_ease_response(void)
     ease_spring_t paused = ease_spring(opposite, 1, CRITICAL, 0);
     test_check(paused.value == opposite.value && paused.velocity == opposite.velocity,
                "zero time preserves spring state");
+}
+
+static bool test_ease_is_same_vector(vec3_t a, vec3_t b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
 static void test_ease_inactive(void)
@@ -173,8 +188,9 @@ static void test_ease_inactive(void)
                    "inactive scalar spring");
         test_check(angle.value == start.value && angle.velocity == start.velocity,
                    "inactive angular spring skips wrapping");
-        test_check(vec_near(vector.value, initial.value, 0) &&
-                   vec_near(vector.velocity, initial.velocity, 0), "inactive vector spring");
+        test_check(test_ease_is_same_vector(vector.value, initial.value) &&
+                   test_ease_is_same_vector(vector.velocity, initial.velocity),
+                   "inactive vector spring");
     }
 }
 

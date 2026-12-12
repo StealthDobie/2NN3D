@@ -65,9 +65,10 @@ static bool test_lift(void)
     windsock_pose_t held = windsock_pose(paused, vec_zero());
     windsock_pose_t settled = windsock_pose(stopped, vec_zero());
     vec3_t tip = raised.bands[TEST_TAIL].position;
+    vec3_t paused_tip = held.bands[TEST_TAIL].position;
     return tip.z > 0.6f && tip.y > -0.2f &&
            raised.bands[0].scale.y > rest.bands[0].scale.y &&
-           vec_near(tip, held.bands[TEST_TAIL].position, 0) &&
+           tip.x == paused_tip.x && tip.y == paused_tip.y && tip.z == paused_tip.z &&
            vec_near(settled.bands[TEST_TAIL].position, rest.bands[TEST_TAIL].position,
                     TEST_EPSILON_M);
 }

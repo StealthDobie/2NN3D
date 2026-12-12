@@ -154,6 +154,9 @@ static demo_status_t demo_add_player(demo_t *demo);
 /* Adds the roof mast to a live demo. Propagates scene allocation or setup failures. */
 static demo_status_t demo_add_mast(demo_t *demo);
 
+/* Attaches the striped cloth to the rover frame. Propagates scene setup failures. */
+static demo_status_t demo_add_windsock(demo_t *demo);
+
 /* Advances the windsock on a live demo. Propagates scene lookup or write failures. */
 static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_s);
 
@@ -460,6 +463,7 @@ static demo_status_t demo_build(demo_t *demo)
     DEMO_TRY(demo_add_player(demo));
     DEMO_TRY(demo_init_dust(demo));
     DEMO_TRY(demo_add_mast(demo));
+    DEMO_TRY(demo_add_windsock(demo));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
     return demo_reset(demo);
 }
@@ -541,8 +545,18 @@ static demo_status_t demo_add_mast(demo_t *demo)
     DEMO_TRY(demo_add_drawn(demo, &mast, demo->player.node, look));
     vec3_t centre = DEMO_MAST_TIP;
     centre.y -= height * DEMO_HALF;
+    return demo_from_scene(scene_set_position(demo->host.scene, mast, centre));
+}
+
+static demo_status_t demo_add_windsock(demo_t *demo)
+{
+    assert(demo != NULL);
     scene_t *scene = demo->host.scene;
-    DEMO_TRY(demo_from_scene(scene_set_position(scene, mast, centre)));
+    demo_look_t look = {
+        .scale = vec_make(1, 1, 1),
+        .mesh = demo->crate_mesh,
+        .texture = demo->rock_tex
+    };
     /* Siblings share the rover frame without inheriting the pole's nonuniform scale. */
     for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
         size_t node = NN_NONE;
