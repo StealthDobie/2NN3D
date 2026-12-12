@@ -15,6 +15,8 @@ enum {
     ROVER_WINDOW_H = 720,
     ROVER_SIM_HZ = 60,
     ROVER_MAX_STEPS = 5,
+    ROVER_HOLD_STEPS = 4,
+    ROVER_PROBE_BYTES = 64,
     ROVER_TITLE_BYTES = 128,
     ROVER_SETTINGS_BYTES = 4096
 };
@@ -22,7 +24,15 @@ enum {
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
 static const float ROVER_FRAME_MAX_S = 0.25f;
 static const float ROVER_NS_PER_S = 1000000000.0f;
-static const float ROVER_SHADOW_PANEL_WIDTH = 232.0f;
+static const float ROVER_NOTICE_WIDTH = 232.0f;
+static const vec3_t ROVER_HUD_BACKGROUND = {.x = 0.06f, .y = 0.12f, .z = 0.16f};
+static const vec3_t ROVER_GATE_OFFSET = {.z = -3};
+static const vec3_t ROVER_GATE_HALF = {.x = 1.5f, .y = 1, .z = 0.5f};
+static const float ROVER_NEAR_M = 3;
+static const float ROVER_LOOK_M = 8;
+static const float ROVER_PROBE_Y = 71;
+static const float ROVER_IMPACT_MPS = 2.0f;
+static const float ROVER_IMPACT_NOTICE_S = 0.6f;
 static const char ROVER_ASSET_DIR[] = "assets";
 static const char ROVER_CHASE[] = "chase";
 static const char ROVER_FREE[] = "free";
@@ -45,8 +55,28 @@ static const char ROVER_GRAYSCALE[] =
             return rover_try_s_;              \
     } while (0)
 
+typedef struct {
+    physics_segment_hit_t hit;
+    size_t nearby;
+    const char *crossing;
+} rover_probe_t;
+
+typedef struct {
+    char gate[ROVER_PROBE_BYTES];
+    char ahead[ROVER_PROBE_BYTES];
+} rover_readout_t;
+
 /* Labels the shadow selection, gust or camera mode. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
+
+/* Draw the live physics readout under the main HUD. */
+static rover_status_t rover_draw_probes(rover_t *rover, hud_view_t view);
+
+/* Query the rover's surroundings at the current simulation pose. */
+static rover_status_t rover_read_probe(const rover_t *rover, rover_probe_t *out);
+
+/* Format two HUD lines. Return ROVER_ERR_DRAW on formatting failure or truncation. */
+static rover_status_t rover_format_probe(rover_readout_t *out, const rover_probe_t *probe);
 
 /* Opens the GL window. Fails with ROVER_ERR_WINDOW. */
 static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse);
@@ -85,6 +115,18 @@ static float rover_elapsed_s(rover_t *rover);
 /* Runs the frame's input pass, the fixed steps that are due, and the
  * camera pass. Fails with ROVER_ERR_STEP. */
 static rover_status_t rover_simulate(rover_t *rover, float frame_s);
+
+/* Update the opt-in contact display on every frame, including held intervals. */
+static rover_status_t rover_update_impacts(rover_t *rover, float frame_s);
+
+/* Add a static trigger on the practice lane. Roll back its scene node on failure. */
+static rover_status_t rover_add_gate(rover_t *rover);
+
+/* Remember player crossings and return the label of any hard contact on this step. */
+static const char *rover_read_contacts(rover_t *rover);
+
+/* Pin the impact pose and consume any steps already paid for by this frame. */
+static rover_status_t rover_hold_impact(rover_t *rover, const char *label, size_t pending);
 
 /* Maps a demo failure onto ROVER_ERR_STEP. */
 static rover_status_t rover_from_demo(demo_status_t status);
@@ -196,20 +238,97 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
     hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
-    static const vec3_t background = { .x = 0.06f, .y = 0.12f, .z = 0.16f };
     const char *mode = windsock_label(&rover->demo.windsock);
     if (rover->demo.shadow_notice_s > 0) {
         mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
-        panel.width = ROVER_SHADOW_PANEL_WIDTH;
+        panel.width = ROVER_NOTICE_WIDTH;
+    }
+    if (rover->show_impacts && mode == NULL) {
+        mode = rover->impact_notice_s > 0 ? rover->impact_label : "IMPACT - READY";
+        panel.width = ROVER_NOTICE_WIDTH;
     }
     if (mode == NULL)
         mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
-    render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel, background);
+    render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel,
+                                                   ROVER_HUD_BACKGROUND);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD panel", (int)status);
     status = render_draw_hud_text(&rover->renderer, view, mode, label);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);
+    return rover->show_impacts ? rover_draw_probes(rover, view) : ROVER_OK;
+}
+
+static rover_status_t rover_draw_probes(rover_t *rover, hud_view_t view)
+{
+    assert(rover && rover->show_impacts && rover->gate_event);
+    rover_probe_t probe = {0};
+    rover_readout_t text = {0};
+    ROVER_TRY(rover_read_probe(rover, &probe));
+    ROVER_TRY(rover_format_probe(&text, &probe));
+
+    static const hud_rect_t panel = {.x = 16, .y = 48, .width = 304, .height = 40};
+    hud_text_style_t label = {
+        .x = 24, .y = 55, .pixel_size = 2, .color = {.x = 1, .y = 1, .z = 1}
+    };
+    renderer_t *renderer = &rover->renderer;
+    render_status_t status = render_draw_hud_rect(renderer, view, panel, ROVER_HUD_BACKGROUND);
+    if (status != RENDER_OK)
+        return ROVER_ERR_DRAW;
+    status = render_draw_hud_text(renderer, view, text.gate, label);
+    if (status != RENDER_OK)
+        return ROVER_ERR_DRAW;
+    label.y = ROVER_PROBE_Y;
+    status = render_draw_hud_text(renderer, view, text.ahead, label);
+    return status == RENDER_OK ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
+static rover_status_t rover_read_probe(const rover_t *rover, rover_probe_t *out)
+{
+    assert(rover && out && rover->show_impacts);
+    size_t node = rover->demo.player.node;
+    vec3_t origin = vec_zero();
+    vec3_t forward = vec_zero();
+    scene_status_t position = scene_world_position(&rover->scene, &origin, node);
+    scene_status_t facing = scene_planar_forward(&rover->scene, &forward, node);
+    if (position != SCENE_OK || facing != SCENE_OK)
+        return ROVER_ERR_DRAW;
+
+    physics_ray_t ray = {
+        .start = origin, .delta = vec_scale(forward, ROVER_LOOK_M),
+        .ignore_node = node, .ignore_triggers = true
+    };
+    physics_status_t status = physics_cast_segment_hit(&out->hit, &rover->physics, ray);
+    if (status != PHYSICS_OK)
+        return ROVER_ERR_DRAW;
+    physics_sphere_t area = {.center = origin, .radius_m = ROVER_NEAR_M, .ignore_node = node};
+    physics_overlaps_t nearby = {0};
+    status = physics_overlap_sphere(&nearby, &rover->physics, area);
+    /* A count-only probe has no output slots, so any match reports FULL. */
+    if (status != PHYSICS_OK && status != PHYSICS_ERR_FULL)
+        return ROVER_ERR_DRAW;
+    out->nearby = nearby.count;
+    out->crossing = rover->gate_event;
+    return ROVER_OK;
+}
+
+static rover_status_t rover_format_probe(rover_readout_t *out, const rover_probe_t *probe)
+{
+    assert(out && probe && probe->crossing);
+    /* snprintf returns int, including a negative result on failure. */
+    int length = snprintf(out->gate, sizeof(out->gate), "GATE %s  NEAR %zu",
+                          probe->crossing, probe->nearby);
+    if (length < 0 || (size_t)length >= sizeof(out->gate))
+        return ROVER_ERR_DRAW;
+    if (nn_ref_is_none(probe->hit.body)) {
+        length = snprintf(out->ahead, sizeof(out->ahead), "HIT CLEAR");
+    } else {
+        vec3_t normal = probe->hit.normal;
+        length = snprintf(out->ahead, sizeof(out->ahead), "HIT %zu NORMAL %.2f %.2f %.2f",
+                          probe->hit.body.slot, normal.x, normal.y, normal.z);
+    }
+    if (length < 0 || (size_t)length >= sizeof(out->ahead))
+        return ROVER_ERR_DRAW;
     return ROVER_OK;
 }
 
@@ -374,6 +493,7 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
 {
     size_t steps = 0;
 
+    ROVER_TRY(rover_update_impacts(rover, frame_s));
     if (timestep_advance(&rover->timestep, &steps, frame_s) != TIMESTEP_OK)
         return rover_report(ROVER_ERR_STEP, "timestep", 0);
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
@@ -382,8 +502,103 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
         if (scene_snapshot(&rover->scene) != SCENE_OK)
             return ROVER_ERR_STEP;
         ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+        const char *impact = rover_read_contacts(rover);
+        if (impact != NULL) {
+            ROVER_TRY(rover_hold_impact(rover, impact, steps - step - 1));
+            break;
+        }
     }
     return rover_from_demo(demo_finish_frame(&rover->demo, frame_s));
+}
+
+static rover_status_t rover_update_impacts(rover_t *rover, float frame_s)
+{
+    assert(rover && frame_s >= 0);
+    if (rover->impact_notice_s > 0)
+        rover->impact_notice_s -= frame_s;
+    bool toggle = input_is_pressed(&rover->input, DEMO_ACTION_IMPACTS);
+    if (!toggle && !input_is_pressed(&rover->input, DEMO_ACTION_RESET))
+        return ROVER_OK;
+    bool enable = rover->show_impacts != toggle;
+    /* Resetting the gate forgets its previous overlaps without a spurious exit. */
+    if (rover->show_impacts) {
+        physics_status_t removed = physics_remove(&rover->physics, rover->gate_body);
+        if (removed != PHYSICS_OK)
+            return ROVER_ERR_STEP;
+        scene_status_t released = scene_remove(&rover->scene, rover->gate_node);
+        if (released != SCENE_OK)
+            return ROVER_ERR_STEP;
+        rover->show_impacts = false;
+    }
+    if (enable) {
+        rover_status_t status = rover_add_gate(rover);
+        if (status != ROVER_OK)
+            return status;
+        rover->show_impacts = true;
+    }
+    rover->impact_notice_s = 0;
+    if (timestep_hold(&rover->timestep, 0, ROVER_HOLD_STEPS) != TIMESTEP_OK)
+        return ROVER_ERR_STEP;
+    return ROVER_OK;
+}
+
+static rover_status_t rover_add_gate(rover_t *rover)
+{
+    assert(rover && !rover->show_impacts);
+    size_t node = NN_NONE;
+    scene_status_t added = scene_add(&rover->scene, &node, NN_NONE);
+    if (added != SCENE_OK)
+        return ROVER_ERR_STEP;
+    physics_desc_t gate = {
+        .node = node, .shape = PHYSICS_SHAPE_AABB, .half_m = ROVER_GATE_HALF, .trigger = true
+    };
+    vec3_t centre = vec_add(rover->demo.player.spawn, ROVER_GATE_OFFSET);
+    scene_status_t placed = scene_set_position_immediate(&rover->scene, node, centre);
+    physics_status_t attached = PHYSICS_ERR_SCENE;
+    if (placed == SCENE_OK)
+        attached = physics_add(&rover->physics, &rover->gate_body, gate);
+    if (attached != PHYSICS_OK) {
+        scene_status_t released = scene_remove(&rover->scene, node);
+        if (released != SCENE_OK)
+            return rover_report(ROVER_ERR_STEP, "remove gate", (int)released);
+        return ROVER_ERR_STEP;
+    }
+    rover->gate_node = node;
+    rover->gate_event = "READY";
+    return ROVER_OK;
+}
+
+static const char *rover_read_contacts(rover_t *rover)
+{
+    assert(rover);
+    if (!rover->show_impacts)
+        return NULL;
+    const physics_report_t *report = &rover->physics.report;
+    size_t player = rover->demo.player.body;
+    const char *impact = NULL;
+    for (size_t i = 0; i < report->count; i++) {
+        const physics_event_t *event = &report->events[i];
+        if (event->a.slot == rover->gate_body && event->b.slot == player)
+            rover->gate_event = event->kind == PHYSICS_TRIGGER_BEGIN ? "BEGIN" : "END";
+        bool hard = event->kind == PHYSICS_CONTACT && event->approach_mps >= ROVER_IMPACT_MPS;
+        if (hard && !impact && (event->a.slot == player || event->b.slot == player))
+            impact = nn_ref_is_none(event->b) ? "IMPACT - LAND" : "IMPACT - PROP";
+    }
+    return impact;
+}
+
+static rover_status_t rover_hold_impact(rover_t *rover, const char *label, size_t pending)
+{
+    /* A frame has at most ROVER_MAX_STEPS - 1 intervals left after the impact. */
+    _Static_assert(ROVER_HOLD_STEPS >= ROVER_MAX_STEPS - 1, "hold covers the current batch");
+    assert(rover && label && pending <= ROVER_HOLD_STEPS);
+    size_t remaining = ROVER_HOLD_STEPS - pending;
+    if (scene_snapshot(&rover->scene) != SCENE_OK ||
+        timestep_hold(&rover->timestep, remaining, ROVER_HOLD_STEPS) != TIMESTEP_OK)
+        return ROVER_ERR_STEP;
+    rover->impact_label = label;
+    rover->impact_notice_s = ROVER_IMPACT_NOTICE_S;
+    return ROVER_OK;
 }
 
 static rover_status_t rover_from_demo(demo_status_t status)
