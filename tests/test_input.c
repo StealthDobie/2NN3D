@@ -269,6 +269,10 @@ static void test_input_errors(void)
     test_check(input_look_delta(NULL, INPUT_TEST_MOVE, 1, 1) == 0, "look null");
     test_check(input_init(&in, test_input_map()) == INPUT_OK, "initialize scripted input");
     input_script_enable(&in, true);
+    /* A missing upper bound can read the adjacent press flags as a zero axis. */
+    for (size_t action = 0; action < (size_t)INPUT_MAX_ACTIONS; action++) {
+        input_script_press(&in, action, true);
+    }
     test_check(input_axis(&in, INPUT_MAX_ACTIONS) == 0, "scripted axis past end");
     test_check(input_look_delta(&in, INPUT_MAX_ACTIONS, 1, 1) == 0, "scripted look past end");
     test_check(!input_is_pressed(&in, INPUT_MAX_ACTIONS), "pressed unknown action");
