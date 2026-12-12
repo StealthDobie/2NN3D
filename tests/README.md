@@ -13,9 +13,13 @@ then measures the shadow against that pixel's own unshadowed colour.
 
 The output check loads the same grey bytes as sRGB and linear data. It compares exposure,
 direct and ambient highlights, ACES and AgX before and after forcing the 8-bit path.
+It doubles the intensity of a grey cubemap under a fixed exposure. An orange sun lights
+the white ridge, where a flat patch at half green must contain both adjacent display
+codes (187 and 188) and no others.
 A scene target without floating point clips values above one before tone mapping.
 Invalid light, gain or tone settings must fail before drawing. The harness also checks
-that a short pixel buffer or unknown texture colour space fails before upload.
+that invalid dimensions, short pixel buffers and unknown texture colour spaces fail
+before upload.
 
 The bloom check samples just outside a small quad at intensities 8 and 0.5. Both must
 produce a halo on a floating-point target. Zero strength and the RGBA8 fallback must
