@@ -1,6 +1,7 @@
 /* render.c: draws the sky, the scene meshes, and collider lines. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -82,8 +83,17 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
 
-/* Rejects a missing pass, scene or camera, or an invalid viewport. */
+/* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
+
+/* Check the display chain before touching any GL state. */
+static bool render_is_chain_valid(const render_pass_t *pass);
+
+/* True for a finite nonnegative light component or gain. */
+static bool render_is_light_value(float value);
+
+/* Require finite radiance after combining the sun colour and intensity. */
+static bool render_is_sun_valid(const render_env_t *env);
 
 /* Maps a camera failure onto RENDER_ERR_CAMERA. */
 static render_status_t render_from_camera(camera_status_t status);
@@ -137,12 +147,11 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 /* Writes the 3x3 identity into out_normal. */
 static void render_identity_normal(float *out_normal);
 
-/* Bind a requested 2D map or point its inactive sampler at the complete albedo. */
-static void render_data_map(renderer_t *renderer, texture_t map, int32_t unit,
-                            int32_t sampler, int32_t enabled);
+/* Point an absent map at the live albedo texture. Return the number of texture binds. */
+static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
 
 /* Send one node's material factors and optional maps to the mesh program. */
-static void render_material(renderer_t *renderer, const scene_material_t *material);
+static void render_apply_material(renderer_t *renderer, const scene_material_t *material);
 
 /* Draws one visible textured node. */
 static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
@@ -211,14 +220,14 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
-    bool timing = pass->measure_gpu && render_timer_begin(renderer);
+    bool timing = pass->measure_gpu && !pass->measure_stages && render_timer_begin(renderer);
     render_status_t status = render_view(renderer, pass);
     if (timing)
         render_timer_end(&renderer->timer);
     return status;
 }
 
-bool render_device_ok(void)
+bool render_device_is_ok(void)
 {
     return glGetError() == GL_NO_ERROR;
 }
@@ -247,9 +256,7 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
-    render_target_deinit(&renderer->post_target);
-    render_target_deinit(&renderer->scene_target);
-    render_post_deinit(&renderer->output);
+    render_output_deinit(renderer);
     render_shadow_deinit(renderer);
     shader_deinit(&renderer->mesh);
     shader_deinit(&renderer->sky);
@@ -303,6 +310,7 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
+    renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_model = shader_uniform(renderer->mesh, "u_model");
     renderer->mesh_eye = shader_uniform(renderer->mesh, "u_eye");
@@ -362,14 +370,13 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     const render_env_t *env = &pass->env;
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
-        !isfinite(env->exposure) || env->exposure < 0 ||
-        !isfinite(env->sun_intensity) || env->sun_intensity < 0 ||
-        !isfinite(env->sky_intensity) || env->sky_intensity < 0 ||
-        !isfinite(env->ambient) || env->ambient < 0 ||
-        !isfinite(env->sky_ambient.x) || env->sky_ambient.x < 0 ||
-        !isfinite(env->sky_ambient.y) || env->sky_ambient.y < 0 ||
-        !isfinite(env->sky_ambient.z) || env->sky_ambient.z < 0 ||
-        (pass->post != NULL && !render_post_is_live(pass->post)))
+        !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
+        !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
+        !render_is_light_value(env->sky_ambient.x) || !render_is_light_value(env->sky_ambient.y) ||
+        !render_is_light_value(env->sky_ambient.z) || !render_is_chain_valid(pass))
+        return RENDER_ERR_ARG;
+    if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
+        pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
@@ -378,6 +385,43 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
     return RENDER_OK;
+}
+
+static bool render_is_chain_valid(const render_pass_t *pass)
+{
+    assert(pass != NULL);
+    const render_env_t *env = &pass->env;
+    if (!isfinite(env->bloom_strength) || env->bloom_strength < 0 || env->bloom_strength > 1 ||
+        !isfinite(pass->time_s) || pass->stage_count > RENDER_GAME_STAGES ||
+        (pass->stage_count != 0 && pass->stages == NULL) ||
+        (pass->post != NULL && !render_post_is_live(pass->post)))
+        return false;
+    for (size_t i = 0; i < pass->stage_count; i++) {
+        const render_stage_t *stage = &pass->stages[i];
+        if (!render_post_is_live(stage->program) || stage->divisor == 0 ||
+            (stage->input != RENDER_DISPLAY && stage->input != RENDER_PREVIOUS) ||
+            (i + 1 == pass->stage_count && pass->post == NULL && stage->divisor != 1))
+            return false;
+    }
+    return true;
+}
+
+static bool render_is_light_value(float value)
+{
+    return isfinite(value) && value >= 0;
+}
+
+static bool render_is_sun_valid(const render_env_t *env)
+{
+    assert(env != NULL);
+    vec3_t color = env->sun_color;
+    if (!render_is_light_value(env->sun_intensity) || !render_is_light_value(color.x) ||
+        !render_is_light_value(color.y) || !render_is_light_value(color.z))
+        return false;
+    /* Promote before the multiply so the validation itself cannot overflow. */
+    double intensity = env->sun_intensity;
+    return color.x * intensity <= FLT_MAX && color.y * intensity <= FLT_MAX &&
+           color.z * intensity <= FLT_MAX;
 }
 
 static render_status_t render_from_camera(camera_status_t status)
@@ -410,6 +454,7 @@ static void render_clear(vec3_t color)
 static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t view,
                        mat4_t projection)
 {
+    assert(renderer != NULL && pass != NULL && pass->sky != NULL);
     mat4_t view_proj = mat_mul(projection, render_view_rotation(view));
 
     glDepthMask(GL_FALSE);
@@ -535,20 +580,20 @@ static void render_scalar(int32_t location, float value)
         glUniform1f((GLint)location, value);
 }
 
-static void render_data_map(renderer_t *renderer, texture_t map, int32_t unit,
-                            int32_t sampler, int32_t enabled)
+static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled)
 {
     bool present = texture_is_live(map);
     glUniform1i(enabled, present);
     render_sampler(sampler, present ? unit : RENDER_UNIT_ALBEDO);
-    if (present) {
-        texture_bind(map, (uint32_t)unit);
-        renderer->stats.texture_binds++;
-    }
+    if (!present)
+        return 0;
+    texture_bind(map, (uint32_t)unit);
+    return 1;
 }
 
-static void render_material(renderer_t *renderer, const scene_material_t *material)
+static void render_apply_material(renderer_t *renderer, const scene_material_t *material)
 {
+    assert(renderer != NULL && material != NULL);
     render_vec3(renderer->mesh_tint, material->tint);
     render_scalar(renderer->mesh_fog_density, material->fog_per_m);
     glUniform1i(renderer->mesh_ggx, material->ggx);
@@ -561,10 +606,12 @@ static void render_material(renderer_t *renderer, const scene_material_t *materi
     render_scalar(renderer->mesh_roughness, material->roughness);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
     render_vec3(renderer->mesh_emissive, emission);
-    render_data_map(renderer, material->normal_map, RENDER_UNIT_NORMAL,
-                    renderer->mesh_normal_map, renderer->mesh_has_normal);
-    render_data_map(renderer, material->metallic_roughness, RENDER_UNIT_PACKED,
-                    renderer->mesh_packed_map, renderer->mesh_has_packed);
+    renderer->stats.texture_binds += render_bind_map(
+        material->normal_map, RENDER_UNIT_NORMAL,
+        renderer->mesh_normal_map, renderer->mesh_has_normal);
+    renderer->stats.texture_binds += render_bind_map(
+        material->metallic_roughness, RENDER_UNIT_PACKED,
+        renderer->mesh_packed_map, renderer->mesh_has_packed);
 }
 
 static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
@@ -582,7 +629,7 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     if (receives_shadow)
         render_mat4(renderer->mesh_shadow_clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(renderer->mesh_normal, normal);
-    render_material(renderer, &node->material);
+    render_apply_material(renderer, &node->material);
     texture_bind(node->texture, (uint32_t)RENDER_UNIT_ALBEDO);
     renderer->stats.texture_binds++;
     mesh_draw(node->mesh);

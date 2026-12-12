@@ -25,21 +25,30 @@ typedef struct {
     int32_t height_px;
 } texture_t;
 
+/* Borrowed, tightly packed RGBA8 rows. Row order is preserved.
+ * Storage must span at least four bytes per pixel over both dimensions. */
+typedef struct {
+    const uint8_t *pixels;
+    size_t bytes;
+    int32_t width_px;
+    int32_t height_px;
+} texture_rgba8_t;
+
 /* Clears a GPU handle. Does not touch the device. */
 texture_t texture_empty(void);
 
 /* True when the handle names a texture object. */
 bool texture_is_live(texture_t texture);
 
-/* Upload tightly packed RGBA8 pixels starting at the bottom row. Storage is
+/* Upload RGBA8 rows in caller order without flipping the image. Storage is
  * borrowed for this call. Release the resulting mipmapped texture with texture_deinit.
  * Missing storage, invalid encoding or short data returns TEXTURE_ERR_ARG.
  * Dimensions outside the loader's supported range return TEXTURE_ERR_LIMIT. */
-texture_status_t texture_init_rgba8(texture_t *out_texture, const uint8_t *pixels, size_t bytes,
-                                    int32_t width_px, int32_t height_px, texture_space_t space);
+texture_status_t texture_upload_rgba(texture_t *out_texture, texture_rgba8_t image,
+                                     texture_space_t space);
 
 /* Loads an 8-bit image file as an RGBA 2D texture.
- * Fails with TEXTURE_ERR_ARG on a NULL argument, TEXTURE_ERR_DECODE when
+ * Fails with TEXTURE_ERR_ARG on a NULL argument or unknown space, TEXTURE_ERR_DECODE when
  * the file is unreadable, TEXTURE_ERR_LIMIT when a dimension is too large,
  * TEXTURE_ERR_GL when the device refuses the texture. */
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
@@ -50,6 +59,17 @@ texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
  * Fails with TEXTURE_ERR_ARG when paths is NULL. */
 texture_status_t texture_load_cube(texture_t *out_texture, const char *const *paths,
                                    texture_space_t space);
+
+/* Current context's anisotropic filtering limit, or 1 without the extension. */
+float texture_anisotropy_limit(void);
+
+/* Configure a live mipmapped 2D texture. Zero or one disables anisotropy.
+ * Larger requests clamp to the device limit. No effect without extension support.
+ * Invalid handles, cubemaps, negative or non-finite requests return TEXTURE_ERR_ARG. */
+texture_status_t texture_set_anisotropy(texture_t texture, float requested);
+
+/* Read the actual device parameter. Returns 1 without support, 0 for invalid handles. */
+float texture_anisotropy(texture_t texture);
 
 /* Binds the texture to a unit. */
 void texture_bind(texture_t texture, uint32_t unit);

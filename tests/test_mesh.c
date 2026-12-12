@@ -70,6 +70,12 @@ static void test_mesh_errors(void);
 /* Missing attributes are generated independently for each corner. */
 static void test_mesh_optional(const char *dir);
 
+/* Sharing a position must preserve seams, explicit normals and first-use order. */
+static void test_mesh_variants(const char *dir);
+
+/* Check the tangent direction and orientation on one parameterized quad. */
+static void test_mesh_check_quad(mesh_cpu_t *cpu, float width);
+
 /* The tangent follows the U derivative, including on mirrored and tiny UV charts. */
 static void test_mesh_tangents(void);
 
@@ -88,6 +94,7 @@ void test_mesh_run(const char *dir)
     test_mesh_cases(dir);
     test_mesh_quad(dir);
     test_mesh_optional(dir);
+    test_mesh_variants(dir);
     test_mesh_long_line(dir);
     test_mesh_errors();
     test_mesh_buffer();
@@ -180,6 +187,30 @@ static void test_mesh_optional(const char *dir)
     mesh_cpu_deinit(&cpu);
 }
 
+static void test_mesh_variants(const char *dir)
+{
+    static const char faces[] =
+        "vn 0 -1 0\n"
+        "f 1/1/1 2/2/1 3/3/1\n"
+        "f 1/2/1 1/1/2 1//1\n"
+        "f 1/1/1 1/2/1 1/1/2\n"
+        "f 1 2 3\n"
+        "f 1 2 3\n"
+        "f 1//1 2/2/1 3/3/1\n";
+    static const uint32_t expected[] = {
+        0, 1, 2, 3, 4, 5, 0, 3, 4, 6, 7, 8, 9, 10, 11, 5, 1, 2
+    };
+    mesh_cpu_t cpu = {0};
+    mesh_status_t status = test_mesh_parse(&cpu, dir, "variants.obj", faces);
+    if (test_check(status == MESH_OK, "parse repeated corner variants")) {
+        test_check(cpu.vertex_count == 12, "separate UV, normal and flat face variants");
+        test_check(cpu.index_count == sizeof(expected) / sizeof(expected[0]) &&
+                   memcmp(cpu.indices, expected, sizeof(expected)) == 0,
+                   "reuse previous variants in first-use order");
+    }
+    mesh_cpu_deinit(&cpu);
+}
+
 static void test_mesh_buffer(void)
 {
     static const char triangle[] = "v 0 0 0\r\nv 1 0 0\nv 0 1 0\nf 1 2 3";
@@ -233,35 +264,45 @@ static void test_mesh_buffer_limits(void)
 static void test_mesh_tangents(void)
 {
     mesh_vertex_t vertices[] = {
-        {0, 0, 0, 0, 0, 1, 0, 0, {0}}, {1, 0, 0, 0, 0, 1, 1, 0, {0}},
-        {1, 1, 0, 0, 0, 1, 1, 1, {0}}, {0, 1, 0, 0, 0, 1, 0, 1, {0}}
+        {.nz = 1}, {.px = 1, .nz = 1, .u = 1},
+        {.px = 1, .py = 1, .nz = 1, .u = 1, .v = 1}, {.py = 1, .nz = 1, .v = 1}
     };
     uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    mesh_cpu_t cpu = {vertices, indices, MESH_TEST_QUAD_VERTICES, MESH_TEST_QUAD_INDICES};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .indices = indices,
+        .vertex_count = MESH_TEST_QUAD_VERTICES, .index_count = MESH_TEST_QUAD_INDICES
+    };
     const float widths[] = {1, -1, FLT_MIN};
-    for (size_t j = 0; j < sizeof(widths) / sizeof(widths[0]); j++) {
-        vertices[1].u = widths[j];
-        vertices[2].u = widths[j];
-        float expected = widths[j] < 0 ? -1.0f : 1.0f;
-        if (!test_check(mesh_cpu_tangents(&cpu) == MESH_OK, "quad tangent generation"))
-            return;
-        for (size_t i = 0; i < cpu.vertex_count; i++) {
-            test_check(vertices[i].tangent.x == expected && vertices[i].tangent.y == 0 &&
-                       vertices[i].tangent.z == 0,
-                       "tangent follows increasing U");
-            test_check(vertices[i].tangent.w == expected, "mirrored U flips handedness");
-        }
+    for (size_t j = 0; j < sizeof(widths) / sizeof(widths[0]); j++)
+        test_mesh_check_quad(&cpu, widths[j]);
+}
+
+static void test_mesh_check_quad(mesh_cpu_t *cpu, float width)
+{
+    cpu->vertices[1].u = width;
+    cpu->vertices[2].u = width;
+    float expected = width < 0 ? -1.0f : 1.0f;
+    if (!test_check(mesh_cpu_tangents(cpu) == MESH_OK, "quad tangent generation"))
+        return;
+    for (size_t i = 0; i < cpu->vertex_count; i++) {
+        mesh_tangent_t tangent = cpu->vertices[i].tangent;
+        test_check(tangent.x == expected && tangent.y == 0 && tangent.z == 0,
+                   "tangent follows increasing U");
+        test_check(tangent.w == expected, "mirrored U flips handedness");
     }
 }
 
 static void test_mesh_degenerate_uv(void)
 {
     mesh_vertex_t vertices[] = {
-        {0, 0, 0, 1, 0, 1, 0, 0, {0}}, {1, 0, 0, 1, 0, 1, 1, 0, {0}},
-        {1, 1, 0, 1, 0, 1, 1, 1, {0}}, {0, 1, 0, 0, 1, 0, 0, 0, {0}}
+        {.nx = 1, .nz = 1}, {.px = 1, .nx = 1, .nz = 1, .u = 1},
+        {.px = 1, .py = 1, .nx = 1, .nz = 1, .u = 1, .v = 1}, {.py = 1, .ny = 1}
     };
     uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    mesh_cpu_t cpu = {vertices, indices, MESH_TEST_QUAD_VERTICES, MESH_TEST_QUAD_INDICES};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .indices = indices,
+        .vertex_count = MESH_TEST_QUAD_VERTICES, .index_count = MESH_TEST_QUAD_INDICES
+    };
     const float epsilon = 1e-6f;
     if (!test_check(mesh_cpu_tangents(&cpu) == MESH_OK,
                     "singular UV face beside valid face"))
@@ -283,7 +324,10 @@ static void test_mesh_tangent_errors(void)
 {
     mesh_vertex_t vertices[] = {{.nz = 1}, {.px = 1, .nz = 1}, {.py = 1, .nz = 1}};
     uint32_t indices[] = {0, 1, 2};
-    mesh_cpu_t cpu = {vertices, indices, 3, 3};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
+        .indices = indices, .index_count = sizeof(indices) / sizeof(indices[0])
+    };
     vertices[0].tangent.w = 7;
     test_check(mesh_cpu_tangents(NULL) == MESH_ERR_ARG, "missing tangent arguments");
     cpu.index_count = SIZE_MAX;

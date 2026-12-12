@@ -2,6 +2,7 @@
 #define NN_TEST_GPU_H
 
 #include "nn3d/game.h"
+#include "nn3d/gltf.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
 #include "nn3d/window.h"
@@ -18,6 +19,11 @@ enum {
     GPU_FOG = 2,
     GPU_POST = 4,
     GPU_TIMER = 8,
+    GPU_FILTER = 16,
+    GPU_STAGE_TIMES = 32,
+    GPU_MSAA = 64,
+    GPU_FXAA = 128,
+    GPU_ANISOTROPY = 256,
     GPU_PROFILE_FRAMES = 4,
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
@@ -46,7 +52,8 @@ struct game {
     scene_t scene;
     camera_t camera;
     mesh_t ridge;
-    mesh_t block;
+    gltf_asset_t *block;
+    gltf_gpu_t *block_gpu;
     texture_t white;
     nn_ref_t ground;
     gpu_frame_t baseline;
@@ -78,6 +85,9 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
 
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
+
+/* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
+gpu_status_t gpu_check_bloom(game_t *game);
 
 /* Compare Lambert and GGX, exercise generated maps and an authored texture set. */
 gpu_status_t gpu_check_material(game_t *game);

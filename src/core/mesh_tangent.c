@@ -1,5 +1,6 @@
 /* mesh_tangent.c: tangent frames for indexed CPU meshes. */
 
+#include <assert.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -8,6 +9,13 @@
 
 enum { TANGENT_CORNERS = 3, TANGENT_LAST = TANGENT_CORNERS - 1 };
 static const float TANGENT_AXIS_LIMIT = 0.9f;
+
+/* Three borrowed corners in the index buffer's winding order. */
+typedef struct {
+    const mesh_vertex_t *a;
+    const mesh_vertex_t *b;
+    const mesh_vertex_t *c;
+} tangent_face_t;
 
 typedef struct {
     vec3_t tangent;
@@ -18,18 +26,17 @@ typedef struct {
 static mesh_status_t tangent_validate(const mesh_cpu_t *cpu);
 
 /* Returns a unit direction, or zero for a zero derivative. */
-static vec3_t tangent_unit(double x, double y, double z);
+static vec3_t tangent_normalize(double x, double y, double z);
 
 /* Forms the direction of u * (b - a) + v * (c - a) without float overflow. */
-static vec3_t tangent_direction(const mesh_vertex_t *a, const mesh_vertex_t *b,
-                                const mesh_vertex_t *c, double u, double v);
+static vec3_t tangent_build_direction(tangent_face_t face, double u, double v);
 
 /* Adds one pair of UV derivative directions to each corner of a triangle. */
 static void tangent_accumulate(tangent_sum_t *sums, const mesh_vertex_t *vertices,
                                const uint32_t *indices);
 
 /* Projects the summed tangent into the vertex plane and recovers the UV orientation. */
-static mesh_tangent_t tangent_frame(const mesh_vertex_t *vertex, tangent_sum_t sum);
+static mesh_tangent_t tangent_build_frame(const mesh_vertex_t *vertex, tangent_sum_t sum);
 
 mesh_status_t mesh_cpu_tangents(mesh_cpu_t *cpu)
 {
@@ -42,7 +49,7 @@ mesh_status_t mesh_cpu_tangents(mesh_cpu_t *cpu)
     for (size_t i = 0; i < cpu->index_count; i += TANGENT_CORNERS)
         tangent_accumulate(sums, cpu->vertices, cpu->indices + i);
     for (size_t i = 0; i < cpu->vertex_count; i++)
-        cpu->vertices[i].tangent = tangent_frame(cpu->vertices + i, sums[i]);
+        cpu->vertices[i].tangent = tangent_build_frame(cpu->vertices + i, sums[i]);
     free(sums);
     return MESH_OK;
 }
@@ -73,7 +80,7 @@ static mesh_status_t tangent_validate(const mesh_cpu_t *cpu)
     return MESH_OK;
 }
 
-static vec3_t tangent_unit(double x, double y, double z)
+static vec3_t tangent_normalize(double x, double y, double z)
 {
     double length = sqrt(x * x + y * y + z * z);
     if (length == 0)
@@ -81,10 +88,13 @@ static vec3_t tangent_unit(double x, double y, double z)
     return vec_make((float)(x / length), (float)(y / length), (float)(z / length));
 }
 
-static vec3_t tangent_direction(const mesh_vertex_t *a, const mesh_vertex_t *b,
-                                const mesh_vertex_t *c, double u, double v)
+static vec3_t tangent_build_direction(tangent_face_t face, double u, double v)
 {
-    return tangent_unit(u * ((double)b->px - a->px) + v * ((double)c->px - a->px),
+    assert(face.a != NULL && face.b != NULL && face.c != NULL);
+    const mesh_vertex_t *a = face.a;
+    const mesh_vertex_t *b = face.b;
+    const mesh_vertex_t *c = face.c;
+    return tangent_normalize(u * ((double)b->px - a->px) + v * ((double)c->px - a->px),
                         u * ((double)b->py - a->py) + v * ((double)c->py - a->py),
                         u * ((double)b->pz - a->pz) + v * ((double)c->pz - a->pz));
 }
@@ -92,11 +102,14 @@ static vec3_t tangent_direction(const mesh_vertex_t *a, const mesh_vertex_t *b,
 static void tangent_accumulate(tangent_sum_t *sums, const mesh_vertex_t *vertices,
                                const uint32_t *indices)
 {
+    assert(sums != NULL && vertices != NULL && indices != NULL);
     const mesh_vertex_t *a = vertices + indices[0];
     const mesh_vertex_t *b = vertices + indices[1];
     const mesh_vertex_t *c = vertices + indices[TANGENT_LAST];
-    double du1 = (double)b->u - a->u, dv1 = (double)b->v - a->v;
-    double du2 = (double)c->u - a->u, dv2 = (double)c->v - a->v;
+    double du1 = (double)b->u - a->u;
+    double dv1 = (double)b->v - a->v;
+    double du2 = (double)c->u - a->u;
+    double dv2 = (double)c->v - a->v;
     double determinant = du1 * dv2 - du2 * dv1;
     if (determinant == 0)
         return;
@@ -104,8 +117,9 @@ static void tangent_accumulate(tangent_sum_t *sums, const mesh_vertex_t *vertice
     /* Each face contributes unit directions. The magnitude of the reciprocal
      * determinant cancels on normalization, even for very small UV islands. */
     double sign = determinant < 0 ? -1.0 : 1.0;
-    vec3_t t = tangent_direction(a, b, c, sign * dv2, -sign * dv1);
-    vec3_t bdir = tangent_direction(a, b, c, -sign * du2, sign * du1);
+    tangent_face_t face = {.a = a, .b = b, .c = c};
+    vec3_t t = tangent_build_direction(face, sign * dv2, -sign * dv1);
+    vec3_t bdir = tangent_build_direction(face, -sign * du2, sign * du1);
     for (size_t i = 0; i < TANGENT_CORNERS; i++) {
         tangent_sum_t *sum = sums + indices[i];
         sum->tangent = vec_add(sum->tangent, t);
@@ -113,9 +127,10 @@ static void tangent_accumulate(tangent_sum_t *sums, const mesh_vertex_t *vertice
     }
 }
 
-static mesh_tangent_t tangent_frame(const mesh_vertex_t *vertex, tangent_sum_t sum)
+static mesh_tangent_t tangent_build_frame(const mesh_vertex_t *vertex, tangent_sum_t sum)
 {
-    vec3_t n = tangent_unit(vertex->nx, vertex->ny, vertex->nz);
+    assert(vertex != NULL);
+    vec3_t n = tangent_normalize(vertex->nx, vertex->ny, vertex->nz);
     vec3_t t = vec_normalize(vec_cross(vec_cross(n, sum.tangent), n));
     if (vec_dot(t, t) == 0) {
         vec3_t axis = fabsf(n.y) < TANGENT_AXIS_LIMIT ? vec_up() : vec_make(0, 0, 1);

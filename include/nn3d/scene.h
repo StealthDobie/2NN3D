@@ -57,9 +57,6 @@ typedef struct {
     float emissive_strength;
 } scene_material_t;
 
-/* White, fully rough GGX dielectric with no data maps, emission or fog. */
-scene_material_t scene_material_default(void);
-
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
  * whether local is rebuilt from TRS or kept as last written. */
@@ -81,6 +78,8 @@ typedef struct {
     bool visible;
 } scene_node_t;
 
+/* Only slots below count participate in the graph. For a vacant slot in this range,
+ * only occupied is defined. scene_add initializes every field before a slot becomes live. */
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
     size_t count; /* Slot iteration limit, including holes. */
@@ -144,8 +143,12 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
 
+/* White, fully rough GGX dielectric with no data maps, emission or fog. */
+scene_material_t scene_material_default(void);
+
 /* Stores a material. Invalid factors, negative or nonfinite colour, fog or emission,
- * and nonempty map handles without positive dimensions return SCENE_ERR_ARG. */
+ * emission exceeding float range, or nonempty map handles without positive
+ * dimensions return SCENE_ERR_ARG. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Shows or hides a node. A hidden node is not drawn. */
@@ -157,8 +160,10 @@ void scene_update(scene_t *scene);
 /* Saves live local transforms immediately before a fixed step. */
 scene_status_t scene_snapshot(scene_t *scene);
 
-/* Builds a separate presentation graph. TRS nodes interpolate in parent space.
- * Manual matrices use their current local transform. Fails on aliasing or alpha outside [0,1]. */
+/* Builds a separate presentation graph in fresh or reused storage. Preserves slots and
+ * references, leaving storage beyond count untouched. TRS nodes interpolate in parent
+ * space. Manual matrices use their current local transform. Fails on aliasing or alpha
+ * outside [0,1]. */
 scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha);
 
 /* Copies the local translation. */

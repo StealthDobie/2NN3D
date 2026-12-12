@@ -15,7 +15,7 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
 void render_post_present(renderer_t *renderer, const render_pass_t *pass,
                          int32_t destination);
 
-/* Releases all owned target attachments. Safe on a zeroed target. */
-void render_target_deinit(render_target_t *target);
+/* Releases the programs, timers and targets owned by the stage chain. */
+void render_output_deinit(renderer_t *renderer);
 
 #endif /* NN_RENDER_POST_H */
