@@ -414,14 +414,15 @@ static void mat_write_normal(float *out_normal, mat_linear_t s, float det)
 {
     assert(out_normal != NULL);
     assert(fabsf(det) >= MAT_DET_MIN);
+    /* Store the cofactor matrix by column. Its transpose would give the inverse. */
     out_normal[0] = (s.a11 * s.a22 - s.a12 * s.a21) / det;
-    out_normal[1] = (s.a12 * s.a20 - s.a10 * s.a22) / det;
-    out_normal[2] = (s.a10 * s.a21 - s.a11 * s.a20) / det;
-    out_normal[3] = (s.a02 * s.a21 - s.a01 * s.a22) / det;
+    out_normal[1] = (s.a02 * s.a21 - s.a01 * s.a22) / det;
+    out_normal[2] = (s.a01 * s.a12 - s.a02 * s.a11) / det;
+    out_normal[3] = (s.a12 * s.a20 - s.a10 * s.a22) / det;
     out_normal[4] = (s.a00 * s.a22 - s.a02 * s.a20) / det;
-    out_normal[5] = (s.a01 * s.a20 - s.a00 * s.a21) / det;
-    out_normal[6] = (s.a01 * s.a12 - s.a02 * s.a11) / det;
-    out_normal[7] = (s.a02 * s.a10 - s.a00 * s.a12) / det;
+    out_normal[5] = (s.a02 * s.a10 - s.a00 * s.a12) / det;
+    out_normal[6] = (s.a10 * s.a21 - s.a11 * s.a20) / det;
+    out_normal[7] = (s.a01 * s.a20 - s.a00 * s.a21) / det;
     out_normal[8] = (s.a00 * s.a11 - s.a01 * s.a10) / det;
 }
 

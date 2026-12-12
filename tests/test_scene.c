@@ -22,14 +22,35 @@ static void test_scene_rotation(void);
 /* A retained node cannot resolve to a later occupant of the same slot. */
 static void test_scene_reference(void);
 
+/* Normals follow rotations and use reciprocal scale. */
+static void test_scene_normal(void);
+
 void test_scene_run(void)
 {
+    test_scene_normal();
     test_scene_reference();
     test_scene_parenting();
     test_scene_errors();
     test_scene_rotation();
     test_scene_capacity();
     test_scene_reuse();
+}
+
+/* Applying the normal matrix must preserve perpendicularity under scaled rotation. */
+static void test_scene_normal(void)
+{
+    float normal[MAT_NORMAL_FLOATS] = {0};
+    mat4_t rotation = mat_rotate_z(1.57079633f);
+    mat4_t scale = mat_scale(vec_make(2.0f, 3.0f, 4.0f));
+    mat4_t model = mat_mul(rotation, scale);
+    if (!test_check(mat_normal(normal, MAT_NORMAL_FLOATS, model) == MAT_OK, "normal matrix"))
+        return;
+    vec3_t x = vec_make(normal[0], normal[1], normal[2]);
+    vec3_t y = vec_make(normal[3], normal[4], normal[5]);
+    test_check(test_near_vec(x, vec_make(0.0f, 0.5f, 0.0f)), "normal rotates positive X to Y");
+    test_check(test_near_vec(y, vec_make(-1.0f / 3.0f, 0.0f, 0.0f)), "normal rotates Y to -X");
+    vec3_t tangent = mat_mul_dir(model, vec_make(1.0f, -1.0f, 0.0f));
+    test_check(test_near(vec_dot(vec_add(x, y), tangent), 0.0f), "normal stays perpendicular");
 }
 
 static void test_scene_parenting(void)
