@@ -186,8 +186,11 @@ typedef struct {
     int32_t mesh_metallic;
     int32_t mesh_roughness;
     int32_t mesh_emissive;
+    int32_t mesh_emissive_map;
+    int32_t mesh_has_emissive;
     int32_t mesh_normal_map;
     int32_t mesh_has_normal;
+    int32_t mesh_normal_scale;
     int32_t mesh_packed_map;
     int32_t mesh_has_packed;
     int32_t mesh_normal;

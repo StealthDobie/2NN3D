@@ -23,6 +23,10 @@ result to nearby players.
 - **Local input.** Use [client prediction](include/nn3d/prediction.h) to simulate a command
   as soon as the player acts. When the prediction error exceeds your threshold, the client
   restores the server's state and replays pending commands.
+- **Reconciliation.** [Player checkpoints](include/nn3d/control_replay.h) let a client replay
+  one body and smooth the correction on a display graph. The server can query past collider
+  poses in a bounded [physics history](include/nn3d/physics.h). See the
+  [Rover example](examples/rover/README.md#prediction-and-rewind).
 
 ## Requirements
 
@@ -111,13 +115,20 @@ void game_destroy(game_t *game);            /* release everything */
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
+For a chase camera, set the optional fields of `camera_cfg_t.motion` to lead a moving
+target, smooth its vertical motion or widen the field of view at speed. Call
+`camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
+shake and lens changes while keeping the springs. A zeroed motion configuration
+keeps the original rigid boom.
+
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
 ## Loading a glTF scene
 
-[gltf.h](include/nn3d/gltf.h) imports static glTF 2.0 triangle meshes with opaque base
-colours and optional PNG or JPEG textures. Use `gltf_asset_create` for a local `.gltf` or
-`.glb` and its relative files. Use `gltf_asset_create_memory` for self-contained bytes.
+[gltf.h](include/nn3d/gltf.h) imports static glTF 2.0 triangle meshes with opaque
+metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
+for a local `.gltf` or `.glb` and its relative files. Use `gltf_asset_create_memory`
+for self-contained bytes.
 Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA pixels with
 `gltf_asset_image`. For rendering, include [gltf_gpu.h](include/nn3d/gltf_gpu.h).
 
@@ -135,8 +146,14 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
-generates missing ones from UVs. Shading uses the base colour only. Skins, animations,
+generates missing ones with `mesh_cpu_tangents`. Maps require untransformed `TEXCOORD_0`.
+Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
+(blue) use linear data. Each image uploads once per encoding, even when several materials
+share it. The glTF defaults for both roughness and metallic are one. Skins, animations,
 morph targets, sparse accessors, compressed geometry and KTX2 are unsupported.
+
+For a [custom material](src/gfx/README.md#ggx-materials), start with
+`scene_material_default()` for a rough non-metal.
 
 ## Recording and replaying input
 

@@ -36,6 +36,10 @@ four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4
 with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
 unavailable. The next press restores the original view.
 
+Press **M** to switch the rover to a GGX metal with roughness 0.32. Orbit the camera
+to move the highlight across the body. The blue tint in shadow comes from the sky
+colour. Press **M** again to restore the original finish.
+
 ## Movement practice
 
 Press **R** to face down the track. Hold **A** to drive left onto the low wooden
@@ -96,6 +100,15 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 ```
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
+
+## Chase camera motion
+
+Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
+Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
+and jump with **Space**. The view leads the rover, widens at speed and follows
+height changes smoothly. A hard landing on the terrain adds a short shake.
+Start without the flag to keep the rigid camera. Multiplayer and scripted tests
+always use the rigid camera, regardless of flag order.
 
 ## Camera settings
 
@@ -171,3 +184,20 @@ route. The deterministic handshake cookies are for this isolated simulation only
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
 a display or an offscreen GL driver to exercise both views and draw the HUD.
+
+## Prediction and rewind
+
+Run `./build/examples/rover/rover --rewind` or open `rover.html?rewind=1` to watch a
+repeating solo example. It scripts a short drive and adds a small prediction error.
+
+- Rover saves the player at tick 40, restores that checkpoint and replays 12 steps for that
+  player alone. The HUD counts the steps.
+- A spring smooths the correction on a separate display graph. Watch the remaining error in
+  centimetres fall to zero while the corrected simulation stays still.
+- A downward probe through the checkpoint reports `HISTORY 40 HIT` alongside `LIVE 52 CLEAR`.
+  The HUD uses the tick that the stored physics history actually sampled.
+
+This scripted run repeats without input. Press Escape to quit. It uses the solo course
+and does not load camera settings. Run it separately from `--multiplayer`. For a
+one-frame check at the correction, run `rover --rewind --self-test`. To save that same
+checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.

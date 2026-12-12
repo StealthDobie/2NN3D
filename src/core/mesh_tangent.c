@@ -95,8 +95,8 @@ static vec3_t tangent_build_direction(tangent_face_t face, double u, double v)
     const mesh_vertex_t *b = face.b;
     const mesh_vertex_t *c = face.c;
     return tangent_normalize(u * ((double)b->px - a->px) + v * ((double)c->px - a->px),
-                        u * ((double)b->py - a->py) + v * ((double)c->py - a->py),
-                        u * ((double)b->pz - a->pz) + v * ((double)c->pz - a->pz));
+                             u * ((double)b->py - a->py) + v * ((double)c->py - a->py),
+                             u * ((double)b->pz - a->pz) + v * ((double)c->pz - a->pz));
 }
 
 static void tangent_accumulate(tangent_sum_t *sums, const mesh_vertex_t *vertices,

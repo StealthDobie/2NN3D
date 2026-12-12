@@ -187,9 +187,17 @@ static gpu_status_t gpu_build_scene(game_t *game)
     gpu_status_t status = gpu_add_ground(game);
     if (status != GPU_OK)
         return status;
+    size_t block = game->scene.count;
     size_t needed = 0;
     gltf_placement_t place = { .parent = NN_NONE, .gpu = game->block_gpu };
     if (gltf_scene_add(&game->scene, &needed, game->block, place) != GLTF_OK)
+        return GPU_ERR_SCENE;
+    /* Keep the switch tests on their original Lambert reference. GGX has its own fixture. */
+    if (needed != 1 || game->scene.count != block + 1)
+        return GPU_ERR_SCENE;
+    scene_material_t material = game->scene.nodes[block].material;
+    material.ggx = false;
+    if (scene_set_material(&game->scene, block, material) != SCENE_OK)
         return GPU_ERR_SCENE;
     status = gpu_place_camera(game);
     if (status != GPU_OK)

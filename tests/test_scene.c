@@ -81,7 +81,7 @@ static void test_scene_parenting(void)
 static void test_scene_material(scene_t *scene, size_t first)
 {
     scene_material_t rough = scene->nodes[first].material;
-    test_check(rough.ggx && rough.roughness == 1 && rough.metallic == 0,
+    test_check(rough.ggx && rough.roughness == 1 && rough.metallic == 0 && rough.normal_scale == 1,
                "default is a rough GGX dielectric");
     rough.metallic = 2;
     test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "reject excess metal");
@@ -91,6 +91,12 @@ static void test_scene_material(scene_t *scene, size_t first)
     rough = scene_material_default();
     rough.normal_map.id = 1;
     test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "reject cube data map");
+    rough = scene_material_default();
+    rough.normal_scale = NAN;
+    test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "reject NaN scale");
+    rough = scene_material_default();
+    rough.emissive_map.id = 1;
+    test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "invalid emission map");
     rough = scene_material_default();
     rough.emissive_strength = -1;
     test_check(scene_set_material(scene, first, rough) == SCENE_ERR_ARG, "negative emission");

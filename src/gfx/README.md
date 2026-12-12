@@ -50,3 +50,23 @@ Set pass.measure_stages to query elapsed GPU time for bloom, output and the game
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
+
+## GGX materials
+
+Start with `scene_material_default()` and assign the result with `scene_set_material`.
+The default is a rough white non-metal. A tint-only initializer keeps Lambert shading.
+For a custom indexed mesh, split mirrored UV seams and call `mesh_cpu_tangents` before
+upload. The OBJ, glTF and terrain builders already supply tangent frames.
+
+Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic` and
+`roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by
+blue and green respectively. Set both factors to one to use the packed values directly.
+The shader clamps perceptual roughness to 0.089 to reduce specular aliasing. Direct light
+uses GGX with height-correlated Smith visibility and Schlick Fresnel. Set `env.ambient`
+for diffuse light and `env.sky_ambient` for the flat specular contribution.
+
+Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128, 255).
+`normal_scale` scales the X and Y components, with zero restoring the mesh normal.
+For emission, set a linear `emissive` colour and a positive `emissive_strength`. An
+optional `TEXTURE_SRGB` emissive map multiplies the result, including in shadow.
+The scene borrows all texture handles. Keep them live until the material is removed.

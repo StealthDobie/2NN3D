@@ -165,6 +165,9 @@ static void test_gltf_marker(void);
 /* Checks byte limits against the small two-primitive fixture. */
 static void test_gltf_budgets(void);
 
+/* Reject malformed factors and unsupported UV sets before reading the primitive. */
+static void test_gltf_bad_material(cgltf_data *data, size_t bytes);
+
 /* Checks the total decoded geometry budget across primitives. */
 static void test_gltf_mesh_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected);
 
@@ -210,6 +213,14 @@ static void test_gltf_triangle(scene_t *scene)
                    "generated tangent follows u");
         test_check(mesh->image == 0 && test_near_vec(mesh->material.tint,
                    vec_make(0.85f, 0.495f, 0.51f)), "base colour factor multiplies texture");
+        test_check(mesh->metallic_roughness_image == 0 && mesh->normal_image == 0 &&
+                   mesh->emissive_image == 0, "all material views share one source image");
+        scene_material_t material = mesh->material;
+        test_check(material.ggx && material.metallic == 0.625f && material.roughness == 0.375f &&
+                   material.normal_scale == 0.5f, "import GGX factors and normal scale");
+        test_check(material.emissive_strength == 1 &&
+                   test_near_vec(material.emissive, vec_make(0.125f, 0.25f, 0.5f)),
+                   "glTF emission uses linear RGB factors");
     }
     test_gltf_hierarchy(scene, asset);
     gltf_asset_destroy(asset);
@@ -269,6 +280,10 @@ static void test_gltf_pair(scene_t *scene)
                "authored tangent retains negative handedness");
     test_check(test_gltf_has_vertex_tangents(generated), "upload mirrored tangent frame");
     test_check(test_gltf_has_vertex_tangents(authored), "upload authored negative frame");
+    test_check(authored && authored->material.metallic == 1 && authored->material.roughness == 1 &&
+               nn_is_none(authored->image) && nn_is_none(authored->metallic_roughness_image) &&
+               nn_is_none(authored->normal_image) && nn_is_none(authored->emissive_image),
+               "missing glTF material supplies an untextured rough metal");
     test_check(scene_init(scene) == SCENE_OK, "clear glTF test scene");
     size_t needed = 0;
     gltf_placement_t place = { .parent = NN_NONE };
@@ -413,6 +428,7 @@ static void test_gltf_budgets(void)
         test_gltf_mesh_budget(data, vertices - 1, GLTF_ERR_LIMIT);
         test_gltf_mesh_budget(data, meshes - 1, GLTF_ERR_LIMIT);
         test_gltf_mesh_budget(data, meshes, GLTF_OK);
+        test_gltf_bad_material(data, meshes);
         test_gltf_image_budget(data, image - 1, GLTF_ERR_LIMIT);
         test_gltf_image_budget(data, image, GLTF_OK);
         if (test_check(data->images_count == 1, "one source PNG")) {
@@ -426,13 +442,30 @@ static void test_gltf_budgets(void)
     cgltf_free(data);
 }
 
+static void test_gltf_bad_material(cgltf_data *data, size_t bytes)
+{
+    if (!test_check(data->materials_count == 1, "one shared material"))
+        return;
+    cgltf_material *material = &data->materials[0];
+    cgltf_material original = *material;
+    material->pbr_metallic_roughness.metallic_factor = -1;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    *material = original;
+    material->emissive_factor[0] = 2;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    *material = original;
+    material->normal_texture.texcoord = 1;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_UNSUPPORTED);
+    *material = original;
+}
+
 static void test_gltf_mesh_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected)
 {
     gltf_asset_t *asset = calloc(1, sizeof(*asset));
     if (!test_check(asset != NULL, "allocate glTF mesh test asset"))
         return;
     gltf_status_t status = gltf_read_meshes(asset, data, bytes);
-    test_check(status == expected, "combined vertex, tangent and index byte budget");
+    test_check(status == expected, "mesh decoding respects material constraints and byte budget");
     gltf_asset_destroy(asset);
 }
 

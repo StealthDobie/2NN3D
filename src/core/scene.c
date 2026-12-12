@@ -230,7 +230,9 @@ scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, text
 
 scene_material_t scene_material_default(void)
 {
-    return (scene_material_t){.tint = {1, 1, 1}, .ggx = true, .roughness = 1};
+    return (scene_material_t){
+        .tint = {1, 1, 1}, .ggx = true, .roughness = 1, .normal_scale = 1
+    };
 }
 
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material)
@@ -239,10 +241,10 @@ scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t 
     if (!isfinite(material.fog_per_m) || material.fog_per_m < 0 ||
         !isfinite(material.metallic) || material.metallic < 0 || material.metallic > 1 ||
         !isfinite(material.roughness) || material.roughness < 0 || material.roughness > 1 ||
-        !scene_is_color_valid(material.tint) ||
+        !isfinite(material.normal_scale) || !scene_is_color_valid(material.tint) ||
         !scene_is_emission_valid(material.emissive, material.emissive_strength) ||
         !scene_is_map_valid(material.metallic_roughness) ||
-        !scene_is_map_valid(material.normal_map))
+        !scene_is_map_valid(material.normal_map) || !scene_is_map_valid(material.emissive_map))
         return SCENE_ERR_ARG;
     scene->nodes[node].material = material;
     return SCENE_OK;
