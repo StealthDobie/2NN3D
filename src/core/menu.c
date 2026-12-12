@@ -238,10 +238,13 @@ static menu_event_t menu_move(menu_level_t *level, menu_direction_t direction)
 static menu_event_t menu_repeat(menu_t *menu, menu_direction_t direction, float dt)
 {
     if (direction == MENU_STILL || direction != menu->held) {
+        menu->wait_release = false;
         menu->held = direction;
         menu->until_repeat_s = menu->cfg.delay_s;
         return direction == MENU_STILL ? MENU_NONE : menu_move(&menu->current, direction);
     }
+    if (menu->wait_release)
+        return MENU_NONE;
     menu_event_t event = MENU_NONE;
     menu->until_repeat_s -= dt;
     for (size_t i = 0; i < MENU_REPEAT_LIMIT && menu->until_repeat_s <= 0; i++) {
@@ -289,12 +292,18 @@ menu_status_t menu_step(menu_t *menu, menu_event_t *out, menu_frame_t frame,
             return MENU_ERR_ARG;
         menu->capturing = false;
     }
+    bool hit = !menu->capturing && !frame.back && (frame.clicked || frame.moved) &&
+               menu_point(level, layout, frame);
+    bool activate = frame.accept || (frame.clicked && hit);
+    if (menu->capturing || frame.back || activate) {
+        menu->held = frame.direction;
+        menu->wait_release = frame.direction != MENU_STILL;
+    }
     if (menu->capturing) {
         *out = menu_capture(menu, frame);
         return MENU_OK;
     }
     if (frame.back) {
-        menu->held = MENU_STILL;
         if (menu->depth == 0)
             *out = MENU_CLOSE;
         else {
@@ -307,9 +316,7 @@ menu_status_t menu_step(menu_t *menu, menu_event_t *out, menu_frame_t frame,
         }
         return MENU_OK;
     }
-    bool hit = (frame.clicked || frame.moved) && menu_point(level, layout, frame);
-    if (frame.accept || (frame.clicked && hit)) {
-        menu->held = MENU_STILL;
+    if (activate) {
         bool left = frame.clicked && hit && frame.x < layout.bounds.x +
                     layout.bounds.width * MENU_HALF;
         return menu_accept(menu, out, left);

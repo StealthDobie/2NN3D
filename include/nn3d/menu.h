@@ -69,6 +69,7 @@ typedef struct {
     menu_level_t history[MENU_MAX_DEPTH - 1];
     size_t depth;
     bool capturing;
+    bool wait_release;
     menu_direction_t held;
     double until_repeat_s;
 } menu_t;
@@ -103,6 +104,7 @@ menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root);
 menu_frame_t menu_read_input(const input_t *in);
 
 /* One call per frame. The accept edge that starts capture cannot bind itself. Back cancels.
+ * A direction held across capture, activation or Back must change or release before moving.
  * A click activates its row. Clicking a slider's left or right half steps it accordingly. */
 menu_status_t menu_step(menu_t *menu, menu_event_t *out, menu_frame_t frame,
                         menu_layout_t layout, float elapsed_s);

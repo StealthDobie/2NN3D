@@ -21,7 +21,7 @@ static const uint8_t HUD_FONT[][HUD_ROWS] = {
 /* Resolves a character to five bitmap rows. */
 static const uint8_t *hud_find_glyph(char letter);
 
-/* Emits the lit cells of one glyph. On error the caller rolls back count. */
+/* Emits one rectangle per vertical stroke. On error the caller rolls back count. */
 static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_style_t style);
 
 /* Checks the invariants of borrowed triangle storage. */
@@ -246,17 +246,22 @@ static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_s
 {
     assert(hud_is_valid_batch(batch));
     const uint8_t *rows = hud_find_glyph(letter);
-    for (size_t cell = 0; cell < HUD_ROWS * HUD_COLS; cell++) {
-        size_t row = cell / HUD_COLS;
-        size_t col = cell % HUD_COLS;
-        if ((rows[row] & (1u << (HUD_COLS - 1 - col))) == 0)
-            continue;
-        hud_rect_t rect = { .x = style.x + (float)col * style.pixel_size,
-                            .y = style.y + (float)row * style.pixel_size,
-                            .width = style.pixel_size, .height = style.pixel_size };
-        hud_status_t status = hud_append_rect(batch, rect);
-        if (status != HUD_OK)
-            return status;
+    for (size_t col = 0; col < HUD_COLS; col++) {
+        unsigned bit = 1u << (HUD_COLS - 1 - col);
+        for (size_t row = 0; row < HUD_ROWS; row++) {
+            if ((rows[row] & bit) == 0)
+                continue;
+            size_t first = row;
+            while (row + 1 < HUD_ROWS && (rows[row + 1] & bit))
+                row++;
+            hud_rect_t rect = { .x = style.x + (float)col * style.pixel_size,
+                                .y = style.y + (float)first * style.pixel_size,
+                                .width = style.pixel_size,
+                                .height = (float)(row - first + 1) * style.pixel_size };
+            hud_status_t status = hud_append_rect(batch, rect);
+            if (status != HUD_OK)
+                return status;
+        }
     }
     return HUD_OK;
 }

@@ -141,11 +141,21 @@ static void test_hud_text(void)
     memcpy(lower, vertices, bytes);
     batch.count = 0;
     hud_status_t upper = hud_append_text(&batch, "A", 1, style);
-    test_check(status == HUD_OK && upper == HUD_OK && batch.count == 10 * HUD_RECT_VERTICES &&
+    test_check(status == HUD_OK && upper == HUD_OK && batch.count * sizeof(*vertices) == bytes &&
                memcmp(lower, vertices, bytes) == 0, "HUD case-insensitive A");
+    if (!test_check(batch.count == 4 * HUD_RECT_VERTICES, "A uses four vertical strokes"))
+        return;
+    const hud_rect_t expected[] = {{1,4,2,8}, {3,2,2,2}, {3,6,2,2}, {5,4,2,8}};
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        hud_rect_t r = expected[i];
+        const vec3_t *v = vertices + i * HUD_RECT_VERTICES;
+        test_check(test_near_vec(v[0], vec_make(r.x, r.y, 0)) &&
+                   test_near_vec(v[2], vec_make(r.x + r.width, r.y + r.height, 0)),
+                   "A joins adjacent lit cells without filling the gaps");
+    }
     batch.count = 0;
     test_check(hud_append_text(&batch, "./", 2, style) == HUD_OK &&
-               batch.count == 6 * HUD_RECT_VERTICES &&
+               batch.count == 4 * HUD_RECT_VERTICES &&
                test_near_vec(vertices[0], vec_make(3, 10, 0)), "decimal point and slash");
     size_t saved = batch.count;
     status = hud_append_text(&batch, "88", 2, style);
