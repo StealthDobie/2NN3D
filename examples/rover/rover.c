@@ -301,9 +301,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
     if (camera != CAMERA_OK)
         return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
     render_pass_t pass = {
-        .samples = rover->demo.filter == DEMO_FILTER_MSAA ? RENDER_MSAA_4X : 0,
-        .fxaa = rover->demo.filter == DEMO_FILTER_FXAA,
+        .samples = filter.samples,
+        .fxaa = filter.fxaa,
         .scene = &rover->presentation,
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
@@ -374,12 +375,13 @@ static const char *rover_select_bloom_label(const rover_t *rover)
 
 static const char *rover_select_filter_label(const rover_t *rover)
 {
-    demo_filter_t mode = rover->demo.filter;
-    if (mode == DEMO_FILTER_MSAA)
-        return rover->renderer.scene_samples ? "MSAA" : "MSAA - N/A";
-    if (mode == DEMO_FILTER_TERRAIN)
-        return rover->demo.anisotropic ? "ANISO" : "ANISO - N/A";
-    return mode == DEMO_FILTER_FXAA ? "FXAA" : NULL;
+    assert(rover != NULL);
+    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
+    if (filter.samples && !rover->renderer.scene_samples)
+        return filter.unavailable;
+    if (filter.anisotropy > 1 && !rover->demo.anisotropic)
+        return filter.unavailable;
+    return filter.label;
 }
 
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)

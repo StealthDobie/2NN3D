@@ -6,14 +6,21 @@
 
 The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
 display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
-intermediate colours. FXAA must change some pixels, fewer than 10% of the image, and preserve
-the flat sky patch byte for byte. The texture stays white at all filter settings, so this
-check reads the parameter back, including a request beyond the reported limit and a reset.
+intermediate colours while keeping the sky and the ground in front of the block within
+one code of bypass. FXAA must change some pixels, fewer than 10% of the image, and preserve
+the flat sky patch byte for byte. At the diagonal ridge its changes beyond dither must
+average one to three pixels per row. Tracing across the edge spreads them over four or more.
+The texture stays white at all filter settings, so the check reads the parameter back,
+including a request beyond the reported limit and a reset. Both accessors must preserve
+another texture's binding and reject cubemaps.
+
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
+Headless tests cover exact, rounded, disjoint and device-limited count lists.
 Switching between equivalent counts reuses the same framebuffer and renderbuffers.
-With MSAA off, a viewport resize must release the old multisample attachments.
+With MSAA off, a height-only resize must release the three multisample objects. The
+harness checks the saved names on the device after resizing and after teardown.
 
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.

@@ -55,6 +55,7 @@ add_library(nn3d_core STATIC
     src/core/quat.c
     src/core/vec.c
     src/core/color.c
+    src/core/render_samples.c
     src/core/ease.c
     src/core/mat.c
     src/core/particle.c

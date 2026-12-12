@@ -107,6 +107,26 @@ gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsig
     return GPU_OK;
 }
 
+gpu_status_t gpu_read_pass(renderer_t *renderer, gpu_frame_t *out, const render_pass_t *pass)
+{
+    if (renderer == NULL || out == NULL || pass == NULL)
+        return GPU_ERR_ARG;
+    if (pass->width_px > GPU_WIDTH || pass->height_px > GPU_HEIGHT)
+        return GPU_ERR_ARG;
+    render_status_t status = render_draw(renderer, pass);
+    if (status != RENDER_OK)
+        return GPU_ERR_RENDER;
+    status = render_read_rgba(out->pixels[0], pass->width_px, pass->height_px);
+    bool clean = render_device_is_ok();
+    return status == RENDER_OK && clean ? GPU_OK : GPU_ERR_RENDER;
+}
+
+size_t gpu_count_msaa_objects(render_msaa_t target)
+{
+    size_t color = render_device_count_objects(0, target.framebuffer, target.color);
+    return color + render_device_count_objects(0, 0, target.depth);
+}
+
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
 {
     if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
@@ -145,7 +165,7 @@ static gpu_status_t gpu_load_assets(game_t *game)
 {
     assert(game != NULL);
     char path[PATH_BYTES] = {0};
-    gpu_status_t status = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
+    gpu_status_t status = gpu_asset_path(path, sizeof(path), GPU_WHITE_IMAGE);
     if (status != GPU_OK)
         return status;
     texture_status_t load = texture_load_2d(&game->white, path, TEXTURE_SRGB);

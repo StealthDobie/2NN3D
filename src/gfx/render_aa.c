@@ -5,9 +5,6 @@
 #include "gl.h"
 #include "render_aa.h"
 
-/* One framebuffer name and two renderbuffer names. */
-enum { RENDER_MSAA_OBJECTS = 3, RENDER_SAMPLE_COUNTS = 16 };
-
 /* Compact FXAA using diagonal luma gradients. Explicit LOD avoids implicit derivatives
  * in divergent branches. Flat areas keep the exact dithered centre texel. */
 static const char RENDER_FXAA_FRAGMENT[] =
@@ -39,7 +36,8 @@ static const char RENDER_FXAA_FRAGMENT[] =
     "        f_color = center;\n"
     "        return;\n"
     "    }\n"
-    "    vec2 dir = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));\n"
+    /* North is +y here. Trace the tangent (-gy, gx) along the edge. */
+    "    vec2 dir = vec2((sw + se) - (nw + ne), (ne + se) - (nw + sw));\n"
     "    float reduce = max(REDUCE_MIN, REDUCE_SCALE * 0.25 * (nw + ne + sw + se));\n"
     "    dir /= min(abs(dir.x), abs(dir.y)) + reduce;\n"
     "    dir = clamp(dir, -SPAN_PX, SPAN_PX) * px;\n"
@@ -50,11 +48,8 @@ static const char RENDER_FXAA_FRAGMENT[] =
     "}\n";
 
 #ifdef __EMSCRIPTEN__
-/* WebGL exposes per-format sample counts. Two requested samples may round up to four. */
-static int32_t render_choose_samples(GLenum color, int32_t requested, int32_t maximum);
-
-/* Is this colour sample count also supported by the depth format? */
-static bool render_has_depth_count(const GLint *depths, size_t count, int32_t samples);
+/* WebGL reports separate supported counts for each renderbuffer format. */
+static render_sample_counts_t render_query_samples(GLenum color);
 #endif
 
 /* Cache a complete draw framebuffer or a known unsupported format and count. */
@@ -74,20 +69,24 @@ static void render_msaa_release(renderer_t *renderer);
 /* Delete the names in a complete or partially constructed target. */
 static void render_msaa_delete(render_msaa_t *target);
 
+render_status_t render_fxaa_prepare(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    if (render_post_is_live(&renderer->fxaa))
+        return RENDER_OK;
+    return render_post_init(&renderer->fxaa, RENDER_FXAA_FRAGMENT);
+}
+
 render_status_t render_aa_begin(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer != NULL && pass != NULL);
-    if (pass->fxaa && !render_post_is_live(&renderer->fxaa)) {
-        render_status_t status = render_post_init(&renderer->fxaa, RENDER_FXAA_FRAGMENT);
-        if (status != RENDER_OK)
-            return status;
-    }
     renderer->scene_samples = 0;
     /* Preserve the pair across toggles but release obsolete storage on resize,
      * even if MSAA is now off. */
     const render_msaa_t *cached = &renderer->msaa;
-    if (cached->framebuffer &&
-        (cached->width_px != pass->width_px || cached->height_px != pass->height_px))
+    const render_target_t *scene = &renderer->scene_target;
+    if (cached->requested && (cached->width_px != scene->width_px ||
+        cached->height_px != scene->height_px || cached->floating != scene->floating))
         render_msaa_release(renderer);
     if (pass->samples != 0 && renderer->max_samples >= RENDER_MSAA_2X) {
         int32_t count = pass->samples;
@@ -130,36 +129,13 @@ void render_aa_deinit(renderer_t *renderer)
 }
 
 #ifdef __EMSCRIPTEN__
-static int32_t render_choose_samples(GLenum color, int32_t requested, int32_t maximum)
+static render_sample_counts_t render_query_samples(GLenum color)
 {
-    GLint colors[RENDER_SAMPLE_COUNTS] = {0};
-    GLint depths[RENDER_SAMPLE_COUNTS] = {0};
-    glGetInternalformativ(GL_RENDERBUFFER, color, GL_SAMPLES, RENDER_SAMPLE_COUNTS, colors);
+    render_sample_counts_t counts = {0};
+    glGetInternalformativ(GL_RENDERBUFFER, color, GL_SAMPLES, RENDER_SAMPLE_COUNTS, counts.color);
     glGetInternalformativ(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, GL_SAMPLES,
-                          RENDER_SAMPLE_COUNTS, depths);
-    int32_t best = 0;
-    for (size_t i = 0; i < RENDER_SAMPLE_COUNTS && colors[i]; i++) {
-        int32_t samples = colors[i];
-        if (samples < RENDER_MSAA_2X || samples > maximum || samples > RENDER_MSAA_4X)
-            continue;
-        if (!render_has_depth_count(depths, RENDER_SAMPLE_COUNTS, samples))
-            continue;
-        if (samples == requested)
-            return samples;
-        if (!best || samples < best)
-            best = samples;
-    }
-    return best;
-}
-
-static bool render_has_depth_count(const GLint *depths, size_t count, int32_t samples)
-{
-    assert(depths != NULL && count <= RENDER_SAMPLE_COUNTS);
-    for (size_t i = 0; i < count && depths[i]; i++) {
-        if (samples == depths[i])
-            return true;
-    }
-    return false;
+                          RENDER_SAMPLE_COUNTS, counts.depth);
+    return counts;
 }
 #endif
 
@@ -168,10 +144,8 @@ static render_status_t render_msaa_fit(renderer_t *renderer, int32_t requested)
     assert(renderer != NULL && requested >= RENDER_MSAA_2X);
     const render_target_t *scene = &renderer->scene_target;
     render_msaa_t *old = &renderer->msaa;
-    bool fits = old->floating == scene->floating && old->width_px == scene->width_px &&
-                old->height_px == scene->height_px;
     /* Keep both the original request and the rounded sample count as cache hits. */
-    if (fits && (old->requested == requested || old->actual == requested))
+    if (old->requested == requested || old->actual == requested)
         return RENDER_OK;
     const render_msaa_t shape = {
         .width_px = scene->width_px, .height_px = scene->height_px,
@@ -180,13 +154,14 @@ static render_status_t render_msaa_fit(renderer_t *renderer, int32_t requested)
     GLenum format = scene->floating ? GL_RGBA16F : GL_RGBA8;
     int32_t samples = requested;
 #ifdef __EMSCRIPTEN__
-    samples = render_choose_samples(format, requested, renderer->max_samples);
-    if (fits && samples == old->actual) {
+    render_sample_counts_t counts = render_query_samples(format);
+    samples = render_choose_samples(&counts, requested, renderer->max_samples);
+#endif
+    if (old->requested && samples == old->actual) {
         /* Distinct settings can select the same shared count in either direction. */
         old->requested = requested;
         return RENDER_OK;
     }
-#endif
     render_msaa_t target = shape;
     render_status_t status = RENDER_ERR_LIMIT;
     if (samples)

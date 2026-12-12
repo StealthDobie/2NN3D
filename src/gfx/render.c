@@ -232,6 +232,14 @@ bool render_device_is_ok(void)
     return glGetError() == GL_NO_ERROR;
 }
 
+size_t render_device_count_objects(uint32_t texture, uint32_t framebuffer, uint32_t renderbuffer)
+{
+    size_t live = texture && glIsTexture(texture);
+    live += framebuffer && glIsFramebuffer(framebuffer);
+    live += renderbuffer && glIsRenderbuffer(renderbuffer);
+    return live;
+}
+
 render_status_t render_read_rgba(uint8_t *out_pixels, int32_t width_px, int32_t height_px)
 {
     if (out_pixels == NULL)

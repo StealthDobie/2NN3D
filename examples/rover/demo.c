@@ -15,7 +15,16 @@
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
-static const float DEMO_TERRAIN_ANISOTROPY = 8.0f;
+static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
+    [DEMO_FILTER_OFF] = {0},
+    [DEMO_FILTER_MSAA] = {
+        .samples = RENDER_MSAA_4X, .label = "MSAA", .unavailable = "MSAA - N/A"
+    },
+    [DEMO_FILTER_FXAA] = {.fxaa = true, .label = "FXAA"},
+    [DEMO_FILTER_TERRAIN] = {
+        .anisotropy = 8, .label = "ANISO", .unavailable = "ANISO - N/A"
+    }
+};
 static const float DEMO_DUST_SIZE_M = 0.13f;
 static const float DEMO_DUST_PERIOD_S = 0.06f;
 static const float DEMO_DUST_LIFE_S = 0.65f;
@@ -271,6 +280,13 @@ render_env_t demo_env(const demo_t *demo)
     if (demo->output == DEMO_OUTPUT_AGX)
         env.tone = RENDER_TONE_AGX;
     return env;
+}
+
+demo_filter_preset_t demo_select_filter(demo_filter_t mode)
+{
+    if ((size_t)mode >= DEMO_FILTER_COUNT)
+        return DEMO_FILTERS[DEMO_FILTER_OFF];
+    return DEMO_FILTERS[mode];
 }
 
 demo_status_t demo_init(demo_t *demo, demo_host_t host)
@@ -765,11 +781,11 @@ static demo_status_t demo_cycle_filter(demo_t *demo)
 {
     assert(demo != NULL);
     demo_filter_t next = (demo_filter_t)((demo->filter + 1) % DEMO_FILTER_COUNT);
-    if (next == DEMO_FILTER_TERRAIN || demo->filter == DEMO_FILTER_TERRAIN) {
-        float amount = next == DEMO_FILTER_TERRAIN ? DEMO_TERRAIN_ANISOTROPY : 1;
+    float amount = DEMO_FILTERS[next].anisotropy;
+    if (amount != DEMO_FILTERS[demo->filter].anisotropy) {
         texture_status_t status = texture_set_anisotropy(demo->terrain_tex, amount);
         if (status != TEXTURE_OK)
-            return DEMO_ERR_IO;
+            return DEMO_ERR_ARG;
         demo->anisotropic = texture_anisotropy(demo->terrain_tex) > 1;
     }
     demo->filter = next;

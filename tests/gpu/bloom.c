@@ -12,6 +12,7 @@
 enum {
     GPU_BLOOM_CENTER = GPU_WIDTH * (GPU_HEIGHT / 2) + GPU_WIDTH / 2,
     GPU_BLOOM_OUTSIDE = GPU_BLOOM_CENTER + 9,
+    GPU_BLOOM_MIN_CENTER = 225,
     GPU_BLOOM_EXPECTED_SCENE_OBJECTS = 3,
     GPU_BLOOM_ATTACHMENT_OBJECTS = 2,
     GPU_BLOOM_DISPLAY_TARGETS = 2,
@@ -55,10 +56,6 @@ static gpu_status_t gpu_bloom_upload(mesh_t *quad);
 
 /* Compare the automatic target with the forced fallback, then exercise chains. */
 static gpu_status_t gpu_bloom_run(gpu_bloom_t *fixture, game_t *game);
-
-/* Read the current viewport into caller storage. */
-static gpu_status_t gpu_bloom_read(renderer_t *renderer, gpu_frame_t *out,
-                                   const render_pass_t *pass);
 
 /* A halo outside the square must be absent on an eight-bit target. */
 static gpu_status_t gpu_bloom_check_halo(game_t *game, renderer_t *renderer, render_pass_t pass);
@@ -106,11 +103,13 @@ gpu_status_t gpu_check_bloom(game_t *game)
         status = gpu_bloom_run(fixture, game);
     mesh_deinit(&fixture->quad);
     render_post_deinit(&fixture->vignette);
+    render_msaa_t msaa = fixture->renderer.msaa;
     render_deinit(&fixture->renderer);
+    size_t live = gpu_count_msaa_objects(msaa);
     size_t objects = fixture->renderer.target_objects;
     free(fixture);
     bool clean = render_device_is_ok();
-    if (objects || !clean)
+    if (objects || live || !clean)
         return GPU_ERR_RENDER;
     printf("%s bloom and stage chain, target objects after teardown %zu\n",
            status == GPU_OK ? "PASS" : "FAIL", objects);
@@ -199,30 +198,18 @@ static gpu_status_t gpu_bloom_run(gpu_bloom_t *fixture, game_t *game)
     return gpu_bloom_check_coverage(fixture, game, pass);
 }
 
-static gpu_status_t gpu_bloom_read(renderer_t *renderer, gpu_frame_t *out,
-                                   const render_pass_t *pass)
-{
-    assert(renderer != NULL && out != NULL && pass != NULL);
-    assert(pass->width_px <= GPU_WIDTH && pass->height_px <= GPU_HEIGHT);
-    render_status_t status = render_draw(renderer, pass);
-    if (status != RENDER_OK)
-        return GPU_ERR_RENDER;
-    status = render_read_rgba(out->pixels[0], pass->width_px, pass->height_px);
-    bool clean = render_device_is_ok();
-    return status == RENDER_OK && clean ? GPU_OK : GPU_ERR_RENDER;
-}
-
 static gpu_status_t gpu_bloom_check_halo(game_t *game, renderer_t *renderer, render_pass_t pass)
 {
     assert(game != NULL && renderer != NULL);
-    gpu_status_t status = gpu_bloom_read(renderer, &game->baseline, &pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->baseline, &pass);
     if (status != GPU_OK)
         return status;
     uint8_t before = game->baseline.pixels[GPU_BLOOM_OUTSIDE][0];
-    if (before || game->baseline.pixels[GPU_BLOOM_CENTER][0] < 225 || renderer->pool_used)
+    if (before || renderer->pool_used ||
+        game->baseline.pixels[GPU_BLOOM_CENTER][0] < GPU_BLOOM_MIN_CENTER)
         return GPU_ERR_PICTURE;
     pass.env.bloom_strength = GPU_BLOOM_STRENGTH;
-    status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK)
         return status;
     uint8_t after = game->candidate.pixels[GPU_BLOOM_OUTSIDE][0];
@@ -235,7 +222,7 @@ static gpu_status_t gpu_bloom_check_halo(game_t *game, renderer_t *renderer, ren
                                                     sizeof(game->baseline)) != 0))
         return GPU_ERR_PICTURE;
     pass.env.bloom_strength = 0;
-    status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK)
         return status;
     if (renderer->pool_used || memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
@@ -253,7 +240,7 @@ static gpu_status_t gpu_bloom_check_dim(game_t *game, renderer_t *renderer, rend
     assert(game != NULL && renderer != NULL && bright > 0);
     pass.env.ambient = GPU_BLOOM_DIM;
     pass.env.bloom_strength = GPU_BLOOM_STRENGTH;
-    gpu_status_t status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK)
         return status;
     uint8_t dim = game->candidate.pixels[GPU_BLOOM_OUTSIDE][0];
@@ -265,7 +252,7 @@ static gpu_status_t gpu_bloom_check_switch(game_t *game, renderer_t *renderer, r
     assert(game != NULL && renderer != NULL);
     if (!renderer->scene_target.floating)
         return GPU_OK;
-    gpu_status_t status = gpu_bloom_read(renderer, &game->baseline, &pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->baseline, &pass);
     if (status != GPU_OK)
         return status;
     uint64_t steady = renderer->stats.texture_binds;
@@ -275,10 +262,10 @@ static gpu_status_t gpu_bloom_check_switch(game_t *game, renderer_t *renderer, r
     display.stages = &stage;
     display.stage_count = 1;
     display.post = &game->post;
-    status = gpu_bloom_read(renderer, &game->candidate, &display);
+    status = gpu_read_pass(renderer, &game->candidate, &display);
     if (status != GPU_OK)
         return status;
-    status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK)
         return status;
     bool same = memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) == 0;
@@ -291,7 +278,7 @@ static gpu_status_t gpu_bloom_check_size(game_t *game, size_t *live, renderer_t 
                                          const render_pass_t *pass)
 {
     assert(game != NULL && live != NULL && renderer != NULL && pass != NULL);
-    gpu_status_t status = gpu_bloom_read(renderer, &game->candidate, pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->candidate, pass);
     if (status != GPU_OK)
         return status;
     size_t bloom = renderer->scene_target.floating ? GPU_BLOOM_TARGETS : 0;
@@ -305,7 +292,7 @@ static gpu_status_t gpu_bloom_check_size(game_t *game, size_t *live, renderer_t 
         return GPU_ERR_PICTURE;
     *live = renderer->target_objects;
     uint32_t reused = scaled->color;
-    status = gpu_bloom_read(renderer, &game->candidate, pass);
+    status = gpu_read_pass(renderer, &game->candidate, pass);
     if (status != GPU_OK)
         return status;
     return scaled->color == reused ? GPU_OK : GPU_ERR_RENDER;
@@ -339,10 +326,10 @@ static gpu_status_t gpu_bloom_check_chain(gpu_bloom_t *fixture, game_t *game, re
     if (center < 112 || center > 129 || corner > 1)
         return GPU_ERR_PICTURE;
     stages[1].input = RENDER_DISPLAY;
-    gpu_status_t status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK)
         return status;
-    if (game->candidate.pixels[GPU_BLOOM_CENTER][0] < 225)
+    if (game->candidate.pixels[GPU_BLOOM_CENTER][0] < GPU_BLOOM_MIN_CENTER)
         return GPU_ERR_PICTURE;
     printf("PASS two resizes, %zu target objects, vignette center %d corner %d\n",
            live, center, corner);
@@ -407,10 +394,10 @@ static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, ren
     pass.stages = stages;
     pass.stage_count = sizeof(stages) / sizeof(stages[0]);
     pass.post = &game->post;
-    gpu_status_t status = gpu_bloom_read(renderer, &game->baseline, &pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->baseline, &pass);
     if (status != GPU_OK)
         return status;
-    status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK || renderer->pool_used < pass.stage_count)
         return GPU_ERR_RENDER;
     size_t base = renderer->pool_used - pass.stage_count;
@@ -422,7 +409,7 @@ static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, ren
     for (size_t i = pass.stage_count - 1; i > 0; i--)
         stages[i].divisor = stages[i - 1].divisor;
     stages[0].divisor = GPU_BLOOM_MAX_DIVISOR;
-    status = gpu_bloom_read(renderer, &game->baseline, &pass);
+    status = gpu_read_pass(renderer, &game->baseline, &pass);
     if (status != GPU_OK || renderer->target_objects != live ||
         renderer->stats.texture_binds != steady + 1)
         return GPU_ERR_RENDER;
@@ -430,7 +417,7 @@ static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, ren
         if (renderer->pool[base + i].color != retained[i - 1])
             return GPU_ERR_RENDER;
     }
-    status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK || renderer->stats.texture_binds != steady ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
         return GPU_ERR_RENDER;
@@ -448,7 +435,7 @@ static gpu_status_t gpu_bloom_check_coverage(gpu_bloom_t *fixture, game_t *game,
         return GPU_ERR_PICTURE;
     pass.force_rgba8 = true;
     pass.samples = RENDER_MSAA_4X;
-    gpu_status_t status = gpu_bloom_read(renderer, &game->baseline, &pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->baseline, &pass);
     if (status != GPU_OK)
         return status;
     if (renderer->max_samples >= RENDER_MSAA_4X && renderer->scene_samples != RENDER_MSAA_4X)
@@ -457,10 +444,10 @@ static gpu_status_t gpu_bloom_check_coverage(gpu_bloom_t *fixture, game_t *game,
     pass.force_rgba8 = false;
     pass.samples = RENDER_MSAA_2X;
     pass.fxaa = true;
-    status = gpu_bloom_read(renderer, &game->baseline, &pass);
+    status = gpu_read_pass(renderer, &game->baseline, &pass);
     if (status != GPU_OK)
         return status;
-    if (game->baseline.pixels[GPU_BLOOM_CENTER][0] < 225 ||
+    if (game->baseline.pixels[GPU_BLOOM_CENTER][0] < GPU_BLOOM_MIN_CENTER ||
         (renderer->scene_target.floating && !game->baseline.pixels[GPU_BLOOM_OUTSIDE][0]))
         return GPU_ERR_PICTURE;
     int32_t samples = renderer->scene_samples;
@@ -491,7 +478,7 @@ static gpu_status_t gpu_bloom_check_display(gpu_bloom_t *fixture, game_t *game,
     size_t expected = RENDER_GAME_STAGES + 1;
     if (renderer->scene_target.floating)
         expected += GPU_BLOOM_TARGETS;
-    gpu_status_t status = gpu_bloom_read(renderer, &game->candidate, &pass);
+    gpu_status_t status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK)
         return status;
     if (renderer->pool_used != expected || renderer->scene_samples != samples ||

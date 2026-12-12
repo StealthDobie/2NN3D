@@ -219,6 +219,8 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
     render_status_t status = render_post_prepare_scene(renderer, pass);
+    if (status == RENDER_OK && pass->fxaa)
+        status = render_fxaa_prepare(renderer);
     if (status == RENDER_OK)
         status = render_prepare_targets(renderer, pass);
     if (status == RENDER_OK)
