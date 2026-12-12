@@ -3,6 +3,11 @@ target_link_libraries(nn3d_loop_test PRIVATE nn3d_core)
 target_compile_options(nn3d_loop_test PRIVATE ${NN3D_WARNINGS})
 add_test(NAME nn3d_loop_test COMMAND nn3d_loop_test)
 
+add_executable(nn3d_packet_test packet.c)
+target_link_libraries(nn3d_packet_test PRIVATE nn3d_core)
+target_compile_options(nn3d_packet_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_packet_test COMMAND nn3d_packet_test)
+
 if(EMSCRIPTEN)
     configure_file(browser.html browser.html COPYONLY)
     add_executable(nn3d_net_browser browser.c)
