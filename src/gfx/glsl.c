@@ -1,4 +1,4 @@
-/* glsl.c: owns the source text of the renderer's three built-in programs. */
+/* glsl.c: owns the source text of the scene programs. */
 
 #include "glsl.h"
 
@@ -33,6 +33,7 @@ const char GLSL_MESH_FRAG[] =
     "uniform float u_fog_density;\n"
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
+    "uniform vec3 u_sun;\n"
     "out vec4 f_color;\n"
     /* On a steep face the nearest shadow texel can sample farther uphill than the fragment.
      * Use the receiver plane to find the depth at that texel's centre. Only subtract bias. */
@@ -51,7 +52,7 @@ const char GLSL_MESH_FRAG[] =
     "void main()\n"
     "{\n"
     "    vec3 normal = normalize(v_normal);\n"
-    "    vec3 travel = normalize(u_light_dir);\n"
+    "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
     "    float ndotl = max(dot(normal, -travel), 0.0);\n"
     "    if (u_shadow_strength > 0.0) {\n"
     "        float receiver = shadow_receiver_depth();\n"
@@ -61,7 +62,7 @@ const char GLSL_MESH_FRAG[] =
     "            if (receiver - u_shadow_bias > depth) ndotl *= 1.0 - u_shadow_strength;\n"
     "        }\n"
     "    }\n"
-    "    float light = u_ambient + (1.0 - u_ambient) * ndotl;\n"
+    "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
     "    vec3 albedo = texture(u_albedo, v_uv).rgb * u_tint;\n"
     "    float visibility = exp(-u_fog_density / gl_FragCoord.w);\n"
     "    f_color = vec4(mix(u_fog_color, albedo * light, visibility), 1.0);\n"
@@ -81,10 +82,11 @@ const char GLSL_SKY_VERT[] =
 const char GLSL_SKY_FRAG[] =
     "in vec3 v_dir;\n"
     "uniform samplerCube u_sky;\n"
+    "uniform float u_sky_intensity;\n"
     "out vec4 f_color;\n"
     "void main()\n"
     "{\n"
-    "    f_color = texture(u_sky, normalize(v_dir));\n"
+    "    f_color = vec4(texture(u_sky, normalize(v_dir)).rgb * u_sky_intensity, 1.0);\n"
     "}\n";
 
 const char GLSL_LINE_VERT[] =

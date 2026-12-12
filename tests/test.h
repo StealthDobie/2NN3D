@@ -35,6 +35,7 @@ void test_replay_run(const char *dir);
 void test_perf_run(void);
 void test_hud_run(void);
 void test_shadow_run(void);
+void test_color_run(void);
 void test_frame_run(void);
 void test_interpolation_run(void);
 void test_scene_run(void);

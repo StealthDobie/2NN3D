@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "demo.h"
+#include "nn3d/color.h"
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
@@ -69,6 +70,8 @@ static const render_env_t DEMO_ENV = {
     .shadow = { .center = {0, 0, 8}, .radius_m = 32, .bias = 0.002f, .strength = 0.75f },
     .light_dir = { 0.35f, -1.0f, 0.20f }, /* Opposite sun in tools/gen_assets.py. */
     .ambient = 0.38f,
+    .sun_color = { 1, 1, 1 }, .sky_intensity = 1,
+    .exposure = 1, .tone = RENDER_TONE_NONE,
     .line_color = { 0.15f, 0.95f, 0.30f }
 };
 
@@ -189,7 +192,14 @@ static demo_status_t demo_from_control(control_status_t status);
 
 render_env_t demo_env(void)
 {
-    return DEMO_ENV;
+    /* Preserve the authored sRGB constants and keep a sun-facing white surface at one. */
+    render_env_t env = DEMO_ENV;
+    env.clear_color = color_linear_rgb(env.clear_color);
+    env.fog_color = color_linear_rgb(env.fog_color);
+    env.line_color = color_linear_rgb(env.line_color);
+    env.ambient = color_srgb_to_linear(env.ambient);
+    env.sun_intensity = 1 - env.ambient;
+    return env;
 }
 
 demo_status_t demo_init(demo_t *demo, demo_host_t host)
@@ -395,7 +405,7 @@ static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, c
     char path[PATH_BYTES];
 
     DEMO_TRY(demo_path(demo, path, tail));
-    if (texture_load_2d(texture, path) != TEXTURE_OK)
+    if (texture_load_2d(texture, path, TEXTURE_SRGB) != TEXTURE_OK)
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
     return DEMO_OK;

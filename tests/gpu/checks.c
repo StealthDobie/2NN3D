@@ -34,7 +34,7 @@ static const vec3_t GPU_LUMA = { 0.2126f, 0.7152f, 0.0722f };
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor);
 
 /* Checks every submission counter from the bypass capture, including disabled GPU timing. */
-static bool gpu_check_bypass_stats(const perf_render_t *stats);
+static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize);
 
 /* Reports the actual and expected values of one named bypass metric. */
 static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expected);
@@ -67,6 +67,9 @@ gpu_status_t gpu_check_switches(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
+    gpu_status_t output = gpu_check_output(game);
+    if (output != GPU_OK)
+        return output;
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);
@@ -77,10 +80,13 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
 {
     assert(game != NULL && divisor > 0);
     printf("Viewport %u x %u\n", GPU_WIDTH / divisor, GPU_HEIGHT / divisor);
+    const render_target_t *target = &game->renderer.scene_target;
+    bool resize = target->width_px != GPU_WIDTH / (int32_t)divisor ||
+                  target->floating != game->renderer.float_supported;
     gpu_status_t status = gpu_capture(game, &game->baseline, GPU_OFF, divisor);
     if (status != GPU_OK)
         return status;
-    bool counters = gpu_check_bypass_stats(&game->renderer.stats);
+    bool counters = gpu_check_bypass_stats(&game->renderer.stats, resize);
     size_t pixels = GPU_PIXELS / (divisor * divisor);
     bool geometry = gpu_has_geometry(&game->baseline, pixels);
     gpu_status_t verdict = counters && geometry ? GPU_OK : GPU_ERR_PICTURE;
@@ -95,13 +101,13 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
     return verdict;
 }
 
-static bool gpu_check_bypass_stats(const perf_render_t *stats)
+static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize)
 {
     assert(stats != NULL);
-    bool draws = gpu_expect_count("draw calls", stats->draw_calls, 2);
-    bool triangles = gpu_expect_count("triangles", stats->triangles, 24);
-    bool programs = gpu_expect_count("program binds", stats->program_binds, 1);
-    bool textures = gpu_expect_count("texture binds", stats->texture_binds, 2);
+    bool draws = gpu_expect_count("draw calls", stats->draw_calls, 3);
+    bool triangles = gpu_expect_count("triangles", stats->triangles, 25);
+    bool programs = gpu_expect_count("program binds", stats->program_binds, 2);
+    bool textures = gpu_expect_count("texture binds", stats->texture_binds, resize ? 5u : 4u);
     bool timing = gpu_expect_count("GPU timing available", stats->gpu_available, 0);
     return draws && triangles && programs && textures && timing;
 }
@@ -217,8 +223,14 @@ static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count)
     const uint8_t *sky = frame->pixels[count - 1];
     size_t foreground = 0;
     for (size_t i = 0; i < count; i++) {
-        if (memcmp(frame->pixels[i], sky, GPU_RGBA) != 0)
-            foreground++;
+        /* A clear-only frame may vary by one code after display dithering. */
+        for (size_t c = 0; c < GPU_RGB; c++) {
+            int difference = frame->pixels[i][c] - sky[c];
+            if (difference < -1 || difference > 1) {
+                foreground++;
+                break;
+            }
+        }
     }
     return gpu_report("all off, foreground pixels", foreground > 0, foreground);
 }

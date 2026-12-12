@@ -71,7 +71,11 @@ static gpu_status_t gpu_begin_frame(game_t *game)
 static gpu_status_t gpu_measured_scene(game_t *game)
 {
     assert(game != NULL);
-    bool resize = game->renderer.post_target.width_px != GPU_WIDTH;
+    uint64_t binds = 7;
+    if (game->renderer.post_target.width_px != GPU_WIDTH)
+        binds++;
+    if (game->renderer.scene_target.width_px != GPU_WIDTH)
+        binds++;
     gpu_status_t status = gpu_draw_scene(game, GPU_SHADOW | GPU_POST | GPU_TIMER, 1);
     if (status != GPU_OK)
         return status;
@@ -79,9 +83,9 @@ static gpu_status_t gpu_measured_scene(game_t *game)
     printf("Draws %" PRIu64 " triangles %" PRIu64 " program binds %" PRIu64
            " texture binds %" PRIu64 "\n", stats.draw_calls, stats.triangles,
            stats.program_binds, stats.texture_binds);
-    /* Both meshes are drawn into shadow and scene, followed by one fullscreen triangle. */
-    if (stats.draw_calls != 5 || stats.triangles != 49 || stats.program_binds != 3 ||
-        stats.texture_binds != (resize ? 6u : 5u))
+    /* Both meshes are drawn into shadow and scene, then output and game post. */
+    if (stats.draw_calls != 6 || stats.triangles != 50 || stats.program_binds != 4 ||
+        stats.texture_binds != binds)
         return GPU_ERR_PICTURE;
     return GPU_OK;
 }

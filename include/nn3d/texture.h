@@ -7,6 +7,9 @@
 
 enum { TEXTURE_CUBE_FACES = 6 };
 
+/* Albedo and skies use TEXTURE_SRGB. Numeric data stays linear. Alpha is always linear. */
+typedef enum { TEXTURE_LINEAR, TEXTURE_SRGB } texture_space_t;
+
 typedef enum {
     TEXTURE_OK = 0,
     TEXTURE_ERR_ARG = -1,
@@ -32,12 +35,14 @@ bool texture_is_live(texture_t texture);
  * Fails with TEXTURE_ERR_ARG on a NULL argument, TEXTURE_ERR_DECODE when
  * the file is unreadable, TEXTURE_ERR_LIMIT when a dimension is too large,
  * TEXTURE_ERR_GL when the device refuses the texture. */
-texture_status_t texture_load_2d(texture_t *out_texture, const char *path);
+texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
+                                 texture_space_t space);
 
 /* Loads six image files as a cubemap. Order is +X, -X, +Y, -Y, +Z, -Z.
  * paths holds TEXTURE_CUBE_FACES strings. Failure modes match texture_load_2d.
  * Fails with TEXTURE_ERR_ARG when paths is NULL. */
-texture_status_t texture_load_cube(texture_t *out_texture, const char *const *paths);
+texture_status_t texture_load_cube(texture_t *out_texture, const char *const *paths,
+                                   texture_space_t space);
 
 /* Binds the texture to a unit. */
 void texture_bind(texture_t texture, uint32_t unit);

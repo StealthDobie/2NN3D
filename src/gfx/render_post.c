@@ -1,6 +1,11 @@
-/* render_post.c: captures a view to a texture for a game-supplied fullscreen shader. */
+/* render_post.c: maps linear scene light to display space before an optional game effect. */
 
 #include <assert.h>
+#include <stdio.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5_webgl.h>
+#endif
 
 #include "gl.h"
 #include "render_post.h"
@@ -18,13 +23,70 @@ static const char RENDER_POST_VERTEX[] =
     "    gl_Position = vec4(v_uv * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
 
-/* Creates a complete colour/depth pair for one size. Caller cleans up partial allocations. */
-static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
-                                            int32_t width, int32_t height);
+/* Narkowicz ACES fit and the minimal AgX approximation by Benjamin Wrensch.
+ * AgX returns linear values so both operators share the same sRGB transfer.
+ * Interleaved gradient noise is deterministic, with amplitude below half a code. */
+static const char RENDER_OUTPUT_FRAGMENT[] =
+    "in vec2 v_uv;\n"
+    "uniform highp sampler2D u_scene;\n"
+    "uniform float u_exposure;\n"
+    "uniform int u_tone;\n"
+    "out vec4 f_color;\n"
+    "vec3 agx(vec3 x)\n"
+    "{\n"
+    "    const mat3 inset = mat3(0.84248, 0.04233, 0.04238,\n"
+    "                            0.07843, 0.87847, 0.07843,\n"
+    "                            0.07909, 0.07916, 0.87914);\n"
+    "    x = clamp((log2(max(inset * x, vec3(1e-8))) + 12.47393) / 16.5, 0.0, 1.0);\n"
+    "    vec3 x2 = x * x;\n"
+    "    vec3 x4 = x2 * x2;\n"
+    "    vec3 y = 15.5*x4*x2 - 40.14*x4*x + 31.96*x4 - 6.868*x2*x\n"
+    "           + 0.4298*x2 + 0.1191*x - 0.00232;\n"
+    "    return pow(max(inverse(inset) * y, vec3(0.0)), vec3(2.2));\n"
+    "}\n"
+    "void main()\n"
+    "{\n"
+    "    vec3 x = clamp(texture(u_scene, v_uv).rgb * u_exposure, 0.0, 65504.0);\n"
+    "    if (u_tone == 0)\n"
+    "        x = x * (2.51*x + 0.03) / (x * (2.43*x + 0.59) + 0.14);\n"
+    "    else if (u_tone == 1)\n"
+    "        x = agx(x);\n"
+    "    x = mix(1.055 * pow(x, vec3(1.0/2.4)) - 0.055, 12.92*x,\n"
+    "            lessThanEqual(x, vec3(0.0031308)));\n"
+    "    float phase = dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715));\n"
+    "    float noise = fract(52.9829189 * fract(phase)) - 0.5;\n"
+    "    f_color = vec4(x + noise * (0.98 / 255.0), 1.0);\n"
+    "}\n";
 
-/* Allocates an RGBA8 colour attachment with edge-clamped sampling. */
-static void render_post_color(renderer_t *renderer, uint32_t texture, int32_t width,
-                              int32_t height);
+_Static_assert(RENDER_TONE_ACES == 0 && RENDER_TONE_AGX == 1, "GLSL tone selectors");
+
+/* Reuse a complete target or replace it only after its new attachments validate. */
+static render_status_t render_target_fit(renderer_t *renderer, render_target_t *target,
+                                         const render_pass_t *pass, bool scene, bool floating);
+
+/* Create a linear or display attachment. Only the scene needs a depth buffer. */
+static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
+                                            const render_pass_t *pass, bool scene);
+
+/* Draw the currently bound fullscreen program, sampling one colour texture. */
+static void render_triangle(renderer_t *renderer, const render_post_t *post, GLuint texture);
+
+render_status_t render_output_init(renderer_t *renderer)
+{
+    render_post_t *output = &renderer->output;
+    render_status_t status = render_post_init(output, RENDER_OUTPUT_FRAGMENT);
+    if (status != RENDER_OK)
+        return status;
+    renderer->output_exposure = shader_uniform(output->shader, "u_exposure");
+    renderer->output_tone = shader_uniform(output->shader, "u_tone");
+#ifdef __EMSCRIPTEN__
+    renderer->float_supported = emscripten_webgl_enable_extension(
+        emscripten_webgl_get_current_context(), "EXT_color_buffer_float");
+#else
+    renderer->float_supported = true;
+#endif
+    return RENDER_OK;
+}
 
 render_status_t render_post_init(render_post_t *post, const char *fragment)
 {
@@ -53,19 +115,38 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
                                     const render_pass_t *pass)
 {
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
-    render_target_t *target = &renderer->post_target;
-    if (!render_post_is_live(pass->post))
-        return RENDER_ERR_ARG;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
-    if (target->width_px == pass->width_px && target->height_px == pass->height_px) {
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target->framebuffer);
-        return RENDER_OK;
+    bool floating = renderer->float_supported && !pass->force_rgba8;
+    render_target_t *scene = &renderer->scene_target;
+    render_status_t status = render_target_fit(renderer, scene, pass, true, floating);
+    if (floating && status != RENDER_OK) {
+        renderer->float_supported = false;
+        status = render_target_fit(renderer, scene, pass, true, false);
     }
-    render_target_t replacement = {0};
-    render_status_t status = render_post_allocate(renderer, &replacement, pass->width_px,
-                                                  pass->height_px);
+    if (status == RENDER_OK && !scene->floating && !renderer->fallback_logged) {
+        fprintf(stderr, "Using RGBA8 scene colour (%s)\n",
+                pass->force_rgba8 ? "forced" : "RGBA16F unavailable");
+        renderer->fallback_logged = true;
+    }
+    if (status == RENDER_OK && pass->post != NULL)
+        status = render_target_fit(renderer, &renderer->post_target, pass, false, false);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)*out_destination);
+        return status;
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene->framebuffer);
+    return RENDER_OK;
+}
+
+static render_status_t render_target_fit(renderer_t *renderer, render_target_t *target,
+                                         const render_pass_t *pass, bool scene, bool floating)
+{
+    if (target->width_px == pass->width_px && target->height_px == pass->height_px &&
+        target->floating == floating)
+        return RENDER_OK;
+    render_target_t replacement = {.floating = floating};
+    render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
+    if (status != RENDER_OK) {
         render_target_deinit(&replacement);
         return status;
     }
@@ -74,16 +155,31 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     return RENDER_OK;
 }
 
-void render_post_present(renderer_t *renderer, const render_post_t *post,
+void render_post_present(renderer_t *renderer, const render_pass_t *pass,
                          int32_t destination)
 {
-    assert(renderer != NULL && post != NULL && renderer->post_target.color != 0);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)destination);
+    assert(renderer != NULL && pass != NULL && renderer->scene_target.color != 0);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
-    render_bind_program(renderer, post->shader);
+    GLuint target = pass->post ? renderer->post_target.framebuffer : (GLuint)destination;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
+    render_bind_program(renderer, renderer->output.shader);
+    glUniform1f(renderer->output_exposure, pass->env.exposure);
+    glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
+    render_triangle(renderer, &renderer->output, renderer->scene_target.color);
+    if (pass->post != NULL) {
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)destination);
+        render_bind_program(renderer, pass->post->shader);
+        render_triangle(renderer, pass->post, renderer->post_target.color);
+    }
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+}
+
+static void render_triangle(renderer_t *renderer, const render_post_t *post, GLuint texture)
+{
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
-    render_bind_texture(renderer, GL_TEXTURE_2D, renderer->post_target.color);
+    render_bind_texture(renderer, GL_TEXTURE_2D, texture);
     glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
     /* A core profile needs a VAO even when every vertex comes from gl_VertexID. */
     glBindVertexArray(renderer->line_vao);
@@ -92,8 +188,6 @@ void render_post_present(renderer_t *renderer, const render_post_t *post,
     renderer->stats.triangles++;
     glBindVertexArray(0);
     render_bind_texture(renderer, GL_TEXTURE_2D, 0);
-    glEnable(GL_DEPTH_TEST);
-    glEnable(GL_CULL_FACE);
 }
 
 void render_target_deinit(render_target_t *target)
@@ -106,36 +200,35 @@ void render_target_deinit(render_target_t *target)
 }
 
 static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
-                                            int32_t width, int32_t height)
+                                            const render_pass_t *pass, bool scene)
 {
-    assert(target != NULL && width > 0 && height > 0);
+    int32_t width = pass->width_px, height = pass->height_px;
     glGenFramebuffers(1, &target->framebuffer);
     glGenTextures(1, &target->color);
-    glGenRenderbuffers(1, &target->depth);
-    if (target->framebuffer == 0 || target->color == 0 || target->depth == 0)
+    if (scene)
+        glGenRenderbuffers(1, &target->depth);
+    if (target->framebuffer == 0 || target->color == 0 || (scene && target->depth == 0))
         return RENDER_ERR_GL;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target->framebuffer);
-    render_post_color(renderer, target->color, width, height);
-    glBindRenderbuffer(GL_RENDERBUFFER, target->depth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
-    glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
-                              target->depth);
+    render_bind_texture(renderer, GL_TEXTURE_2D, target->color);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    GLint format = target->floating ? GL_RGBA16F : GL_RGBA8;
+    GLenum type = target->floating ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, GL_RGBA, type, NULL);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           target->color, 0);
+    if (scene) {
+        glBindRenderbuffer(GL_RENDERBUFFER, target->depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+                                  target->depth);
+    }
     if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         return RENDER_ERR_GL;
     target->width_px = width;
     target->height_px = height;
     return RENDER_OK;
-}
-
-static void render_post_color(renderer_t *renderer, uint32_t texture, int32_t width,
-                              int32_t height)
-{
-    assert(texture != 0 && width > 0 && height > 0);
-    render_bind_texture(renderer, GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 }
