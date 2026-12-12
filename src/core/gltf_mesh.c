@@ -49,13 +49,12 @@ static gltf_status_t gltf_read_vertex(gltf_mesh_t *out, size_t index,
 static gltf_status_t gltf_read_values(float *out, size_t count, const cgltf_accessor *accessor,
                                       size_t source);
 
-gltf_status_t gltf_read_meshes(gltf_asset_t *asset, const cgltf_data *data)
+gltf_status_t gltf_read_meshes(gltf_asset_t *asset, const cgltf_data *data, size_t remaining)
 {
     assert(asset && data);
     gltf_status_t status = gltf_allocate_meshes(asset, data);
     if (status != GLTF_OK)
         return status;
-    size_t remaining = GLTF_MAX_BYTES;
     size_t index = 0;
     for (size_t i = 0; i < data->meshes_count; i++) {
         const cgltf_mesh *mesh = &data->meshes[i];

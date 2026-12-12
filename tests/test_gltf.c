@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/core/gltf_import.h"
 #include "nn3d/gltf.h"
 #include "nn3d/path.h"
 #include "test.h"
@@ -43,6 +44,23 @@ static const gltf_test_case_t GLTF_TEST_INVALID[] = {
                 "\"count\":3,\"type\":\"VEC2\",\"byteOffset\":24},{\"bufferView\":1,"
                 "\"componentType\":5121,\"type\":\"SCALAR\",\"count\":3}]}",
         .status = GLTF_ERR_FORMAT, .label = "index 255 exceeds three vertices with normals and UVs"
+    },
+    {
+        /* The float fits in the view. Its address is two bytes off alignment. */
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],"
+                "\"buffers\":[{\"byteLength\":6,\"uri\":\"data:;base64,AAAAAAAA\"}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteLength\":6}],"
+                "\"accessors\":[{\"bufferView\":0,\"byteOffset\":2,\"componentType\":5126,"
+                "\"type\":\"SCALAR\",\"count\":1}]}",
+        .status = GLTF_ERR_FORMAT, .label = "misaligned float accessor in an aligned view"
+    },
+    {
+        .json = "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{}],"
+                "\"buffers\":[{\"byteLength\":6,\"uri\":\"data:;base64,AAAAAAAA\"}],"
+                "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":2,\"byteLength\":4}],"
+                "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,"
+                "\"type\":\"SCALAR\",\"count\":1}]}",
+        .status = GLTF_ERR_FORMAT, .label = "misaligned view with a zero-offset float accessor"
     },
 #if SIZE_MAX > UINT32_MAX
     {
@@ -141,6 +159,15 @@ static void test_gltf_unaligned(void);
 /* Pins the Blender export's authored tangents and multi-material hierarchy. */
 static void test_gltf_marker(void);
 
+/* Checks byte limits against the small two-primitive fixture. */
+static void test_gltf_budgets(void);
+
+/* Checks the total decoded geometry budget across primitives. */
+static void test_gltf_mesh_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected);
+
+/* Checks each image against the remaining RGBA byte budget. */
+static void test_gltf_image_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected);
+
 /* Exercises input failures without exposing a partial asset. */
 static void test_gltf_failures(const char *dir);
 
@@ -156,6 +183,7 @@ void test_gltf_run(const char *dir)
     test_gltf_box(scene);
     test_gltf_unaligned();
     test_gltf_marker();
+    test_gltf_budgets();
     free(scene);
     test_gltf_failures(dir);
 }
@@ -338,6 +366,66 @@ static void test_gltf_marker(void)
     const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
     test_check(mesh && mesh->tangents && mesh->tangents[0].sign == 1,
                "Blender tangent handedness");
+    gltf_asset_destroy(asset);
+}
+
+static void test_gltf_budgets(void)
+{
+    cgltf_options options = {0};
+    cgltf_data *data = NULL;
+    cgltf_result result = cgltf_parse_file(&options, GLTF_TEST_PAIR, &data);
+    if (!test_check(result == cgltf_result_success, "parse paired triangles"))
+        return;
+    gltf_status_t status = gltf_validate(data);
+    if (!test_check(status == GLTF_OK, "validate paired triangles")) {
+        cgltf_free(data);
+        return;
+    }
+    result = cgltf_load_buffers(&options, data, GLTF_TEST_PAIR);
+    if (test_check(result == cgltf_result_success, "load paired triangle buffers")) {
+        /* Each triangle owns three vertices, three tangents and three 32-bit indices. */
+        size_t vertices = 3 * (sizeof(mesh_vertex_t) + sizeof(gltf_tangent_t));
+        size_t meshes = 2 * (vertices + 3 * sizeof(uint32_t));
+        size_t image = 2 * 2 * GLTF_RGBA;
+        test_gltf_mesh_budget(data, vertices - 1, GLTF_ERR_LIMIT);
+        test_gltf_mesh_budget(data, meshes - 1, GLTF_ERR_LIMIT);
+        test_gltf_mesh_budget(data, meshes, GLTF_OK);
+        test_gltf_image_budget(data, image - 1, GLTF_ERR_LIMIT);
+        test_gltf_image_budget(data, image, GLTF_OK);
+        if (test_check(data->images_count == 1, "one source PNG")) {
+            /* Borrow the same URI twice without changing the parser-owned array. */
+            cgltf_image images[] = {data->images[0], data->images[0]};
+            cgltf_data pair = { .images = images, .images_count = 2 };
+            test_gltf_image_budget(&pair, 2 * image - 1, GLTF_ERR_LIMIT);
+            test_gltf_image_budget(&pair, 2 * image, GLTF_OK);
+        }
+    }
+    cgltf_free(data);
+}
+
+static void test_gltf_mesh_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected)
+{
+    gltf_asset_t *asset = calloc(1, sizeof(*asset));
+    if (!test_check(asset != NULL, "allocate glTF mesh test asset"))
+        return;
+    gltf_status_t status = gltf_read_meshes(asset, data, bytes);
+    test_check(status == expected, "combined vertex, tangent and index byte budget");
+    gltf_asset_destroy(asset);
+}
+
+static void test_gltf_image_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected)
+{
+    gltf_asset_t *asset = calloc(1, sizeof(*asset));
+    if (!test_check(asset != NULL, "allocate glTF image test asset"))
+        return;
+    gltf_status_t status = gltf_read_images(asset, data, GLTF_TEST_PAIR, bytes);
+    test_check(status == expected, "decoded RGBA byte budget");
+    if (expected == GLTF_ERR_LIMIT && test_check(asset->images != NULL, "image slots")) {
+        size_t last = data->images_count - 1;
+        test_check(!asset->images[last].pixels, "no pixels for over-budget image");
+        if (last > 0)
+            test_check(asset->images[0].pixels != NULL, "first image fits before second fails");
+    }
     gltf_asset_destroy(asset);
 }
 

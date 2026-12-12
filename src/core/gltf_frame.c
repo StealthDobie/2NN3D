@@ -25,11 +25,11 @@ static gltf_basis_t gltf_compute_basis(mesh_vertex_t a, mesh_vertex_t b, mesh_ve
 /* Accumulates one face's contribution at a shared texture vertex. */
 static void gltf_accumulate(gltf_tangent_t *tangent, vec3_t *bitangent, gltf_basis_t basis);
 
-/* Orthogonalizes accumulated tangent directions and recovers handedness. */
+/* Writes an orthonormal tangent frame with the recovered handedness. */
 static gltf_status_t gltf_orient(gltf_mesh_t *mesh, const vec3_t *bitangents);
 
 /* Picks a stable perpendicular for vertices with no usable texture gradient. */
-static vec3_t gltf_perpendicular(vec3_t normal);
+static vec3_t gltf_make_perpendicular(vec3_t normal);
 
 gltf_status_t gltf_complete_frame(gltf_mesh_t *mesh, bool normals, bool tangents)
 {
@@ -109,16 +109,17 @@ static gltf_status_t gltf_orient(gltf_mesh_t *mesh, const vec3_t *bitangents)
         vec3_t t = mesh->tangents[i].direction;
         t = vec_normalize(vec_sub(t, vec_scale(n, vec_dot(n, t))));
         if (vec_length(t) == 0)
-            t = gltf_perpendicular(n);
+            t = gltf_make_perpendicular(n);
         float orientation = vec_dot(vec_cross(n, t), bitangents[i]);
         if (!isfinite(orientation) || !(vec_length(n) > 0))
             return GLTF_ERR_FORMAT;
-        mesh->tangents[i] = (gltf_tangent_t){ .direction = t, .sign = orientation < 0 ? -1 : 1 };
+        float sign = orientation < 0 ? -1.0f : 1.0f;
+        mesh->tangents[i] = (gltf_tangent_t){ .direction = t, .sign = sign };
     }
     return GLTF_OK;
 }
 
-static vec3_t gltf_perpendicular(vec3_t normal)
+static vec3_t gltf_make_perpendicular(vec3_t normal)
 {
     vec3_t axis = fabsf(normal.x) < fabsf(normal.y) ? vec_make(1, 0, 0) : vec_up();
     return vec_normalize(vec_cross(axis, normal));
