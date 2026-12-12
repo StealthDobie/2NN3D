@@ -1,5 +1,8 @@
 /* grass.c: six triangles and a small tapered alpha mask. No external assets. */
 
+#include <assert.h>
+#include <string.h>
+
 #include "gl.h"
 #include "nn3d/grass.h"
 #include "nn3d/mesh_gpu.h"
@@ -44,6 +47,7 @@ void grass_deinit(grass_t *grass)
 
 static bool grass_texture(texture_t *out)
 {
+    assert(out != NULL);
     static const uint8_t mask[GRASS_SIDE][GRASS_SIDE] = {
         { 0,180,255,255,255,255,180, 0},
         { 0,230,255,255,255,255,220, 0},
@@ -55,12 +59,10 @@ static bool grass_texture(texture_t *out)
         { 0,  0,  0, 85,  0,  0,  0, 0}
     };
     uint8_t rgba[GRASS_SIDE][GRASS_SIDE][GRASS_RGBA];
+    memset(rgba, UINT8_MAX, sizeof(rgba));
     for (size_t y = 0; y < GRASS_SIDE; y++) {
-        for (size_t x = 0; x < GRASS_SIDE; x++) {
-            for (size_t k = 0; k < GRASS_ALPHA; k++)
-                rgba[y][x][k] = UINT8_MAX;
+        for (size_t x = 0; x < GRASS_SIDE; x++)
             rgba[y][x][GRASS_ALPHA] = mask[y][x];
-        }
     }
     GLuint name = 0;
     glGenTextures(1, &name);

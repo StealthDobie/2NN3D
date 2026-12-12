@@ -9,6 +9,23 @@
 
 enum { TEST_SCATTER_SIDE = 17, TEST_SCATTER_SAMPLES = 256, TEST_SCATTER_CELLS = 16 };
 
+/* Confirm a twisted terrain cell uses the rendered diagonal for placement. */
+static void test_scatter_triangle(void);
+
+/* Validate capacity, filtering and nonfinite configuration failures. */
+static void test_scatter_limits(scatter_buffer_t *out, const terrain_t *terrain,
+                                scatter_kind_t kind);
+
+/* Check bounds and spacing for one cell in the generated batch. */
+static void test_scatter_cell(const terrain_t *terrain, scatter_kind_t kind,
+                              const scatter_buffer_t *out, instance_cell_t cell);
+
+/* Check one sample against height and slope limits. */
+static void test_scatter_surface(const terrain_t *terrain, scatter_kind_t kind, vec3_t p);
+
+/* Check the horizontal distance from excluded points and all preceding samples. */
+static void test_scatter_spacing(const scatter_buffer_t *out, scatter_kind_t kind, size_t idx);
+
 /* Computes FNV-1a over the two packed instance attributes. */
 static uint32_t test_scatter_hash(const scatter_buffer_t *buffer);
 
@@ -21,7 +38,7 @@ static void test_scatter_view(void);
 
 void test_scatter_run(void)
 {
-    terrain_t surface;
+    terrain_t surface = {0};
     if (!test_check(terrain_init_flat(&surface, TEST_SCATTER_SIDE, 1, 0) == TERRAIN_OK,
                     "scatter surface"))
         return;
@@ -36,9 +53,12 @@ void test_scatter_run(void)
         .min_scale = 0.65f, .max_scale = 1.5f, .tint = {0.9f, 1, 0.7f},
         .exclusions = holes, .exclusion_count = 2
     };
-    static instance_t samples[TEST_SCATTER_SAMPLES];
-    instance_cell_t cells[TEST_SCATTER_CELLS];
-    scatter_buffer_t out = {samples, TEST_SCATTER_SAMPLES, 0, cells, TEST_SCATTER_CELLS, 0};
+    instance_t samples[TEST_SCATTER_SAMPLES] = {0};
+    instance_cell_t cells[TEST_SCATTER_CELLS] = {0};
+    scatter_buffer_t out = {
+        .instances = samples, .capacity = TEST_SCATTER_SAMPLES,
+        .cells = cells, .cell_capacity = TEST_SCATTER_CELLS
+    };
     if (test_check(scatter_generate(&out, &surface, kind) == SCATTER_OK &&
                    out.count > 32 && out.count < 200 && out.cell_count > 1, "filter terrain")) {
         test_scatter_check(&surface, kind, &out);
@@ -51,24 +71,49 @@ void test_scatter_run(void)
         test_check(scatter_generate(&out, &surface, kind) == SCATTER_OK &&
                    test_scatter_hash(&out) != hash, "different seed changes scatter");
     }
-    out.capacity = 1;
-    test_check(scatter_generate(&out, &surface, kind) == SCATTER_ERR_LIMIT &&
-               out.count == 0 && out.cell_count == 0, "no partial scatter on short buffer");
-    out.capacity = TEST_SCATTER_SAMPLES;
-    out.cell_capacity = 1;
-    test_check(scatter_generate(&out, &surface, kind) == SCATTER_ERR_LIMIT &&
-               out.count == 0 && out.cell_count == 0, "no partial scatter on short cell table");
-    out.cell_capacity = TEST_SCATTER_CELLS;
-    kind.min_gap_m = 2;
-    test_check(scatter_generate(&out, &surface, kind) == SCATTER_ERR_ARG, "infeasible gap");
-    kind.min_gap_m = 1;
-    test_check(scatter_generate(&out, &surface, kind) == SCATTER_OK, "exact gap");
-    kind.density_m2 = 1e10f;
-    test_check(scatter_generate(&out, &surface, kind) == SCATTER_ERR_LIMIT, "bounded grid");
-    kind.density_m2 = NAN;
-    test_check(scatter_generate(&out, &surface, kind) == SCATTER_ERR_ARG, "reject NaN density");
+    test_scatter_limits(&out, &surface, kind);
+    test_scatter_triangle();
     terrain_deinit(&surface);
     test_scatter_view();
+}
+
+static void test_scatter_triangle(void)
+{
+    float corners[] = {1, 0, 0, 1};
+    terrain_t terrain = { .height_m = corners, .grid = 2, .cell_m = 1 };
+    instance_t item = {0};
+    instance_cell_t cell = {0};
+    scatter_buffer_t out = {
+        .instances = &item, .capacity = 1, .cells = &cell, .cell_capacity = 1
+    };
+    scatter_kind_t kind = {
+        .min_height_m = 1, .max_height_m = 1, .density_m2 = 1, .min_gap_m = 1,
+        .cell_side = 1, .max_up = 1, .min_scale = 1, .max_scale = 1
+    };
+    test_check(scatter_generate(&out, &terrain, kind) == SCATTER_OK && out.count == 1 &&
+               test_near_vec(item.position, vec_up()),
+               "mesh diagonal is at one metre, above the bilinear half metre");
+}
+
+static void test_scatter_limits(scatter_buffer_t *out, const terrain_t *terrain,
+                                scatter_kind_t kind)
+{
+    out->capacity = 1;
+    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_LIMIT &&
+               out->count == 0 && out->cell_count == 0, "no partial scatter on short buffer");
+    out->capacity = TEST_SCATTER_SAMPLES;
+    out->cell_capacity = 1;
+    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_LIMIT &&
+               out->count == 0 && out->cell_count == 0, "no partial scatter on short cell table");
+    out->cell_capacity = TEST_SCATTER_CELLS;
+    kind.min_gap_m = 2;
+    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_ARG, "infeasible gap");
+    kind.min_gap_m = 1;
+    test_check(scatter_generate(out, terrain, kind) == SCATTER_OK, "exact gap");
+    kind.density_m2 = 1e10f;
+    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_LIMIT, "bounded grid");
+    kind.density_m2 = NAN;
+    test_check(scatter_generate(out, terrain, kind) == SCATTER_ERR_ARG, "reject NaN density");
 }
 
 static uint32_t test_scatter_hash(const scatter_buffer_t *buffer)
@@ -89,44 +134,67 @@ static void test_scatter_check(const terrain_t *terrain, scatter_kind_t kind,
         if (!test_check(cell.first == next && cell.count && cell.count <= out->count - next,
                         "ascending nonempty cells"))
             return;
-        for (size_t j = 0; j < cell.count; j++) {
-            instance_t item = out->instances[next++];
-            vec3_t p = item.position, normal;
-            float h = 0;
-            test_check(vec_length(vec_sub(p, cell.centre)) <= cell.radius_m &&
-                       item.scale <= cell.max_scale, "cell contains each origin and scale");
-            test_check(terrain_height(terrain, &h, p.x, p.z) == TERRAIN_OK && h == p.y &&
-                       h >= kind.min_height_m && h <= kind.max_height_m, "altitude limits");
-            test_check(terrain_normal(terrain, &normal, p.x, p.z) == TERRAIN_OK &&
-                       normal.y >= kind.min_up && normal.y <= kind.max_up, "slope limits");
-            for (size_t k = 0; k < kind.exclusion_count; k++) {
-                scatter_exclusion_t hole = kind.exclusions[k];
-                vec3_t d = vec_sub(p, hole.point);
-                test_check(hypotf(d.x, d.z) >= hole.radius_m, "horizontal exclusion");
-            }
-            for (size_t k = 0; k + 1 < next; k++) {
-                vec3_t d = vec_sub(p, out->instances[k].position);
-                test_check(hypotf(d.x, d.z) >= kind.min_gap_m, "minimum gap across all cells");
-            }
-        }
+        test_scatter_cell(terrain, kind, out, cell);
+        next += cell.count;
     }
     test_check(next == out->count, "every sample in one cell");
 }
 
+static void test_scatter_cell(const terrain_t *terrain, scatter_kind_t kind,
+                              const scatter_buffer_t *out, instance_cell_t cell)
+{
+    for (size_t i = cell.first; i < cell.first + cell.count; i++) {
+        instance_t item = out->instances[i];
+        vec3_t offset = vec_sub(item.position, cell.centre);
+        test_check(vec_length(offset) <= cell.radius_m && item.scale <= cell.max_scale &&
+                   item.scale >= kind.min_scale && item.scale <= kind.max_scale,
+                   "cell contains each origin and scale");
+        test_scatter_surface(terrain, kind, item.position);
+        test_scatter_spacing(out, kind, i);
+    }
+}
+
+static void test_scatter_surface(const terrain_t *terrain, scatter_kind_t kind, vec3_t p)
+{
+    vec3_t normal = vec_zero();
+    float h = 0;
+    test_check(terrain_surface_height(terrain, &h, p.x, p.z) == TERRAIN_OK && h == p.y &&
+               h >= kind.min_height_m && h <= kind.max_height_m, "altitude limits");
+    test_check(terrain_normal(terrain, &normal, p.x, p.z) == TERRAIN_OK &&
+               normal.y >= kind.min_up && normal.y <= kind.max_up, "slope limits");
+}
+
+static void test_scatter_spacing(const scatter_buffer_t *out, scatter_kind_t kind, size_t idx)
+{
+    vec3_t p = out->instances[idx].position;
+    for (size_t k = 0; k < kind.exclusion_count; k++) {
+        scatter_exclusion_t hole = kind.exclusions[k];
+        vec3_t d = vec_sub(p, hole.point);
+        test_check(hypotf(d.x, d.z) >= hole.radius_m, "horizontal exclusion");
+    }
+    for (size_t k = 0; k < idx; k++) {
+        vec3_t d = vec_sub(p, out->instances[k].position);
+        test_check(hypotf(d.x, d.z) >= kind.min_gap_m, "minimum gap across all cells");
+    }
+}
+
 static void test_scatter_view(void)
 {
-    mat4_t view;
+    scatter_view_t view = { .extent_m = 1, .max_distance_m = 20 };
     mat_perspective_t lens = {1.57079633f, 1, 0.1f, 100};
-    if (!test_check(mat_perspective(&view, lens) == MAT_OK, "cell camera"))
+    if (!test_check(mat_perspective(&view.view_proj, lens) == MAT_OK, "cell camera"))
         return;
-    instance_cell_t cell = {0, 1, {0, 0, 5}, 1, 2};
-    test_check(!scatter_visible(cell, view, vec_zero(), 1, 20), "behind camera");
+    instance_cell_t cell = { .count = 1, .centre = {0, 0, 5}, .radius_m = 1, .max_scale = 2 };
+    test_check(!scatter_visible(&view, cell), "behind camera");
     cell.centre.z = -22;
-    test_check(!scatter_visible(cell, view, vec_zero(), 1, 20) &&
-               scatter_visible(cell, view, vec_zero(), 1, 0), "maximum distance and bypass");
+    test_check(!scatter_visible(&view, cell), "maximum distance");
+    view.max_distance_m = 0;
+    test_check(scatter_visible(&view, cell), "distance bypass");
+    view.max_distance_m = 20;
     cell.centre.z = -20.5f;
-    test_check(scatter_visible(cell, view, vec_zero(), 1, 20), "distance intersects cell");
+    test_check(scatter_visible(&view, cell), "distance intersects cell");
     cell.centre = vec_make(8, 0, -5);
-    test_check(!scatter_visible(cell, view, vec_zero(), 0, 20) &&
-               scatter_visible(cell, view, vec_zero(), 1, 20), "scaled wind extent");
+    test_check(scatter_visible(&view, cell), "scaled wind extent");
+    view.extent_m = 0;
+    test_check(!scatter_visible(&view, cell), "extent is needed at the edge of the frustum");
 }

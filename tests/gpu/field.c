@@ -1,7 +1,9 @@
 /* field.c: a real 20,736-instance render in the same fixture on GL 3.3 and WebGL 2. */
 
+#include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gpu.h"
@@ -14,12 +16,38 @@ enum {
     FIELD_CELL = 24,
     FIELD_COUNT = FIELD_SIDE * FIELD_SIDE,
     FIELD_CELLS = FIELD_COUNT / (FIELD_CELL * FIELD_CELL),
-    FIELD_FRAMES = 32
+    FIELD_FRAMES = 32,
+    FIELD_GRID = 9,
+    FIELD_TUFT_TRIANGLES = 6,
+    FIELD_BLOCK_TRIANGLES = 12,
+    FIELD_SURFACE_TRIANGLES = 2 * (FIELD_GRID - 1) * (FIELD_GRID - 1),
+    FIELD_EXPECTED_TRIANGLES =
+        FIELD_COUNT * FIELD_TUFT_TRIANGLES + FIELD_SURFACE_TRIANGLES + FIELD_BLOCK_TRIANGLES,
+    FIELD_DRAW_LIMIT = 64
 };
 
+static const float FIELD_MAX_DISTANCE_M = 20;
+static const float FIELD_STEP_S = 1.0f / 60;
+static const double FIELD_NS_PER_MS = 1000000.0;
+
+/* A single test owns the large scene and sample buffers outside the WebAssembly stack. */
+typedef struct {
+    scene_t scene;
+    instance_t items[FIELD_COUNT];
+    instance_cell_t cells[FIELD_CELLS];
+    render_batch_t batch;
+    size_t ground;
+} gpu_field_t;
+
+/* Populate borrowed scratch storage using the same terrain as the ground mesh. */
+static bool gpu_field_init(gpu_field_t *field, const terrain_t *terrain, grass_t grass);
+
+/* A fully rejected batch must have the same state cost and image as no batch. */
+static bool gpu_field_empty(game_t *game, render_pass_t pass, render_batch_t *batch);
+
+
 /* Reuses the fixture camera and block with a level patch of turf in a private scene. */
-static gpu_status_t gpu_field_run(game_t *game, const terrain_t *terrain, mesh_t ground,
-                                  grass_t grass);
+static gpu_status_t gpu_field_run(game_t *game, gpu_field_t *field, mesh_t ground);
 
 /* Draws once and synchronizes by reading the actual framebuffer. */
 static bool gpu_field_frame(game_t *game, const render_pass_t *pass, gpu_frame_t *out);
@@ -42,10 +70,13 @@ gpu_status_t gpu_check_field(game_t *game)
     mesh_t ground = {0};
     grass_t grass = {0};
     gpu_status_t status = GPU_ERR_ASSET;
-    if (terrain_init_flat(&terrain, 9, 1, 0) == TERRAIN_OK &&
+    gpu_field_t *field = calloc(1, sizeof(*field));
+    if (field != NULL && terrain_init_flat(&terrain, FIELD_GRID, 1, 0) == TERRAIN_OK &&
         terrain_build_mesh(&terrain, &cpu) == TERRAIN_OK &&
-        mesh_upload(&ground, &cpu) == MESH_OK && grass_init(&grass) == RENDER_OK)
-        status = gpu_field_run(game, &terrain, ground, grass);
+        mesh_upload(&ground, &cpu) == MESH_OK && grass_init(&grass) == RENDER_OK &&
+        gpu_field_init(field, &terrain, grass))
+        status = gpu_field_run(game, field, ground);
+    free(field);
     grass_deinit(&grass);
     mesh_deinit(&ground);
     mesh_cpu_deinit(&cpu);
@@ -54,42 +85,49 @@ gpu_status_t gpu_check_field(game_t *game)
     return status;
 }
 
-static gpu_status_t gpu_field_run(game_t *game, const terrain_t *terrain, mesh_t ground,
-                                  grass_t grass)
+static bool gpu_field_init(gpu_field_t *field, const terrain_t *terrain, grass_t grass)
 {
-    /* Keep the array and scene off the WebAssembly stack. */
-    static scene_t scene;
-    static instance_t items[FIELD_COUNT];
-    static instance_cell_t cells[FIELD_CELLS];
-    scatter_buffer_t buffer = {items, FIELD_COUNT, 0, cells, FIELD_CELLS, 0};
+    assert(field && terrain);
+    scatter_buffer_t buffer = {
+        .instances = field->items, .capacity = FIELD_COUNT,
+        .cells = field->cells, .cell_capacity = FIELD_CELLS
+    };
     scatter_kind_t kind = {
         .seed = 31, .cell_side = FIELD_CELL, .density_m2 = 324, .min_gap_m = 0.02f,
         .min_up = 1, .max_up = 1, .min_scale = 0.075f, .max_scale = 0.13f,
         .tint = {0.48f, 0.92f, 0.23f}
     };
-    scene = game->scene;
-    size_t slot = NN_NONE;
     if (scatter_generate(&buffer, terrain, kind) != SCATTER_OK ||
-        buffer.count != FIELD_COUNT || buffer.cell_count != FIELD_CELLS ||
-        scene_resolve_ref(&scene, &slot, game->ground) != SCENE_OK ||
-        scene_set_drawable(&scene, slot, ground, game->white) != SCENE_OK)
-        return GPU_ERR_SCENE;
-    render_batch_t batch = {
+        buffer.count != FIELD_COUNT || buffer.cell_count != FIELD_CELLS)
+        return false;
+    field->batch = (render_batch_t){
         .mesh = grass.mesh, .texture = grass.texture, .grass = true,
         .material = {.tint = {1,1,1}, .blend = SCENE_CUTOUT, .cutoff = 0.45f},
-        .max_distance_m = 20, .instances = items, .count = buffer.count,
-        .cells = cells, .cell_count = buffer.cell_count
+        .max_distance_m = FIELD_MAX_DISTANCE_M, .instances = field->items, .count = buffer.count,
+        .cells = field->cells, .cell_count = buffer.cell_count
     };
+    return true;
+}
+
+static gpu_status_t gpu_field_run(game_t *game, gpu_field_t *field, mesh_t ground)
+{
+    assert(game && field);
+    field->scene = game->scene;
+    scene_t *scene = &field->scene;
+    if (scene_resolve_ref(scene, &field->ground, game->ground) != SCENE_OK ||
+        scene_set_drawable(scene, field->ground, ground, game->white) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    render_batch_t *batch = &field->batch;
     render_pass_t pass = {
-        .camera = &game->camera, .scene = &scene, .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
+        .camera = &game->camera, .scene = scene, .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
         .env = {.light_dir = {1,-1,-0.4f}, .ambient = 0.23f, .wind_dir = {1,0,0.4f},
                 .wind_strength_m = 0.65f, .wind_time_s = 0.25f},
-        .batches = &batch, .batch_count = 1
+        .batches = batch, .batch_count = 1
     };
-    batch.count--;
+    batch->count--;
     if (render_draw(&game->renderer, &pass) != RENDER_ERR_ARG)
         return GPU_ERR_RENDER;
-    batch.count++;
+    batch->count++;
     if (!gpu_field_wind(game, pass))
         return GPU_ERR_PICTURE;
     pass.batch_count = 0;
@@ -98,14 +136,25 @@ static gpu_status_t gpu_field_run(game_t *game, const terrain_t *terrain, mesh_t
     pass.batch_count = 1;
     if (!gpu_field_time(game, pass))
         return GPU_ERR_RENDER;
-    batch.max_distance_m = 1;
+    if (!gpu_field_empty(game, pass, batch))
+        return GPU_ERR_PICTURE;
+    if (scene_set_visible(scene, field->ground, false) != SCENE_OK ||
+        !gpu_field_shadow(game, pass))
+        return GPU_ERR_PICTURE;
+    return GPU_OK;
+}
+
+static bool gpu_field_empty(game_t *game, render_pass_t pass, render_batch_t *batch)
+{
+    assert(game && batch);
+    batch->max_distance_m = 1;
     render_pass_t empty = pass;
     empty.batch_count = 0;
     if (!gpu_field_frame(game, &empty, &game->baseline))
-        return GPU_ERR_RENDER;
+        return false;
     perf_render_t before = game->renderer.stats;
     if (!gpu_field_frame(game, &pass, &game->candidate))
-        return GPU_ERR_RENDER;
+        return false;
     perf_render_t after = game->renderer.stats;
     printf("Culled field programs %" PRIu64 "/%" PRIu64 ", textures %" PRIu64 "/%" PRIu64 "\n",
            before.program_binds, after.program_binds, before.texture_binds, after.texture_binds);
@@ -113,11 +162,9 @@ static gpu_status_t gpu_field_run(game_t *game, const terrain_t *terrain, mesh_t
         after.triangles != before.triangles || after.program_binds != before.program_binds ||
         after.texture_binds != before.texture_binds ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
-        return GPU_ERR_PICTURE;
-    batch.max_distance_m = 20;
-    if (scene_set_visible(&scene, slot, false) != SCENE_OK || !gpu_field_shadow(game, pass))
-        return GPU_ERR_PICTURE;
-    return GPU_OK;
+        return false;
+    batch->max_distance_m = FIELD_MAX_DISTANCE_M;
+    return true;
 }
 
 static bool gpu_field_frame(game_t *game, const render_pass_t *pass, gpu_frame_t *out)
@@ -135,7 +182,7 @@ static bool gpu_field_wind(game_t *game, render_pass_t pass)
            " triangles\n", stats.instances_drawn, stats.cells_visible, stats.draw_calls,
            stats.triangles);
     if (stats.instances_drawn != FIELD_COUNT || stats.cells_visible != FIELD_CELLS ||
-        stats.draw_calls > 64 || stats.triangles != FIELD_COUNT * 6 + 128 + 12)
+        stats.draw_calls > FIELD_DRAW_LIMIT || stats.triangles != FIELD_EXPECTED_TRIANGLES)
         return false;
     pass.env.wind_time_s += 1;
     if (!gpu_field_frame(game, &pass, &game->candidate))
@@ -168,8 +215,14 @@ static bool gpu_field_shadow(game_t *game, render_pass_t pass)
     }
     printf("Grass shadow darkened %zu green pixels, %" PRIu64 " draws\n",
            darker, game->renderer.stats.draw_calls);
+    if (!darker)
+        return false;
+    pass.env.shadow.filtered = true;
+    if (!gpu_field_frame(game, &pass, &game->candidate))
+        return false;
     /* Only the block enters the shadow map. Colour draws are the block and the grass. */
-    return darker > 0 && game->renderer.stats.draw_calls == 3;
+    return game->renderer.stats.draw_calls == 3 &&
+           memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0;
 }
 
 static bool gpu_field_time(game_t *game, render_pass_t pass)
@@ -178,7 +231,7 @@ static bool gpu_field_time(game_t *game, render_pass_t pass)
         return false;
     uint64_t start = host_ticks_ns();
     for (size_t i = 0; i < FIELD_FRAMES; i++) {
-        pass.env.wind_time_s += 1.0f / 60;
+        pass.env.wind_time_s += FIELD_STEP_S;
         if (render_draw(&game->renderer, &pass) != RENDER_OK)
             return false;
     }
@@ -187,6 +240,6 @@ static bool gpu_field_time(game_t *game, render_pass_t pass)
     uint64_t elapsed = host_ticks_ns() - start;
     printf("Grass %s %d frames mean %.6f ms (one final readback, no swap)\n",
            pass.batch_count ? "on" : "off", FIELD_FRAMES,
-           (double)elapsed / (1000000.0 * (double)FIELD_FRAMES));
+           (double)elapsed / (FIELD_NS_PER_MS * (double)FIELD_FRAMES));
     return true;
 }

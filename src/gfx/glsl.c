@@ -1,6 +1,7 @@
 /* glsl.c: owns the source text of the renderer's three built-in programs. */
 
 #include "glsl.h"
+#include "glsl_shadow.h"
 
 const char GLSL_MESH_VERT[] =
     "in vec3 a_position;\n"
@@ -27,7 +28,8 @@ const char GLSL_MESH_FRAG[] =
     "uniform highp sampler2D u_shadow_map;\n"
     "uniform float u_shadow_strength;\n"
     "uniform float u_shadow_bias;\n"
-    "uniform highp sampler2D u_albedo;\n"
+    "uniform bool u_shadow_filtered;\n"
+    "uniform sampler2D u_albedo;\n"
     "uniform float u_cutoff;\n"
     "uniform float u_opacity;\n"
     "uniform vec3 u_light_dir;\n"
@@ -36,31 +38,18 @@ const char GLSL_MESH_FRAG[] =
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
     "out vec4 f_color;\n"
-    /* On a steep face the nearest shadow texel can sample farther uphill than the fragment.
-     * Use the receiver plane to find the depth at that texel's centre. Only subtract bias. */
-    "float shadow_receiver_depth()\n"
-    "{\n"
-    "    vec3 dx = dFdx(v_shadow);\n"
-    "    vec3 dy = dFdy(v_shadow);\n"
-    "    float det = dx.x * dy.y - dx.y * dy.x;\n"
-    "    if (det == 0.0) return v_shadow.z;\n"
-    "    vec2 size = vec2(textureSize(u_shadow_map, 0));\n"
-    "    vec2 texel = min(floor(v_shadow.xy * size), size - 1.0);\n"
-    "    vec2 offset = (texel + 0.5) / size - v_shadow.xy;\n"
-    "    vec2 gradient = vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det;\n"
-    "    return v_shadow.z + min(dot(gradient, offset), 0.0);\n"
-    "}\n"
+    /* Compute derivatives before the per-fragment bounds check. */
+    GLSL_SHADOW_TEST
     "void main()\n"
     "{\n"
     "    vec3 normal = normalize(v_normal);\n"
     "    vec3 travel = normalize(u_light_dir);\n"
     "    float ndotl = max(dot(normal, -travel), 0.0);\n"
     "    if (u_shadow_strength > 0.0) {\n"
-    "        float receiver = shadow_receiver_depth();\n"
+    "        vec2 gradient = shadow_gradient();\n"
     "        if (all(greaterThanEqual(v_shadow, vec3(0.0))) &&\n"
     "            all(lessThanEqual(v_shadow, vec3(1.0)))) {\n"
-    "            float depth = texture(u_shadow_map, v_shadow.xy).r;\n"
-    "            if (receiver - u_shadow_bias > depth) ndotl *= 1.0 - u_shadow_strength;\n"
+    "            ndotl *= 1.0 - u_shadow_strength * shadow_coverage(gradient);\n"
     "        }\n"
     "    }\n"
     "    float light = u_ambient + (1.0 - u_ambient) * ndotl;\n"
@@ -85,7 +74,7 @@ const char GLSL_CUTOUT_VERT[] =
 
 const char GLSL_CUTOUT_FRAG[] =
     "in vec2 v_uv;\n"
-    "uniform highp sampler2D u_albedo;\n"
+    "uniform sampler2D u_albedo;\n"
     "uniform float u_cutoff;\n"
     "void main()\n"
     "{\n"

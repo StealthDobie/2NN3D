@@ -70,12 +70,15 @@ typedef struct {
 } scene_lod_t;
 
 /* Zero disables each cull. Distance is measured to the node origin. The radius threshold
- * uses the largest sphere across all levels. count is the number of additional meshes. */
+ * uses the largest sphere across all levels. count is the number of additional meshes.
+ * finest is the highest quality allowed, from 0 (base) through count (coarsest).
+ * The same descriptor serves any target. Keep all supplied meshes live while borrowed. */
 typedef struct {
     float max_distance_m;
     float min_radius_px;
     size_t count;
     scene_lod_t levels[SCENE_MAX_LODS - 1];
+    size_t finest;
 } scene_detail_t;
 
 /* parent is NN_NONE for a root. A non-root parent index is less than this
@@ -100,6 +103,8 @@ typedef struct {
     bool visible;
 } scene_node_t;
 
+/* Only slots below count participate in the graph. For a vacant slot in this range,
+ * only occupied is defined. scene_add initializes every field before a slot becomes live. */
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
     size_t count; /* Slot iteration limit, including holes. */
@@ -180,8 +185,10 @@ void scene_update(scene_t *scene);
 /* Saves live local transforms immediately before a fixed step. */
 scene_status_t scene_snapshot(scene_t *scene);
 
-/* Builds a separate presentation graph. TRS nodes interpolate in parent space.
- * Manual matrices use their current local transform. Fails on aliasing or alpha outside [0,1]. */
+/* Builds a separate presentation graph in fresh or reused storage. Preserves slots and
+ * references, leaving storage beyond count untouched. TRS nodes interpolate in parent
+ * space. Manual matrices use their current local transform. Fails on aliasing or alpha
+ * outside [0,1]. */
 scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha);
 
 /* Copies the local translation. */

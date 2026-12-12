@@ -1,5 +1,6 @@
 /* render_instances.c: stream consecutive visible spans through a private vertex array. */
 
+#include <assert.h>
 #include <math.h>
 
 #include "gl.h"
@@ -21,6 +22,17 @@ _Static_assert(offsetof(instance_t, scale) == INSTANCE_COMPONENTS * sizeof(float
 _Static_assert(offsetof(instance_t, tint) == offsetof(instance_t, scale) + sizeof(float),
                "packed tint");
 
+/* A draw pass shares its borrowed lighting data, clip matrix and eye across batches.
+ * Setup and target sample detection are deferred until the first visible cell. */
+typedef struct {
+    const render_pass_t *pass;
+    scatter_view_t view;
+    vec3_t wind;
+    float bend_m;
+    bool bound;
+    bool multisampled;
+} render_field_t;
+
 /* Checks finite coordinates before computing a conservative bound. */
 static bool render_finite(vec3_t v);
 
@@ -30,13 +42,20 @@ static render_status_t render_check_batch(const render_batch_t *batch);
 /* Configures an attribute that advances once per instance. */
 static void render_divisor(GLuint slot, size_t offset);
 
-/* Apply pass-wide lighting, shadow sampling and wind at the first visible batch. */
-static void render_batch_view(renderer_t *renderer, const render_pass_t *pass, mat4_t clip,
-                              vec3_t eye, vec3_t wind);
+/* Configure shared state once, after locating the first visible cell. */
+static void render_batch_view(renderer_t *renderer, render_field_t *field);
 
-/* Issues one mesh and material, merging adjacent visible cells. */
-static void render_batch(renderer_t *renderer, const render_batch_t *batch, mat4_t clip,
-                         vec3_t eye, size_t start, float extent, bool multisampled);
+/* Select the visible part of a batch. Empty batches leave all GL state alone. */
+static void render_batch(renderer_t *renderer, render_field_t *field,
+                         const render_batch_t *batch);
+
+/* Bind the borrowed batch's texture, mesh attributes and material for this view. */
+static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
+                                  bool multisampled);
+
+/* Merge adjacent visible spans starting at a known visible cell. */
+static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
+                               const render_batch_t *batch, size_t start);
 
 /* Uploads only the consecutive visible range and counts the resulting triangles. */
 static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t first,
@@ -44,6 +63,8 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
 
 render_status_t render_instances_init(render_instances_t *state)
 {
+    if (state == NULL)
+        return RENDER_ERR_ARG;
     if (shader_build(&state->shader, GLSL_INSTANCE_VERT, GLSL_INSTANCE_FRAG) != SHADER_OK)
         return RENDER_ERR_SHADER;
     glGenVertexArrays(1, &state->vao);
@@ -75,11 +96,14 @@ render_status_t render_instances_init(render_instances_t *state)
     state->shadow_map = shader_uniform(state->shader, "u_shadow_map");
     state->shadow_strength = shader_uniform(state->shader, "u_shadow_strength");
     state->shadow_bias = shader_uniform(state->shader, "u_shadow_bias");
+    state->shadow_filtered = shader_uniform(state->shader, "u_shadow_filtered");
     return RENDER_OK;
 }
 
 void render_instances_deinit(render_instances_t *state)
 {
+    if (state == NULL)
+        return;
     shader_deinit(&state->shader);
     glDeleteVertexArrays(1, &state->vao);
     glDeleteBuffers(1, &state->vbo);
@@ -88,6 +112,8 @@ void render_instances_deinit(render_instances_t *state)
 
 render_status_t render_instances_validate(const render_pass_t *pass)
 {
+    if (pass == NULL)
+        return RENDER_ERR_ARG;
     if (pass->batch_count == 0)
         return RENDER_OK;
     if (pass->batch_count > SIZE_MAX / sizeof(render_batch_t))
@@ -110,33 +136,17 @@ render_status_t render_instances_validate(const render_pass_t *pass)
 void render_instances_draw(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
                            vec3_t eye)
 {
+    assert(renderer && pass);
     const render_env_t *env = &pass->env;
-    vec3_t wind = vec_normalize(vec_make(env->wind_dir.x, 0, env->wind_dir.z));
-    wind = vec_scale(wind, env->wind_strength_m);
-    float bend = vec_length(wind);
-    bool bound = false;
-    GLint samples = 0;
-    for (size_t i = 0; i < pass->batch_count; i++) {
-        const render_batch_t *batch = &pass->batches[i];
-        if (!batch->cell_count)
-            continue;
-        float extent = batch->mesh.radius_m + (batch->grass ? bend : 0);
-        size_t start = 0;
-        while (start < batch->cell_count &&
-               !scatter_visible(batch->cells[start], view_proj, eye, extent, batch->max_distance_m))
-            start++;
-        if (start == batch->cell_count)
-            continue;
-        if (!bound) {
-            glGetIntegerv(GL_SAMPLES, &samples);
-            render_bind_program(renderer, renderer->instances.shader);
-            glBindVertexArray(renderer->instances.vao);
-            render_batch_view(renderer, pass, view_proj, eye, wind);
-            bound = true;
-        }
-        render_batch(renderer, batch, view_proj, eye, start, extent, samples > 1);
-    }
-    if (!bound)
+    vec3_t direction = vec_normalize(vec_make(env->wind_dir.x, 0, env->wind_dir.z));
+    vec3_t wind = vec_scale(direction, env->wind_strength_m);
+    render_field_t field = {
+        .pass = pass, .view = {.view_proj = view_proj, .eye = eye},
+        .wind = wind, .bend_m = vec_length(wind)
+    };
+    for (size_t i = 0; i < pass->batch_count; i++)
+        render_batch(renderer, &field, &pass->batches[i]);
+    if (!field.bound)
         return;
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     glEnable(GL_CULL_FACE);
@@ -150,6 +160,7 @@ static bool render_finite(vec3_t v)
 
 static render_status_t render_check_batch(const render_batch_t *batch)
 {
+    assert(batch != NULL);
     if (batch->count > INT32_MAX || batch->count > (size_t)PTRDIFF_MAX / sizeof(instance_t))
         return RENDER_ERR_LIMIT;
     mesh_t mesh = batch->mesh;
@@ -177,17 +188,28 @@ static render_status_t render_check_batch(const render_batch_t *batch)
 
 static void render_divisor(GLuint slot, size_t offset)
 {
+    assert(offset < sizeof(instance_t));
     glEnableVertexAttribArray(slot);
     glVertexAttribPointer(slot, INSTANCE_COMPONENTS, GL_FLOAT, GL_FALSE,
                           (GLsizei)sizeof(instance_t), (const void *)offset);
     glVertexAttribDivisor(slot, 1);
 }
 
-static void render_batch_view(renderer_t *renderer, const render_pass_t *pass, mat4_t clip,
-                              vec3_t eye, vec3_t wind)
+static void render_batch_view(renderer_t *renderer, render_field_t *field)
 {
+    assert(renderer && field && !field->bound);
+    GLint samples = 0;
+    glGetIntegerv(GL_SAMPLES, &samples);
+    field->multisampled = samples > 1;
+    field->bound = true;
     const render_instances_t *state = &renderer->instances;
+    render_bind_program(renderer, state->shader);
+    glBindVertexArray(state->vao);
+    const render_pass_t *pass = field->pass;
     const render_env_t *env = &pass->env;
+    vec3_t wind = field->wind;
+    mat4_t clip = field->view.view_proj;
+    vec3_t eye = field->view.eye;
     glUniform3f(state->wind, wind.x, 0, wind.z);
     glUniform1f(state->time, env->wind_time_s);
     glUniformMatrix4fv(state->view_proj, 1, GL_FALSE, clip.m);
@@ -197,6 +219,7 @@ static void render_batch_view(renderer_t *renderer, const render_pass_t *pass, m
     glUniform1f(state->ambient, env->ambient);
     glUniform1f(state->shadow_strength, env->shadow.strength);
     glUniform1f(state->shadow_bias, env->shadow.bias);
+    glUniform1i(state->shadow_filtered, env->shadow.filtered);
     if (env->shadow.strength > 0) {
         glUniformMatrix4fv(state->shadow_clip, 1, GL_FALSE, renderer->shadow_clip.m);
         glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
@@ -209,9 +232,27 @@ static void render_batch_view(renderer_t *renderer, const render_pass_t *pass, m
     glUniform1i(state->albedo, RENDER_UNIT_ALBEDO);
 }
 
-static void render_batch(renderer_t *renderer, const render_batch_t *batch, mat4_t clip,
-                         vec3_t eye, size_t start, float extent, bool multisampled)
+static void render_batch(renderer_t *renderer, render_field_t *field, const render_batch_t *batch)
 {
+    assert(renderer && field && batch);
+    scatter_view_t *view = &field->view;
+    view->extent_m = batch->mesh.radius_m + (batch->grass ? field->bend_m : 0);
+    view->max_distance_m = batch->max_distance_m;
+    size_t start = 0;
+    while (start < batch->cell_count && !scatter_visible(view, batch->cells[start]))
+        start++;
+    if (start == batch->cell_count)
+        return;
+    if (!field->bound)
+        render_batch_view(renderer, field);
+    render_batch_material(renderer, batch, field->multisampled);
+    render_batch_cells(renderer, view, batch, start);
+}
+
+static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
+                                  bool multisampled)
+{
+    assert(renderer && batch);
     const render_instances_t *state = &renderer->instances;
     scene_material_t mat = batch->material;
     bool cutout = mat.blend == SCENE_CUTOUT;
@@ -235,13 +276,19 @@ static void render_batch(renderer_t *renderer, const render_batch_t *batch, mat4
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batch->mesh.ebo);
     mesh_bind_attribs();
     glBindBuffer(GL_ARRAY_BUFFER, state->vbo);
+}
+
+static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
+                               const render_batch_t *batch, size_t start)
+{
+    assert(renderer && view && batch && start < batch->cell_count);
     /* The caller has already tested the first visible cell. */
     size_t first = batch->cells[start].first;
     size_t count = batch->cells[start].count;
     renderer->stats.cells_visible++;
     for (size_t i = start + 1; i < batch->cell_count; i++) {
         instance_cell_t cell = batch->cells[i];
-        if (!scatter_visible(cell, clip, eye, extent, batch->max_distance_m))
+        if (!scatter_visible(view, cell))
             continue;
         if (first + count != cell.first) {
             render_run(renderer, batch, first, count);
@@ -257,6 +304,7 @@ static void render_batch(renderer_t *renderer, const render_batch_t *batch, mat4
 static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t first,
                        size_t count)
 {
+    assert(renderer && batch && first <= batch->count && count <= batch->count - first);
     GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(instance_t));
     glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances + first, GL_STREAM_DRAW);
     glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,

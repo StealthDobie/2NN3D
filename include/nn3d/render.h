@@ -110,7 +110,7 @@ typedef struct {
     uint32_t vao, vbo;
     int32_t view_proj, eye, wind, time, distance, grass;
     int32_t light, ambient, albedo, tint, cutoff, coverage, fog_color, fog_density;
-    int32_t shadow_clip, shadow_map, shadow_strength, shadow_bias;
+    int32_t shadow_clip, shadow_map, shadow_strength, shadow_bias, shadow_filtered;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;
@@ -150,6 +150,7 @@ typedef struct {
     int32_t mesh_shadow_map;
     int32_t mesh_shadow_strength;
     int32_t mesh_shadow_bias;
+    int32_t mesh_shadow_filtered;
     int32_t mesh_mvp;
     int32_t mesh_normal;
     int32_t mesh_light;

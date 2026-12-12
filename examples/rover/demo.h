@@ -4,6 +4,7 @@
 #include "nn3d/audio.h"
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
+#include "nn3d/gltf.h"
 #include "nn3d/particle.h"
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
@@ -11,6 +12,7 @@
 
 #include "demo_actions.h"
 #include "course.h"
+#include "windsock.h"
 
 typedef enum {
     DEMO_OK = 0,
@@ -54,15 +56,20 @@ typedef struct {
     course_t course;
     terrain_t terrain;
     skybox_t sky;
+    gltf_asset_t *marker;
+    gltf_gpu_t *marker_gpu;
     mesh_t rover_mesh;
     mesh_t crate_mesh;
+    mesh_t crate_trim;
+    mesh_t crate_fine;
     mesh_t terrain_mesh;
     texture_t rover_tex;
     texture_t crate_tex;
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
-    size_t mast;
+    windsock_t windsock;
+    nn_ref_t wind_nodes[WINDSOCK_BANDS];
     size_t camera_node;
     demo_slot_t player;
     demo_slot_t props[COURSE_MAX_PROPS];
@@ -71,10 +78,15 @@ typedef struct {
     float dust_delay_s;
     bool chase;
     bool show_colliders;
+    bool show_queue;
+    bool show_grass;
+    float grass_time_s;
+    bool filtered_shadows;
+    float shadow_notice_s;
 } demo_t;
 
-/* Sky colour, sun direction, and collider line colour for the demo. */
-render_env_t demo_env(void);
+/* Returns the lighting with the selected shadow filter. NULL selects the defaults. */
+render_env_t demo_env(const demo_t *demo);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
  * Fails with DEMO_ERR_ARG when a host pointer is NULL.
@@ -86,6 +98,11 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host);
 
 /* Releases the assets owned by the demo. Safe on a zeroed demo. */
 void demo_deinit(demo_t *demo);
+
+/* Loads the optional box meshes once, on demand. A thin package omits the finest mesh.
+ * An initialized demo owns all uploads until demo_deinit, including on load errors.
+ * Fails with DEMO_ERR_ARG for missing state, DEMO_ERR_IO or DEMO_ERR_LIMIT for assets. */
+demo_status_t demo_load_detail(demo_t *demo, bool fine);
 
 /* Consumes this frame's input snapshot before the physics steps. */
 demo_status_t demo_begin_frame(demo_t *demo);
@@ -102,6 +119,9 @@ demo_status_t demo_rebuild(demo_t *demo);
 
 /* Restores the chase-camera spawn. */
 demo_status_t demo_reset(demo_t *demo);
+
+/* Select the camera and its controls on an initialized demo, without an audio cue. */
+demo_status_t demo_set_chase(demo_t *demo, bool chase);
 
 /* True while the camera is parented to the player. */
 bool demo_is_chasing(const demo_t *demo);

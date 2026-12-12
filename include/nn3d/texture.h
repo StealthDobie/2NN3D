@@ -34,6 +34,10 @@ bool texture_is_live(texture_t texture);
  * TEXTURE_ERR_GL when the device refuses the texture. */
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path);
 
+/* Uploads tightly packed RGBA8 rows in the supplied order. The pixels remain caller-owned. */
+texture_status_t texture_upload_rgba(texture_t *out, const uint8_t *pixels,
+                                     int32_t width_px, int32_t height_px);
+
 /* Loads six image files as a cubemap. Order is +X, -X, +Y, -Y, +Z, -Z.
  * paths holds TEXTURE_CUBE_FACES strings. Failure modes match texture_load_2d.
  * Fails with TEXTURE_ERR_ARG when paths is NULL. */

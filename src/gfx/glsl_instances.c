@@ -1,6 +1,7 @@
 /* Same vertex attributes and samplers on desktop GL and WebGL 2. */
 
 #include "glsl.h"
+#include "glsl_shadow.h"
 
 const char GLSL_INSTANCE_VERT[] =
     /* Spectral weights sum to one, preserving the CPU wind displacement bound.
@@ -66,6 +67,7 @@ const char GLSL_INSTANCE_FRAG[] =
     "uniform highp sampler2D u_shadow_map;\n"
     "uniform float u_shadow_strength;\n"
     "uniform float u_shadow_bias;\n"
+    "uniform bool u_shadow_filtered;\n"
     "uniform highp sampler2D u_albedo;\n"
     "uniform vec3 u_tint;\n"
     "uniform vec3 u_light;\n"
@@ -76,6 +78,7 @@ const char GLSL_INSTANCE_FRAG[] =
     "uniform vec3 u_fog_color;\n"
     "uniform float u_fog_density;\n"
     "out vec4 f_color;\n"
+    GLSL_SHADOW_TEST
     "void main()\n"
     "{\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
@@ -83,10 +86,10 @@ const char GLSL_INSTANCE_FRAG[] =
     "    float wrapped = (d + DIFFUSE_WRAP) / (1.0 + DIFFUSE_WRAP);\n"
     "    float direct = max(u_grass ? wrapped : d, 0.0);\n"
     "    if (u_shadow_strength > 0.0) {\n"
-    "        float depth = texture(u_shadow_map, v_shadow.xy).r;\n"
+    "        vec2 gradient = shadow_gradient();\n"
     "        if (all(greaterThanEqual(v_shadow, vec3(0.0))) &&\n"
-    "            all(lessThanEqual(v_shadow, vec3(1.0))) && v_shadow.z - u_shadow_bias > depth)\n"
-    "            direct *= 1.0 - u_shadow_strength;\n"
+    "            all(lessThanEqual(v_shadow, vec3(1.0))))\n"
+    "            direct *= 1.0 - u_shadow_strength * shadow_coverage(gradient);\n"
     "    }\n"
     "    if (texel.a < u_cutoff) discard;\n"
     "    vec3 lit = texel.rgb * v_tint * u_tint * mix(u_ambient, 1.0, direct);\n"
