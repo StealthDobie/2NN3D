@@ -17,6 +17,7 @@
 
 static const unsigned char original[] = {0, 13, 10, 26, 255, 0};
 static const unsigned char replacement[] = {3, 2, 1};
+static const char storage_name[] = "storage-\xc3\xa9.bin";
 static char staged_path[PATH_BYTES];
 
 /* Verify the exact length and binary contents of an existing file. */
@@ -39,6 +40,9 @@ static void check_file(const char *path, const unsigned char *expected, size_t s
 
 static bool interrupt_write(const char *temporary, const char *path)
 {
+    /* A valid destination may already fill the filesystem's path or name limit. */
+    size_t directory = strlen(path) - (sizeof(storage_name) - 1);
+    CHECK(!strncmp(temporary, path, directory) && strlen(temporary) <= strlen(path));
     check_file(temporary, replacement, sizeof(replacement));
     check_file(path, original, sizeof(original));
     CHECK(strlen(temporary) < sizeof(staged_path));
@@ -97,7 +101,7 @@ int main(int argc, char **argv)
         size_t n = strlen(root);
         CHECK(n && (root[n - 1] == '/' || root[n - 1] == '\\'));
     }
-    CHECK(path_join(path, sizeof(path), directory, "storage-\xc3\xa9.bin") == PATH_OK);
+    CHECK(path_join(path, sizeof(path), directory, storage_name) == PATH_OK);
     CHECK(path_join(missing, sizeof(missing), directory, "never-written.bin") == PATH_OK);
     unsigned char tiny[] = {1, 2};
     size_t bytes = 1;

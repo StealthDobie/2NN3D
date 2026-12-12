@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -105,16 +106,47 @@ host_status_t host_read_file(const char *path, void *out, size_t capacity, size_
 
 static FILE *host_temporary(const char *path, char **temporary)
 {
+    /* Keep the directory, not the potentially full-length destination name. */
+#ifdef _WIN32
+    static const char separators[] = "/\\:";
+#else
+    static const char separators[] = "/";
+#endif
+    size_t directory = 0;
+    for (size_t i = 0; path[i]; ++i)
+        if (strchr(separators, path[i]))
+            directory = i + 1;
+    if (directory > INT_MAX)
+        return NULL;
+    size_t limit = 0;
+    unsigned seed = (unsigned)SDL_GetTicksNS();
     for (unsigned i = 0; i < HOST_TEMP_ATTEMPTS; ++i) {
-        if (SDL_asprintf(temporary, "%s.%" SDL_PRIu64 "-%u.tmp", path, SDL_GetTicksNS(), i) < 0)
+        /* Never open even a missing destination as its own staging file. */
+        int marker = path[directory] == '.' ? '_' : '.';
+        if (limit == 1) {
+            static const char marks[] = "!@#$%&+,-=^_~";
+            marker = marks[(seed + i) % (sizeof(marks) - 1)];
+            if (marker == path[directory])
+                continue;
+        }
+        int n = SDL_asprintf(temporary, "%.*s%ctmp%08x", (int)directory, path, marker, seed + i);
+        if (n < 0)
             return NULL;
+        /* Retain the marker, low digits and terminator when the full name won't fit. */
+        if (limit)
+            memmove(*temporary + directory + 1, *temporary + (size_t)n + 1 - limit, limit);
         FILE *file = host_open(*temporary, true);
         if (file)
             return file;
         int error = errno;
         SDL_free(*temporary);
-        if (error != EEXIST)
-            break;
+        if (error != EEXIST) {
+            if (limit)
+                break;
+            limit = SDL_utf8strlen(path + directory);
+            if (!limit || limit >= (size_t)n - directory)
+                break;
+        }
     }
     return NULL;
 }
