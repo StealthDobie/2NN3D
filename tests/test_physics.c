@@ -152,6 +152,15 @@ static void test_physics_overflow(void);
 /* Select hits against active manual transforms. Reused slots invalidate both results. */
 static void test_physics_queries(void);
 
+/* A segment pointing away from the sphere or passing beside it must miss. */
+static void test_physics_sphere_misses(size_t box);
+
+/* Negative clearance is invalid and leaves both cast outputs intact. */
+static void test_physics_clearance(nn_ref_t sphere);
+
+/* Try a real guard slot before the null count probe so a stray write has a name. */
+static void test_physics_count_probe(physics_sphere_t query);
+
 /* Distinguish a hit at fraction one from a miss, including stationary casts. */
 static void test_physics_endpoints(size_t sphere, size_t far_slot, size_t near_slot);
 
@@ -1063,6 +1072,8 @@ static void test_physics_queries(void)
                scene_set_local(scene, box, manual) == SCENE_OK, "manual query body");
     scene_update(scene);
     nn_ref_t old = test_physics_closest(sphere, far_slot, near_slot);
+    test_physics_sphere_misses(box);
+    test_physics_clearance(old);
     test_physics_endpoints(sphere, far_slot, near_slot);
     nn_ref_t overlap = test_physics_overlaps(box, far_slot, near_slot, old);
     size_t slot = NN_NONE;
@@ -1071,6 +1082,57 @@ static void test_physics_queries(void)
                physics_resolve_ref(world, &slot, old) == PHYSICS_ERR_STALE &&
                physics_resolve_ref(world, &slot, overlap) == PHYSICS_ERR_STALE,
                "both query results go stale on replacement");
+}
+
+static void test_physics_sphere_misses(size_t box)
+{
+    const physics_world_t *world = &test_physics_report_world;
+    physics_segment_hit_t hit = {0};
+    /* Both rays reach the sphere bounds check, which allows travel in either direction. */
+    physics_ray_t ray = {.delta = {-2, 0, 0}, .ignore_node = box};
+    physics_status_t status = physics_cast_segment_hit(&hit, world, ray);
+    test_check(status == PHYSICS_OK && nn_ref_is_none(hit.body) && hit.fraction == 1,
+               "moving away from a sphere misses");
+
+    /* Follow a box edge outside the inscribed sphere. */
+    ray.start.y = PHYSICS_TEST_RADIUS_M;
+    ray.start.z = PHYSICS_TEST_RADIUS_M;
+    ray.delta.x = 4;
+    status = physics_cast_segment_hit(&hit, world, ray);
+    test_check(status == PHYSICS_OK && nn_ref_is_none(hit.body) && hit.fraction == 1,
+               "passing beside a sphere misses");
+}
+
+static void test_physics_clearance(nn_ref_t sphere)
+{
+    const physics_world_t *world = &test_physics_report_world;
+    physics_ray_t ray = {.delta = {1, 0, 0}, .clearance_m = -1, .ignore_node = NN_NONE};
+    physics_segment_hit_t hit = {.body = sphere, .fraction = PHYSICS_TEST_HALF};
+    physics_status_t status = physics_cast_segment_hit(&hit, world, ray);
+    test_check(status == PHYSICS_ERR_ARG && hit.body.slot == sphere.slot &&
+               hit.body.generation == sphere.generation && hit.fraction == PHYSICS_TEST_HALF,
+               "hit cast rejects negative clearance without changing the result");
+    float fraction = PHYSICS_TEST_HALF;
+    status = physics_cast_segment(&fraction, world, ray);
+    test_check(status == PHYSICS_ERR_ARG && fraction == PHYSICS_TEST_HALF,
+               "fraction cast rejects negative clearance without changing the result");
+}
+
+static void test_physics_count_probe(physics_sphere_t query)
+{
+    const physics_world_t *world = &test_physics_report_world;
+    nn_ref_t guard = NN_REF_NONE;
+    physics_overlaps_t hits = {.bodies = &guard, .capacity = 0};
+    physics_status_t status = physics_overlap_sphere(&hits, world, query);
+    if (!test_check(nn_ref_is_none(guard) && guard.generation == NN_REF_NONE.generation,
+                    "zero capacity leaves the first overlap slot untouched"))
+        return;
+    test_check(status == PHYSICS_ERR_FULL && hits.count == 2,
+               "zero capacity still counts both overlaps");
+    hits = (physics_overlaps_t){0};
+    status = physics_overlap_sphere(&hits, world, query);
+    test_check(status == PHYSICS_ERR_FULL && hits.count == 2,
+               "probe reports required overlap capacity");
 }
 
 static void test_physics_endpoints(size_t sphere, size_t far_slot, size_t near_slot)
@@ -1106,11 +1168,8 @@ static nn_ref_t test_physics_overlaps(size_t box, size_t far_slot, size_t near_s
     physics_world_t *world = &test_physics_report_world;
     physics_sphere_t query = {.center = {3.5f, 0, 0}, .radius_m = 1, .ignore_node = NN_NONE};
     nn_ref_t refs[3] = {NN_REF_NONE, NN_REF_NONE, NN_REF_NONE};
-    physics_overlaps_t hits = {0};
-    test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_ERR_FULL &&
-               hits.count == 2, "probe reports required overlap capacity");
-    hits.bodies = refs;
-    hits.capacity = 1;
+    test_physics_count_probe(query);
+    physics_overlaps_t hits = {.bodies = refs, .capacity = 1};
     test_check(physics_overlap_sphere(&hits, world, query) == PHYSICS_ERR_FULL &&
                hits.count == 2 && refs[0].slot == far_slot && nn_ref_is_none(refs[1]),
                "truncation leaves the next slot intact");
