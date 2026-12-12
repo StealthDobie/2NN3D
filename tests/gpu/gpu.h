@@ -82,6 +82,16 @@ gpu_status_t gpu_profile_frame(game_t *game);
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
 
+typedef enum {
+    GPU_DAY_NOON, GPU_DAY_MIDNIGHT, GPU_DAY_DRY, GPU_DAY_NO_SHADOW, GPU_DAY_AMBIENT
+} gpu_day_case_t;
+
+/* Captures a level view of a box and a flat receiver under a sampled sky. */
+gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t which);
+
+/* Checks a fogged horizon, a shadowless night and hemisphere lighting. */
+gpu_status_t gpu_check_day(game_t *game);
+
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);
 

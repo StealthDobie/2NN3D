@@ -13,6 +13,10 @@ extern const char GLSL_MESH_FRAG[];
 extern const char GLSL_SKY_VERT[];
 extern const char GLSL_SKY_FRAG[];
 
+/* Fullscreen analytic sky. Its gradient and sun are shared with the mesh fog. */
+extern const char GLSL_DAY_VERT[];
+extern const char GLSL_DAY_FRAG[];
+
 /* Flat-coloured lines. Uniforms: u_mvp, u_color. */
 extern const char GLSL_LINE_VERT[];
 extern const char GLSL_LINE_FRAG[];

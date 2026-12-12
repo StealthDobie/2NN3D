@@ -105,6 +105,29 @@ IDs. The recording and playback games must agree on the action order and initial
 
 The [headless replay test](tests/README.md#fixed-step-replay) shows a complete playback loop.
 
+## Time of day
+
+Use `daylight_sample` to drive an optional sky from the game's clock. The key table stays
+with the game. Hours wrap at midnight, including the interval from the last key to the
+first. Colours are linear RGB. The tilt is in radians and positive tilt moves the sun
+towards negative Z at midday.
+
+```c
+daylight_t sky;
+if (daylight_sample(&sky, keys, key_count, hour, sunrise_hour, tilt_rad) == DAYLIGHT_OK) {
+    pass.daylight = &sky;
+    pass.env.sky_intensity = 1;
+    status = render_draw(&renderer, &pass);
+    pass.daylight = NULL;
+}
+```
+
+The sample is borrowed during the draw. Its zenith and ground colours light upward and
+downward surfaces. Sunlight and shadow strength fade at the horizon. The same gradient
+and sun glow colour the sky and the fog. Material `fog_per_m` gives the density at world
+height zero. Set `falloff_per_m` to zero for constant density. A null daylight pointer
+keeps the clear background or cubemap and the original ambient and fog settings.
+
 ## Measuring frame time
 
 A game can keep a caller-owned `perf_t` from [perf.h](include/nn3d/perf.h). Pick the history length

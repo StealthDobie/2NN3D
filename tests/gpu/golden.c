@@ -17,9 +17,21 @@ enum {
 };
 
 #define GOLDEN_DRIVER "llvmpipe"
-#define GOLDEN_REFERENCE "assets/llvmpipe.ppm"
-#define GOLDEN_RECORDING "llvmpipe-new.ppm"
-#define GOLDEN_DIFFERENCE "llvmpipe-diff.ppm"
+typedef struct {
+    const char *reference;
+    const char *recording;
+    const char *difference;
+} golden_paths_t;
+
+static const golden_paths_t GOLDEN_SCENE = {
+    "assets/llvmpipe.ppm", "llvmpipe-new.ppm", "llvmpipe-diff.ppm"
+};
+static const golden_paths_t GOLDEN_NOON = {
+    "assets/noon.ppm", "noon-new.ppm", "noon-diff.ppm"
+};
+static const golden_paths_t GOLDEN_MIDNIGHT = {
+    "assets/midnight.ppm", "midnight-new.ppm", "midnight-diff.ppm"
+};
 
 /* The checked-in P6 file uses this canonical header and top-down RGB rows. */
 typedef struct {
@@ -35,16 +47,19 @@ typedef struct {
 static gpu_status_t golden_detect_driver(bool *out_llvmpipe);
 
 /* Runs the selected file operation with one reusable top-down image. */
-static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe);
+static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe,
+                                   const golden_paths_t *paths);
 
 /* Writes the capture to a review copy. A non-opaque capture cannot be represented. */
-static gpu_status_t golden_record(golden_image_t *image, const gpu_frame_t *frame);
+static gpu_status_t golden_record(golden_image_t *image, const gpu_frame_t *frame,
+                                  const char *path);
 
 /* Enforces both thresholds if strict, otherwise reports an advisory mismatch. */
-static gpu_status_t golden_compare(golden_image_t *image, const gpu_frame_t *frame, bool strict);
+static gpu_status_t golden_compare(golden_image_t *image, const gpu_frame_t *frame, bool strict,
+                                   const char *path);
 
 /* Reads exactly one canonical PPM into image. */
-static gpu_status_t golden_read(golden_image_t *image);
+static gpu_status_t golden_read(golden_image_t *image, const char *reference);
 
 /* Saves one canonical PPM. Reports deferred close errors as write failures. */
 static gpu_status_t golden_write(const golden_image_t *image, const char *path);
@@ -72,7 +87,22 @@ gpu_status_t gpu_check_golden(game_t *game)
     golden_image_t *image = malloc(sizeof(*image));
     if (image == NULL)
         return GPU_ERR_ALLOC;
-    status = golden_process(game, image, llvmpipe);
+    status = golden_process(game, image, llvmpipe, &GOLDEN_SCENE);
+    bool check_day = game->write_golden;
+#ifdef NN3D_DAY_GOLDENS
+    check_day = true;
+#else
+    if (!check_day)
+        printf("SKIP noon and midnight references pending Mesa recording\n");
+#endif
+    if (check_day && status == GPU_OK)
+        status = gpu_day_capture(game, &game->candidate, GPU_DAY_NOON);
+    if (check_day && status == GPU_OK)
+        status = golden_process(game, image, llvmpipe, &GOLDEN_NOON);
+    if (check_day && status == GPU_OK)
+        status = gpu_day_capture(game, &game->candidate, GPU_DAY_MIDNIGHT);
+    if (check_day && status == GPU_OK)
+        status = golden_process(game, image, llvmpipe, &GOLDEN_MIDNIGHT);
     free(image);
     return status;
 }
@@ -94,7 +124,8 @@ static gpu_status_t golden_detect_driver(bool *out_llvmpipe)
     return GPU_OK;
 }
 
-static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe)
+static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe,
+                                   const golden_paths_t *paths)
 {
     assert(game != NULL && image != NULL);
     if (game->write_golden) {
@@ -102,17 +133,19 @@ static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llv
             fprintf(stderr, "FAIL recording requires desktop Mesa llvmpipe\n");
             return GPU_ERR_ARG;
         }
-        return golden_record(image, &game->candidate);
+        return golden_record(image, &game->candidate, paths->recording);
     }
-    gpu_status_t status = golden_read(image);
+    gpu_status_t status = golden_read(image, paths->reference);
     if (status != GPU_OK) {
-        fprintf(stderr, "FAIL reading %s\n", GOLDEN_REFERENCE);
+        fprintf(stderr, "FAIL reading %s\n", paths->reference);
         return status;
     }
-    return golden_compare(image, &game->candidate, llvmpipe || game->strict);
+    printf("%s ", paths->reference);
+    return golden_compare(image, &game->candidate, llvmpipe || game->strict, paths->difference);
 }
 
-static gpu_status_t golden_record(golden_image_t *image, const gpu_frame_t *frame)
+static gpu_status_t golden_record(golden_image_t *image, const gpu_frame_t *frame,
+                                  const char *path)
 {
     assert(image != NULL && frame != NULL);
     for (size_t idx = 0; idx < GPU_PIXELS; idx++) {
@@ -121,11 +154,12 @@ static gpu_status_t golden_record(golden_image_t *image, const gpu_frame_t *fram
         size_t row = GPU_HEIGHT - 1 - idx / GPU_WIDTH;
         memcpy(image->pixels[row][idx % GPU_WIDTH], frame->pixels[idx], GPU_RGB);
     }
-    printf("Recording %s\n", GOLDEN_RECORDING);
-    return golden_write(image, GOLDEN_RECORDING);
+    printf("Recording %s\n", path);
+    return golden_write(image, path);
 }
 
-static gpu_status_t golden_compare(golden_image_t *image, const gpu_frame_t *frame, bool strict)
+static gpu_status_t golden_compare(golden_image_t *image, const gpu_frame_t *frame, bool strict,
+                                   const char *path)
 {
     golden_difference_t difference = golden_measure(image, frame);
     bool within = difference.maximum <= GOLDEN_HARD_DELTA &&
@@ -136,18 +170,18 @@ static gpu_status_t golden_compare(golden_image_t *image, const gpu_frame_t *fra
            difference.maximum, difference.above_soft_limit, GOLDEN_SOFT_DELTA);
     if (within || !strict)
         return GPU_OK;
-    printf("Writing %s\n", GOLDEN_DIFFERENCE);
-    gpu_status_t status = golden_write(image, GOLDEN_DIFFERENCE);
+    printf("Writing %s\n", path);
+    gpu_status_t status = golden_write(image, path);
     if (status != GPU_OK)
         return status;
     return GPU_ERR_PICTURE;
 }
 
-static gpu_status_t golden_read(golden_image_t *image)
+static gpu_status_t golden_read(golden_image_t *image, const char *reference)
 {
     assert(image != NULL);
     char path[PATH_BYTES] = {0};
-    gpu_status_t status = gpu_asset_path(path, sizeof(path), GOLDEN_REFERENCE);
+    gpu_status_t status = gpu_asset_path(path, sizeof(path), reference);
     if (status != GPU_OK)
         return status;
     FILE *file = fopen(path, "rb");

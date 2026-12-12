@@ -1,8 +1,13 @@
-add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c)
+add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c day.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 
 set(fixtures assets/block.obj assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/noon.ppm" AND
+   EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/midnight.ppm")
+    list(APPEND fixtures assets/noon.ppm assets/midnight.ppm)
+    target_compile_definitions(nn3d_gpu_test PRIVATE NN3D_DAY_GOLDENS=1)
+endif()
 if(EMSCRIPTEN)
     foreach(fixture IN LISTS fixtures)
         configure_file("${fixture}" "${fixture}" COPYONLY)

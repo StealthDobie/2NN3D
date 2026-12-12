@@ -1,0 +1,53 @@
+#ifndef NN_DAYLIGHT_H
+#define NN_DAYLIGHT_H
+
+#include <stddef.h>
+
+#include "nn3d/vec.h"
+
+typedef enum { DAYLIGHT_OK = 0, DAYLIGHT_ERR_ARG = -1 } daylight_status_t;
+
+/* Linear RGB and relative intensity before exposure. Density falls by a factor of e
+ * for every reciprocal falloff metres of height above world Y = 0. */
+typedef struct {
+    vec3_t zenith;
+    vec3_t horizon;
+    vec3_t ground;
+    vec3_t sun;
+    float intensity;
+    float falloff_per_m;
+} daylight_colors_t;
+
+typedef struct {
+    float hour;
+    daylight_colors_t colors;
+} daylight_key_t;
+
+/* A presentation sample. The unit vector points from the viewer towards the sun. */
+typedef struct {
+    daylight_colors_t colors;
+    vec3_t direction;
+} daylight_t;
+
+/* Tilt the daily circle toward -Z at noon. Hours repeat every 24 hours and the sun
+ * sets twelve hours after sunrise. Returns zero on nonfinite input or |tilt| >= pi/2. */
+vec3_t daylight_sun(float hour, float sunrise_hour, float tilt_rad);
+
+/* Interpolate a sorted table of finite, nonnegative samples across midnight. Key hours
+ * must be unique in [0, 24). The caller owns the clock and table. A single key is constant.
+ * Returns DAYLIGHT_ERR_ARG on invalid input and leaves the destination untouched. */
+daylight_status_t daylight_sample(daylight_t *out, const daylight_key_t *keys, size_t count,
+                                  float hour, float sunrise_hour, float tilt_rad);
+
+/* Checks a manually supplied sample for a unit sun direction and valid colour parameters. */
+bool daylight_valid(const daylight_t *day);
+
+/* Shared sun and shadow factor. Fades to zero at the horizon or with the sun disabled. */
+float daylight_visibility(const daylight_t *day);
+
+/* Fog opacity along a segment with the given view depth and endpoint heights. With no
+ * falloff this equals 1 - exp(-density * depth). Invalid arguments return zero. */
+float daylight_fog(float density_per_m, float falloff_per_m, float depth_m,
+                   float start_y_m, float end_y_m);
+
+#endif /* NN_DAYLIGHT_H */

@@ -100,6 +100,23 @@ cmake --build build
 xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
 ```
 
+The daylight checks always test the noon horizon, midnight shadow bypass and the
+hemisphere's top and side brightness. The same Mesa recording command also produces
+`noon-new.ppm` and `midnight-new.ppm`. Review both images, then stage them separately.
+Leave the shadowed-scene reference alone when adding only the two daylight references.
+
+```sh
+cp build/tests/gpu/noon-new.ppm tests/gpu/assets/noon.ppm
+cp build/tests/gpu/midnight-new.ppm tests/gpu/assets/midnight.ppm
+cmake -S . -B build
+cmake --build build
+xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
+```
+
+Configure after both images are present to enable their comparison on desktop or web.
+Until then, the harness explicitly reports the two references as skipped. All three
+comparisons use the same pixel budget and per-channel thresholds.
+
 A PR that changes a golden shows the before and after images and explains the visible change.
 
 ## Run in Chrome

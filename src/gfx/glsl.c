@@ -20,6 +20,34 @@ const char GLSL_MESH_VERT[] =
     "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
     "}\n";
 
+/* Project the fragment centre onto the world camera plane. The same sky radiance
+ * function serves the background and the horizon colour seen through distance fog. */
+#define GLSL_DAY_RADIANCE                                                      \
+    "uniform mat3 u_rays;\n"                                                  \
+    "uniform vec3 u_zenith, u_horizon;\n"                                     \
+    "vec3 sky_radiance(vec3 ray) {\n"                                         \
+    "    float height = clamp(ray.y, 0.0, 1.0);\n"                            \
+    "    float facing = max(dot(ray, -u_light_dir), 0.0);\n"                  \
+    "    float glow = 0.24 * pow(facing, 12.0);\n"                           \
+    "    float disc = smoothstep(0.9992, 0.9998, facing);\n"                  \
+    "    return mix(u_horizon, u_zenith, height) + u_sun * (glow + disc);\n"  \
+    "}\n"
+
+const char GLSL_DAY_VERT[] =
+    "void main() {\n"
+    "    const vec2 p[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));\n"
+    "    gl_Position = vec4(p[gl_VertexID], 1.0, 1.0);\n"
+    "}\n";
+
+const char GLSL_DAY_FRAG[] =
+    "uniform vec3 u_light_dir, u_sun;\n"
+    GLSL_DAY_RADIANCE
+    "out vec4 f_color;\n"
+    "void main() {\n"
+    "    vec3 ray = normalize(u_rays * vec3(gl_FragCoord.xy, 1.0));\n"
+    "    f_color = vec4(sky_radiance(ray), 1.0);\n"
+    "}\n";
+
 const char GLSL_MESH_FRAG[] =
     "in vec3 v_normal;\n"
     "in vec2 v_uv;\n"
@@ -34,6 +62,18 @@ const char GLSL_MESH_FRAG[] =
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
     "uniform vec3 u_sun;\n"
+    "uniform bool u_day;\n"
+    "uniform vec3 u_ground;\n"
+    "uniform float u_eye, u_falloff;\n"
+    GLSL_DAY_RADIANCE
+    /* Mean relative density along the ray. Expand the quotient near zero to avoid
+     * cancellation on a horizontal ray. Zero falloff returns the old density. */
+    "float height_density(float dy) {\n"
+    "    float q = abs(u_falloff * dy);\n"
+    "    float weight = q < 0.001 ? 1.0 - 0.5*q : (1.0 - exp(-q)) / q;\n"
+    "    float lower = u_eye + min(dy, 0.0);\n"
+    "    return exp(min(-u_falloff * lower, 80.0)) * weight;\n"
+    "}\n"
     "out vec4 f_color;\n"
     /* On a steep face the nearest shadow texel can sample farther uphill than the fragment.
      * Use the receiver plane to find the depth at that texel's centre. Only subtract bias. */
@@ -62,10 +102,20 @@ const char GLSL_MESH_FRAG[] =
     "            if (receiver - u_shadow_bias > depth) ndotl *= 1.0 - u_shadow_strength;\n"
     "        }\n"
     "    }\n"
-    "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
+    "    vec3 ambient = vec3(u_ambient);\n"
+    "    vec3 fog = u_fog_color;\n"
+    "    float density = u_fog_density;\n"
+    "    if (u_day) {\n"
+    "        ambient = mix(u_ground, u_zenith, normal.y * 0.5 + 0.5);\n"
+    "        vec3 ray = u_rays * vec3(gl_FragCoord.xy, 1.0);\n"
+    "        density *= height_density(ray.y / gl_FragCoord.w);\n"
+    "        vec3 flatRay = vec3(ray.x, 0.0, ray.z);\n"
+    "        fog = sky_radiance(flatRay / max(length(flatRay), 1e-20));\n"
+    "    }\n"
+    "    vec3 light = ambient + u_sun * ndotl;\n"
     "    vec3 albedo = texture(u_albedo, v_uv).rgb * u_tint;\n"
-    "    float visibility = exp(-u_fog_density / gl_FragCoord.w);\n"
-    "    f_color = vec4(mix(u_fog_color, albedo * light, visibility), 1.0);\n"
+    "    float visibility = exp(-density / gl_FragCoord.w);\n"
+    "    f_color = vec4(mix(fog, albedo * light, visibility), 1.0);\n"
     "}\n";
 
 const char GLSL_SKY_VERT[] =
