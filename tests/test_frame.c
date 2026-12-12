@@ -113,8 +113,13 @@ static void test_frame_culling(void)
     for (size_t idx = 0; idx < sizeof(outside) / sizeof(outside[0]); idx++) {
         clip = mat_translate(outside[idx]);
         test_check(!mat_is_sphere_visible(clip, 0.5f), "sphere beyond clip plane");
+        test_check(mat_is_sphere_visible(clip, 1.0f), "tangent sphere touches clip plane");
         test_check(mat_is_sphere_visible(clip, 1.5f), "sphere straddles clip plane");
+        clip = mat_translate(vec_scale(outside[idx], 0.5f));
+        test_check(mat_is_sphere_visible(clip, 0.0f), "point on clip plane");
     }
+    clip = mat_translate(vec_make(1, 0, 2));
+    test_check(!mat_is_sphere_visible(clip, 0.5f), "a later plane still rejects the sphere");
     mat4_t projection = {0};
     mat_perspective_t lens = {.fov_y_rad = 1, .aspect = 1, .near_m = 0.1f, .far_m = 10};
     mat_status_t status = mat_perspective(&projection, lens);

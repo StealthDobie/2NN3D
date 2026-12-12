@@ -276,11 +276,14 @@ bool mat_is_sphere_visible(mat4_t clip, float radius)
     for (size_t plane = 0; plane < MAT_AXIS * MAT_PLANE_SIDES; plane++) {
         size_t axis = plane / MAT_PLANE_SIDES;
         float sign = MAT_PLANE_SIGNS[plane % MAT_PLANE_SIDES];
+        float offset = mat_elem(clip, MAT_CLIP_W, MAT_CLIP_W)
+                     + sign * mat_elem(clip, axis, MAT_CLIP_W);
+        /* A plane containing the centre cannot exclude a sphere of nonnegative radius. */
+        if (offset >= 0 && radius >= 0)
+            continue;
         vec3_t normal = vec_make(mat_elem(clip, MAT_CLIP_W, 0) + sign * mat_elem(clip, axis, 0),
                                  mat_elem(clip, MAT_CLIP_W, 1) + sign * mat_elem(clip, axis, 1),
                                  mat_elem(clip, MAT_CLIP_W, 2) + sign * mat_elem(clip, axis, 2));
-        float offset = mat_elem(clip, MAT_CLIP_W, MAT_CLIP_W)
-                     + sign * mat_elem(clip, axis, MAT_CLIP_W);
         if (offset < -radius * vec_length(normal))
             return false;
     }
