@@ -24,8 +24,12 @@ static bool texture_is_space_valid(texture_space_t space);
 /* Decodes a size-checked image to owned RGBA pixels. The caller frees pixels. */
 static texture_status_t texture_decode(texture_image_t *out_image, const char *path);
 
-/* Rejects a decoded image that is empty or too large. */
-static texture_status_t texture_validate_image(const texture_image_t *image);
+/* Reject non-positive or oversized dimensions with TEXTURE_ERR_LIMIT before byte arithmetic. */
+static texture_status_t texture_validate_dimensions(int32_t width_px, int32_t height_px);
+
+/* Upload checked borrowed pixels into a required empty handle. Propagate allocation failure. */
+static texture_status_t texture_upload_2d(texture_t *out_texture, texture_rgba8_t image,
+                                          texture_space_t space);
 
 /* Creates one texture object. Fails with TEXTURE_ERR_GL when the name is 0. */
 static texture_status_t texture_alloc(texture_t *out_texture, int32_t width_px, int32_t height_px);
@@ -62,20 +66,13 @@ texture_status_t texture_upload_rgba(texture_t *out_texture, texture_rgba8_t ima
     if (out_texture == NULL || image.pixels == NULL || !texture_is_space_valid(space))
         return TEXTURE_ERR_ARG;
     *out_texture = texture_empty();
-    if (image.width_px <= 0 || image.height_px <= 0 ||
-        image.width_px > TEXTURE_MAX_DIM_PX || image.height_px > TEXTURE_MAX_DIM_PX)
-        return TEXTURE_ERR_LIMIT;
+    texture_status_t status = texture_validate_dimensions(image.width_px, image.height_px);
+    if (status != TEXTURE_OK)
+        return status;
     size_t pixels = (size_t)image.width_px * (size_t)image.height_px;
     if (image.bytes < pixels * TEXTURE_CHANNELS)
         return TEXTURE_ERR_ARG;
-    texture_status_t status = texture_alloc(out_texture, image.width_px, image.height_px);
-    if (status != TEXTURE_OK)
-        return status;
-    glBindTexture(GL_TEXTURE_2D, (GLuint)out_texture->id);
-    texture_upload_image(GL_TEXTURE_2D, image, space);
-    glGenerateMipmap(GL_TEXTURE_2D);
-    texture_set_repeat(GL_TEXTURE_2D);
-    return TEXTURE_OK;
+    return texture_upload_2d(out_texture, image, space);
 }
 
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
@@ -88,7 +85,7 @@ texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
     texture_status_t status = texture_decode(&image, path);
     if (status != TEXTURE_OK)
         return status;
-    status = texture_upload_rgba(out_texture, texture_borrow_image(&image), space);
+    status = texture_upload_2d(out_texture, texture_borrow_image(&image), space);
     stbi_image_free(image.pixels);
     return status;
 }
@@ -154,7 +151,7 @@ static texture_status_t texture_decode(texture_image_t *out_image, const char *p
     texture_image_t image = {
         .pixels = pixels, .width_px = (int32_t)width, .height_px = (int32_t)height
     };
-    texture_status_t status = texture_validate_image(&image);
+    texture_status_t status = texture_validate_dimensions(image.width_px, image.height_px);
     if (status != TEXTURE_OK) {
         stbi_image_free(pixels);
         return status;
@@ -163,13 +160,26 @@ static texture_status_t texture_decode(texture_image_t *out_image, const char *p
     return TEXTURE_OK;
 }
 
-static texture_status_t texture_validate_image(const texture_image_t *image)
+static texture_status_t texture_validate_dimensions(int32_t width_px, int32_t height_px)
 {
-    assert(image != NULL && image->pixels != NULL);
-    if (image->width_px <= 0 || image->height_px <= 0)
-        return TEXTURE_ERR_DECODE;
-    if (image->width_px > TEXTURE_MAX_DIM_PX || image->height_px > TEXTURE_MAX_DIM_PX)
+    if (width_px <= 0 || height_px <= 0 ||
+        width_px > TEXTURE_MAX_DIM_PX || height_px > TEXTURE_MAX_DIM_PX)
         return TEXTURE_ERR_LIMIT;
+    return TEXTURE_OK;
+}
+
+static texture_status_t texture_upload_2d(texture_t *out_texture, texture_rgba8_t image,
+                                          texture_space_t space)
+{
+    assert(out_texture != NULL && !texture_is_live(*out_texture));
+    assert(image.pixels != NULL && texture_is_space_valid(space));
+    texture_status_t status = texture_alloc(out_texture, image.width_px, image.height_px);
+    if (status != TEXTURE_OK)
+        return status;
+    glBindTexture(GL_TEXTURE_2D, (GLuint)out_texture->id);
+    texture_upload_image(GL_TEXTURE_2D, image, space);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    texture_set_repeat(GL_TEXTURE_2D);
     return TEXTURE_OK;
 }
 

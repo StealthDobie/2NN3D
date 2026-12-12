@@ -10,7 +10,10 @@
 
 enum {
     GPU_OUTPUT_X = 188,
-    GPU_OUTPUT_Y = 90
+    GPU_OUTPUT_Y = 90,
+    GPU_OUTPUT_GROUND = GPU_OUTPUT_Y * GPU_WIDTH + GPU_OUTPUT_X,
+    GPU_OUTPUT_SKY = (GPU_HEIGHT - 1) * GPU_WIDTH + GPU_OUTPUT_X,
+    GPU_OUTPUT_PATCH_PX = 32
 };
 enum {
     GPU_OUTPUT_MID,
@@ -26,13 +29,24 @@ enum {
 
 static const scene_material_t GPU_OUTPUT_WHITE = {.tint = {.x = 1, .y = 1, .z = 1}};
 static const vec3_t GPU_OUTPUT_DOWN = {.y = -1};
+static const vec3_t GPU_OUTPUT_ORANGE = {.x = 1, .y = 0.5f, .z = 0};
 
 /* Grey and data share the same source bytes. Only the transfer function differs. */
 typedef struct {
     size_t ground;
     texture_t grey;
     texture_t data;
+    skybox_t sky;
 } gpu_output_fixture_t;
+
+/* Invalid transfers must fail before allocating a texture. */
+typedef struct {
+    texture_space_t space;
+    size_t bytes;
+    int32_t width_px;
+    int32_t height_px;
+    texture_status_t expected;
+} gpu_output_invalid_t;
 
 /* One case for the upward-facing patch under a vertical white sun. */
 typedef struct {
@@ -53,8 +67,11 @@ static const gpu_output_light_t GPU_OUTPUT_LIGHTS[GPU_OUTPUT_COUNT] = {
     [GPU_OUTPUT_AGX] = {.tone = RENDER_TONE_AGX, .ambient = 4, .exposure = 1}
 };
 
-/* Load the sRGB and linear views. Release the first if the second fails. */
-static gpu_status_t gpu_output_load(gpu_output_fixture_t *fixture);
+/* Load an empty caller fixture. Release partial assets on GPU_ERR_ASSET. */
+static gpu_status_t gpu_output_init(gpu_output_fixture_t *fixture);
+
+/* Release the borrowed fixture's assets. The fixture may be partially initialized. */
+static void gpu_output_deinit(gpu_output_fixture_t *fixture);
 
 /* Run all samples on one format. A device without floats tests the fallback twice. */
 static gpu_status_t gpu_output_check(game_t *game, const gpu_output_fixture_t *fixture,
@@ -64,7 +81,10 @@ static gpu_status_t gpu_output_check(game_t *game, const gpu_output_fixture_t *f
 static gpu_status_t gpu_output_prepare(game_t *game, render_pass_t *pass,
                                        const gpu_output_fixture_t *fixture, size_t index);
 
-/* Return a neutral RGB pixel from the visible ground, or the failing stage's status. */
+/* Render into the live game's scratch frame. Propagate scene or render failures. */
+static gpu_status_t gpu_output_capture(game_t *game, const render_pass_t *pass, size_t ground);
+
+/* Read the neutral ground code into required caller storage. Reject colour casts. */
 static gpu_status_t gpu_output_read(game_t *game, uint8_t *out, const render_pass_t *pass,
                                     size_t ground);
 
@@ -75,10 +95,20 @@ static texture_t gpu_output_texture(const game_t *game, const gpu_output_fixture
 /* Confirm that the scene and target switches give the expected display codes. */
 static bool gpu_output_matches(const uint8_t *samples, bool floating);
 
+/* Check a coloured sun against two sky levels on a live fixture. Propagate capture errors. */
+static gpu_status_t gpu_output_lighting(game_t *game, const gpu_output_fixture_t *fixture,
+                                        render_pass_t pass);
+
+/* Compare sky intensity against the lit ground in a borrowed frame. Fail with GPU_ERR_PICTURE. */
+static gpu_status_t gpu_output_check_colors(const gpu_frame_t *frame, uint8_t sky);
+
+/* Require consecutive display codes across a flat half-green patch of a borrowed frame. */
+static bool gpu_output_has_dither(const gpu_frame_t *frame);
+
 /* Reject invalid exposure, tone selectors or unrepresentable light before drawing. */
 static gpu_status_t gpu_output_invalid_light(game_t *game, render_pass_t pass);
 
-/* Refuse an incomplete texel or unknown colour space before allocating a GPU object. */
+/* Check that invalid uploads return the documented error without creating a texture. */
 static gpu_status_t gpu_output_invalid_texture(void);
 
 gpu_status_t gpu_check_output(game_t *game)
@@ -92,35 +122,51 @@ gpu_status_t gpu_check_output(game_t *game)
     gpu_status_t status = gpu_output_invalid_texture();
     if (status != GPU_OK)
         return status;
-    status = gpu_output_load(&fixture);
+    status = gpu_output_init(&fixture);
     if (status != GPU_OK)
         return status;
     scene_node_t saved = game->scene.nodes[fixture.ground];
     status = gpu_output_check(game, &fixture, false);
-    if (status == GPU_OK)
+    if (status == GPU_OK) {
         status = gpu_output_check(game, &fixture, true);
+    }
     game->scene.nodes[fixture.ground] = saved;
-    texture_deinit(&fixture.data);
-    texture_deinit(&fixture.grey);
+    gpu_output_deinit(&fixture);
     return status;
 }
 
-static gpu_status_t gpu_output_load(gpu_output_fixture_t *fixture)
+static gpu_status_t gpu_output_init(gpu_output_fixture_t *fixture)
 {
     assert(fixture != NULL);
+    assert(fixture->ground != NN_NONE);
     char path[PATH_BYTES] = {0};
     gpu_status_t status = gpu_asset_path(path, sizeof(path), "assets/grey.ppm");
     if (status != GPU_OK)
         return status;
-    texture_status_t load = texture_load_2d(&fixture->grey, path, TEXTURE_SRGB);
-    if (load != TEXTURE_OK)
+    const char *faces[TEXTURE_CUBE_FACES] = {0};
+    for (size_t i = 0; i < TEXTURE_CUBE_FACES; ++i) {
+        faces[i] = path;
+    }
+    skybox_status_t sky = skybox_load(&fixture->sky, faces);
+    if (sky != SKYBOX_OK)
         return GPU_ERR_ASSET;
-    load = texture_load_2d(&fixture->data, path, TEXTURE_LINEAR);
+    texture_status_t load = texture_load_2d(&fixture->grey, path, TEXTURE_SRGB);
+    if (load == TEXTURE_OK) {
+        load = texture_load_2d(&fixture->data, path, TEXTURE_LINEAR);
+    }
     if (load != TEXTURE_OK) {
-        texture_deinit(&fixture->grey);
+        gpu_output_deinit(fixture);
         return GPU_ERR_ASSET;
     }
     return GPU_OK;
+}
+
+static void gpu_output_deinit(gpu_output_fixture_t *fixture)
+{
+    assert(fixture != NULL);
+    skybox_deinit(&fixture->sky);
+    texture_deinit(&fixture->data);
+    texture_deinit(&fixture->grey);
 }
 
 static gpu_status_t gpu_output_check(game_t *game, const gpu_output_fixture_t *fixture,
@@ -149,6 +195,9 @@ static gpu_status_t gpu_output_check(game_t *game, const gpu_output_fixture_t *f
     bool codes = gpu_output_matches(samples, floating);
     if (!format || !codes)
         return GPU_ERR_PICTURE;
+    gpu_status_t lighting = gpu_output_lighting(game, fixture, pass);
+    if (lighting != GPU_OK)
+        return lighting;
     return gpu_output_invalid_light(game, pass);
 }
 
@@ -167,10 +216,10 @@ static gpu_status_t gpu_output_prepare(game_t *game, render_pass_t *pass,
     return status == SCENE_OK ? GPU_OK : GPU_ERR_SCENE;
 }
 
-static gpu_status_t gpu_output_read(game_t *game, uint8_t *out, const render_pass_t *pass,
-                                    size_t ground)
+static gpu_status_t gpu_output_capture(game_t *game, const render_pass_t *pass, size_t ground)
 {
-    assert(game != NULL && pass != NULL && out != NULL);
+    assert(game != NULL && pass != NULL);
+    assert(ground != NN_NONE);
     scene_status_t scene = scene_set_material(&game->scene, ground, GPU_OUTPUT_WHITE);
     if (scene != SCENE_OK)
         return GPU_ERR_SCENE;
@@ -179,9 +228,17 @@ static gpu_status_t gpu_output_read(game_t *game, uint8_t *out, const render_pas
         return GPU_ERR_RENDER;
     status = render_read_rgba(game->candidate.pixels[0], GPU_WIDTH, GPU_HEIGHT);
     bool clean = render_device_is_ok();
-    if (status != RENDER_OK || !clean)
-        return GPU_ERR_RENDER;
-    const uint8_t *rgb = game->candidate.pixels[GPU_OUTPUT_Y * GPU_WIDTH + GPU_OUTPUT_X];
+    return status == RENDER_OK && clean ? GPU_OK : GPU_ERR_RENDER;
+}
+
+static gpu_status_t gpu_output_read(game_t *game, uint8_t *out, const render_pass_t *pass,
+                                    size_t ground)
+{
+    assert(game != NULL && pass != NULL && out != NULL);
+    gpu_status_t status = gpu_output_capture(game, pass, ground);
+    if (status != GPU_OK)
+        return status;
+    const uint8_t *rgb = game->candidate.pixels[GPU_OUTPUT_GROUND];
     for (size_t channel = 1; channel < GPU_RGB; channel++) {
         int32_t difference = rgb[0] - rgb[channel];
         if (abs(difference) > 1)
@@ -223,6 +280,59 @@ static bool gpu_output_matches(const uint8_t *samples, bool floating)
     return passed;
 }
 
+static gpu_status_t gpu_output_lighting(game_t *game, const gpu_output_fixture_t *fixture,
+                                        render_pass_t pass)
+{
+    assert(game != NULL && fixture != NULL);
+    assert(fixture->ground != NN_NONE);
+    gpu_status_t status = gpu_output_prepare(game, &pass, fixture, GPU_OUTPUT_BASE);
+    if (status != GPU_OK)
+        return status;
+    pass.sky = &fixture->sky;
+    pass.env.tone = RENDER_TONE_NONE;
+    pass.env.sun_color = GPU_OUTPUT_ORANGE;
+    pass.env.sky_intensity = 1;
+    status = gpu_output_capture(game, &pass, fixture->ground);
+    if (status != GPU_OK)
+        return status;
+    uint8_t sky = game->candidate.pixels[GPU_OUTPUT_SKY][0];
+    pass.env.sky_intensity = 2;
+    status = gpu_output_capture(game, &pass, fixture->ground);
+    if (status != GPU_OK)
+        return status;
+    return gpu_output_check_colors(&game->candidate, sky);
+}
+
+static gpu_status_t gpu_output_check_colors(const gpu_frame_t *frame, uint8_t sky)
+{
+    assert(frame != NULL);
+    uint8_t brighter = frame->pixels[GPU_OUTPUT_SKY][0];
+    const uint8_t *sun = frame->pixels[GPU_OUTPUT_GROUND];
+    bool passed = sky >= 127 && sky <= 129 && brighter >= 174 && brighter <= 177 &&
+                  sun[0] == UINT8_MAX && sun[2] == 0;
+    printf("%s sky %d -> %d, sun %d %d %d\n",
+           passed ? "PASS" : "FAIL", sky, brighter, sun[0], sun[1], sun[2]);
+    bool dither = gpu_output_has_dither(frame);
+    return passed && dither ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_output_has_dither(const gpu_frame_t *frame)
+{
+    assert(frame != NULL);
+    assert(GPU_OUTPUT_X + GPU_OUTPUT_PATCH_PX <= GPU_WIDTH);
+    /* Half intensity encodes to 187.52. Both adjacent codes must appear, no others. */
+    uint8_t low = UINT8_MAX;
+    uint8_t high = 0;
+    for (size_t i = 0; i < GPU_OUTPUT_PATCH_PX; ++i) {
+        uint8_t green = frame->pixels[GPU_OUTPUT_GROUND + i][1];
+        low = green < low ? green : low;
+        high = green > high ? green : high;
+    }
+    bool passed = low == 187 && high == 188;
+    printf("%s flat patch dither %d to %d\n", passed ? "PASS" : "FAIL", low, high);
+    return passed;
+}
+
 static gpu_status_t gpu_output_invalid_light(game_t *game, render_pass_t pass)
 {
     assert(game != NULL);
@@ -248,22 +358,30 @@ static gpu_status_t gpu_output_invalid_light(game_t *game, render_pass_t pass)
 static gpu_status_t gpu_output_invalid_texture(void)
 {
     static const uint8_t pixel[GPU_RGBA] = {0};
-    static const struct {
-        texture_space_t space;
-        size_t bytes;
-    } invalid[] = {
-        {.space = TEXTURE_SRGB, .bytes = sizeof(pixel) - 1},
-        {.space = (texture_space_t)(TEXTURE_SRGB + 1), .bytes = sizeof(pixel)}
+    static const gpu_output_invalid_t invalid[] = {
+        {.space = TEXTURE_SRGB, .bytes = sizeof(pixel) - 1,
+         .width_px = 1, .height_px = 1, .expected = TEXTURE_ERR_ARG},
+        {.space = (texture_space_t)(TEXTURE_SRGB + 1), .bytes = sizeof(pixel),
+         .width_px = 1, .height_px = 1, .expected = TEXTURE_ERR_ARG},
+        {.space = TEXTURE_SRGB, .bytes = sizeof(pixel),
+         .width_px = 0, .height_px = 1, .expected = TEXTURE_ERR_LIMIT},
+        {.space = TEXTURE_SRGB, .bytes = sizeof(pixel),
+         .width_px = 1, .height_px = -1, .expected = TEXTURE_ERR_LIMIT},
+        {.space = TEXTURE_SRGB, .bytes = sizeof(pixel),
+         .width_px = INT32_MAX, .height_px = 1, .expected = TEXTURE_ERR_LIMIT}
     };
-    texture_rgba8_t image = {.pixels = pixel, .width_px = 1, .height_px = 1};
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-        image.bytes = invalid[i].bytes;
+        texture_rgba8_t image = {
+            .pixels = pixel, .bytes = invalid[i].bytes,
+            .width_px = invalid[i].width_px, .height_px = invalid[i].height_px
+        };
         texture_t texture = texture_empty();
         texture_status_t status = texture_upload_rgba(&texture, image, invalid[i].space);
-        if (status != TEXTURE_ERR_ARG || texture_is_live(texture)) {
-            texture_deinit(&texture);
+        bool rejected = status == invalid[i].expected && !texture_is_live(texture);
+        texture_deinit(&texture);
+        if (!rejected)
             return GPU_ERR_RENDER;
-        }
     }
-    return render_device_is_ok() ? GPU_OK : GPU_ERR_RENDER;
+    bool clean = render_device_is_ok();
+    return clean ? GPU_OK : GPU_ERR_RENDER;
 }
