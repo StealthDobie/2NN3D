@@ -12,27 +12,38 @@ typedef enum {
     PENNANT_ERR_ASSET = -2,
     PENNANT_ERR_UPLOAD = -3,
     PENNANT_ERR_SCENE = -4,
-    PENNANT_ERR_POSE = -5
+    PENNANT_ERR_POSE = -5,
+    PENNANT_ERR_CAPACITY = -6
 } pennant_status_t;
 
-/* The clip belongs to the asset. The frame palette is borrowed by a single draw. */
+/* Both clips belong to the asset. The fade owns a snapshot in source. Distances
+ * track the pose's current, outgoing and incoming offsets relative to base. */
 typedef struct {
     gltf_asset_t *asset;
     gltf_gpu_t *gpu;
     anim_player_t player;
+    anim_transition_t fade;
+    anim_local_t source[PENNANT_JOINTS];
     anim_local_t previous[PENNANT_JOINTS];
     anim_local_t current[PENNANT_JOINTS];
+    vec3_t base;
+    float offset_m;
+    float source_m;
+    float travel_m;
     mat4_t matrices[PENNANT_JOINTS];
     render_skin_t skin;
     bool visible;
 } pennant_t;
 
 /* Load on first use, then toggle visibility. Pass a zero-initialized flag and live scene.
- * A failed placement stops the demo. Release the flag when discarding its scene. */
+ * A full scene leaves the flag unloaded. Release the flag when discarding its scene. */
 pennant_status_t pennant_toggle(pennant_t *flag, scene_t *scene, const char *path, vec3_t base);
 
-/* Advance visible flags once per fixed step. */
-pennant_status_t pennant_step(pennant_t *flag, float dt_s);
+/* Switch between sway and gust, interrupting any active fade. Hidden flags stay paused. */
+pennant_status_t pennant_gust(pennant_t *flag);
+
+/* Apply the visible flag's extracted travel to its node once per fixed step. */
+pennant_status_t pennant_step(pennant_t *flag, scene_t *scene, float dt_s);
 
 /* Attach the interpolated palette to the rover pass. Neither endpoint changes. */
 pennant_status_t pennant_present(pennant_t *flag, render_pass_t *pass, float alpha);

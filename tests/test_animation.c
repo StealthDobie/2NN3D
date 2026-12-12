@@ -1,17 +1,20 @@
 /* test_animation.c: a parent and child, a turning stride and an interrupted transition. */
+#include <assert.h>
 #include <math.h>
 #include <string.h>
 
-#include "nn3d/animation.h"
+#include "animation_fixture.h"
 #include "test.h"
 
 enum {
-    ANIM_TEST_JOINTS = 2,
     ANIM_TEST_STEPS = 8,
     ANIM_TICKS_PER_SECOND = 60
 };
 static const float ANIM_DEG = 0.01745329252f;
 static const float ANIM_EPS = 1e-5f;
+
+/* Check distinct palette outputs including parent propagation. */
+static void test_anim_bind(anim_skeleton_t skeleton);
 
 /* Test clamp, loop, STEP, LINEAR and extraction through wrap. */
 static void test_anim_clip(anim_skeleton_t skeleton);
@@ -49,8 +52,23 @@ static void test_anim_finish(anim_local_t a, anim_local_t b);
 /* Check normalized influences and a moved palette's conservative radius. */
 static void test_anim_vertices(void);
 
-/* Return true when every entry matches the corresponding identity element. */
-static bool test_anim_is_identity(mat4_t matrix);
+anim_palette_t test_anim_palette(test_anim_matrices_t *storage)
+{
+    assert(storage);
+    return (anim_palette_t){
+        .model = storage->model, .skin = storage->skin, .capacity = ANIM_TEST_JOINTS
+    };
+}
+
+bool test_anim_is_identity(mat4_t matrix)
+{
+    mat4_t identity = mat_identity();
+    for (size_t i = 0; i < MAT_FLOATS; i++) {
+        if (!(fabsf(matrix.m[i] - identity.m[i]) <= ANIM_EPS))
+            return false;
+    }
+    return true;
+}
 
 void test_animation_run(void)
 {
@@ -68,25 +86,33 @@ void test_animation_run(void)
     if (!test_check(anim_skeleton_init(&skeleton, joints, ANIM_TEST_JOINTS) == ANIM_OK,
                     "skeleton init"))
         return;
-    anim_local_t pose[] = {joints[0].rest, joints[1].rest};
-    mat4_t model[ANIM_TEST_JOINTS] = {0};
-    mat4_t skin[ANIM_TEST_JOINTS] = {0};
-    anim_palette_t target = {.model = model, .skin = skin, .capacity = ANIM_TEST_JOINTS};
-    target.capacity = 1;
-    test_check(anim_build_palette(skeleton, target, pose) == ANIM_ERR_LIMIT, "short palette");
-    target.capacity = ANIM_TEST_JOINTS;
-    test_check(anim_build_palette(skeleton, target, pose) == ANIM_OK &&
-               test_anim_is_identity(skin[0]) && test_anim_is_identity(skin[1]),
-               "identity bind pose");
-    pose[0].position.x = 2;
-    test_check(anim_build_palette(skeleton, target, pose) == ANIM_OK &&
-               test_near_vec(mat_translation(model[1]), vec_make(2, 1, 0)), "parent transform");
+    test_anim_bind(skeleton);
     test_anim_clip(skeleton);
     test_anim_scaled_bind();
     test_anim_fixed(skeleton);
     test_anim_tail(skeleton);
     test_anim_fade(rest);
     test_anim_vertices();
+}
+
+static void test_anim_bind(anim_skeleton_t skeleton)
+{
+    assert(skeleton.count == ANIM_TEST_JOINTS);
+    anim_local_t pose[] = {skeleton.joints[0].rest, skeleton.joints[1].rest};
+    test_anim_matrices_t storage = {0};
+    anim_palette_t target = test_anim_palette(&storage);
+    test_check(anim_build_palette(skeleton, target, pose) == ANIM_OK &&
+               test_anim_is_identity(target.skin[0]) && test_anim_is_identity(target.skin[1]),
+               "identity bind pose");
+    pose[0].position.x = 2;
+    test_check(anim_build_palette(skeleton, target, pose) == ANIM_OK &&
+               test_near_vec(mat_translation(target.model[1]), vec_make(2, 1, 0)),
+               "parent transform");
+    anim_palette_t alias = target;
+    alias.skin = target.model;
+    test_check(anim_build_palette(skeleton, alias, pose) == ANIM_ERR_ARG, "aliased palette");
+    target.capacity = 1;
+    test_check(anim_build_palette(skeleton, target, pose) == ANIM_ERR_LIMIT, "short palette");
 }
 
 static void test_anim_clip(anim_skeleton_t skeleton)
@@ -107,6 +133,11 @@ static void test_anim_clip(anim_skeleton_t skeleton)
          .times_s = times, .values = move, .count = 3}
     };
     anim_clip_t clip = {0};
+    times[0] = -1;
+    test_check(anim_clip_init(&clip, skeleton, channels, 3) == ANIM_ERR_ARG, "negative key time");
+    times[0] = 0;
+    anim_channel_t repeated[] = {channels[0], channels[0]};
+    test_check(anim_clip_init(&clip, skeleton, repeated, 2) == ANIM_ERR_ARG, "duplicate path");
     times[1] = 0;
     test_check(anim_clip_init(&clip, skeleton, channels, 3) == ANIM_ERR_ARG, "bad key times");
     times[1] = 0.5f;
@@ -133,6 +164,15 @@ static void test_anim_keys(const anim_clip_t *clip)
                pose[0].position.x == 5, "negative loop");
     test_check(anim_sample(clip, output, 2, false) == ANIM_OK &&
                pose[0].position.x == 6, "hold last frame");
+    anim_player_t player = {.clip = clip};
+    anim_status_t overshoot = anim_step(&player, output, NULL, 2);
+    test_check(overshoot == ANIM_OK && player.time_s == clip->duration_s &&
+               pose[0].position.x == 6, "non-looping clock clamps to last key");
+    anim_motion_t motion = {0};
+    anim_status_t held = anim_step(&player, output, &motion, 0.25);
+    test_check(held == ANIM_OK && player.time_s == clip->duration_s &&
+               test_near_vec(motion.translation, vec_zero()) && motion.yaw_rad == 0,
+               "step after clamp holds the endpoint without repeating motion");
 }
 
 static void test_anim_motion(const anim_clip_t *clip)
@@ -153,7 +193,7 @@ static void test_anim_motion(const anim_clip_t *clip)
     test_check(player.time_s == 0 && test_near_vec(total.translation, vec_make(4, 0, 2)) &&
                fabsf(total.yaw_rad - 240 * ANIM_DEG) < ANIM_EPS, "loop stride and full yaw");
     test_check(anim_step(&player, output, &motion, 2.5) == ANIM_OK &&
-               motion.translation.x == 10 && pose[0].position.y == 1 &&
+               motion.translation.x == 10 && motion.translation.y == 0 && pose[0].position.y == 1 &&
                fabsf(motion.yaw_rad - 600 * ANIM_DEG) < ANIM_EPS, "multi-wrap and height");
     output.count = 1;
     test_check(anim_step(&player, output, NULL, 1) == ANIM_ERR_LIMIT &&
@@ -205,13 +245,12 @@ static void test_anim_scaled_bind(void)
         {.parent = 0, .rest = pose[1], .inverse_bind = inverse}
     };
     anim_skeleton_t skeleton = {0};
-    mat4_t model[ANIM_TEST_JOINTS] = {0};
-    mat4_t skin[ANIM_TEST_JOINTS] = {0};
-    anim_palette_t target = {.model = model, .skin = skin, .capacity = ANIM_TEST_JOINTS};
+    test_anim_matrices_t storage = {0};
+    anim_palette_t target = test_anim_palette(&storage);
     if (!test_check(anim_skeleton_init(&skeleton, joints, 2) == ANIM_OK, "scaled skeleton"))
         return;
     test_check(anim_build_palette(skeleton, target, pose) == ANIM_OK &&
-               test_anim_is_identity(skin[0]) && test_anim_is_identity(skin[1]),
+               test_anim_is_identity(target.skin[0]) && test_anim_is_identity(target.skin[1]),
                "nonuniform scale and rotated inverse bind");
 }
 
@@ -344,6 +383,13 @@ static void test_anim_finish(anim_local_t a, anim_local_t b)
     }
     test_check(valid && fade.weight == 1 && memcmp(&pose, &b, sizeof(b)) == 0,
                "fixed linear transition reaches the exact target on time");
+    curve.duration_s = 0;
+    anim_status_t status = anim_transition_begin(&fade, saved, &pose, curve);
+    if (!test_check(status == ANIM_OK, "start immediate transition"))
+        return;
+    status = anim_transition_step(&fade, &pose, &a, 0);
+    test_check(status == ANIM_OK && fade.weight == 1 && memcmp(&pose, &a, sizeof(a)) == 0,
+               "zero duration switches immediately even before time advances");
 }
 
 static void test_anim_vertices(void)
@@ -354,17 +400,13 @@ static void test_anim_vertices(void)
     test_check(anim_normalize_weights(&vertex, 1) == ANIM_ERR_ARG, "invalid joint");
     vertex = (anim_weights_t){0};
     test_check(anim_normalize_weights(&vertex, 1) == ANIM_ERR_ARG, "zero weight total");
+    vertex = (anim_weights_t){.weights = {3, -1}};
+    anim_status_t status = anim_normalize_weights(&vertex, 1);
+    test_check(status == ANIM_ERR_ARG && vertex.weights[0] == 3 && vertex.weights[1] == -1,
+               "negative influence rejected atomically despite positive total");
     mat4_t palette[] = {mat_identity(), mat_mul(mat_translate(vec_make(3, 0, 0)),
                                                mat_scale(vec_make(2, 1, 1)))};
     test_check(anim_compute_radius(1, palette, 2) == 5, "animated bounds");
-}
-
-static bool test_anim_is_identity(mat4_t matrix)
-{
-    mat4_t identity = mat_identity();
-    for (size_t i = 0; i < MAT_FLOATS; i++) {
-        if (fabsf(matrix.m[i] - identity.m[i]) > ANIM_EPS)
-            return false;
-    }
-    return true;
+    palette[0] = mat_scale(vec_make(1, 1, 7));
+    test_check(anim_compute_radius(1, palette, 2) == 7, "largest stretch on first joint's Z axis");
 }

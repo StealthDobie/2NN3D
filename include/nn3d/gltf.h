@@ -41,6 +41,7 @@ typedef struct {
     anim_weights_t *weights; /* One record per emitted vertex for a skinned mesh. */
     scene_material_t material;
     size_t image; /* NN_NONE for an untextured base colour. */
+    bool per_corner; /* Vertex i follows source index i in the triangle stream. */
 } gltf_mesh_t;
 
 typedef struct {
@@ -59,7 +60,8 @@ typedef struct {
 /* Loads a glTF 2.0 scene from a trusted path. Relative buffer and image
  * paths can reach outside the document's directory.
  * Accepts static scenes or one skin with a single skinned mesh. Joint TRS channels
- * support STEP and LINEAR. Unsupported animation layouts fail with GLTF_ERR_UNSUPPORTED.
+ * support STEP and LINEAR. Rotations accept float or normalized byte and short keys.
+ * Unsupported animation layouts fail with GLTF_ERR_UNSUPPORTED.
  * Both constructors set *out to NULL on failure. Release a success with gltf_asset_destroy. */
 gltf_status_t gltf_asset_create(gltf_asset_t **out, const char *path);
 

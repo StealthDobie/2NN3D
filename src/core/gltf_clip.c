@@ -1,9 +1,12 @@
 /* gltf_clip.c: retain compact TRS channels after releasing the cgltf document. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include "gltf_import.h"
+
+static const float GLTF_ROTATION_MIN = -1.0f;
 
 typedef struct {
     const cgltf_data *data;
@@ -26,9 +29,15 @@ static gltf_status_t gltf_read_channel(gltf_animation_t *out, size_t index,
                                        gltf_clip_reader_t *reader,
                                        const cgltf_animation_channel *source);
 
+/* Translate a glTF transform target to its pose component. */
+static gltf_status_t gltf_map_path(anim_path_t *out, cgltf_animation_path_type path);
+
 /* Validate the supported animation layout before reading binary keys. */
 static gltf_status_t gltf_check_sampler(const cgltf_animation_sampler *sampler,
                                         anim_path_t path);
+
+/* TRS keys are floats except for normalized integer rotations. */
+static bool gltf_is_key_format(const cgltf_accessor *values, anim_path_t path);
 
 /* Decode one finite key with normalized quaternions at the import boundary. */
 static gltf_status_t gltf_read_key(anim_value_t *out, const cgltf_accessor *values,
@@ -110,15 +119,10 @@ static gltf_status_t gltf_read_channel(gltf_animation_t *out, size_t index,
         return GLTF_ERR_UNSUPPORTED;
     size_t node = cgltf_node_index(reader->data, source->target_node);
     size_t joint = reader->targets[node].joint;
-    if (joint == NN_NONE || source->target_path == cgltf_animation_path_type_weights)
+    if (joint == NN_NONE)
         return GLTF_ERR_UNSUPPORTED;
     anim_path_t path = ANIM_TRANSLATION;
-    if (source->target_path == cgltf_animation_path_type_rotation)
-        path = ANIM_ROTATION;
-    else if (source->target_path == cgltf_animation_path_type_scale)
-        path = ANIM_SCALE;
-    else if (source->target_path != cgltf_animation_path_type_translation)
-        return GLTF_ERR_FORMAT;
+    GLTF_TRY(gltf_map_path(&path, source->target_path));
     const cgltf_animation_sampler *sampler = source->sampler;
     GLTF_TRY(gltf_check_sampler(sampler, path));
     float *times = out->times_s + reader->key_offset;
@@ -139,19 +143,48 @@ static gltf_status_t gltf_read_channel(gltf_animation_t *out, size_t index,
     return GLTF_OK;
 }
 
+static gltf_status_t gltf_map_path(anim_path_t *out, cgltf_animation_path_type path)
+{
+    assert(out);
+    static const anim_path_t paths[] = {
+        [cgltf_animation_path_type_translation] = ANIM_TRANSLATION,
+        [cgltf_animation_path_type_rotation] = ANIM_ROTATION,
+        [cgltf_animation_path_type_scale] = ANIM_SCALE
+    };
+    if (path == cgltf_animation_path_type_weights)
+        return GLTF_ERR_UNSUPPORTED;
+    if (path <= cgltf_animation_path_type_invalid || path >= sizeof(paths) / sizeof(paths[0]))
+        return GLTF_ERR_FORMAT;
+    *out = paths[path];
+    return GLTF_OK;
+}
+
 static gltf_status_t gltf_check_sampler(const cgltf_animation_sampler *sampler, anim_path_t path)
 {
     assert(sampler && sampler->input && sampler->output);
     if (sampler->interpolation != cgltf_interpolation_type_linear &&
         sampler->interpolation != cgltf_interpolation_type_step)
         return GLTF_ERR_UNSUPPORTED;
+    const cgltf_accessor *input = sampler->input;
+    const cgltf_accessor *output = sampler->output;
     cgltf_type type = path == ANIM_ROTATION ? cgltf_type_vec4 : cgltf_type_vec3;
-    if (sampler->input->type != cgltf_type_scalar || sampler->output->type != type ||
-        sampler->input->component_type != cgltf_component_type_r_32f ||
-        sampler->output->component_type != cgltf_component_type_r_32f ||
-        sampler->output->count != sampler->input->count)
+    if (input->type != cgltf_type_scalar || input->component_type != cgltf_component_type_r_32f ||
+        input->normalized || output->type != type || !gltf_is_key_format(output, path) ||
+        output->count != input->count)
         return GLTF_ERR_FORMAT;
     return GLTF_OK;
+}
+
+static bool gltf_is_key_format(const cgltf_accessor *values, anim_path_t path)
+{
+    assert(values);
+    cgltf_component_type type = values->component_type;
+    if (!values->normalized)
+        return type == cgltf_component_type_r_32f;
+    if (path != ANIM_ROTATION)
+        return false;
+    return type == cgltf_component_type_r_8 || type == cgltf_component_type_r_8u ||
+           type == cgltf_component_type_r_16 || type == cgltf_component_type_r_16u;
 }
 
 static gltf_status_t gltf_read_key(anim_value_t *out, const cgltf_accessor *values,
@@ -161,6 +194,12 @@ static gltf_status_t gltf_read_key(anim_value_t *out, const cgltf_accessor *valu
     float key[GLTF_XYZW] = {0};
     if (!cgltf_accessor_read_float(values, index, key, GLTF_XYZW))
         return GLTF_ERR_FORMAT;
+    /* cgltf divides signed integers by their positive maximum. Clamp the
+     * asymmetric minimum before normalizing the whole quaternion. */
+    if (values->normalized) {
+        for (size_t i = 0; i < GLTF_XYZW; ++i)
+            key[i] = fmaxf(GLTF_ROTATION_MIN, key[i]);
+    }
     vec3_t xyz = vec_make(key[0], key[1], key[GLTF_Z]);
     if (path != ANIM_ROTATION) {
         out->vector = xyz;

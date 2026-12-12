@@ -153,6 +153,7 @@ accessors, compressed geometry and KTX2 are unsupported.
 For an animated asset the importer supports one skin and one mesh. Its primitives share
 a palette. The selected scene uses one leaf mesh node and TRS joint or transform nodes.
 Use four influences per vertex and STEP or LINEAR translation, rotation and scale channels.
+Rotation keys can use floats or normalized signed or unsigned bytes or shorts.
 The loader normalizes weights and reorders the skeleton, inverse binds, key targets and
 influences together. The scene graph holds the object. The skeleton holds its joints.
 

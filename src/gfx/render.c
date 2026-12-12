@@ -255,6 +255,25 @@ void render_deinit(renderer_t *renderer)
     renderer->line_count = 0;
 }
 
+const render_skin_t *render_skin_at(const renderer_t *renderer, const render_pass_t *pass,
+                                    size_t slot)
+{
+    assert(renderer && pass && slot < SCENE_MAX_NODES);
+    if (!pass->skin_count)
+        return NULL;
+    size_t entry = renderer->skin_by_slot[slot];
+    assert(entry <= pass->skin_count);
+    return entry ? &pass->skins[entry - 1] : NULL;
+}
+
+void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *skin)
+{
+    assert(!skin || (skin->matrices && skin->count));
+    glUniform1i(enabled, skin != NULL);
+    if (skin != NULL)
+        glUniformMatrix4fv(matrices, (GLsizei)skin->count, GL_FALSE, skin->matrices[0].m);
+}
+
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
 {
     float aspect = (float)pass->width_px / (float)pass->height_px;
@@ -279,25 +298,6 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     if (pass->post != NULL)
         render_post_present(renderer, pass->post, destination);
     return RENDER_OK;
-}
-
-const render_skin_t *render_skin_at(const renderer_t *renderer, const render_pass_t *pass,
-                                    size_t slot)
-{
-    assert(renderer && pass && slot < SCENE_MAX_NODES);
-    if (!pass->skin_count)
-        return NULL;
-    size_t entry = renderer->skin_by_slot[slot];
-    assert(entry <= pass->skin_count);
-    return entry ? &pass->skins[entry - 1] : NULL;
-}
-
-void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *skin)
-{
-    assert(!skin || (skin->matrices && skin->count));
-    glUniform1i(enabled, skin != NULL);
-    if (skin != NULL)
-        glUniformMatrix4fv(matrices, (GLsizei)skin->count, GL_FALSE, skin->matrices[0].m);
 }
 
 static render_status_t render_index_skins(renderer_t *renderer, const render_pass_t *pass)
@@ -359,9 +359,10 @@ static render_status_t render_load(renderer_t *renderer)
     char mesh[RENDER_VERTEX_SOURCE_BYTES] = {0};
     char line[RENDER_VERTEX_SOURCE_BYTES] = {0};
     /* Deviation: snprintf returns int, including negative values on error. */
-    int a = snprintf(mesh, sizeof(mesh), GLSL_MESH_VERT, count);
-    int b = snprintf(line, sizeof(line), GLSL_LINE_VERT, count);
-    if (a < 0 || (size_t)a >= sizeof(mesh) || b < 0 || (size_t)b >= sizeof(line))
+    int mesh_len = snprintf(mesh, sizeof(mesh), GLSL_MESH_VERT, count);
+    int line_len = snprintf(line, sizeof(line), GLSL_LINE_VERT, count);
+    if (mesh_len < 0 || (size_t)mesh_len >= sizeof(mesh) ||
+        line_len < 0 || (size_t)line_len >= sizeof(line))
         return RENDER_ERR_LIMIT;
     bool built = shader_build(&renderer->mesh, mesh, GLSL_MESH_FRAG) == SHADER_OK
               && shader_build(&renderer->sky, GLSL_SKY_VERT, GLSL_SKY_FRAG) == SHADER_OK
@@ -590,8 +591,10 @@ static void render_scalar(int32_t location, float value)
 static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
                         size_t slot)
 {
-    assert(renderer && pass && slot < pass->scene->count);
-    const scene_node_t *node = &pass->scene->nodes[slot];
+    assert(renderer && pass && pass->scene);
+    const scene_t *scene = pass->scene;
+    assert(slot < scene->count);
+    const scene_node_t *node = &scene->nodes[slot];
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
     const render_skin_t *skin = render_skin_at(renderer, pass, slot);

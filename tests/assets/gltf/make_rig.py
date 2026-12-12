@@ -17,7 +17,8 @@ def stream(rows, kind, code="f", **bounds):
         DATA.extend(struct.pack("<" + code * len(row), *row))
     VIEWS.append({"buffer": 0, "byteOffset": start, "byteLength": len(DATA) - start})
     ACCESSORS.append({"bufferView": len(ACCESSORS), "type": kind, "count": len(rows),
-                      "componentType": 5121 if code == "B" else 5126, **bounds})
+                      "componentType": {"b": 5120, "B": 5121, "h": 5122, "H": 5123,
+                                        "f": 5126}[code], **bounds})
     return len(ACCESSORS) - 1
 
 
@@ -36,6 +37,12 @@ def main():
     times = stream([(0,), (1,)], "SCALAR", min=[0], max=[1])
     move = stream([(0, 0, 0), (2, 0, 0)], "VEC3")
     size = stream([(1, 1, 1), (2, 1, 1)], "VEC3")
+    # The same opposite quarter turns, packed into every core glTF integer rotation format.
+    turns = []
+    for code, maximum in (("b", 127), ("B", 255), ("h", 32767), ("H", 65535)):
+        half = round(maximum * 2 ** -0.5)
+        z = -half if code.islower() else half
+        turns.append(stream([(0, 0, 0, maximum), (0, 0, z, half)], "VEC4", code, normalized=True))
     doc = {
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
         "nodes": [{"mesh": 0, "skin": 0}, {"children": [2]}, {"translation": [0, 1, 0]}],
@@ -50,6 +57,11 @@ def main():
         "buffers": [{"byteLength": len(DATA), "uri": "rig.bin"}],
         "bufferViews": VIEWS, "accessors": ACCESSORS,
     }
+    for rotation in turns:
+        doc["animations"].append({
+            "samplers": [{"input": times, "output": rotation, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
+        })
     (HERE / "rig.gltf").write_bytes((json.dumps(doc, indent=2) + "\n").encode("ascii"))
     (HERE / "rig.bin").write_bytes(DATA)
 

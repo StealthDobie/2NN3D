@@ -745,12 +745,15 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         pennant_status_t flag = pennant_toggle(&demo->pennant, demo->host.scene, path, base);
         if (flag == PENNANT_ERR_ASSET || flag == PENNANT_ERR_UPLOAD)
             return DEMO_ERR_IO;
-        if (flag != PENNANT_OK)
+        if (flag != PENNANT_OK && flag != PENNANT_ERR_CAPACITY)
             return DEMO_ERR_SCENE;
     }
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
+        pennant_status_t flag = pennant_gust(&demo->pennant);
+        if (flag != PENNANT_OK)
+            return DEMO_ERR_SCENE;
         demo->windsock = windsock_gust(demo->windsock);
         demo->shadow_notice_s = 0;
     }

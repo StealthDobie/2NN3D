@@ -40,18 +40,27 @@ def write_pennant(path):
     binds = stream([(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -y, 0, 1)
                     for y in (0, pivot)], "MAT4")
     times = stream([(0,), (0.6,), (1.2,), (1.8,), (2.4,)], "SCALAR", min=[0], max=[2.4])
-    angles = [math.radians(a) / 2 for a in (0, 26, 0, -26, 0)]
-    rotations = stream([(0, 0, math.sin(a), math.cos(a)) for a in angles], "VEC4")
+    def clip(name, degrees):
+        angles = [math.radians(a) / 2 for a in degrees]
+        rotations = stream([(0, 0, math.sin(a), math.cos(a)) for a in angles], "VEC4")
+        return {
+            "name": name,
+            "samplers": [{"input": times, "output": rotations, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
+        }
+
+    sway = clip("Sway", (0, 26, 0, -26, 0))
+    gust = clip("Gust", (-20, -55, -15, 35, -20))
+    travel = stream([(x, 0, 0) for x in (0, 0.8, 0, -0.8, 0)], "VEC3")
+    gust["samplers"].append({"input": times, "output": travel, "interpolation": "LINEAR"})
+    gust["channels"].append({"sampler": 1, "target": {"node": 1, "path": "translation"}})
     doc = {
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
         "nodes": [{"mesh": 0, "skin": 0}, {"children": [2]}, {"translation": [0, pivot, 0]}],
         "meshes": [{"primitives": [{"attributes": attributes, "material": 0}]}],
         "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.05, 0.95, 1, 1]}}],
         "skins": [{"joints": [1, 2], "inverseBindMatrices": binds}],
-        "animations": [{
-            "samplers": [{"input": times, "output": rotations, "interpolation": "LINEAR"}],
-            "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}],
-        }],
+        "animations": [sway, gust],
         "buffers": [{"byteLength": len(data), "uri": "data:application/octet-stream;base64,"
                      + base64.b64encode(data).decode()}],
         "bufferViews": views, "accessors": accessors,

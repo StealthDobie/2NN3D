@@ -58,8 +58,12 @@ and its world normal (X, Y, Z) within 8 m straight ahead. Turn away to see **CLE
 
 Press **B** at the starting line. A cyan pennant rises on the right. Watch the fabric
 and its shadow swing while the base stays planted. Press **B** again to hide and pause it.
-The flag is an original [two-joint glTF](assets/meshes/pennant.gltf). The clip advances
-with the fixed steps and the renderer blends the last two poses using the camera's frame alpha.
+With the flag visible, press **F2** to crossfade between a gentle sway and a gust.
+Press **F2** again during the fade to reverse it from the current pose.
+
+Watch the base slide sideways during a gust. Each fixed step extracts root motion
+from the [two-joint glTF](assets/meshes/pennant.gltf) and moves the scene node once.
+The renderer blends the last two poses using the camera's frame alpha.
 
 ## Roof windsock
 
@@ -69,7 +73,7 @@ Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
 as the breeze builds and fades. Each press advances through the 11 curves, then
-wraps to linear. The gust affects only the cloth.
+wraps to linear. A visible pennant also responds to **F2**.
 
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.

@@ -31,5 +31,6 @@ Rebuild them with
 
 [make_rig.py](make_rig.py) generates the original triangle in `rig.gltf` and `rig.bin`.
 Run `python3 tests/assets/gltf/make_rig.py` from the repository root. Its child-first skin
-uses weights that deliberately sum to 0.5 to test import normalization. This fixture is
+uses weights that deliberately sum to 0.5 to test import normalization. Four rotation
+clips encode quarter turns with normalized signed and unsigned bytes and shorts. This fixture is
 for the importer test only and is expected to fail glTF's unit-weight validation.

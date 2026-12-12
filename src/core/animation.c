@@ -10,6 +10,7 @@
 static const float ANIM_UNIT_EPS = 1e-4f;
 static const float ANIM_LINEAR_DOT = 0.9995f;
 static const float ANIM_HALF = 0.5f;
+static const float ANIM_REVERSE = -1.0f;
 static const float ANIM_QUARTER_TURN = 1.57079633f;
 static const double ANIM_TIME_EPS = 64 * DBL_EPSILON;
 
@@ -437,7 +438,7 @@ static quat_t anim_slerp_rotation(quat_t a, quat_t b, float t)
 {
     float dot = vec_dot(a.imaginary, b.imaginary) + a.w * b.w;
     if (dot < 0) {
-        b.imaginary = vec_scale(b.imaginary, -1);
+        b.imaginary = vec_scale(b.imaginary, ANIM_REVERSE);
         b.w = -b.w;
         dot = -dot;
     }
@@ -449,7 +450,8 @@ static quat_t anim_slerp_rotation(quat_t a, quat_t b, float t)
     quat_t q = {.imaginary = vec_add(vec_scale(a.imaginary, x), vec_scale(b.imaginary, y)),
                 .w = x * a.w + y * b.w};
     quat_t normalized = quat_identity();
-    return quat_normalize(&normalized, q) == QUAT_OK ? normalized : a;
+    quat_status_t status = quat_normalize(&normalized, q);
+    return status == QUAT_OK ? normalized : a;
 }
 
 static double anim_resolve_time(double value, double duration, bool loop)

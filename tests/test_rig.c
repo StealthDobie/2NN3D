@@ -1,12 +1,15 @@
 /* test_rig.c: exercise imported poses and vertex influences through the public API. */
+#include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../src/core/gltf_import.h"
+#include "animation_fixture.h"
 #include "nn3d/gltf.h"
 #include "test.h"
 
 enum {
-    RIG_JOINTS = 2,
+    RIG_JOINTS = ANIM_TEST_JOINTS,
     RIG_CORNERS = 24,
     RIG_KEYS = 12,
     RIG_HZ = 60,
@@ -37,19 +40,27 @@ static void test_rig_scene(const gltf_asset_t *asset);
 /* Import a child-first joint list and weights whose sum is one half. */
 static void test_rig_reversed(void);
 
-/* Decode the small strip once for the byte boundary tests. */
-static void test_rig_budgets(void);
+/* Sample normalized integer keys through the public importer. */
+static void test_rig_rotations(const gltf_asset_t *asset);
+
+/* Borrow one parsed strip across the importer boundary tests. */
+static void test_rig_document(void);
+
+/* Reject a repeated joint, an out-of-range influence or a cubic sampler. */
+static void test_rig_invalid(cgltf_data *data);
+
+/* A JOINTS_0 index equal to the joint count must fail before remapping. */
+static void test_rig_bad_index(cgltf_data *data);
 
 /* Exercise a one-byte shortfall and exact fit for weights and shared clip storage. */
 static void test_rig_limits(const cgltf_data *data);
 
-/* Free partial imports after each combination of mesh and clip budgets. */
-static void test_rig_budget(const cgltf_data *data, size_t mesh, size_t clip,
-                            gltf_status_t expected);
+/* Reuse the import pipeline under a pair of byte limits. */
+static gltf_status_t test_rig_decode(const cgltf_data *data, size_t mesh, size_t clip);
 
 void test_rig_run(void)
 {
-    test_rig_budgets();
+    test_rig_document();
     test_rig_reversed();
     gltf_asset_t *asset = NULL;
     gltf_status_t status = gltf_asset_create(&asset, RIG_STRIP);
@@ -78,18 +89,14 @@ static void test_rig_bind(const anim_clip_t *clip)
         return;
     anim_local_t pose[RIG_JOINTS] = {0};
     anim_pose_t out = {.items = pose, .count = RIG_JOINTS};
-    mat4_t model[RIG_JOINTS] = {0};
-    mat4_t skin[RIG_JOINTS] = {0};
-    anim_palette_t palette = {.model = model, .skin = skin, .capacity = RIG_JOINTS};
+    test_anim_matrices_t storage = {0};
+    anim_palette_t palette = test_anim_palette(&storage);
     if (!test_check(anim_sample(clip, out, 0, false) == ANIM_OK, "sample strip bind pose"))
         return;
     if (!test_check(anim_build_palette(skeleton, palette, pose) == ANIM_OK, "rig bind sample"))
         return;
-    mat4_t identity = mat_identity();
-    for (size_t i = 0; i < RIG_JOINTS; ++i) {
-        for (size_t k = 0; k < MAT_FLOATS; ++k)
-            test_check(skin[i].m[k] == identity.m[k], "imported bind palette identity");
-    }
+    for (size_t i = 0; i < RIG_JOINTS; ++i)
+        test_check(test_anim_is_identity(palette.skin[i]), "imported bind palette identity");
 }
 
 static void test_rig_strip(const gltf_asset_t *asset)
@@ -116,9 +123,8 @@ static void test_rig_play(const anim_clip_t *clip)
     anim_player_t player = {.clip = clip, .loop = true};
     anim_local_t pose[RIG_JOINTS] = {0};
     anim_pose_t out = {.items = pose, .count = RIG_JOINTS};
-    mat4_t model[RIG_JOINTS] = {0};
-    mat4_t skin[RIG_JOINTS] = {0};
-    anim_palette_t palette = {.model = model, .skin = skin, .capacity = RIG_JOINTS};
+    test_anim_matrices_t storage = {0};
+    anim_palette_t palette = test_anim_palette(&storage);
     size_t period = (size_t)(RIG_DURATION_S * (float)RIG_HZ);
     vec3_t tip = {.y = RIG_HEIGHT_M};
     vec3_t left = {.x = -1, .y = 1};
@@ -128,7 +134,7 @@ static void test_rig_play(const anim_clip_t *clip)
             status = anim_build_palette(clip->skeleton, palette, pose);
         if (!test_check(status == ANIM_OK, "strip frame"))
             return;
-        vec3_t point = mat_mul_point(skin[1], tip);
+        vec3_t point = mat_mul_point(palette.skin[1], tip);
         if (i % period == RIG_HZ)
             test_check(vec_near(point, left, RIG_EPS), "strip bends around y = 1");
         if (i % period == 0)
@@ -164,6 +170,7 @@ static void test_rig_reversed(void)
     gltf_status_t status = gltf_asset_create(&asset, RIG_REVERSED);
     if (!test_check(status == GLTF_OK, "import reversed skin order"))
         return;
+    test_rig_rotations(asset);
     const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
     if (test_check(mesh && mesh->weights && mesh->cpu.vertex_count, "triangle weights")) {
         const anim_weights_t *first = mesh->weights;
@@ -185,7 +192,24 @@ static void test_rig_reversed(void)
     gltf_asset_destroy(asset);
 }
 
-static void test_rig_budgets(void)
+static void test_rig_rotations(const gltf_asset_t *asset)
+{
+    assert(asset);
+    /* Signed byte, unsigned byte, signed short, unsigned short. */
+    const float y[] = {-1, 1, -1, 1};
+    anim_local_t pose[RIG_JOINTS] = {0};
+    anim_pose_t out = {.items = pose, .count = RIG_JOINTS};
+    for (size_t i = 0; i < sizeof(y) / sizeof(y[0]); ++i) {
+        const anim_clip_t *clip = gltf_asset_clip(asset, i + 1);
+        anim_status_t status = anim_sample(clip, out, 1, false);
+        if (!test_check(status == ANIM_OK, "sample normalized integer rotation"))
+            return;
+        vec3_t right = mat_right(quat_matrix(pose[1].rotation));
+        test_check(vec_near(right, vec_make(0, y[i], 0), RIG_EPS), "packed quarter turn");
+    }
+}
+
+static void test_rig_document(void)
 {
     cgltf_options options = {0};
     cgltf_data *data = NULL;
@@ -195,10 +219,64 @@ static void test_rig_budgets(void)
     gltf_status_t status = gltf_validate(data);
     if (test_check(status == GLTF_OK, "validate strip for budget checks")) {
         result = cgltf_load_buffers(&options, data, RIG_STRIP);
-        if (test_check(result == cgltf_result_success, "load animated strip buffers"))
+        if (test_check(result == cgltf_result_success, "load animated strip buffers")) {
             test_rig_limits(data);
+            test_rig_invalid(data);
+        }
     }
     cgltf_free(data);
+}
+
+static void test_rig_invalid(cgltf_data *data)
+{
+    assert(data && data->skins_count && data->animations_count);
+    cgltf_skin *skin = data->skins;
+    if (!test_check(skin->joints_count == RIG_JOINTS, "two strip joints"))
+        return;
+    cgltf_node *child = skin->joints[1];
+    skin->joints[1] = skin->joints[0];
+    gltf_status_t status = test_rig_decode(data, GLTF_MAX_BYTES, GLTF_MAX_BYTES);
+    skin->joints[1] = child;
+    test_check(status == GLTF_ERR_FORMAT, "duplicate skin joint");
+    test_rig_bad_index(data);
+
+    /* Reuse twelve VEC4s as four triples of tangent, value, tangent. */
+    cgltf_animation *animation = data->animations;
+    cgltf_animation_sampler *sampler = animation->samplers;
+    cgltf_accessor *times = sampler->input;
+    cgltf_interpolation_type original = sampler->interpolation;
+    size_t count = times->count;
+    sampler->interpolation = cgltf_interpolation_type_cubic_spline;
+    times->count = count / 3;
+    status = test_rig_decode(data, GLTF_MAX_BYTES, GLTF_MAX_BYTES);
+    sampler->interpolation = original;
+    times->count = count;
+    test_check(status == GLTF_ERR_UNSUPPORTED, "CUBICSPLINE is a valid unsupported layout");
+}
+
+static void test_rig_bad_index(cgltf_data *data)
+{
+    assert(data && data->meshes_count);
+    const cgltf_mesh *mesh = data->meshes;
+    const cgltf_accessor *joints = cgltf_find_accessor(mesh->primitives,
+                                                      cgltf_attribute_type_joints, 0);
+    if (!test_check(joints && joints->component_type == cgltf_component_type_r_16u,
+                    "unsigned short joint stream"))
+        return;
+    cgltf_buffer_view *view = joints->buffer_view;
+    const uint8_t *bytes = cgltf_buffer_view_data(view);
+    uint8_t *copy = malloc(view->size);
+    if (!test_check(copy != NULL, "copy strip influences"))
+        return;
+    memcpy(copy, bytes, view->size);
+    uint16_t past_end = RIG_JOINTS;
+    memcpy(copy + joints->offset, &past_end, sizeof(past_end));
+    void *original = view->data;
+    view->data = copy;
+    gltf_status_t status = test_rig_decode(data, GLTF_MAX_BYTES, GLTF_MAX_BYTES);
+    view->data = original;
+    free(copy);
+    test_check(status == GLTF_ERR_FORMAT, "JOINTS_0 cannot address one past the skin");
 }
 
 static void test_rig_limits(const cgltf_data *data)
@@ -206,9 +284,9 @@ static void test_rig_limits(const cgltf_data *data)
     /* Flat shading expands the skin to one influence record per triangle corner. */
     size_t mesh = RIG_CORNERS * (sizeof(mesh_vertex_t) + sizeof(anim_weights_t) + sizeof(uint32_t));
     size_t clip = RIG_KEYS * (sizeof(float) + sizeof(anim_value_t));
-    test_rig_budget(data, mesh - 1, clip, GLTF_ERR_LIMIT);
-    test_rig_budget(data, mesh, clip - 1, GLTF_ERR_LIMIT);
-    test_rig_budget(data, mesh, clip, GLTF_OK);
+    test_check(test_rig_decode(data, mesh - 1, clip) == GLTF_ERR_LIMIT, "short mesh budget");
+    test_check(test_rig_decode(data, mesh, clip - 1) == GLTF_ERR_LIMIT, "short clip budget");
+    test_check(test_rig_decode(data, mesh, clip) == GLTF_OK, "exact mesh and clip budgets");
     if (!test_check(data->animations_count == 1, "one source strip clip"))
         return;
     /* Borrow the same sampler twice. Each decoded clip owns its keys. */
@@ -216,21 +294,21 @@ static void test_rig_limits(const cgltf_data *data)
     cgltf_data pair = *data;
     pair.animations = clips;
     pair.animations_count = 2;
-    test_rig_budget(&pair, mesh, 2 * clip - 1, GLTF_ERR_LIMIT);
-    test_rig_budget(&pair, mesh, 2 * clip, GLTF_OK);
+    test_check(test_rig_decode(&pair, mesh, 2 * clip - 1) == GLTF_ERR_LIMIT, "short shared budget");
+    test_check(test_rig_decode(&pair, mesh, 2 * clip) == GLTF_OK, "exact shared budget");
 }
 
-static void test_rig_budget(const cgltf_data *data, size_t mesh, size_t clip,
-                            gltf_status_t expected)
+static gltf_status_t test_rig_decode(const cgltf_data *data, size_t mesh, size_t clip)
 {
+    assert(data);
     gltf_asset_t *asset = calloc(1, sizeof(*asset));
-    if (!test_check(asset != NULL, "allocate animated strip"))
-        return;
+    if (!asset)
+        return GLTF_ERR_ALLOC;
     gltf_status_t status = gltf_read_nodes(asset, data);
     if (status == GLTF_OK)
         status = gltf_read_meshes(asset, data, mesh);
     if (status == GLTF_OK)
         status = gltf_read_skin(asset, data, clip);
-    test_check(status == expected, "expanded weights and shared animation key budget");
     gltf_asset_destroy(asset);
+    return status;
 }

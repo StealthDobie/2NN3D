@@ -122,7 +122,7 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
     status = gltf_read_geometry(out, &channels);
     if (status != GLTF_OK)
         return status;
-    return gltf_complete_frame(out, !channels.normal, channels.uv && !channels.tangent);
+    return gltf_complete_frame(out, out->per_corner, channels.uv && !channels.tangent);
 }
 
 static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *material,
@@ -175,7 +175,8 @@ static gltf_status_t gltf_reserve_geometry(gltf_mesh_t *out, size_t *remaining,
     size_t indices = channels->indices ? channels->indices->count : count;
     if (indices % GLTF_TRIANGLE)
         return GLTF_ERR_FORMAT;
-    if (!channels->normal)
+    out->per_corner = channels->normal == NULL;
+    if (out->per_corner)
         count = indices;
     bool tangents = channels->tangent || channels->uv;
     size_t stride = sizeof(mesh_vertex_t) + (tangents ? sizeof(gltf_tangent_t) : 0);
@@ -207,11 +208,11 @@ static gltf_status_t gltf_read_geometry(gltf_mesh_t *out, const gltf_channels_t 
         size_t source = indices ? cgltf_accessor_read_index(indices, i) : i;
         if (source >= channels->position->count)
             return GLTF_ERR_FORMAT;
-        out->cpu.indices[i] = (uint32_t)(channels->normal ? source : i);
-        if (!channels->normal)
+        out->cpu.indices[i] = (uint32_t)(out->per_corner ? i : source);
+        if (out->per_corner)
             GLTF_TRY(gltf_read_vertex(out, i, channels, source));
     }
-    if (!channels->normal)
+    if (out->per_corner)
         return GLTF_OK;
     for (size_t i = 0; i < out->cpu.vertex_count; i++)
         GLTF_TRY(gltf_read_vertex(out, i, channels, i));

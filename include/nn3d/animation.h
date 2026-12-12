@@ -8,6 +8,8 @@
 #include "nn3d/id.h"
 #include "nn3d/quat.h"
 
+enum { ANIM_INFLUENCES = 4 };
+
 typedef enum {
     ANIM_OK = 0,
     ANIM_ERR_ARG = -1,
@@ -102,7 +104,6 @@ typedef struct {
     float weight;
 } anim_transition_t;
 
-enum { ANIM_INFLUENCES = 4 };
 typedef struct {
     uint16_t joints[ANIM_INFLUENCES];
     float weights[ANIM_INFLUENCES];

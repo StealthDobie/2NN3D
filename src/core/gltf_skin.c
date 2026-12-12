@@ -15,12 +15,14 @@ typedef struct {
 typedef struct {
     const cgltf_accessor *joints;
     const cgltf_accessor *weights;
-    const cgltf_accessor *corners;
 } gltf_streams_t;
 
 /* Fill arrays owned by the asset before publishing its single object node. */
 static gltf_status_t gltf_bind_skin(gltf_asset_t *asset, gltf_skin_map_t *map,
                                     const cgltf_data *data, size_t clip_bytes);
+
+/* Replace the source hierarchy with one model-space drawable per primitive. */
+static void gltf_publish_skin(gltf_asset_t *asset);
 
 /* Reuse the scene reader's validated breadth-first TRS traversal. */
 static gltf_status_t gltf_index_nodes(gltf_asset_t *asset, gltf_skin_map_t *map,
@@ -90,6 +92,13 @@ static gltf_status_t gltf_bind_skin(gltf_asset_t *asset, gltf_skin_map_t *map,
         if (status != GLTF_OK)
             return status;
     }
+    gltf_publish_skin(asset);
+    return GLTF_OK;
+}
+
+static void gltf_publish_skin(gltf_asset_t *asset)
+{
+    assert(asset && asset->nodes && asset->info.meshes);
     /* Skin matrices already produce model-space positions. Applying the mesh
      * node's local transform again would transform the result twice. */
     asset->nodes[0] = (gltf_node_t){
@@ -98,7 +107,6 @@ static gltf_status_t gltf_bind_skin(gltf_asset_t *asset, gltf_skin_map_t *map,
     };
     asset->info.nodes = 1;
     asset->info.slots = asset->info.meshes;
-    return GLTF_OK;
 }
 
 static gltf_status_t gltf_index_nodes(gltf_asset_t *asset, gltf_skin_map_t *map,
@@ -136,8 +144,10 @@ static gltf_status_t gltf_index_joint(gltf_asset_t *asset, gltf_skin_map_t *map,
         return GLTF_ERR_FORMAT;
     target->joint = slot;
     size_t parent = NN_NONE;
-    if (node->parent != NN_NONE)
-        parent = map->targets[asset->nodes[node->parent].source_index].joint;
+    if (node->parent != NN_NONE) {
+        size_t source = asset->nodes[node->parent].source_index;
+        parent = map->targets[source].joint;
+    }
     asset->joints[slot] = (anim_joint_t){
         .parent = parent, .inverse_bind = mat_identity(),
         .rest = {.position = node->position, .rotation = node->rotation, .scale = node->scale}
@@ -162,8 +172,9 @@ static gltf_status_t gltf_read_binds(gltf_asset_t *asset, gltf_skin_map_t *map,
         if (target->joint == NN_NONE || target->weighted)
             return GLTF_ERR_FORMAT;
         target->weighted = true;
-        map->slots[i] = (uint16_t)target->joint;
-        float *out = asset->joints[target->joint].inverse_bind.m;
+        size_t joint = target->joint;
+        map->slots[i] = (uint16_t)joint;
+        float *out = asset->joints[joint].inverse_bind.m;
         if (matrices && !cgltf_accessor_read_float(matrices, i, out, MAT_FLOATS))
             return GLTF_ERR_FORMAT;
     }
@@ -196,7 +207,6 @@ static gltf_status_t gltf_find_streams(gltf_streams_t *out, const cgltf_primitiv
         return GLTF_ERR_FORMAT;
     out->joints = joints;
     out->weights = weights;
-    out->corners = cgltf_find_accessor(part, cgltf_attribute_type_normal, 0) ? NULL : part->indices;
     return GLTF_OK;
 }
 
@@ -220,8 +230,9 @@ static gltf_status_t gltf_read_weights(gltf_mesh_t *mesh, const gltf_skin_map_t 
     mesh->weights = calloc(mesh->cpu.vertex_count, sizeof(*mesh->weights));
     if (!mesh->weights)
         return GLTF_ERR_ALLOC;
+    const cgltf_accessor *corners = mesh->per_corner ? part->indices : NULL;
     for (size_t i = 0; i < mesh->cpu.vertex_count; ++i) {
-        size_t source = streams.corners ? cgltf_accessor_read_index(streams.corners, i) : i;
+        size_t source = corners ? cgltf_accessor_read_index(corners, i) : i;
         anim_weights_t *weights = &mesh->weights[i];
         status = gltf_decode_weights(weights, map, &streams, source);
         if (status != GLTF_OK)

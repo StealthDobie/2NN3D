@@ -569,7 +569,7 @@ static rover_status_t rover_step(rover_t *rover)
         ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
         ROVER_TRY(rover_landing_motion(rover));
     }
-    pennant_status_t flag = pennant_step(&rover->demo.pennant, ROVER_STEP_S);
+    pennant_status_t flag = pennant_step(&rover->demo.pennant, &rover->scene, ROVER_STEP_S);
     if (flag != PENNANT_OK)
         return rover_report(ROVER_ERR_STEP, "pennant step", (int)flag);
     return ROVER_OK;
