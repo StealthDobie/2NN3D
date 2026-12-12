@@ -63,6 +63,9 @@ static selftest_status_t selftest_push(rover_t *rover);
  * frame_path is not NULL. */
 static selftest_status_t selftest_picture(rover_t *rover, const char *frame_path);
 
+/* Checks the course's F3 binding through the environment submitted by Rover. */
+static selftest_status_t selftest_shadow_toggle(rover_t *rover);
+
 /* Runs a few wall-clock frames through the same path as play: timestep,
  * draw, swap. Fails with SELFTEST_ERR_RUN when one fails or asks to quit. */
 static selftest_status_t selftest_live_frames(rover_t *rover);
@@ -127,6 +130,7 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     SELFTEST_TRY(selftest_strafe(rover));
     SELFTEST_TRY(selftest_push(rover));
     SELFTEST_TRY(selftest_picture(rover, frame_path));
+    SELFTEST_TRY(selftest_shadow_toggle(rover));
     return selftest_live_frames(rover);
 }
 
@@ -191,6 +195,27 @@ static selftest_status_t selftest_picture(rover_t *rover, const char *frame_path
     free(frame.pixels);
     window_swap(rover->window);
     return status;
+}
+
+static selftest_status_t selftest_shadow_toggle(rover_t *rover)
+{
+    const bool modes[] = { true, false };
+    if (demo_env(&rover->demo).shadow.filtered)
+        return SELFTEST_ERR_RUN;
+    input_script_enable(&rover->input, false);
+    for (size_t idx = 0; idx < sizeof(modes) / sizeof(modes[0]); idx++) {
+        input_feed_key(&rover->input, INPUT_KEY_F3, true);
+        demo_status_t status = demo_begin_frame(&rover->demo);
+        input_feed_key(&rover->input, INPUT_KEY_F3, false);
+        input_end_frame(&rover->input);
+        if (status != DEMO_OK || demo_env(&rover->demo).shadow.filtered != modes[idx] ||
+            rover->demo.shadow_notice_s <= 0 || rover_draw(rover, false) != ROVER_OK)
+            return SELFTEST_ERR_RUN;
+    }
+    float notice_s = rover->demo.shadow_notice_s;
+    if (demo_finish_frame(&rover->demo, notice_s) != DEMO_OK || rover->demo.shadow_notice_s != 0)
+        return SELFTEST_ERR_RUN;
+    return SELFTEST_OK;
 }
 
 static selftest_status_t selftest_live_frames(rover_t *rover)

@@ -1,6 +1,7 @@
 /* demo.c: loads the drive scene and steps the player, props, and chase camera. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,6 +10,7 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
+static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_DUST_SIZE_M = 0.13f;
 static const float DEMO_DUST_PERIOD_S = 0.06f;
 static const float DEMO_DUST_LIFE_S = 0.65f;
@@ -200,9 +202,12 @@ static demo_status_t demo_from_camera(camera_status_t status);
 /* Maps a control status onto a demo status. */
 static demo_status_t demo_from_control(control_status_t status);
 
-render_env_t demo_env(void)
+render_env_t demo_env(const demo_t *demo)
 {
-    return DEMO_ENV;
+    render_env_t env = DEMO_ENV;
+    if (demo != NULL)
+        env.shadow.filtered = demo->filtered_shadows;
+    return env;
 }
 
 demo_status_t demo_init(demo_t *demo, demo_host_t host)
@@ -293,6 +298,7 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     camera_obstacles_t obstacles = { .world = demo->host.physics, .terrain = &demo->terrain };
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
+    demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -628,6 +634,7 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m)
 
 static demo_status_t demo_apply_edges(demo_t *demo)
 {
+    assert(demo != NULL && demo->host.input != NULL);
     const input_t *in = demo->host.input;
 
     bool toggle = input_is_pressed(in, DEMO_ACTION_TOGGLE);
@@ -640,10 +647,16 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
+    if (input_is_pressed(in, DEMO_ACTION_SHADOWS)) {
+        demo->filtered_shadows = !demo->filtered_shadows;
+        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
+    }
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
-    if (input_is_pressed(in, DEMO_ACTION_GUST))
+    if (input_is_pressed(in, DEMO_ACTION_GUST)) {
         demo->windsock = windsock_gust(demo->windsock);
+        demo->shadow_notice_s = 0;
+    }
     return DEMO_OK;
 }
 

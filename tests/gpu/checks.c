@@ -8,6 +8,8 @@
 
 #include "gpu.h"
 
+enum { GPU_SHADOW_X = 188, GPU_SHADOW_Y = 90, GPU_MIN_RED_DROP = 4 };
+
 typedef struct {
     const char *name;
     unsigned effect;
@@ -27,6 +29,11 @@ typedef struct {
     size_t width;
     size_t height;
 } gpu_patch_t;
+
+typedef struct {
+    size_t changed;
+    size_t partial;
+} gpu_patch_counts_t;
 
 /* Bottom-left coordinates. The crest patch straddles the terrain silhouette. */
 static const gpu_patch_t GPU_SLOPE = { .x = 65, .y = 63, .width = 28, .height = 12 };
@@ -53,14 +60,15 @@ static bool gpu_report(const char *label, bool passed, size_t count);
 /* Counts unequal RGBA pixels over the active part of the frame. */
 static size_t gpu_changed(const gpu_frame_t *before, const gpu_frame_t *after, size_t count);
 
-/* Counts shadow-acne pixels in the projected subrectangle, scaled with the viewport. */
-static size_t gpu_patch_changes(const game_t *game, gpu_patch_t patch, unsigned divisor);
+/* Measures one projected patch relative to the fully shadowed sample. */
+static gpu_patch_counts_t gpu_measure_patch(const game_t *game, gpu_patch_t patch,
+                                            unsigned divisor, size_t sample);
+
+/* True for a matching receiver whose red channel lies strictly between lit and dark. */
+static bool gpu_is_partial_shadow(const game_t *game, size_t idx, size_t sample);
 
 /* Checks open receivers and the interior and edge of the block's cast shadow. */
 static bool gpu_check_shadow(const game_t *game, unsigned divisor, bool filtered);
-
-/* Counts partially shaded pixels between the lit and fully shadowed reference values. */
-static size_t gpu_partial_shadows(const game_t *game, unsigned divisor, size_t sample);
 
 /* Counts pixels that got brighter under a shadow. Only direct light may be removed. */
 static size_t gpu_brighter_pixels(const game_t *game, size_t count);
@@ -166,52 +174,51 @@ static size_t gpu_changed(const gpu_frame_t *before, const gpu_frame_t *after, s
     return changed;
 }
 
-static size_t gpu_patch_changes(const game_t *game, gpu_patch_t patch, unsigned divisor)
+static gpu_patch_counts_t gpu_measure_patch(const game_t *game, gpu_patch_t patch,
+                                            unsigned divisor, size_t sample)
 {
     assert(game != NULL && divisor > 0);
-    size_t changes = 0;
-    for (size_t y = patch.y / divisor; y < (patch.y + patch.height) / divisor; y++) {
-        for (size_t x = patch.x / divisor; x < (patch.x + patch.width) / divisor; x++) {
+    assert(patch.x + patch.width <= GPU_WIDTH && patch.y + patch.height <= GPU_HEIGHT);
+    gpu_patch_counts_t counts = {0};
+    size_t right = (patch.x + patch.width) / divisor;
+    size_t top = (patch.y + patch.height) / divisor;
+    for (size_t y = patch.y / divisor; y < top; y++) {
+        for (size_t x = patch.x / divisor; x < right; x++) {
             size_t idx = y * (GPU_WIDTH / divisor) + x;
-            if (memcmp(game->baseline.pixels[idx], game->candidate.pixels[idx], GPU_RGBA) != 0)
-                changes++;
+            const uint8_t *before = game->baseline.pixels[idx];
+            const uint8_t *after = game->candidate.pixels[idx];
+            counts.changed += (size_t)(memcmp(before, after, GPU_RGBA) != 0);
+            counts.partial += (size_t)gpu_is_partial_shadow(game, idx, sample);
         }
     }
-    return changes;
+    return counts;
+}
+
+static bool gpu_is_partial_shadow(const game_t *game, size_t idx, size_t sample)
+{
+    assert(game != NULL && sample < GPU_PIXELS && idx < GPU_PIXELS);
+    int32_t lit = game->baseline.pixels[sample][0];
+    int32_t dark = game->candidate.pixels[sample][0];
+    int32_t red = game->candidate.pixels[idx][0];
+    return game->baseline.pixels[idx][0] == lit && red > dark + 1 && red < lit - 1;
 }
 
 static bool gpu_check_shadow(const game_t *game, unsigned divisor, bool filtered)
 {
     assert(game != NULL && divisor > 0);
-    size_t slope = gpu_patch_changes(game, GPU_SLOPE, divisor);
-    size_t crest = gpu_patch_changes(game, GPU_CREST, divisor);
+    size_t sample = (GPU_SHADOW_Y / divisor) * (GPU_WIDTH / divisor) + GPU_SHADOW_X / divisor;
+    size_t slope = gpu_measure_patch(game, GPU_SLOPE, divisor, sample).changed;
+    size_t crest = gpu_measure_patch(game, GPU_CREST, divisor, sample).changed;
+    size_t partial = gpu_measure_patch(game, GPU_EDGE, divisor, sample).partial;
     bool open = gpu_report("open slope changes", slope == 0, slope);
     bool edge = gpu_report("crest changes", crest == 0, crest);
-    size_t sample = (90 / divisor) * (GPU_WIDTH / divisor) + 188 / divisor;
     int32_t drop = game->baseline.pixels[sample][0] - game->candidate.pixels[sample][0];
-    bool shade = gpu_report("cast shadow red drop", drop >= 4, drop > 0 ? (size_t)drop : 0);
-    size_t partial = gpu_partial_shadows(game, divisor, sample);
+    bool shade = gpu_report("cast shadow red drop", drop >= GPU_MIN_RED_DROP,
+                            drop > 0 ? (size_t)drop : 0);
     bool softened = gpu_report("partial shadow pixels", (partial > 0) == filtered, partial);
     size_t brighter = gpu_brighter_pixels(game, GPU_PIXELS / (divisor * divisor));
     bool darkened = gpu_report("pixels brightened by shadows", brighter == 0, brighter);
     return open && edge && shade && softened && darkened;
-}
-
-static size_t gpu_partial_shadows(const game_t *game, unsigned divisor, size_t sample)
-{
-    assert(game != NULL && divisor > 0);
-    int lit = game->baseline.pixels[sample][0];
-    int dark = game->candidate.pixels[sample][0];
-    size_t partial = 0;
-    for (size_t y = GPU_EDGE.y / divisor; y < (GPU_EDGE.y + GPU_EDGE.height) / divisor; y++) {
-        for (size_t x = GPU_EDGE.x / divisor; x < (GPU_EDGE.x + GPU_EDGE.width) / divisor; x++) {
-            size_t idx = y * (GPU_WIDTH / divisor) + x;
-            int red = game->candidate.pixels[idx][0];
-            if (game->baseline.pixels[idx][0] == lit && red > dark + 1 && red < lit - 1)
-                partial++;
-        }
-    }
-    return partial;
 }
 
 static size_t gpu_brighter_pixels(const game_t *game, size_t count)
