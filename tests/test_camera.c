@@ -22,6 +22,8 @@ static const float CAMERA_TEST_TARGET_MPS = 8.0f;
 static const float CAMERA_TEST_STEP_S = 1.0f / 60.0f;
 static const float CAMERA_TEST_EARLY_ALPHA = 0.05f;
 static const float CAMERA_TEST_MIDPOINT = 0.5f;
+/* Seed 42, phase 9/60. Smoothstep weights the next lattice value by 0.06075. */
+static const float CAMERA_TEST_FIRST_SHIFT_M = -0.12076435f;
 static const vec3_t CAMERA_TEST_CLIMB_START = {0, 3, 0};
 static const vec3_t CAMERA_TEST_CLIMB_DELTA = {4, 1, 0};
 static const vec3_t CAMERA_TEST_REVERSE_DELTA = {-16, 0, 0};
@@ -176,6 +178,9 @@ static void test_camera_shake_sample(bool *rotated, bool *shifted, camera_motion
 
 /* Checks the immediate endpoints, untouched simulation and untimed refresh. */
 static void test_camera_refresh(camera_test_rig_t *rig, const nn_ref_t *nodes, uint64_t before);
+
+/* True when both interpolation endpoints of the borrowed eye have exactly the same pose. */
+static bool test_camera_has_matching_endpoints(const scene_node_t *eye);
 
 /* Returns the eye at a fresh wall contact with maximum trauma. */
 static vec3_t test_camera_wall_eye(camera_test_rig_t *rig, vec3_t box);
@@ -685,6 +690,8 @@ static void test_camera_noise(camera_test_rig_t *rig)
     if (!test_camera_noise_sample(rig, CAMERA_TEST_MOTION.seed))
         return;
     camera_motion_t first = rig->camera.motion;
+    test_check(fabsf(first.shift_m - CAMERA_TEST_FIRST_SHIFT_M) < CAMERA_TEST_EPS,
+               "seeded shake uses smoothstep between lattice samples");
     const uint32_t seeds[] = {0, CAMERA_TEST_MOTION.seed};
     for (size_t i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i) {
         if (!test_camera_noise_sample(rig, seeds[i]))
@@ -783,9 +790,7 @@ static void test_camera_refresh(camera_test_rig_t *rig, const nn_ref_t *nodes, u
 {
     assert(rig && nodes);
     scene_node_t *eye = &rig->scene.nodes[rig->eye];
-    test_check(vec_near(eye->previous.position, eye->position, 0) &&
-               vec_near(eye->previous.rotation.imaginary, eye->rotation.imaginary, 0) &&
-               eye->previous.rotation.w == eye->rotation.w,
+    test_check(test_camera_has_matching_endpoints(eye),
                "frame-driven shake updates both pose endpoints");
     mat4_t held = eye->local;
     double trauma = rig->camera.motion.trauma;
@@ -797,6 +802,14 @@ static void test_camera_refresh(camera_test_rig_t *rig, const nn_ref_t *nodes, u
     uint64_t after = 0;
     test_check(replay_hash_nodes(&rig->world, &after, nodes, 2) == REPLAY_OK &&
                before == after, "shake does not change the simulation hash");
+}
+
+static bool test_camera_has_matching_endpoints(const scene_node_t *eye)
+{
+    assert(eye);
+    return vec_near(eye->previous.position, eye->position, 0) &&
+           vec_near(eye->previous.rotation.imaginary, eye->rotation.imaginary, 0) &&
+           eye->previous.rotation.w == eye->rotation.w;
 }
 
 static void test_camera_lag_wall(camera_test_rig_t *rig)
@@ -1137,6 +1150,7 @@ static bool test_camera_is_reset(const camera_motion_t *motion)
 
 static void test_camera_transition(camera_test_rig_t *rig)
 {
+    assert(rig);
     if (!test_check(test_camera_motion_rig(rig, CAMERA_TEST_MOTION.seed), "transition setup"))
         return;
     camera_t *camera = &rig->camera;
@@ -1148,10 +1162,15 @@ static void test_camera_transition(camera_test_rig_t *rig)
                "decay continues while noise is muted");
     camera->cfg.motion.shake_hz = CAMERA_TEST_MOTION.shake_hz;
     test_check(camera_step_chase(camera, &rig->scene, clear, 0) == CAMERA_OK, "shake on");
-    scene_update(&rig->scene);
     size_t target = camera->follow.slot;
+    /* Make the chase-local endpoints distinct from the free camera's world pose. */
+    test_check(scene_set_euler(&rig->scene, target, vec_make(0, 1, 0)) == SCENE_OK,
+               "turn the target");
+    scene_update(&rig->scene);
     mat4_t before = rig->scene.nodes[rig->eye].world;
     test_check(camera_detach(camera, &rig->scene) == CAMERA_OK, "detach while shaken");
+    test_check(test_camera_has_matching_endpoints(&rig->scene.nodes[rig->eye]),
+               "detach updates both pose endpoints");
     scene_update(&rig->scene);
     mat4_t after = rig->scene.nodes[rig->eye].world;
     for (size_t i = 0; i < MAT_FLOATS; ++i)
@@ -1247,6 +1266,9 @@ static void test_camera_display(camera_test_rig_t *rig, scene_t *view)
     if (!test_check(scene_interpolate(&rig->scene, view, 0) == SCENE_OK, "previous wall pose"))
         return;
     camera_obstacles_t obstacles = { .world = &rig->world };
+    camera_t copy = rig->camera;
+    test_check(camera_step_chase(&copy, view, obstacles, 0) == CAMERA_ERR_ARG,
+               "a simulation step rejects the presentation scene paired with the physics world");
     const camera_t *camera = &rig->camera;
     float face = mat_translation(view->nodes[rig->prop].world).x + rig->box.half_m.x +
                  camera->cfg.chase.clearance_m;
