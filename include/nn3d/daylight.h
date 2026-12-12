@@ -47,8 +47,9 @@ typedef struct {
     vec3_t direction;
 } daylight_t;
 
-/* Tilt the daily circle toward -Z at noon. Hours repeat every 24 hours and the sun
- * sets twelve hours after sunrise. Returns zero on nonfinite input or |tilt| >= pi/2. */
+/* Unit direction towards the sun, rising at +X and setting at -X twelve hours later.
+ * Positive tilt leans the arc toward -Z at solar noon. Hours repeat every 24 hours.
+ * The vector API returns zero on nonfinite input or |tilt| >= pi/2. */
 vec3_t daylight_sun(float hour, float sunrise_hour, float tilt_rad);
 
 /* Interpolate a sorted table of finite, nonnegative samples across midnight. Key hours
@@ -59,7 +60,8 @@ daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, fl
 /* Checks a manually supplied sample for a unit sun direction and valid colour parameters. */
 bool daylight_is_valid(const daylight_t *day);
 
-/* Shared sun and shadow factor. Fades to zero at the horizon or with the sun disabled. */
+/* Shared sun and shadow factor for a borrowed sample. Ramps linearly from zero at
+ * direction.y = 0 to one at 0.1. Returns zero for a missing sample or disabled sun. */
 float daylight_visibility(const daylight_t *day);
 
 /* Fog opacity along a segment with the given view depth and endpoint heights. With no

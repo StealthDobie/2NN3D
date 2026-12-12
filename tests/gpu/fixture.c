@@ -94,6 +94,11 @@ void gpu_fixture_deinit(game_t *game)
     game->window = NULL;
 }
 
+shadow_cfg_t gpu_copy_shadow(void)
+{
+    return GPU_ENV.shadow;
+}
+
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor)
 {
     if (out == NULL)

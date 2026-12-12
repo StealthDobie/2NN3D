@@ -17,20 +17,22 @@ enum {
 };
 
 #define GOLDEN_DRIVER "llvmpipe"
+
+/* Keep each capture paired with all of its file names. */
 typedef struct {
+    gpu_day_case_t which;
     const char *reference;
     const char *recording;
     const char *difference;
-} golden_paths_t;
+} golden_case_t;
 
-static const golden_paths_t GOLDEN_SCENE = {
-    "assets/llvmpipe.ppm", "llvmpipe-new.ppm", "llvmpipe-diff.ppm"
-};
-static const golden_paths_t GOLDEN_NOON = {
-    "assets/noon.ppm", "noon-new.ppm", "noon-diff.ppm"
-};
-static const golden_paths_t GOLDEN_MIDNIGHT = {
-    "assets/midnight.ppm", "midnight-new.ppm", "midnight-diff.ppm"
+static const golden_case_t GOLDEN_CASES[] = {
+    {.which = GPU_DAY_OFF, .reference = "assets/llvmpipe.ppm",
+     .recording = "llvmpipe-new.ppm", .difference = "llvmpipe-diff.ppm"},
+    {.which = GPU_DAY_NOON, .reference = "assets/noon.ppm",
+     .recording = "noon-new.ppm", .difference = "noon-diff.ppm"},
+    {.which = GPU_DAY_MIDNIGHT, .reference = "assets/midnight.ppm",
+     .recording = "midnight-new.ppm", .difference = "midnight-diff.ppm"}
 };
 
 /* The checked-in P6 file uses this canonical header and top-down RGB rows. */
@@ -46,9 +48,12 @@ typedef struct {
 /* Identifies the desktop reference driver. An explicit llvmpipe request must be honored. */
 static gpu_status_t golden_detect_driver(bool *out_llvmpipe);
 
-/* Runs the selected file operation with one reusable top-down image. */
+/* Capture the requested case in the fixture's candidate buffer, propagating render errors. */
+static gpu_status_t golden_capture(game_t *game, gpu_day_case_t which);
+
+/* Run the selected file operation with a borrowed top-down image for one captured case. */
 static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe,
-                                   const golden_paths_t *paths);
+                                   const golden_case_t *paths);
 
 /* Writes the capture to a review copy. A non-opaque capture cannot be represented. */
 static gpu_status_t golden_record(golden_image_t *image, const gpu_frame_t *frame,
@@ -81,21 +86,18 @@ gpu_status_t gpu_check_golden(game_t *game)
     gpu_status_t status = golden_detect_driver(&llvmpipe);
     if (status != GPU_OK)
         return status;
-    status = gpu_capture(game, &game->candidate, GPU_SHADOW | GPU_FOG, 1);
-    if (status != GPU_OK)
-        return status;
     golden_image_t *image = malloc(sizeof(*image));
     if (image == NULL)
         return GPU_ERR_ALLOC;
-    status = golden_process(game, image, llvmpipe, &GOLDEN_SCENE);
-    if (status == GPU_OK)
-        status = gpu_day_capture(game, &game->candidate, GPU_DAY_NOON);
-    if (status == GPU_OK)
-        status = golden_process(game, image, llvmpipe, &GOLDEN_NOON);
-    if (status == GPU_OK)
-        status = gpu_day_capture(game, &game->candidate, GPU_DAY_MIDNIGHT);
-    if (status == GPU_OK)
-        status = golden_process(game, image, llvmpipe, &GOLDEN_MIDNIGHT);
+    for (size_t i = 0; i < sizeof(GOLDEN_CASES) / sizeof(GOLDEN_CASES[0]); i++) {
+        const golden_case_t *entry = &GOLDEN_CASES[i];
+        status = golden_capture(game, entry->which);
+        if (status != GPU_OK)
+            break;
+        status = golden_process(game, image, llvmpipe, entry);
+        if (status != GPU_OK)
+            break;
+    }
     free(image);
     return status;
 }
@@ -117,10 +119,18 @@ static gpu_status_t golden_detect_driver(bool *out_llvmpipe)
     return GPU_OK;
 }
 
-static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe,
-                                   const golden_paths_t *paths)
+static gpu_status_t golden_capture(game_t *game, gpu_day_case_t which)
 {
-    assert(game != NULL && image != NULL);
+    assert(game != NULL);
+    if (which == GPU_DAY_OFF)
+        return gpu_capture(game, &game->candidate, GPU_SHADOW | GPU_FOG, 1);
+    return gpu_day_capture(game, &game->candidate, which);
+}
+
+static gpu_status_t golden_process(game_t *game, golden_image_t *image, bool llvmpipe,
+                                   const golden_case_t *paths)
+{
+    assert(game && image && paths);
     if (game->write_golden) {
         if (!llvmpipe) {
             fprintf(stderr, "FAIL recording requires desktop Mesa llvmpipe\n");

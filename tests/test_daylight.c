@@ -8,15 +8,22 @@
 #include "test.h"
 
 static const float DAYLIGHT_TEST_EPS = 1e-5f;
+static const float DAYLIGHT_TEST_HALF_PI = 1.5707963268f;
 
-/* Check a tilted path and continuity through the final key-to-first-key interval. */
+/* Check the unit solar path at the horizon crossings under nonzero tilt. */
+static void test_daylight_sun(void);
+
+/* Check continuity through the final key-to-first-key interval. */
 static void test_daylight_clock(void);
+
+/* Check a negative hour against known colours between two afternoon keys. */
+static void test_daylight_afternoon(void);
+
+/* Check the contract for game-supplied samples, including the fade width. */
+static void test_daylight_visibility(void);
 
 /* A single key supplies the same light throughout the entire day. */
 static void test_daylight_single(void);
-
-/* Check the zero falloff and horizontal limits, plus the exact sloped integral. */
-static void test_daylight_fog(void);
 
 /* Resolve adjacent representable hours at sunrise and across midnight. */
 static void test_daylight_edges(void);
@@ -24,21 +31,46 @@ static void test_daylight_edges(void);
 /* Check invalid table and destination handling without changing the previous result. */
 static void test_daylight_config(void);
 
+/* Reject malformed keys even outside the selected interval. */
+static void test_daylight_keys(void);
+
+/* Check the exact fog integral at known optical depths. */
+static void test_daylight_fog(void);
+
 void test_daylight_run(void)
 {
+    test_daylight_sun();
     test_daylight_clock();
+    test_daylight_afternoon();
+    test_daylight_visibility();
     test_daylight_single();
     test_daylight_edges();
     test_daylight_config();
+    test_daylight_keys();
     test_daylight_fog();
+}
+
+static void test_daylight_sun(void)
+{
+    vec3_t noon = daylight_sun(12, 5, 0.4f);
+    test_check(noon.y > 0 && noon.z < 0 && daylight_sun(0, 5, 0.4f).y < 0, "solar elevations");
+    test_check(fabsf(vec_length(noon) - 1) < DAYLIGHT_TEST_EPS, "tilted sun has unit length");
+    vec3_t sunrise = daylight_sun(5, 5, 0.4f);
+    vec3_t sunset = daylight_sun(17, 5, 0.4f);
+    test_check(sunrise.x == 1 && sunrise.y == 0 && sunrise.z == 0, "sunrise at +X");
+    test_check(sunset.x == -1 && sunset.y == 0 && sunset.z == 0, "sunset at -X");
+    test_check(vec_near(daylight_sun(-12, 5, 0.4f), noon, DAYLIGHT_TEST_EPS), "wrapped sun");
+    test_check(daylight_sun(12, -12, 0).y == 0, "exact sunrise after a full revolution");
+    test_check(vec_length(daylight_sun(12, 6, DAYLIGHT_TEST_HALF_PI)) == 0, "vertical tilt");
+    test_check(vec_length(daylight_sun(12, 6, -DAYLIGHT_TEST_HALF_PI)) == 0, "negative tilt limit");
+    test_check(daylight_sun(12, 6, nextafterf(DAYLIGHT_TEST_HALF_PI, 0)).y > 0,
+               "tilt immediately below the limit");
+    test_check(vec_length(daylight_sun(12, 6, -2)) == 0, "excess negative tilt");
+    test_check(vec_length(daylight_sun(12, 6, 2)) == 0, "excess positive tilt");
 }
 
 static void test_daylight_clock(void)
 {
-    vec3_t noon = daylight_sun(12, 5, 0.4f);
-    test_check(noon.y > 0 && noon.z < 0 && daylight_sun(5, 5, 0.4f).y == 0 &&
-               daylight_sun(0, 5, 0.4f).y < 0, "solar elevations");
-    test_check(vec_near(daylight_sun(-12, 5, 0.4f), noon, DAYLIGHT_TEST_EPS), "wrapped sun");
     daylight_key_t keys[] = {
         {.hour = 2, .colors = {.intensity = 1, .zenith = {0, 1, 1}}},
         {.hour = 22, .colors = {.intensity = 3, .zenith = {1, 0, 1}}}
@@ -55,6 +87,39 @@ static void test_daylight_clock(void)
                vec_near(midnight.colors.zenith, vec_make(0.5f, 0.5f, 1), DAYLIGHT_TEST_EPS) &&
                vec_near(before.colors.zenith, after.colors.zenith, 0.001f), "seamless midnight");
     test_check(daylight_visibility(&midnight) == 0, "no sun at midnight");
+}
+
+static void test_daylight_afternoon(void)
+{
+    const daylight_key_t keys[] = {
+        {.hour = 6, .colors = {.intensity = 1}},
+        {.hour = 12, .colors = {.intensity = 2, .sun = {1, 2, 3}, .horizon = {6, 3, 0},
+                                .falloff_per_m = 0.3f}},
+        {.hour = 18, .colors = {.intensity = 3, .sun = {4, 5, 6}, .horizon = {0, 0, 3},
+                                .falloff_per_m = 0.6f}}
+    };
+    daylight_cfg_t cfg = {.keys = keys, .count = 3, .sunrise_hour = 6};
+    daylight_t day = {0};
+    daylight_status_t status = daylight_sample(&cfg, &day, -8);
+    test_check(status == DAYLIGHT_OK && fabsf(day.colors.intensity - 8.0f / 3) < DAYLIGHT_TEST_EPS,
+               "negative hour selects the interval containing 16 h");
+    test_check(vec_near(day.colors.sun, vec_make(3, 4, 5), DAYLIGHT_TEST_EPS), "sun blend");
+    test_check(vec_near(day.colors.horizon, vec_make(2, 1, 2), DAYLIGHT_TEST_EPS), "horizon blend");
+    test_check(fabsf(day.colors.falloff_per_m - 0.5f) < DAYLIGHT_TEST_EPS, "fog falloff blend");
+}
+
+static void test_daylight_visibility(void)
+{
+    daylight_t day = {.direction = {0, 2, 0}, .colors = {.intensity = 1}};
+    test_check(!daylight_is_valid(&day), "reject non-unit direction");
+    day.direction = vec_make(sqrtf(1 - 0.05f * 0.05f), 0.05f, 0);
+    test_check(daylight_is_valid(&day) && daylight_visibility(&day) == 0.5f,
+               "half strength at elevation sine 0.05");
+    day.colors.intensity = 0;
+    test_check(daylight_is_valid(&day) && daylight_visibility(&day) == 0,
+               "unlit with the sun above the horizon");
+    day.colors.ground.x = -1;
+    test_check(!daylight_is_valid(&day), "reject negative ground colour");
 }
 
 static void test_daylight_single(void)
@@ -131,6 +196,31 @@ static void test_daylight_config(void)
     test_check(day.colors.intensity == 7, "bad configuration preserves sample");
 }
 
+static void test_daylight_keys(void)
+{
+    const daylight_key_t invalid[] = {
+        {.hour = 24}, {.hour = 25}, {.hour = 10}, {.hour = NAN},
+        {.hour = 18, .colors = {.sun = {-1, 0, 0}}},
+        {.hour = 18, .colors = {.horizon = {0, -1, 0}}},
+        {.hour = 18, .colors = {.zenith = {0, 0, -1}}},
+        {.hour = 18, .colors = {.ground = {0, 0, -1}}},
+        {.hour = 18, .colors = {.intensity = -1}},
+        {.hour = 18, .colors = {.falloff_per_m = -1}}
+    };
+    daylight_key_t keys[] = {{.hour = 6}, {.hour = 12}, {.hour = 18}};
+    daylight_cfg_t cfg = {.keys = keys, .count = 3, .sunrise_hour = 6};
+    daylight_t day = {.colors = {.intensity = 7}};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        keys[2] = invalid[i];
+        daylight_status_t status = daylight_sample(&cfg, &day, 8);
+        test_check(status == DAYLIGHT_ERR_ARG && day.colors.intensity == 7,
+                   "invalid unused key rejects the table without changing the result");
+    }
+    keys[0].hour = -1;
+    cfg.count = 1;
+    test_check(daylight_sample(&cfg, &day, 8) == DAYLIGHT_ERR_ARG, "negative key hour");
+}
+
 static void test_daylight_fog(void)
 {
     const daylight_ray_t low_ray = {10, 0, 0};
@@ -138,6 +228,8 @@ static void test_daylight_fog(void)
     float low = daylight_fog(0.1f, 0.02f, low_ray);
     float high = daylight_fog(0.1f, 0.02f, high_ray);
     test_check(low > high && high > 0, "ground is hazier");
+    float dense = daylight_fog(0.2f, 0.02f, low_ray);
+    test_check(fabsf(dense - (1 - expf(-2))) < DAYLIGHT_TEST_EPS, "optical depth two");
     float flat = daylight_fog(0.1f, 0, (daylight_ray_t){10, -10, 50});
     test_check(fabsf(flat - (1 - expf(-1))) < DAYLIGHT_TEST_EPS, "constant density limit");
     float sloped = daylight_fog(0.1f, 0.1f, (daylight_ray_t){10, 0, 10});
@@ -155,6 +247,7 @@ static void test_daylight_fog(void)
     test_check(daylight_fog(FLT_MIN, FLT_MAX, extreme) == 1,
                "extreme finite span saturates without overflow");
     test_check(daylight_fog(1, 1, (daylight_ray_t){0, -85, 0}) == 0, "zero depth");
+    test_check(daylight_fog(1, 1, (daylight_ray_t){.depth_m = -1}) == 0, "negative depth");
     test_check(daylight_fog(1, -1, low_ray) == 0, "negative falloff");
     test_check(daylight_fog(1, 1, (daylight_ray_t){1, 0, NAN}) == 0, "nonfinite endpoint");
 }

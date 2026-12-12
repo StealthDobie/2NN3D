@@ -7,9 +7,9 @@
 #include "nn3d/daylight.h"
 
 static const double DAYLIGHT_HOURS = 24;
-static const double DAYLIGHT_HALF_DAY = 12;
-static const double DAYLIGHT_QUARTERS = 4;
+static const double DAYLIGHT_HALF_DAY = DAYLIGHT_HOURS / 2;
 static const double DAYLIGHT_TAU = 6.2831853071795864769;
+static const double DAYLIGHT_MAX_TILT_RAD = DAYLIGHT_TAU / 4;
 static const float DAYLIGHT_HORIZON_SINE = 0.1f;
 static const float DAYLIGHT_DIRECTION_EPS = 1e-4f;
 /* At optical depth exp(3) opacity already rounds to one in binary32. */
@@ -18,8 +18,17 @@ static const double DAYLIGHT_LOG_OPAQUE = 3;
 /* Reduce a finite time to a signed offset within one day, preserving small negative times. */
 static double daylight_offset(float hour);
 
-/* Locate the first later key in the borrowed table. SIZE_MAX rejects malformed keys. */
-static size_t daylight_next_key(const daylight_cfg_t *cfg, double time);
+/* Reject invalid colours or unordered hours in the borrowed, nonempty table. */
+static daylight_status_t daylight_validate_keys(const daylight_cfg_t *cfg);
+
+/* Find the first later key in a validated table, wrapping to index zero. */
+static size_t daylight_find_next_key(const daylight_cfg_t *cfg, double time);
+
+/* Interpolate on the enclosing interval of the validated circular table. */
+static daylight_colors_t daylight_sample_colors(const daylight_cfg_t *cfg, float hour);
+
+/* Blend a pair of linear daylight palettes at a fraction in [0, 1]. */
+static daylight_colors_t daylight_blend_colors(daylight_colors_t a, daylight_colors_t b, double t);
 
 /* Checks the colour channels for nonnegative finite values. */
 static bool daylight_is_color_valid(vec3_t color);
@@ -35,8 +44,7 @@ static vec3_t daylight_mix(vec3_t a, vec3_t b, double t);
 
 vec3_t daylight_sun(float hour, float sunrise_hour, float tilt_rad)
 {
-    if (!isfinite(hour) || !isfinite(sunrise_hour) ||
-        !(fabs(tilt_rad) < DAYLIGHT_TAU / DAYLIGHT_QUARTERS))
+    if (!isfinite(hour) || !isfinite(sunrise_hour) || !(fabs(tilt_rad) < DAYLIGHT_MAX_TILT_RAD))
         return vec_zero();
     /* Normalising a tiny negative hour to 24 before subtraction can hide a sunrise. */
     double elapsed = daylight_offset(hour) - daylight_offset(sunrise_hour);
@@ -58,32 +66,12 @@ daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, fl
     vec3_t sun = daylight_sun(hour, cfg->sunrise_hour, cfg->tilt_rad);
     if (vec_dot(sun, sun) == 0)
         return DAYLIGHT_ERR_ARG;
-    double time = daylight_offset(hour);
-    if (time < 0)
-        time += DAYLIGHT_HOURS;
-    size_t next = daylight_next_key(cfg, time);
-    if (next == SIZE_MAX)
-        return DAYLIGHT_ERR_ARG;
-    const daylight_key_t *keys = cfg->keys;
-    size_t previous = next == 0 ? cfg->count - 1 : next - 1;
-    double start = keys[previous].hour;
-    double end = keys[next].hour;
-    if (time < start)
-        time += DAYLIGHT_HOURS;
-    if (end <= start)
-        end += DAYLIGHT_HOURS;
-    double t = (time - start) / (end - start);
-    daylight_colors_t a = keys[previous].colors;
-    daylight_colors_t b = keys[next].colors;
-    daylight_colors_t colors = {
-        .zenith = daylight_mix(a.zenith, b.zenith, t),
-        .horizon = daylight_mix(a.horizon, b.horizon, t),
-        .ground = daylight_mix(a.ground, b.ground, t),
-        .sun = daylight_mix(a.sun, b.sun, t),
-        .intensity = daylight_lerp(a.intensity, b.intensity, t),
-        .falloff_per_m = daylight_lerp(a.falloff_per_m, b.falloff_per_m, t)
-    };
+    daylight_status_t status = daylight_validate_keys(cfg);
+    if (status != DAYLIGHT_OK)
+        return status;
+    daylight_colors_t colors = daylight_sample_colors(cfg, hour);
     *out = (daylight_t){.colors = colors, .direction = sun};
+    assert(daylight_is_valid(out));
     return DAYLIGHT_OK;
 }
 
@@ -129,21 +117,63 @@ static double daylight_offset(float hour)
     return fabsf(hour) < DAYLIGHT_HOURS ? hour : fmod(hour, DAYLIGHT_HOURS);
 }
 
-static size_t daylight_next_key(const daylight_cfg_t *cfg, double time)
+static daylight_status_t daylight_validate_keys(const daylight_cfg_t *cfg)
 {
     assert(cfg != NULL && cfg->keys != NULL && cfg->count > 0);
     const daylight_key_t *keys = cfg->keys;
-    size_t next = 0;
     for (size_t i = 0; i < cfg->count; i++) {
         float hour = keys[i].hour;
         if (!(hour >= 0 && hour < DAYLIGHT_HOURS) || (i > 0 && hour <= keys[i - 1].hour))
-            return SIZE_MAX;
+            return DAYLIGHT_ERR_ARG;
         if (!daylight_has_valid_colors(keys[i].colors))
-            return SIZE_MAX;
-        if (hour <= time)
-            next = i + 1;
+            return DAYLIGHT_ERR_ARG;
     }
-    return next == cfg->count ? 0 : next;
+    return DAYLIGHT_OK;
+}
+
+static size_t daylight_find_next_key(const daylight_cfg_t *cfg, double time)
+{
+    assert(cfg && cfg->keys && cfg->count > 0);
+    assert(time >= 0 && time <= DAYLIGHT_HOURS);
+    const daylight_key_t *keys = cfg->keys;
+    for (size_t i = 0; i < cfg->count; i++) {
+        if (keys[i].hour > time)
+            return i;
+    }
+    return 0;
+}
+
+static daylight_colors_t daylight_sample_colors(const daylight_cfg_t *cfg, float hour)
+{
+    assert(cfg && cfg->keys && cfg->count > 0);
+    double time = daylight_offset(hour);
+    if (time < 0)
+        time += DAYLIGHT_HOURS;
+    size_t next = daylight_find_next_key(cfg, time);
+    size_t previous = next == 0 ? cfg->count - 1 : next - 1;
+    const daylight_key_t *keys = cfg->keys;
+    double start = keys[previous].hour;
+    double end = keys[next].hour;
+    if (time < start)
+        time += DAYLIGHT_HOURS;
+    if (end <= start)
+        end += DAYLIGHT_HOURS;
+    assert(end > start);
+    double t = (time - start) / (end - start);
+    return daylight_blend_colors(keys[previous].colors, keys[next].colors, t);
+}
+
+static daylight_colors_t daylight_blend_colors(daylight_colors_t a, daylight_colors_t b, double t)
+{
+    assert(t >= 0 && t <= 1);
+    return (daylight_colors_t){
+        .zenith = daylight_mix(a.zenith, b.zenith, t),
+        .horizon = daylight_mix(a.horizon, b.horizon, t),
+        .ground = daylight_mix(a.ground, b.ground, t),
+        .sun = daylight_mix(a.sun, b.sun, t),
+        .intensity = daylight_lerp(a.intensity, b.intensity, t),
+        .falloff_per_m = daylight_lerp(a.falloff_per_m, b.falloff_per_m, t)
+    };
 }
 
 static bool daylight_is_color_valid(vec3_t color)
