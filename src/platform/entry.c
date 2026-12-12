@@ -43,8 +43,11 @@ _Static_assert(SDL_GAMEPAD_BUTTON_SOUTH == 0, "button numbering");
 _Static_assert(SDL_GAMEPAD_BUTTON_DPAD_RIGHT == INPUT_PAD_RIGHT - INPUT_PAD_SOUTH,
                "direction numbering");
 
-/* Opens the first available controller and samples its current state. */
-static void entry_open_pad(input_t *in, SDL_JoystickID id);
+/* Samples a new connection. On handoff, ignore buttons held before taking control. */
+static void entry_open_pad(input_t *in, SDL_JoystickID id, bool added);
+
+/* A second controller may already have sent its add event while the first was active. */
+static void entry_next_pad(input_t *in, SDL_JoystickID removed);
 
 /* SDL can store the first analog value without sending a motion event. Sample before
  * the frame too. Unchanged values skip the response curve in core. */
@@ -87,7 +90,8 @@ SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 SDL_AppResult SDL_AppIterate(void *appstate)
 {
     game_t *game = appstate;
-    entry_sample_axes(game_input(game));
+    if (entry_pad != NULL)
+        entry_sample_axes(game_input(game));
     game_status_t status = game_frame(game);
 
     input_end_frame(game_input(game));
@@ -170,7 +174,7 @@ static void entry_sample_axes(input_t *in)
         entry_axis(in, i, SDL_GetGamepadAxis(entry_pad, (SDL_GamepadAxis)i));
 }
 
-static void entry_open_pad(input_t *in, SDL_JoystickID id)
+static void entry_open_pad(input_t *in, SDL_JoystickID id, bool added)
 {
     if (entry_pad != NULL || !entry_pad_started)
         return;
@@ -179,10 +183,25 @@ static void entry_open_pad(input_t *in, SDL_JoystickID id)
         return;
     input_clear_pad(in);
     entry_sample_axes(in);
+    if (!added)
+        return;
     for (int i = 0; i <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT; i++) {
         input_feed_pad_button(in, (input_key_t)(INPUT_PAD_SOUTH + i),
                               SDL_GetGamepadButton(entry_pad, (SDL_GamepadButton)i));
     }
+}
+
+static void entry_next_pad(input_t *in, SDL_JoystickID removed)
+{
+    int count = 0;
+    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+    if (ids == NULL)
+        return;
+    for (int i = 0; i < count && entry_pad == NULL; i++) {
+        if (ids[i] != removed)
+            entry_open_pad(in, ids[i], false);
+    }
+    SDL_free(ids);
 }
 
 static SDL_AppResult entry_result(game_status_t status)
@@ -208,13 +227,14 @@ static void entry_feed(input_t *in, const SDL_Event *event)
         entry_feed_key(in, &event->key);
         break;
     case SDL_EVENT_GAMEPAD_ADDED:
-        entry_open_pad(in, event->gdevice.which);
+        entry_open_pad(in, event->gdevice.which, true);
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
         if (entry_selected(event->gdevice.which)) {
             input_clear_pad(in);
             SDL_CloseGamepad(entry_pad);
             entry_pad = NULL;
+            entry_next_pad(in, event->gdevice.which);
         }
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:

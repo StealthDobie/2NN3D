@@ -192,6 +192,15 @@ static void test_input_pad(void)
     input_feed_key(&in, INPUT_KEY_W, false);
     input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_Y, 0.1f);
     test_check(input_axis(&in, 0) == 0.0f && input_axis(&in, 1) == 0.0f, "no raw carry");
+    /* The old pad can disconnect before its press reaches game_frame. A replacement
+     * can then produce a fresh edge on that same button within the same frame. */
+    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
+    input_feed_pad_button(&in, INPUT_PAD_DOWN, true);
+    input_clear_pad(&in);
+    test_check(!input_is_pressed(&in, 3) && !in.held[INPUT_PAD_DOWN] &&
+               !in.pressed[INPUT_PAD_DOWN], "handoff drops pending accept and direction");
+    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
+    test_check(input_is_pressed(&in, 3) && input_axis(&in, 3) == 1, "fresh replacement press");
     map.left_stick.inner = map.left_stick.outer;
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "collapsed range");
     map.left_stick = (input_curve_t){ .exponent = INFINITY };
