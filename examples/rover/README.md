@@ -26,6 +26,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | R | Reset |
 | Esc | Quit |
 
+Use F9 to compare the edges of the rover and distant ridges with MSAA and FXAA.
+Look across the ground at a shallow angle to see the texture detail with ANISO.
+The HUD shows N/A when a mode is unavailable. Press F9 again to return to the
+unfiltered view and clear the label.
+
 F8 shows the vignette even when bloom needs to bypass an 8-bit target. The timing view
 reports the most recent GPU times for bloom, display output and game effects in milliseconds.
 N/A means no measurement is available for that group.

@@ -8,7 +8,10 @@
 
 #include "gpu.h"
 
-enum { GPU_OUTPUT_X = 188, GPU_OUTPUT_Y = 90 };
+enum {
+    GPU_OUTPUT_X = 188,
+    GPU_OUTPUT_Y = 90
+};
 enum {
     GPU_OUTPUT_MID,
     GPU_OUTPUT_DATA,
@@ -72,8 +75,11 @@ static texture_t gpu_output_texture(const game_t *game, const gpu_output_fixture
 /* Confirm that the scene and target switches give the expected display codes. */
 static bool gpu_output_matches(const uint8_t *samples, bool floating);
 
-/* Reject invalid or unrepresentable direct light before starting a draw. */
+/* Reject invalid exposure, tone selectors or unrepresentable light before drawing. */
 static gpu_status_t gpu_output_invalid_light(game_t *game, render_pass_t pass);
+
+/* Refuse an incomplete texel or unknown colour space before allocating a GPU object. */
+static gpu_status_t gpu_output_invalid_texture(void);
 
 gpu_status_t gpu_check_output(game_t *game)
 {
@@ -83,7 +89,10 @@ gpu_status_t gpu_check_output(game_t *game)
     scene_status_t scene = scene_resolve_ref(&game->scene, &fixture.ground, game->ground);
     if (scene != SCENE_OK)
         return GPU_ERR_SCENE;
-    gpu_status_t status = gpu_output_load(&fixture);
+    gpu_status_t status = gpu_output_invalid_texture();
+    if (status != GPU_OK)
+        return status;
+    status = gpu_output_load(&fixture);
     if (status != GPU_OK)
         return status;
     scene_node_t saved = game->scene.nodes[fixture.ground];
@@ -217,12 +226,44 @@ static bool gpu_output_matches(const uint8_t *samples, bool floating)
 static gpu_status_t gpu_output_invalid_light(game_t *game, render_pass_t pass)
 {
     assert(game != NULL);
-    pass.env.sun_color.x = NAN;
-    render_status_t color = render_draw(&game->renderer, &pass);
-    pass.env.sun_color.x = FLT_MAX;
-    pass.env.sun_intensity = GPU_OUTPUT_LIGHTS[GPU_OUTPUT_HIGH].sun;
-    render_status_t overflow = render_draw(&game->renderer, &pass);
-    if (color != RENDER_ERR_ARG || overflow != RENDER_ERR_ARG)
-        return GPU_ERR_RENDER;
+    static const render_env_t invalid[] = {
+        {.sun_color.x = NAN},
+        {.sun_color.x = FLT_MAX, .sun_intensity = 4},
+        {.ambient = -1},
+        {.sky_intensity = INFINITY},
+        {.exposure = -1},
+        {.exposure = NAN},
+        {.tone = (render_tone_t)(RENDER_TONE_NONE + 1)}
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        pass.env = invalid[i];
+        pass.env.light_dir = GPU_OUTPUT_DOWN;
+        render_status_t status = render_draw(&game->renderer, &pass);
+        if (status != RENDER_ERR_ARG || game->renderer.stats.draw_calls != 0)
+            return GPU_ERR_RENDER;
+    }
+    return render_device_is_ok() ? GPU_OK : GPU_ERR_RENDER;
+}
+
+static gpu_status_t gpu_output_invalid_texture(void)
+{
+    static const uint8_t pixel[GPU_RGBA] = {0};
+    static const struct {
+        texture_space_t space;
+        size_t bytes;
+    } invalid[] = {
+        {.space = TEXTURE_SRGB, .bytes = sizeof(pixel) - 1},
+        {.space = (texture_space_t)(TEXTURE_SRGB + 1), .bytes = sizeof(pixel)}
+    };
+    texture_rgba8_t image = {.pixels = pixel, .width_px = 1, .height_px = 1};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        image.bytes = invalid[i].bytes;
+        texture_t texture = texture_empty();
+        texture_status_t status = texture_upload_rgba(&texture, image, invalid[i].space);
+        if (status != TEXTURE_ERR_ARG || texture_is_live(texture)) {
+            texture_deinit(&texture);
+            return GPU_ERR_RENDER;
+        }
+    }
     return render_device_is_ok() ? GPU_OK : GPU_ERR_RENDER;
 }

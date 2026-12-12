@@ -8,7 +8,10 @@
 enum { TEXTURE_CUBE_FACES = 6 };
 
 /* Albedo and skies use TEXTURE_SRGB. Numeric data stays linear. Alpha is always linear. */
-typedef enum { TEXTURE_LINEAR, TEXTURE_SRGB } texture_space_t;
+typedef enum {
+    TEXTURE_LINEAR,
+    TEXTURE_SRGB
+} texture_space_t;
 
 typedef enum {
     TEXTURE_OK = 0,

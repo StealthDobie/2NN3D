@@ -41,7 +41,11 @@ typedef enum {
  * NULL with zero stage_count to bypass game effects. A NULL sky uses the clear colour. Leave
  * draw_colliders false to skip debug lines. Leave both measurement switches off for no timing. */
 
-typedef enum { RENDER_TONE_ACES, RENDER_TONE_AGX, RENDER_TONE_NONE } render_tone_t;
+typedef enum {
+    RENDER_TONE_ACES,
+    RENDER_TONE_AGX,
+    RENDER_TONE_NONE
+} render_tone_t;
 
 /* Scene colours are linear RGB. light_dir points along the incoming sunlight.
  * Use independent nonnegative sun, ambient and sky intensities in relative units.
@@ -76,7 +80,10 @@ typedef struct {
 /* Each stage samples the previous result or the original display-space scene. Divide the
  * viewport dimensions by divisor, rounding up. The final stage must be full resolution.
  * The optional pass.post shorthand appends one full-size stage reading the previous result. */
-typedef enum { RENDER_PREVIOUS, RENDER_DISPLAY } render_input_t;
+typedef enum {
+    RENDER_PREVIOUS,
+    RENDER_DISPLAY
+} render_input_t;
 typedef struct {
     const render_post_t *program;
     render_input_t input;
@@ -236,7 +243,8 @@ void render_post_deinit(render_post_t *post);
 /* Draws the sky when the pass has one, then visible scene meshes, then
  * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * an invalid light or exposure, an unknown tone curve or an uninitialized game post effect.
+ * an invalid light or exposure, an unknown tone curve, bloom strength outside [0, 1],
+ * nonfinite time, an invalid stage list or an uninitialized game post effect.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
