@@ -17,13 +17,19 @@ typedef enum {
 } settings_status_t;
 
 /* Keys are unique ASCII letters, digits, '.', '-' and '_'. "version" is reserved.
- * Supply independent writable value buffers. Capacity includes the terminating zero.
- * An optional pure validator checks a borrowed, terminated value on read and write. */
+ * Define a static const table of rules. An optional pure predicate checks a
+ * borrowed, terminated value on read and write. */
 typedef struct {
     const char *key;
+    bool (*is_valid)(const char *value);
+} settings_rule_t;
+
+/* Pair one rule with an independent writable value buffer. Capacity includes
+ * the terminator. The rule and buffer must outlive the call. */
+typedef struct {
+    const settings_rule_t *rule;
     char *value;
     size_t capacity;
-    bool (*accept)(const char *value);
 } settings_field_t;
 
 /* Borrows the field table and its buffers for each call. A zero count permits NULL
@@ -38,14 +44,14 @@ typedef struct {
  * Start with defaults. Missing keys and an empty file leave them alone. Any error
  * leaves ALL values unchanged and sets line to the first bad line, starting at 1
  * (0 for argument errors). text may be NULL for size zero. Do not overlap inputs. */
-settings_status_t settings_parse(settings_schema_t schema, const char *text, size_t size,
-                                 size_t *line);
+settings_status_t settings_parse(settings_schema_t schema, size_t *line, const char *text,
+                                 size_t size);
 
 /* Write version=1 and one key=value line per field, each followed by LF. UTF-8 values
  * preserve spaces and '=' but cannot contain ASCII control bytes. Output is terminated.
  * On success, written excludes the terminator. On failure no output bytes change.
  * Output storage must be separate from the keys and values. */
-settings_status_t settings_format(settings_schema_t schema, char *out, size_t capacity,
-                                  size_t *written);
+settings_status_t settings_format(settings_schema_t schema, char *out, size_t *written,
+                                  size_t capacity);
 
 #endif /* NN_SETTINGS_H */

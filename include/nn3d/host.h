@@ -9,7 +9,8 @@ typedef enum {
     HOST_OK = 0,
     HOST_ERR_ARG = -1,
     HOST_ERR_LIMIT = -2,
-    HOST_ERR_IO = -3
+    HOST_ERR_IO = -3,
+    HOST_ERR_EXISTS = -4
 } host_status_t;
 
 /* Directory the program was started from, ending in a separator, so a
@@ -33,7 +34,7 @@ host_status_t host_user_path(char *out, size_t capacity, const char *organizatio
 /* Read a complete binary file from a trusted UTF-8 path. A missing or empty file
  * returns HOST_OK with zero bytes. No terminator is added. On I/O or capacity
  * failure, size is zero and the caller must discard any bytes in the buffer. */
-host_status_t host_read_file(const char *path, void *out, size_t capacity, size_t *size);
+host_status_t host_read_file(void *out, size_t *size, size_t capacity, const char *path);
 
 /* Replace a complete file by renaming a closed sibling temporary file. Any
  * failure before replacement leaves the original intact. This is not a power-loss

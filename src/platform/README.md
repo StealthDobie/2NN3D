@@ -9,15 +9,18 @@ Pass stable organisation and application names to [`host_user_path`](../../inclu
 It creates the [SDL preferences directory](https://wiki.libsdl.org/SDL3/SDL_GetPrefPath).
 Use `path_join` to append a game-owned filename. Keep `host_base_path` for shipped assets.
 
-For settings, seed the value buffers in [`settings_field_t`](../../include/nn3d/settings.h)
-with defaults. A borrowed `settings_schema_t` pairs that field table with its count. Pass
-the same schema to `settings_parse` and `settings_format`. Parse the exact byte count from
-`host_read_file`. Missing and empty files keep the defaults. A malformed file reports the
-first bad line and changes no fields. Preserve a file that returns `SETTINGS_ERR_VERSION`
-so a newer build can read it.
+For settings, define a `static const settings_rule_t` table with a key and optional
+validation predicate per entry. Pair each rule with a writable buffer and seed the
+buffers in [`settings_field_t`](../../include/nn3d/settings.h) with defaults.
+A borrowed `settings_schema_t` pairs that field table with its count. Pass
+the same schema to both operations. Read with `host_read_file(text, &bytes, sizeof(text), path)`
+and pass those bytes to `settings_parse(schema, &line, text, bytes)`. Missing and empty files keep
+the defaults. A malformed file reports the first bad line and changes no fields. Preserve
+a file that returns `SETTINGS_ERR_VERSION` so a newer build can read it.
 
-Save the bytes reported by `settings_format` with `host_write_file`. The host closes a
-temporary file beside the destination before replacing it with
+Save the bytes reported by `settings_format(schema, text, &bytes, sizeof(text))` with
+`host_write_file`. The host closes a temporary file beside the destination before
+replacing it with
 [`SDL_RenamePath`](https://wiki.libsdl.org/SDL3/SDL_RenamePath).
 
 **Browser storage is session-only.** Check `host_storage_persistent()` before promising
