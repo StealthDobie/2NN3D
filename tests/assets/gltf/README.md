@@ -19,7 +19,7 @@ python3 examples/rover/tools/gen_assets.py
 [make_fixtures.py](make_fixtures.py) generates three scenes.
 
 - [pair.gltf](pair.gltf) loads `pair.bin` and [four texels.png](four%20texels.png) by relative
-  path. Its mirrored UVs produce a left-handed tangent frame on the first primitive. The
+  path. Its mirrored UVs produce a right-handed tangent frame on the first primitive. The
   second primitive supplies its own tangents.
 - [triangle.gltf](../../fuzz/corpus/gltf/triangle.gltf) embeds its data in URIs. Both
   triangle fixtures use one PNG as base colour, emission, normal and packed material

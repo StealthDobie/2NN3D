@@ -144,17 +144,11 @@ static gpu_status_t lights_check_scene(game_t *game, scene_t *scene)
 static bool lights_set_plane(game_t *game, scene_t *scene, camera_t *camera, size_t *out_plane)
 {
     assert(game != NULL && scene != NULL && camera != NULL && out_plane != NULL);
-    size_t eye = 0;
     size_t plane = 0;
     scene_material_t white = {.tint = {1, 1, 1}};
-    if (scene_init(scene) != SCENE_OK)
+    if (gpu_scene_init(scene, camera, game) != GPU_OK)
         return false;
-    if (camera_init(camera, LIGHTS_CAMERA) != CAMERA_OK)
-        return false;
-    if (scene_add(scene, &eye, NN_NONE) != SCENE_OK)
-        return false;
-    if (scene_capture_ref(scene, &camera->node, eye) != SCENE_OK)
-        return false;
+    camera->cfg = LIGHTS_CAMERA;
     if (scene_add(scene, &plane, NN_NONE) != SCENE_OK)
         return false;
     if (scene_set_drawable(scene, plane, game->block_mesh, game->white) != SCENE_OK)

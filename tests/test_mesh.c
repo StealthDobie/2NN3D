@@ -11,8 +11,7 @@
 enum {
     MESH_TEST_QUAD_VERTICES = 4,
     MESH_TEST_QUAD_INDICES = 6,
-    MESH_TEST_LONG_LINE = 400,
-    MESH_TEST_CASES = 11
+    MESH_TEST_LONG_LINE = 400
 };
 
 static const char MESH_TEST_HEADER[] =
@@ -29,7 +28,7 @@ typedef struct {
     const char *name;
 } mesh_case_t;
 
-static const mesh_case_t MESH_TEST_CASE_TABLE[MESH_TEST_CASES] = {
+static const mesh_case_t MESH_TEST_CASE_TABLE[] = {
     { "nn3d_test_quad.obj", "f 1/1/1 2/2/1 3/3/1 4/4/1\n", MESH_OK, "quad parses" },
     { "nn3d_test_ngon.obj", "f 1/1/1 2/2/1 3/3/1 4/4/1 5/1/1\n", MESH_ERR_PARSE,
       "five corners are rejected, not truncated" },
@@ -41,6 +40,8 @@ static const mesh_case_t MESH_TEST_CASE_TABLE[MESH_TEST_CASES] = {
     { "degenerate.obj", "f 1 1 1\n", MESH_ERR_PARSE, "cannot generate degenerate normal" },
     { "bad_position.obj", "f 1 2 9\n", MESH_ERR_PARSE, "missing position for flat face" },
     { "bad_normal.obj", "f 1//2 2//1 3//1\n", MESH_ERR_PARSE, "missing explicit normal" },
+    { "zero_normal.obj", "vn 0 0 0\nf 1//2 2//2 3//2\n", MESH_ERR_PARSE,
+      "zero authored normal cannot define a tangent frame" },
     { "bad_uv.obj", "f 1/5 2 3\n", MESH_ERR_PARSE, "missing explicit UV" },
     { "nn3d_test_empty.obj", "", MESH_ERR_PARSE, "a file with no face is rejected" }
 };
@@ -80,7 +81,7 @@ static void test_mesh_check_quad(mesh_cpu_t *cpu, float width);
 static void test_mesh_tangents(void);
 
 /* A singular UV face contributes nothing. Isolated vertices get perpendiculars. */
-static void test_mesh_degenerate_uv(void);
+static void test_mesh_degenerate_uv(mesh_cpu_t *cpu);
 
 /* Failures must leave the caller's tangent buffer alone. */
 static void test_mesh_tangent_errors(void);
@@ -100,7 +101,6 @@ void test_mesh_run(const char *dir)
     test_mesh_buffer();
     test_mesh_buffer_limits();
     test_mesh_tangents();
-    test_mesh_degenerate_uv();
     test_mesh_tangent_errors();
 }
 
@@ -121,7 +121,8 @@ static mesh_status_t test_mesh_parse(mesh_cpu_t *out_cpu, const char *dir, const
 
 static void test_mesh_cases(const char *dir)
 {
-    for (size_t idx = 0; idx < (size_t)MESH_TEST_CASES; idx++) {
+    size_t count = sizeof(MESH_TEST_CASE_TABLE) / sizeof(MESH_TEST_CASE_TABLE[0]);
+    for (size_t idx = 0; idx < count; idx++) {
         mesh_case_t item = MESH_TEST_CASE_TABLE[idx];
         mesh_cpu_t cpu = { .vertices = NULL, .indices = NULL };
 
@@ -275,6 +276,7 @@ static void test_mesh_tangents(void)
     const float widths[] = {1, -1, FLT_MIN};
     for (size_t j = 0; j < sizeof(widths) / sizeof(widths[0]); j++)
         test_mesh_check_quad(&cpu, widths[j]);
+    test_mesh_degenerate_uv(&cpu);
 }
 
 static void test_mesh_check_quad(mesh_cpu_t *cpu, float width)
@@ -292,30 +294,32 @@ static void test_mesh_check_quad(mesh_cpu_t *cpu, float width)
     }
 }
 
-static void test_mesh_degenerate_uv(void)
+static void test_mesh_degenerate_uv(mesh_cpu_t *cpu)
 {
-    mesh_vertex_t vertices[] = {
-        {.nx = 1, .nz = 1}, {.px = 1, .nx = 1, .nz = 1, .u = 1},
-        {.px = 1, .py = 1, .nx = 1, .nz = 1, .u = 1, .v = 1}, {.py = 1, .ny = 1}
-    };
-    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    mesh_cpu_t cpu = {
-        .vertices = vertices, .indices = indices,
-        .vertex_count = MESH_TEST_QUAD_VERTICES, .index_count = MESH_TEST_QUAD_INDICES
-    };
-    const float epsilon = 1e-6f;
-    if (!test_check(mesh_cpu_tangents(&cpu) == MESH_OK,
-                    "singular UV face beside valid face"))
+    mesh_vertex_t *vertices = cpu->vertices;
+    for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; i++)
+        vertices[i].nx = 1;
+    /* The second face (0,2,3) is collinear in UVs up to float rounding. */
+    vertices[0].u = 0.1f;
+    vertices[0].v = 0.1f;
+    vertices[1].u = 0.2f;
+    vertices[1].v = 0.1f;
+    vertices[2].u = 0.2f;
+    vertices[2].v = 0.3f;
+    vertices[3].u = 0.3f;
+    vertices[3].v = 0.5f;
+    if (!test_check(mesh_cpu_tangents(cpu) == MESH_OK, "singular face beside valid face"))
         return;
-    test_check(vertices[0].tangent.x > 0 && vertices[0].tangent.z < 0 &&
-               vertices[0].tangent.w == 1,
-               "shared vertex keeps the valid face direction");
-    for (size_t i = 0; i < cpu.vertex_count; i++) {
-        vec3_t n = vec_make(vertices[i].nx, vertices[i].ny, vertices[i].nz);
-        vec3_t t = vec_make(vertices[i].tangent.x, vertices[i].tangent.y,
-                             vertices[i].tangent.z);
-        test_check(fabsf(vec_dot(n, t)) < epsilon, "tangent perpendicular to nonunit normal");
-        test_check(fabsf(vec_length(t) - 1) < epsilon && fabsf(vertices[i].tangent.w) == 1,
+    mesh_tangent_t shared = vertices[0].tangent;
+    vec3_t direction = vec_make(shared.x, shared.y, shared.z);
+    test_check(test_near_vec(direction, vec_normalize(vec_make(1, 0, -1))) && shared.w == 1,
+               "singular UVs contribute nothing at shared vertex");
+    for (size_t i = 0; i < cpu->vertex_count; i++) {
+        vec3_t normal = vec_make(vertices[i].nx, vertices[i].ny, vertices[i].nz);
+        mesh_tangent_t frame = vertices[i].tangent;
+        vec3_t tangent = vec_make(frame.x, frame.y, frame.z);
+        test_check(test_near(vec_dot(normal, tangent), 0), "perpendicular to nonunit normal");
+        test_check(test_near(vec_length(tangent), 1) && fabsf(frame.w) == 1,
                    "finite unit tangent and sign on singular UVs");
     }
 }
@@ -330,6 +334,9 @@ static void test_mesh_tangent_errors(void)
     };
     vertices[0].tangent.w = 7;
     test_check(mesh_cpu_tangents(NULL) == MESH_ERR_ARG, "missing tangent arguments");
+    cpu.vertices = NULL;
+    test_check(mesh_cpu_tangents(&cpu) == MESH_ERR_ARG, "missing vertex buffer");
+    cpu.vertices = vertices;
     cpu.index_count = SIZE_MAX;
     test_check(mesh_cpu_tangents(&cpu) == MESH_ERR_LIMIT, "impossible index array");
     cpu.index_count = 2;
@@ -341,6 +348,9 @@ static void test_mesh_tangent_errors(void)
     vertices[2].u = NAN;
     test_check(mesh_cpu_tangents(&cpu) == MESH_ERR_ARG, "nonfinite tangent input");
     vertices[2].u = 0;
+    vertices[2].v = NAN;
+    test_check(mesh_cpu_tangents(&cpu) == MESH_ERR_ARG, "nonfinite V coordinate");
+    vertices[2].v = 0;
     vertices[2].nz = 0;
     test_check(mesh_cpu_tangents(&cpu) == MESH_ERR_ARG, "zero normal");
     test_check(vertices[0].tangent.w == 7, "tangent output unchanged on failure");

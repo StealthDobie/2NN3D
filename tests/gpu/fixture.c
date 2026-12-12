@@ -55,6 +55,65 @@ static gpu_status_t gpu_add_ground(game_t *game);
 /* Places a free camera looking at the block from above the near end of the slope. */
 static gpu_status_t gpu_place_camera(game_t *game);
 
+gpu_status_t gpu_scene_init(scene_t *scene, camera_t *camera, const game_t *game)
+{
+    if (!scene || !camera || !game)
+        return GPU_ERR_ARG;
+    *camera = game->camera;
+    size_t eye = NN_NONE;
+    if (scene_init(scene) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_add(scene, &eye, NN_NONE) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_capture_ref(scene, &camera->node, eye) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    return GPU_OK;
+}
+
+gpu_status_t gpu_quad_init(gpu_quad_t *quad, const game_t *game, vec3_t shape)
+{
+    if (!quad || !game)
+        return GPU_ERR_ARG;
+    gpu_status_t status = gpu_quad_upload(&quad->mesh, shape, false, false);
+    if (status != GPU_OK)
+        return status;
+    scene_t *scene = &quad->scene;
+    status = gpu_scene_init(scene, &quad->camera, game);
+    if (status != GPU_OK)
+        return status;
+    if (scene_add(scene, &quad->surface, NN_NONE) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_set_drawable(scene, quad->surface, quad->mesh, game->white) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    return GPU_OK;
+}
+
+gpu_status_t gpu_quad_upload(mesh_t *out, vec3_t shape, bool mirror_u, bool reverse)
+{
+    if (!out || !(shape.x > 0 && shape.y > 0 && shape.z < 0))
+        return GPU_ERR_ARG;
+    float left = mirror_u ? 1 : 0;
+    float right = 1 - left;
+    mesh_vertex_t vertices[] = {
+        {.px = -shape.x, .py = -shape.y, .pz = shape.z, .nz = 1, .u = left},
+        {.px =  shape.x, .py = -shape.y, .pz = shape.z, .nz = 1, .u = right},
+        {.px =  shape.x, .py =  shape.y, .pz = shape.z, .nz = 1, .u = right, .v = 1},
+        {.px = -shape.x, .py =  shape.y, .pz = shape.z, .nz = 1, .u = left, .v = 1}
+    };
+    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    uint32_t reversed[] = {0, 2, 1, 0, 3, 2};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
+        .indices = reverse ? reversed : indices,
+        .index_count = sizeof(indices) / sizeof(indices[0])
+    };
+    if (mesh_cpu_tangents(&cpu) != MESH_OK)
+        return GPU_ERR_ASSET;
+    mesh_status_t status = mesh_upload(out, &cpu);
+    return status == MESH_OK ? GPU_OK : GPU_ERR_ASSET;
+}
+
 gpu_status_t gpu_fixture_init(game_t *game)
 {
     if (game == NULL)
@@ -111,6 +170,26 @@ gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsig
     return GPU_OK;
 }
 
+gpu_status_t gpu_read_pass(renderer_t *renderer, gpu_frame_t *out, const render_pass_t *pass)
+{
+    if (renderer == NULL || out == NULL || pass == NULL)
+        return GPU_ERR_ARG;
+    if (pass->width_px > GPU_WIDTH || pass->height_px > GPU_HEIGHT)
+        return GPU_ERR_ARG;
+    render_status_t status = render_draw(renderer, pass);
+    if (status != RENDER_OK)
+        return GPU_ERR_RENDER;
+    status = render_read_rgba(out->pixels[0], pass->width_px, pass->height_px);
+    bool clean = render_device_is_ok();
+    return status == RENDER_OK && clean ? GPU_OK : GPU_ERR_RENDER;
+}
+
+size_t gpu_count_msaa_objects(render_msaa_t target)
+{
+    size_t color = render_device_count_objects(0, target.framebuffer, target.color);
+    return color + render_device_count_objects(0, 0, target.depth);
+}
+
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
 {
     if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
@@ -151,7 +230,7 @@ static gpu_status_t gpu_load_assets(game_t *game)
 {
     assert(game != NULL);
     char path[PATH_BYTES] = {0};
-    gpu_status_t status = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
+    gpu_status_t status = gpu_asset_path(path, sizeof(path), GPU_WHITE_IMAGE);
     if (status != GPU_OK)
         return status;
     texture_status_t load = texture_load_2d(&game->white, path, TEXTURE_SRGB);

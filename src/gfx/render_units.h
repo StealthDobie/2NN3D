@@ -8,7 +8,9 @@ enum {
     RENDER_UNIT_NORMAL = 2,
     RENDER_UNIT_PACKED = 3,
     RENDER_UNIT_EMISSIVE = 4,
-    RENDER_UNIT_SCENE = RENDER_UNIT_ALBEDO
+    /* Fullscreen passes reuse both units after the last mesh has been drawn. */
+    RENDER_UNIT_SCENE = RENDER_UNIT_ALBEDO,
+    RENDER_UNIT_DETAIL = RENDER_UNIT_SHADOW
 };
 
 #endif /* NN_RENDER_UNITS_H */

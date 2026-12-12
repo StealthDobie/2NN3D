@@ -14,11 +14,7 @@
 #include "render_post.h"
 #include "render_units.h"
 
-enum {
-    RENDER_POST_TRIANGLE_VERTICES = 3,
-    RENDER_DETAIL_UNIT = 1,
-    RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS
-};
+enum { RENDER_POST_TRIANGLE_VERTICES = 3 };
 
 /* The oversized triangle covers the viewport without an internal diagonal. */
 static const char RENDER_POST_VERTEX[] =
@@ -219,6 +215,8 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
     render_status_t status = render_post_prepare_scene(renderer, pass);
+    if (status == RENDER_OK && pass->fxaa)
+        status = render_fxaa_prepare(renderer);
     if (status == RENDER_OK)
         status = render_prepare_targets(renderer, pass);
     if (status == RENDER_OK)
@@ -243,7 +241,8 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
     GLuint scene = renderer->scene_target.color;
     size_t next = 0;
     /* Only a complete bloom pyramid puts float targets first in the active chain. */
-    if (renderer->pool_used && renderer->pool[0].floating) {
+    renderer->stats.bloom_active = renderer->pool_used && renderer->pool[0].floating;
+    if (renderer->stats.bloom_active) {
         scene = render_draw_bloom(renderer, pass->env.bloom_strength);
         next = RENDER_BLOOM_STAGES;
     }
@@ -368,9 +367,10 @@ static render_status_t render_prepare_targets(renderer_t *renderer, const render
     }
     if (game && pass->fxaa)
         requests[count++] = render_plan_target(pass, 1, false);
+    const render_stage_t *stages = pass->stages;
     for (size_t i = 0; i < pass->stage_count; i++) {
         if (i + 1 < pass->stage_count || pass->post != NULL)
-            requests[count++] = render_plan_target(pass, pass->stages[i].divisor, false);
+            requests[count++] = render_plan_target(pass, stages[i].divisor, false);
     }
     return render_fit_pool(renderer, pass, requests, count);
 }
@@ -510,10 +510,10 @@ static GLuint render_draw_bloom(renderer_t *renderer, float strength)
         source = renderer->pool[i].color;
     }
     render_bind_program(renderer, renderer->upsample.shader);
-    glUniform1i(renderer->detail_sampler, RENDER_DETAIL_UNIT);
+    glUniform1i(renderer->detail_sampler, RENDER_UNIT_DETAIL);
     for (size_t i = RENDER_BLOOM_LEVELS; i < RENDER_BLOOM_STAGES; i++)
         source = render_upscale_level(renderer, source, i, strength);
-    glActiveTexture(GL_TEXTURE0 + RENDER_DETAIL_UNIT);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
     render_bind_texture(renderer, GL_TEXTURE_2D, 0);
     if (timing)
         render_timer_end(&renderer->stage_timers[PERF_BLOOM]);
@@ -531,7 +531,7 @@ static GLuint render_upscale_level(renderer_t *renderer, GLuint source, size_t i
     float levels = (float)(RENDER_BLOOM_LEVELS - level);
     glUniform1f(renderer->blend_weight, level ? levels / (levels + 1) : strength);
     render_bind_destination(&renderer->pool[index]);
-    glActiveTexture(GL_TEXTURE0 + RENDER_DETAIL_UNIT);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
     render_bind_texture(renderer, GL_TEXTURE_2D, detail);
     render_post_draw_triangle(renderer, &renderer->upsample, source);
     return renderer->pool[index].color;
@@ -606,8 +606,10 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
 static render_stage_t render_choose_stage(const render_pass_t *pass, size_t index)
 {
     assert(pass != NULL && index < render_count_stages(pass));
-    if (index < pass->stage_count)
-        return pass->stages[index];
+    if (index < pass->stage_count) {
+        const render_stage_t *stages = pass->stages;
+        return stages[index];
+    }
     return (render_stage_t){.program = pass->post, .input = RENDER_PREVIOUS, .divisor = 1};
 }
 
@@ -631,6 +633,7 @@ static void render_post_draw_triangle(renderer_t *renderer, const render_post_t 
 
 static size_t render_count_objects(const render_target_t *target)
 {
+    assert(target != NULL);
     size_t names = target->framebuffer != 0;
     names += target->color != 0;
     names += target->depth != 0;

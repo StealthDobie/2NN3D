@@ -13,6 +13,7 @@ add_executable(nn3d_core_test
     test_perf.c
     test_hud.c
     test_shadow.c
+    test_render_samples.c
     test_color.c
     test_light.c
     test_frame.c

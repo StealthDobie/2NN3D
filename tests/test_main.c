@@ -70,6 +70,7 @@ int main(int argc, char **argv)
     test_perf_run();
     test_hud_run();
     test_shadow_run();
+    test_render_samples_run();
     test_color_run();
     test_light_run();
     test_frame_run();

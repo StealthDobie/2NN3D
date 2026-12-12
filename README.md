@@ -146,7 +146,9 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
-generates missing ones with `mesh_cpu_tangents`. Maps require untransformed `TEXCOORD_0`.
+generates missing ones from UVs, accounting for the top-first image origin. Read
+the frame from each vertex's `tangent` field. Each `gltf_mesh_t.maps` entry records an
+image index and its colour space. Maps require untransformed `TEXCOORD_0`.
 Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
 (blue) use linear data. Each image uploads once per encoding, even when several materials
 share it. The glTF defaults for both roughness and metallic are one. Skins, animations,

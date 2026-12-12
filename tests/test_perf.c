@@ -13,10 +13,12 @@ enum { TEST_MS = 1000000, TEST_WINDOW = 100, TEST_OVERLAY_VERTS = 8192 };
 enum {
     TEST_PERF_BASE_ROWS = 4,
     TEST_PERF_SAMPLE_ROWS = TEST_PERF_BASE_ROWS + 1,
+    TEST_PERF_PARTIAL_CELLS = 255,
     TEST_PERF_HOLD = 2,
     TEST_PERF_INTERVAL_S = 3
 };
 static const double TEST_PERF_ERROR_SCALE = 1024.0;
+static const uint64_t TEST_PERF_LONG_FRAME_NS = UINT64_C(1000000000000000000);
 
 typedef struct {
     prediction_buffer_t server;
@@ -52,6 +54,9 @@ static void test_perf_overlay(void);
 static void test_perf_all_rows(const perf_summary_t *summary, const char *const *rows,
                                size_t count);
 
+/* A later short row cannot turn an earlier overflow into a successful partial overlay. */
+static void test_perf_partial_overlay(void);
+
 /* Checks the optional prediction row across successive client and server samples. */
 static void test_perf_prediction(void);
 
@@ -79,6 +84,7 @@ void test_perf_run(void)
     test_perf_wrap();
     test_perf_scopes();
     test_perf_overlay();
+    test_perf_partial_overlay();
     test_perf_prediction();
 }
 
@@ -207,10 +213,36 @@ static void test_perf_all_rows(const perf_summary_t *summary, const char *const 
     const perf_render_t *draw = &summary->latest.render;
     const char *expected = all[count - 1];
     size_t length = strlen(expected);
+    status = perf_format_stages(NULL, 0, draw);
+    test_check(status == PERF_ERR_ARG, "reject a missing stage text buffer");
+    status = perf_format_stages(text, sizeof(text), NULL);
+    test_check(status == PERF_ERR_ARG, "reject missing stage measurements");
+    memset(text, '!', sizeof(text));
     status = perf_format_stages(text, length, draw);
-    test_check(status == PERF_ERR_CAPACITY && text[0] == 0, "row needs a terminator");
+    test_check(status == PERF_ERR_CAPACITY && text[0] == '!', "row needs a terminator");
     status = perf_format_stages(text, length + 1, draw);
-    test_check(status == PERF_OK && strcmp(text, expected) == 0, "standalone stage row");
+    test_check(status == PERF_OK && memcmp(text, expected, length + 1) == 0,
+               "standalone stage row includes its terminator");
+}
+
+static void test_perf_partial_overlay(void)
+{
+    /* A long tail and a high frame rate overflow the first three rows. Their labels
+     * still leave room for the short draw counts if the loop keeps going. */
+    perf_summary_t stats = {
+        .mean_ns = 1, .p99_ns = TEST_PERF_LONG_FRAME_NS,
+        .latest = {
+            .total_ns = TEST_PERF_LONG_FRAME_NS, .render = {.draw_calls = 1, .triangles = 1}
+        }
+    };
+    hud_batch_t batch = {
+        .vertices = test_perf_vertices, .count = 1,
+        .capacity = 1 + TEST_PERF_PARTIAL_CELLS * HUD_RECT_VERTICES
+    };
+    hud_text_style_t style = {.pixel_size = 1};
+    perf_status_t status = perf_build_overlay(&batch, &stats, style);
+    test_check(status == PERF_ERR_CAPACITY && batch.count == 1,
+               "first failed overlay row stops shorter later rows");
 }
 
 static void test_perf_prediction(void)

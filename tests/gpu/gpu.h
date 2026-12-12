@@ -29,6 +29,8 @@ enum {
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
 
+#define GPU_WHITE_IMAGE "assets/white.ppm"
+
 typedef enum {
     GPU_OK = 0,
     GPU_ERR_ARG,
@@ -45,6 +47,25 @@ typedef enum {
 typedef struct {
     uint8_t pixels[GPU_PIXELS][GPU_RGBA]; /* Bottom row first, as read from GL. */
 } gpu_frame_t;
+
+typedef struct {
+    scene_t scene;
+    camera_t camera;
+    size_t surface;
+    mesh_t mesh;
+} gpu_quad_t;
+
+/* Start a caller-owned scene with the borrowed game's camera at the origin.
+ * Supply live pointers. A scene setup failure returns GPU_ERR_SCENE. */
+gpu_status_t gpu_scene_init(scene_t *scene, camera_t *camera, const game_t *game);
+
+/* Build a white quad at z with half extents (x, y), using the borrowed game's lens.
+ * Release quad->mesh with mesh_deinit even after partial initialization. */
+gpu_status_t gpu_quad_init(gpu_quad_t *quad, const game_t *game, vec3_t shape);
+
+/* Upload a quad with optional mirrored U or reversed winding for an X reflection.
+ * The caller owns the resulting mesh. Invalid dimensions return GPU_ERR_ARG. */
+gpu_status_t gpu_quad_upload(mesh_t *out, vec3_t shape, bool mirror_u, bool reverse);
 
 struct game {
     window_t *window;
@@ -81,6 +102,13 @@ void gpu_fixture_deinit(game_t *game);
 /* Captures the selected effects into caller storage. divisor 1 is the full reference size,
  * 2 exercises a smaller post target. Pixels are tightly packed at the selected resolution. */
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor);
+
+/* Draw into borrowed frame storage. Reject missing arguments or an oversized pass.
+ * Returns GPU_ERR_RENDER on draw, readback or device failure. */
+gpu_status_t gpu_read_pass(renderer_t *renderer, gpu_frame_t *out, const render_pass_t *pass);
+
+/* Count actual live objects for a saved multisample target before names can be reused. */
+size_t gpu_count_msaa_objects(render_msaa_t target);
 
 /* Draws the same fixed view as gpu_capture, without a synchronous readback. */
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);

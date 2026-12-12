@@ -28,20 +28,23 @@ typedef struct {
     size_t images;
 } gltf_info_t;
 
-typedef struct {
-    vec3_t direction;
-    float sign;
-} gltf_tangent_t;
+typedef enum {
+    GLTF_MAP_BASE_COLOR,
+    GLTF_MAP_METALLIC_ROUGHNESS,
+    GLTF_MAP_NORMAL,
+    GLTF_MAP_EMISSIVE,
+    GLTF_MAP_COUNT
+} gltf_map_kind_t;
 
 typedef struct {
-    mesh_cpu_t cpu;
-    gltf_tangent_t *tangents; /* One tangent per vertex when supplied or generated from UVs. */
+    size_t image; /* Asset image index, or NN_NONE when absent. */
+    texture_space_t space; /* sRGB for colour, linear for packed data or normals. */
+} gltf_map_t;
+
+typedef struct {
+    mesh_cpu_t cpu; /* Each vertex holds its authored or generated tangent frame. */
     scene_material_t material;
-    /* Image indices into the asset, or NN_NONE for an absent texture. */
-    size_t image; /* Base colour, sRGB. */
-    size_t metallic_roughness_image; /* Linear, G roughness and B metallic. */
-    size_t normal_image; /* Linear tangent space. */
-    size_t emissive_image; /* sRGB. */
+    gltf_map_t maps[GLTF_MAP_COUNT];
 } gltf_mesh_t;
 
 typedef struct {

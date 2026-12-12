@@ -5,8 +5,21 @@
 #include <stdlib.h>
 
 #include "gltf_import.h"
+#include "scene_material.h"
 
 enum { GLTF_UV = 2, GLTF_BLUE = 2 };
+
+/* glTF defaults to a fully rough white metal when a primitive omits its material. */
+static const cgltf_material GLTF_DEFAULT_MATERIAL = {
+    .pbr_metallic_roughness = {
+        .base_color_factor = {1, 1, 1, 1}, .metallic_factor = 1, .roughness_factor = 1
+    }
+};
+
+typedef struct {
+    const cgltf_texture_view *view;
+    texture_space_t space;
+} gltf_map_source_t;
 
 typedef struct {
     const cgltf_accessor *position;
@@ -29,17 +42,17 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
 
 /* Resolve the borrowed opaque material or the glTF default for an absent material. */
 static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *material,
-                                        const cgltf_data *data);
+                                        const cgltf_data *data, bool has_uv);
+
+/* Validate the borrowed material factors before conversion. */
+static bool gltf_is_material_valid(const cgltf_material *material);
 
 /* Require each component of a borrowed glTF factor to be finite in [0, 1]. */
 static bool gltf_is_factor_valid(const float *values, size_t count);
 
-/* Resolve one optional texture view. Only untransformed TEXCOORD_0 is supported. */
-static gltf_status_t gltf_read_map(size_t *out, const cgltf_texture_view *view,
-                                   const cgltf_data *data);
-
-/* True if any map needs vertex UVs. The imported primitive is borrowed. */
-static bool gltf_has_maps(const gltf_mesh_t *mesh);
+/* Fill borrowed map slots. Reject missing UVs, transformed maps or extra UV sets. */
+static gltf_status_t gltf_read_maps(gltf_mesh_t *out, const cgltf_material *material,
+                                    const cgltf_data *data, bool has_uv);
 
 /* Verifies each requested vertex attribute's shape before decoding. */
 static gltf_status_t gltf_check_channels(const gltf_channels_t *channels);
@@ -116,14 +129,12 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
         .tangent = cgltf_find_accessor(part, cgltf_attribute_type_tangent, 0),
         .indices = part->indices
     };
-    gltf_status_t status = gltf_read_material(out, part->material, data);
+    gltf_status_t status = gltf_read_material(out, part->material, data, channels.uv != NULL);
     if (status != GLTF_OK)
         return status;
     status = gltf_check_channels(&channels);
     if (status != GLTF_OK)
         return status;
-    if (!channels.uv && gltf_has_maps(out))
-        return GLTF_ERR_FORMAT;
     status = gltf_reserve_geometry(out, remaining, &channels);
     if (status != GLTF_OK)
         return status;
@@ -134,69 +145,70 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
 }
 
 static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *material,
-                                        const cgltf_data *data)
+                                        const cgltf_data *data, bool has_uv)
 {
     assert(out && data);
-    out->image = NN_NONE;
-    out->normal_image = NN_NONE;
-    out->metallic_roughness_image = NN_NONE;
-    out->emissive_image = NN_NONE;
-    out->material = scene_material_default();
-    /* glTF defaults to a fully rough metal, including primitives with no material. */
-    out->material.metallic = 1;
-    out->material.emissive_strength = 1;
     if (!material)
-        return GLTF_OK;
+        material = &GLTF_DEFAULT_MATERIAL;
     if (material->alpha_mode != cgltf_alpha_mode_opaque)
         return GLTF_ERR_UNSUPPORTED;
+    if (!gltf_is_material_valid(material))
+        return GLTF_ERR_FORMAT;
     const cgltf_pbr_metallic_roughness *base = &material->pbr_metallic_roughness;
     const float *color = base->base_color_factor;
     const float *emission = material->emissive_factor;
-    if (!gltf_is_factor_valid(color, GLTF_RGBA) || !gltf_is_factor_valid(emission, GLTF_XYZ) ||
-        !gltf_is_factor_valid(&base->metallic_factor, 1) ||
-        !gltf_is_factor_valid(&base->roughness_factor, 1) ||
-        !isfinite(material->normal_texture.scale))
-        return GLTF_ERR_FORMAT;
+    out->material = scene_material_default();
     out->material.tint = vec_make(color[0], color[1], color[GLTF_BLUE]);
     out->material.metallic = base->metallic_factor;
     out->material.roughness = base->roughness_factor;
     out->material.emissive = vec_make(emission[0], emission[1], emission[GLTF_BLUE]);
+    out->material.emissive_strength = 1;
     if (material->normal_texture.texture)
         out->material.normal_scale = material->normal_texture.scale;
-    GLTF_TRY(gltf_read_map(&out->image, &base->base_color_texture, data));
-    GLTF_TRY(gltf_read_map(&out->normal_image, &material->normal_texture, data));
-    GLTF_TRY(gltf_read_map(&out->metallic_roughness_image,
-                           &base->metallic_roughness_texture, data));
-    return gltf_read_map(&out->emissive_image, &material->emissive_texture, data);
+    return gltf_read_maps(out, material, data, has_uv);
+}
+
+static bool gltf_is_material_valid(const cgltf_material *material)
+{
+    assert(material);
+    const cgltf_pbr_metallic_roughness *base = &material->pbr_metallic_roughness;
+    return gltf_is_factor_valid(base->base_color_factor, GLTF_XYZW) &&
+           gltf_is_factor_valid(material->emissive_factor, GLTF_XYZ) &&
+           scene_is_unit_factor(base->metallic_factor) &&
+           scene_is_unit_factor(base->roughness_factor) && isfinite(material->normal_texture.scale);
 }
 
 static bool gltf_is_factor_valid(const float *values, size_t count)
 {
-    assert(values && count <= GLTF_RGBA);
+    assert(values && count <= GLTF_XYZW);
     for (size_t i = 0; i < count; i++) {
-        if (!(values[i] >= 0 && values[i] <= 1))
+        if (!scene_is_unit_factor(values[i]))
             return false;
     }
     return true;
 }
 
-static gltf_status_t gltf_read_map(size_t *out, const cgltf_texture_view *view,
-                                   const cgltf_data *data)
+static gltf_status_t gltf_read_maps(gltf_mesh_t *out, const cgltf_material *material,
+                                    const cgltf_data *data, bool has_uv)
 {
-    assert(out && view && data);
-    if (view->texcoord != 0 || view->has_transform)
-        return GLTF_ERR_UNSUPPORTED;
-    const cgltf_texture *texture = view->texture;
-    if (texture)
-        *out = cgltf_image_index(data, texture->image);
+    assert(out && material && data);
+    const cgltf_pbr_metallic_roughness *base = &material->pbr_metallic_roughness;
+    const gltf_map_source_t sources[GLTF_MAP_COUNT] = {
+        [GLTF_MAP_BASE_COLOR] = {&base->base_color_texture, TEXTURE_SRGB},
+        [GLTF_MAP_METALLIC_ROUGHNESS] = {&base->metallic_roughness_texture, TEXTURE_LINEAR},
+        [GLTF_MAP_NORMAL] = {&material->normal_texture, TEXTURE_LINEAR},
+        [GLTF_MAP_EMISSIVE] = {&material->emissive_texture, TEXTURE_SRGB}
+    };
+    for (size_t i = 0; i < GLTF_MAP_COUNT; i++) {
+        const cgltf_texture_view *view = sources[i].view;
+        if (view->texcoord != 0 || view->has_transform)
+            return GLTF_ERR_UNSUPPORTED;
+        if (view->texture && !has_uv)
+            return GLTF_ERR_FORMAT;
+        size_t image = view->texture ? cgltf_image_index(data, view->texture->image) : NN_NONE;
+        out->maps[i] = (gltf_map_t){.image = image, .space = sources[i].space};
+    }
     return GLTF_OK;
-}
-
-static bool gltf_has_maps(const gltf_mesh_t *mesh)
-{
-    assert(mesh);
-    return !nn_is_none(mesh->image) || !nn_is_none(mesh->metallic_roughness_image) ||
-           !nn_is_none(mesh->normal_image) || !nn_is_none(mesh->emissive_image);
 }
 
 static gltf_status_t gltf_check_channels(const gltf_channels_t *channels)
@@ -220,13 +232,11 @@ static gltf_status_t gltf_reserve_geometry(gltf_mesh_t *out, size_t *remaining,
     assert(out && remaining && channels);
     size_t count = channels->position->count;
     size_t indices = channels->indices ? channels->indices->count : count;
-    if (indices % GLTF_TRIANGLE)
+    if (indices % MESH_TRIANGLE_CORNERS)
         return GLTF_ERR_FORMAT;
     if (!channels->normal)
         count = indices;
-    bool tangents = channels->tangent || channels->uv;
-    size_t stride = sizeof(mesh_vertex_t) + (tangents ? sizeof(gltf_tangent_t) : 0);
-    gltf_status_t status = gltf_charge_bytes(remaining, count, stride);
+    gltf_status_t status = gltf_charge_bytes(remaining, count, sizeof(mesh_vertex_t));
     if (status != GLTF_OK)
         return status;
     status = gltf_charge_bytes(remaining, indices, sizeof(uint32_t));
@@ -235,9 +245,7 @@ static gltf_status_t gltf_reserve_geometry(gltf_mesh_t *out, size_t *remaining,
     mesh_cpu_t *cpu = &out->cpu;
     cpu->vertices = calloc(count, sizeof(*cpu->vertices));
     cpu->indices = calloc(indices, sizeof(*cpu->indices));
-    if (tangents)
-        out->tangents = calloc(count, sizeof(*out->tangents));
-    if (!cpu->vertices || !cpu->indices || (tangents && !out->tangents))
+    if (!cpu->vertices || !cpu->indices)
         return GLTF_ERR_ALLOC;
     cpu->vertex_count = count;
     cpu->index_count = indices;
