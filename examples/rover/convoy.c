@@ -512,7 +512,9 @@ static rover_status_t convoy_present(convoy_t *convoy)
         if (moved != CONTROL_OK)
             return ROVER_ERR_STEP;
     }
-    return convoy_is_live(convoy) ? convoy_show(convoy, false) : ROVER_OK;
+    if (!convoy_is_live(convoy))
+        return ROVER_OK;
+    return convoy_show(convoy, false);
 }
 
 static rover_status_t convoy_show(const convoy_t *convoy, bool switched)
@@ -540,12 +542,18 @@ static rover_status_t convoy_place(const demo_t *demo, size_t node, replica_pose
     scene_t *scene = demo->host.scene;
     ROVER_TRY(convoy_project(demo, &pose.position));
     const bool snap = switched || pose.teleport;
-    scene_status_t moved = snap ? scene_set_position_immediate(scene, node, pose.position)
-                                : scene_set_position(scene, node, pose.position);
+    scene_status_t moved;
+    if (snap)
+        moved = scene_set_position_immediate(scene, node, pose.position);
+    else
+        moved = scene_set_position(scene, node, pose.position);
     if (moved != SCENE_OK)
         return ROVER_ERR_STEP;
-    scene_status_t turned = snap ? scene_set_rotation_immediate(scene, node, pose.rotation)
-                                 : scene_set_rotation(scene, node, pose.rotation);
+    scene_status_t turned;
+    if (snap)
+        turned = scene_set_rotation_immediate(scene, node, pose.rotation);
+    else
+        turned = scene_set_rotation(scene, node, pose.rotation);
     return turned == SCENE_OK ? ROVER_OK : ROVER_ERR_STEP;
 }
 
