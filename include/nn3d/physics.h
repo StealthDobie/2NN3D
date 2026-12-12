@@ -1,6 +1,7 @@
 #ifndef NN_PHYSICS_H
 #define NN_PHYSICS_H
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,7 +17,7 @@
 enum {
     PHYSICS_MAX_BODIES = NN3D_PHYSICS_MAX_BODIES,
     PHYSICS_MAX_EVENTS = PHYSICS_MAX_BODIES,
-    PHYSICS_WORD_BITS = 32,
+    PHYSICS_WORD_BITS = sizeof(uint32_t) * CHAR_BIT,
     PHYSICS_PAIR_WORDS = 1 + (PHYSICS_MAX_BODIES - 1) / PHYSICS_WORD_BITS
 };
 
@@ -54,8 +55,9 @@ typedef struct {
     float approach_mps;
 } physics_event_t;
 
-/* Read events[0..count) after a successful step. Overflow drops later events,
- * without affecting contact response or carrying transitions into the next step. */
+/* Read events[0..count) after a successful step. The first PHYSICS_MAX_EVENTS
+ * win in solver order, including resting contacts. Check overflow before assuming
+ * an impact or transition was absent. Dropped events never alter solver response. */
 typedef struct {
     physics_event_t events[PHYSICS_MAX_EVENTS];
     size_t count;
@@ -124,7 +126,8 @@ typedef struct {
 } physics_desc_t;
 
 /* Finite world-space segment from start to start + delta. Inflates colliders by clearance_m.
- * Set ignore_node to NN_NONE to include every occupied body. */
+ * Set ignore_node to NN_NONE to include every node. The default includes trigger
+ * volumes. Set ignore_triggers for a solid-only query such as a camera obstruction. */
 typedef struct {
     vec3_t start;
     vec3_t delta;

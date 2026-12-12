@@ -79,13 +79,19 @@ static void physics_fill_body(physics_body_t *body, nn_ref_t node, uint64_t gene
 /* Excludes trailing vacancies from the iteration range. */
 static void physics_trim_slots(physics_world_t *world);
 
-/* Set one pair bit and report a transition. The diagonal represents terrain. */
-static bool physics_set_pair(physics_body_t *body, size_t other, bool active);
+/* Recover the index of an occupied body borrowed from this world's array. */
+static size_t physics_body_index(const physics_world_t *world, const physics_body_t *body);
 
-/* Track changed trigger roles before a newly solid row is reused for contacts. */
+/* Set one pair bit and report a transition. The diagonal represents terrain. */
+static bool physics_set_pair(physics_world_t *world, size_t a, size_t b, bool active);
+
+/* A trigger owns its pairs with solids. Two triggers use the lower slot. */
+static bool physics_is_pair_owner(const physics_world_t *world, size_t a, size_t b);
+
+/* Transfer overlaps first, then commit trigger roles and clear solid contact rows. */
 static void physics_sync_triggers(physics_world_t *world);
 
-/* A trigger owns each pair with a solid. Two triggers use the lower slot. */
+/* Reconcile a role change while all previous trigger flags are still available. */
 static void physics_transfer_pairs(physics_world_t *world, size_t index);
 
 /* Transfer the overlap only if it existed on the previous tick. */
@@ -100,6 +106,10 @@ static void physics_report_contact(physics_world_t *world, size_t a, size_t b, v
 /* Sample trigger overlaps at the solved poses, once per pair including trigger pairs. */
 static void physics_triggers(physics_world_t *world, const vec3_t *positions,
                              const terrain_t *terrain);
+
+/* A trigger penetrates terrain when its bottom is strictly below the sampled surface. */
+static bool physics_is_below_ground(const physics_body_t *body, vec3_t position,
+                                    const terrain_t *terrain);
 
 /* Ignore tangencies when sampling trigger pairs, including two static shapes. */
 static void physics_trigger_neighbors(physics_world_t *world, const vec3_t *positions,
@@ -178,7 +188,7 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
                                 const terrain_t *terrain);
 
 /* Corrects height at the body's centre and removes velocity into the slope. */
-static void physics_resolve_terrain(physics_world_t *world, size_t index, vec3_t *position,
+static void physics_resolve_terrain(physics_world_t *world, vec3_t *position, size_t index,
                                     const terrain_t *terrain);
 
 /* Lowest point of the shape. */
@@ -305,7 +315,7 @@ physics_status_t physics_remove(physics_world_t *world, size_t body)
     for (size_t i = 0; i < world->count; i++) {
         physics_body_t *other = &world->bodies[i];
         if (other->occupied && other->was_trigger)
-            (void)physics_set_pair(other, body, false);
+            (void)physics_set_pair(world, i, body, false);
     }
     physics_trim_slots(world);
     return PHYSICS_OK;
@@ -358,9 +368,18 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     return physics_push(world, positions);
 }
 
-static bool physics_set_pair(physics_body_t *body, size_t other, bool active)
+static size_t physics_body_index(const physics_world_t *world, const physics_body_t *body)
 {
-    assert(body != NULL && other < PHYSICS_MAX_BODIES);
+    assert(world != NULL && body != NULL && body->occupied);
+    assert(body >= world->bodies && body < world->bodies + world->count);
+    return (size_t)(body - world->bodies);
+}
+
+static bool physics_set_pair(physics_world_t *world, size_t a, size_t b, bool active)
+{
+    assert(world != NULL && a < world->count && (b == NN_NONE || b < world->count));
+    physics_body_t *body = &world->bodies[a];
+    size_t other = b == NN_NONE ? a : b;
     uint32_t *word = &body->pairs[other / PHYSICS_WORD_BITS];
     uint32_t bit = UINT32_C(1) << (other % PHYSICS_WORD_BITS);
     bool before = (*word & bit) != 0;
@@ -371,33 +390,48 @@ static bool physics_set_pair(physics_body_t *body, size_t other, bool active)
     return before != active;
 }
 
+static bool physics_is_pair_owner(const physics_world_t *world, size_t a, size_t b)
+{
+    assert(world != NULL && a < world->count && b < world->count);
+    return world->bodies[a].trigger && (a < b || !world->bodies[b].trigger);
+}
+
 static void physics_sync_triggers(physics_world_t *world)
 {
-    assert(world != NULL);
+    assert(world != NULL && world->count <= PHYSICS_MAX_BODIES);
+    for (size_t i = 0; i < world->count; ++i) {
+        const physics_body_t *body = &world->bodies[i];
+        if (body->occupied && body->trigger != body->was_trigger)
+            physics_transfer_pairs(world, i);
+    }
+    /* A previous owner may hand its row to a higher slot, or the other way round. */
     for (size_t i = 0; i < world->count; ++i) {
         physics_body_t *body = &world->bodies[i];
-        if (!body->occupied || body->trigger == body->was_trigger)
+        if (!body->occupied)
             continue;
-        if (body->trigger) {
-            /* Solid contacts never carry over as overlaps or ground support. */
+        body->was_trigger = body->trigger;
+        if (!body->trigger)
             memset(body->pairs, 0, sizeof(body->pairs));
-            body->on_ground = false;
-        }
-        physics_transfer_pairs(world, i);
     }
 }
 
 static void physics_transfer_pairs(physics_world_t *world, size_t index)
 {
-    assert(index < world->count);
+    assert(world != NULL && index < world->count);
     physics_body_t *body = &world->bodies[index];
+    assert(body->occupied && body->trigger != body->was_trigger);
+    if (body->trigger) {
+        /* Solid contacts never carry over as overlaps or ground support. */
+        memset(body->pairs, 0, sizeof(body->pairs));
+        body->on_ground = false;
+    }
     for (size_t i = 0; i < world->count; ++i) {
-        physics_body_t *other = &world->bodies[i];
+        const physics_body_t *other = &world->bodies[i];
         if (!other->occupied || !other->was_trigger || index == i)
             continue;
-        if (body->trigger && (!other->trigger || index < i))
+        if (physics_is_pair_owner(world, index, i))
             physics_move_pair(world, i, index);
-        else if (!body->trigger && other->trigger && index < i)
+        else if (physics_is_pair_owner(world, i, index))
             physics_move_pair(world, index, i);
     }
 }
@@ -405,9 +439,9 @@ static void physics_transfer_pairs(physics_world_t *world, size_t index)
 static void physics_move_pair(physics_world_t *world, size_t from, size_t to)
 {
     assert(from < world->count && to < world->count && from != to);
-    bool active = physics_set_pair(&world->bodies[from], to, false);
+    bool active = physics_set_pair(world, from, to, false);
     if (active)
-        (void)physics_set_pair(&world->bodies[to], from, true);
+        (void)physics_set_pair(world, to, from, true);
 }
 
 static void physics_report(physics_world_t *world, size_t a, size_t b, physics_event_t event)
@@ -430,7 +464,7 @@ static void physics_report_contact(physics_world_t *world, size_t a, size_t b, v
 {
     assert(a < world->count && (b == NN_NONE || b < world->count));
     physics_body_t *body = &world->bodies[a];
-    bool first = physics_set_pair(body, b == NN_NONE ? a : b, true);
+    bool first = physics_set_pair(world, a, b, true);
     if (!first)
         return;
     /* The terrain normal points out of the ground, pair normals point from a to b. */
@@ -451,14 +485,21 @@ static void physics_triggers(physics_world_t *world, const vec3_t *positions,
         const physics_body_t *body = &world->bodies[i];
         if (!body->occupied || !body->trigger)
             continue;
-        vec3_t position = positions[i];
-        float ground = 0;
-        bool inside = terrain != NULL &&
-            terrain_surface_height(terrain, &ground, position.x, position.z) == TERRAIN_OK &&
-            physics_bottom(position, body) < ground;
+        bool inside = physics_is_below_ground(body, positions[i], terrain);
         physics_trigger_pair(world, i, NN_NONE, inside);
         physics_trigger_neighbors(world, positions, i);
     }
+}
+
+static bool physics_is_below_ground(const physics_body_t *body, vec3_t position,
+                                    const terrain_t *terrain)
+{
+    assert(body != NULL && body->trigger);
+    if (terrain == NULL)
+        return false;
+    float ground = 0;
+    terrain_status_t status = terrain_surface_height(terrain, &ground, position.x, position.z);
+    return status == TERRAIN_OK && physics_bottom(position, body) < ground;
 }
 
 static void physics_trigger_neighbors(physics_world_t *world, const vec3_t *positions,
@@ -468,7 +509,7 @@ static void physics_trigger_neighbors(physics_world_t *world, const vec3_t *posi
     physics_shape_pose_t a = {.body = &world->bodies[index], .position = positions[index]};
     for (size_t i = 0; i < world->count; i++) {
         const physics_body_t *body = &world->bodies[i];
-        if (!body->occupied || (body->trigger && i <= index))
+        if (!body->occupied || !physics_is_pair_owner(world, index, i))
             continue;
         physics_hit_t hit = {0};
         physics_shape_pose_t b = {.body = body, .position = positions[i]};
@@ -480,7 +521,7 @@ static void physics_trigger_neighbors(physics_world_t *world, const vec3_t *posi
 static void physics_trigger_pair(physics_world_t *world, size_t a, size_t b, bool overlap)
 {
     assert(a < world->count && world->bodies[a].trigger);
-    bool changed = physics_set_pair(&world->bodies[a], b == NN_NONE ? a : b, overlap);
+    bool changed = physics_set_pair(world, a, b, overlap);
     if (!changed)
         return;
     physics_event_t event = {.kind = overlap ? PHYSICS_TRIGGER_BEGIN : PHYSICS_TRIGGER_END};
@@ -582,9 +623,6 @@ static void physics_integrate_one(physics_world_t *world, vec3_t *positions, siz
 {
     assert(world && positions && idx < world->count);
     physics_body_t *body = &world->bodies[idx];
-    body->was_trigger = body->trigger;
-    if (!body->trigger)
-        memset(body->pairs, 0, sizeof(body->pairs));
     physics_step_query_t query = {
         .world = world, .positions = positions, .before = positions[idx]
     };
@@ -726,7 +764,7 @@ static void physics_walk_ground(physics_world_t *world, physics_participant_t ac
     bool steep = normal.y < body->motion.walkable_y;
     if (steep && sink < -PHYSICS_SLOP_M)
         return;
-    physics_report_contact(world, (size_t)(body - world->bodies), NN_NONE, normal);
+    physics_report_contact(world, physics_body_index(world, body), NN_NONE, normal);
     body->ground_normal = normal;
     body->on_ground = !steep;
     position->y += sink;
@@ -761,7 +799,7 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
     for (size_t idx = 0; idx < world->count; idx++) {
         const physics_body_t *body = &world->bodies[idx];
         if (body->occupied && !body->trigger && body->inverse_mass > 0)
-            physics_resolve_terrain(world, idx, &positions[idx], terrain);
+            physics_resolve_terrain(world, &positions[idx], idx, terrain);
     }
 }
 
@@ -843,7 +881,7 @@ static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_
     body->accel_mps2 = vec_zero();
 }
 
-static void physics_resolve_terrain(physics_world_t *world, size_t index, vec3_t *position,
+static void physics_resolve_terrain(physics_world_t *world, vec3_t *position, size_t index,
                                     const terrain_t *terrain)
 {
     physics_body_t *body = &world->bodies[index];
@@ -946,8 +984,8 @@ static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
     physics_shape_pose_t second = { .body = b.body, .position = *b.position };
     if (!physics_contact(&hit, first, second))
         return;
-    size_t slot_a = (size_t)(a.body - world->bodies);
-    size_t slot_b = (size_t)(b.body - world->bodies);
+    size_t slot_a = physics_body_index(world, a.body);
+    size_t slot_b = physics_body_index(world, b.body);
     physics_report_contact(world, slot_a, slot_b, hit.normal);
     physics_separate(a, b, hit);
     float restitution = a.body->restitution < b.body->restitution
@@ -970,8 +1008,8 @@ static void physics_recheck_terrain(physics_world_t *world, physics_participant_
         return;
     vec3_t after = *part.position;
     if (after.x != before.x || after.z != before.z || after.y < before.y) {
-        size_t index = (size_t)(part.body - world->bodies);
-        physics_resolve_terrain(world, index, part.position, terrain);
+        size_t index = physics_body_index(world, part.body);
+        physics_resolve_terrain(world, part.position, index, terrain);
     }
 }
 

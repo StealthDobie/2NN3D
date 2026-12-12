@@ -58,7 +58,6 @@ float timestep_alpha(const timestep_t *timestep)
 static size_t timestep_count(const timestep_t *timestep)
 {
     float step = timestep->cfg.step_s;
-    assert(step > 0);
     if (!(step > 0 && timestep->accumulator_s >= step))
         return 0;
     double ready = (double)timestep->accumulator_s / step;
