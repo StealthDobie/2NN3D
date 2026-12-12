@@ -311,8 +311,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     if (camera != CAMERA_OK)
         return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
     render_pass_t pass = {
-        .lights = ROVER_LIGHTS,
-        .light_count = rover->demo.lights ? sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0]) : 0,
+        .local_lights = {
+            .lights = ROVER_LIGHTS,
+            .count = rover->demo.lights ? sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0]) : 0
+        },
         .samples = rover->demo.filter == DEMO_FILTER_MSAA ? RENDER_MSAA_4X : 0,
         .fxaa = rover->demo.filter == DEMO_FILTER_FXAA,
         .scene = &rover->presentation,

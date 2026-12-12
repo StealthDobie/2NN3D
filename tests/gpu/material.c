@@ -129,11 +129,9 @@ static gpu_status_t material_check_paths(material_test_t *test, game_t *game)
      * Exercise both data maps in this shader variant too. */
     light_t point = {.position = {0, 0, -2}, .color = {1, 1, 1}, .intensity = 1, .range_m = 4};
     test->pass.env.sun_intensity = 0;
-    test->pass.lights = &point;
-    test->pass.light_count = 1;
+    test->pass.local_lights = (light_list_t){.lights = &point, .count = 1};
     bool matches = material_check_direct(test, game);
-    test->pass.lights = NULL;
-    test->pass.light_count = 0;
+    test->pass.local_lights = (light_list_t){0};
     if (!matches)
         return GPU_ERR_PICTURE;
     if (!material_check_indirect(test, game))
@@ -427,9 +425,10 @@ static gpu_status_t material_check_import(material_test_t *test, game_t *game)
     static const light_t red = {
         .position = {0, 0, -2}, .color = {1, 0, 0}, .intensity = 1, .range_m = 4
     };
-    test->pass.lights = &red;
-    test->pass.light_count = 1;
-    return material_check_encoding(test, game, m) ? GPU_OK : GPU_ERR_PICTURE;
+    test->pass.local_lights = (light_list_t){.lights = &red, .count = 1};
+    bool matches = material_check_encoding(test, game, m);
+    test->pass.local_lights = (light_list_t){0};
+    return matches ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool material_check_encoding(material_test_t *test, game_t *game, scene_material_t material)

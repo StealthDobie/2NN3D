@@ -136,8 +136,7 @@ typedef struct {
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
     /* Borrowed for render_draw. Zero count bypasses all local lighting. */
-    const light_t *lights;
-    size_t light_count;
+    light_list_t local_lights;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;

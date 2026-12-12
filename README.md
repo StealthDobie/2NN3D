@@ -185,7 +185,7 @@ The [headless replay test](tests/README.md#fixed-step-replay) shows a complete p
 ## Lighting a view
 
 Keep local lights alive until `render_draw` returns. For example, to add a warm point and
-a downward spot to an existing view, set these fields on its `render_pass_t`.
+a downward spot to an existing view, set `local_lights` on its `render_pass_t`.
 
 ```c
 light_t lights[] = {
@@ -194,16 +194,18 @@ light_t lights[] = {
     {.type = LIGHT_SPOT, .position = {2, 3, 0}, .direction = {0, -1, 0},
      .color = {1, 1, 1}, .intensity = 6, .range_m = 9, .inner_rad = 0.3f, .outer_rad = 0.6f}
 };
-pass.lights = lights;
-pass.light_count = sizeof(lights) / sizeof(lights[0]);
+pass.local_lights = (light_list_t){.lights = lights, .count = sizeof(lights) / sizeof(lights[0])};
 ```
 
 Positions are in world metres. Use linear RGB and relative intensity at one metre. A light
 falls off with inverse square distance, capped at 1 cm, and fades smoothly to zero at its
-range. Spot angles are measured from the axis in radians. Only sunlight casts shadows.
+range. At the exact emitter position, the light strikes along the surface normal.
+Spot angles are measured from the axis in radians. Only sunlight casts shadows.
 Each mesh receives up to `LIGHTS_PER_DRAW` nearby lights, chosen by distance to the mesh
 origin among lights whose range overlaps its bounding sphere. Equal distances keep list
-order. Consecutive meshes in one view with the same ordered selection share a single
+order. If more lights overlap a mesh, its selection can change abruptly as it moves.
+Large terrain meshes use their origin for the whole surface.
+Consecutive meshes in one view with the same ordered selection share a single
 uniform upload. A zero count selects a program without a local loop and skips light
 selection.
 

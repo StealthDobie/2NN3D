@@ -19,6 +19,10 @@ static const vec3_t GPU_EYE = { 0, 3.8f, 8 };
 static const vec3_t GPU_LOOK = { 0, -3.4f, -8 };
 static const vec3_t GPU_GROUND_TINT = { 0.43f, 0.72f, 0.29f };
 static const float GPU_FOG_PER_M = 0.08f;
+/* Force the local program while the light misses both receiver bounds. */
+static const light_t GPU_DISTANT_POINT = {
+    .position = {0, 1000, 0}, .color = {1, 1, 1}, .intensity = 1, .range_m = 1
+};
 static const render_env_t GPU_ENV = {
     .clear_color = { 0.16f, 0.36f, 0.67f }, .fog_color = { 0.59f, 0.71f, 0.83f },
     .light_dir = { 1, -0.75f, -0.4f }, .ambient = 0.23f,
@@ -136,6 +140,8 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
     pass.env.shadow.filtered = (effects & GPU_FILTER) != 0;
+    if (effects & GPU_REMOTE_LIGHT)
+        pass.local_lights = (light_list_t){.lights = &GPU_DISTANT_POINT, .count = 1};
     if (render_draw(&game->renderer, &pass) != RENDER_OK)
         return GPU_ERR_RENDER;
     return GPU_OK;

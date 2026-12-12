@@ -134,6 +134,9 @@ static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count);
 /* True when the borrowed RGB pixels differ by at most one dithered code per channel. */
 static bool gpu_is_same_color(const uint8_t *pixel, const uint8_t *reference);
 
+/* Compare both mesh programs on the borrowed sunlit, fogged and shadowed fixture. */
+static gpu_status_t gpu_check_remote_light(game_t *game);
+
 gpu_status_t gpu_check_switches(game_t *game)
 {
     if (game == NULL)
@@ -150,6 +153,9 @@ gpu_status_t gpu_check_switches(game_t *game)
     gpu_status_t lights = gpu_check_lights(game);
     if (lights != GPU_OK)
         return lights;
+    gpu_status_t remote = gpu_check_remote_light(game);
+    if (remote != GPU_OK)
+        return remote;
     bool chain = gpu_check_msaa_chain(game);
     if (!chain)
         return GPU_ERR_PICTURE;
@@ -161,6 +167,24 @@ gpu_status_t gpu_check_switches(game_t *game)
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);
     return full != GPU_OK ? full : half;
+}
+
+static gpu_status_t gpu_check_remote_light(game_t *game)
+{
+    assert(game != NULL);
+    unsigned effects = GPU_SHADOW | GPU_FOG;
+    gpu_status_t status = gpu_capture(game, &game->baseline, effects, 1);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_capture(game, &game->candidate, effects | GPU_REMOTE_LIGHT, 1);
+    if (status != GPU_OK)
+        return status;
+    for (size_t i = 0; i < GPU_PIXELS; i++) {
+        if (!gpu_is_same_color(game->candidate.pixels[i], game->baseline.pixels[i]))
+            return GPU_ERR_PICTURE;
+    }
+    puts("PASS sun, shadows and fog within one code with a distant light");
+    return GPU_OK;
 }
 
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)

@@ -18,8 +18,11 @@ enum {
     RENDER_ATTRIB_POSITION = 0,
     RENDER_VECTOR_FLOATS = 4,
     RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
-    /* Allow one vector per existing fragment uniform, the count and spare slots. */
-    RENDER_RESERVED_VECTORS = 40,
+    /* GLSL_LOCAL_FRAG has 24 non-array uniforms for material, sun, fog and shadows.
+     * Budget a full vec4 for each plus u_local_count and 15 spare slots. */
+    RENDER_BASE_UNIFORMS = 24,
+    RENDER_SPARE_VECTORS = 15,
+    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
     RENDER_POSITION_FLOATS = 3,
     RENDER_NORMAL_STRIDE = 3,
     RENDER_RGBA_BYTES = 4,
@@ -47,8 +50,8 @@ typedef enum {
     RENDER_AXIS_Z = 2
 } render_axis_t;
 
-/* One validated pass. The ordered indices describe the current uniforms only
- * within this view, since the caller may replace any light between draws. */
+/* One validated view. uploaded == SIZE_MAX means no selection has been sent.
+ * Otherwise indices[0, uploaded) match u_local in order for this view only. */
 typedef struct {
     const render_pass_t *pass;
     const render_mesh_program_t *mesh;
@@ -95,9 +98,6 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
 
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
-
-/* Reject a malformed array or invalid light before reading any mesh. */
-static bool render_is_list_valid(const render_pass_t *pass);
 
 /* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
@@ -181,6 +181,9 @@ static void render_apply_material(renderer_t *renderer, const render_mesh_progra
 
 /* Pack one emitter into three vec4 uniforms in position, radiance and axis order. */
 static void render_pack_light(float *out_data, const light_t *light);
+
+/* Normalize a validated, nonzero spot direction without overflowing float products. */
+static vec3_t render_spot_axis(vec3_t direction);
 
 /* Update the active light array only when the borrowed node needs a new selection. */
 static void render_upload_lights(render_batch_t *batch, const scene_node_t *node);
@@ -328,13 +331,8 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
 static bool render_has_local_capacity(void)
 {
     GLint budget = 0;
-#if defined(__EMSCRIPTEN__)
-    glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &budget);
-#else
     glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &budget);
-    budget /= RENDER_VECTOR_FLOATS;
-#endif
-    return budget >= RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS;
+    return budget / RENDER_VECTOR_FLOATS >= RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS;
 }
 
 static render_status_t render_load(renderer_t *renderer)
@@ -382,6 +380,8 @@ static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->sky.program && renderer->line.program);
     render_cache_mesh(&renderer->mesh);
+    renderer->mesh.local = -1;
+    renderer->mesh.local_count = -1;
     render_mesh_program_t *local = &renderer->lit_mesh;
     render_cache_mesh(local);
     local->local = shader_uniform(local->shader, "u_local[0]");
@@ -438,19 +438,6 @@ static render_status_t render_make_lines(renderer_t *renderer)
     return RENDER_OK;
 }
 
-static bool render_is_list_valid(const render_pass_t *pass)
-{
-    assert(pass != NULL);
-    if (pass->light_count > SIZE_MAX / sizeof(light_t) ||
-        (pass->light_count != 0 && pass->lights == NULL))
-        return false;
-    for (size_t i = 0; i < pass->light_count; i++) {
-        if (!light_is_valid(&pass->lights[i]))
-            return false;
-    }
-    return true;
-}
-
 static render_status_t render_validate(const render_pass_t *pass)
 {
     if (pass == NULL)
@@ -465,7 +452,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if (!render_is_list_valid(pass))
+    if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
@@ -565,7 +552,8 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     const scene_t *scene = pass->scene;
 
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
-    const render_mesh_program_t *mesh = pass->light_count ? &renderer->lit_mesh : &renderer->mesh;
+    bool local = pass->local_lights.count != 0;
+    const render_mesh_program_t *mesh = local ? &renderer->lit_mesh : &renderer->mesh;
     render_batch_t batch = {.pass = pass, .mesh = mesh, .uploaded = SIZE_MAX};
     render_bind_program(renderer, mesh->shader);
     render_shadow_bind(renderer, mesh, pass->env.shadow);
@@ -717,23 +705,33 @@ static void render_pack_light(float *out_data, const light_t *light)
     assert(out_data != NULL && light != NULL);
     vec3_t energy = vec_scale(light->color, light->intensity);
     bool spot = light->type == LIGHT_SPOT;
-    vec3_t axis = spot ? vec_normalize(light->direction) : vec_zero();
+    vec3_t axis = spot ? render_spot_axis(light->direction) : vec_zero();
     /* A negative inner cosine marks a point. The outer cosine is unused then. */
     float rows[GLSL_VECTORS_PER_LIGHT * RENDER_VECTOR_FLOATS] = {
         light->position.x, light->position.y, light->position.z, light->range_m,
-        energy.x, energy.y, energy.z, spot ? cosf(light->inner_rad) : -1.0f,
+        energy.x, energy.y, energy.z, spot ? cosf(light->inner_rad) : (float)GLSL_POINT_MARKER,
         axis.x, axis.y, axis.z, spot ? cosf(light->outer_rad) : 0.0f
     };
     memcpy(out_data, rows, sizeof(rows));
+}
+
+static vec3_t render_spot_axis(vec3_t direction)
+{
+    double x = direction.x;
+    double y = direction.y;
+    double z = direction.z;
+    double length = sqrt(x * x + y * y + z * z);
+    assert(length > 0 && isfinite(length));
+    return vec_make((float)(x / length), (float)(y / length), (float)(z / length));
 }
 
 static void render_upload_lights(render_batch_t *batch, const scene_node_t *node)
 {
     assert(batch != NULL && batch->mesh != NULL && node != NULL);
     const render_pass_t *pass = batch->pass;
-    assert(pass->light_count != 0 && pass->lights != NULL);
+    light_list_t list = pass->local_lights;
+    assert(list.count != 0 && list.lights != NULL);
     size_t indices[LIGHTS_PER_DRAW] = {0};
-    light_list_t list = {.lights = pass->lights, .count = pass->light_count};
     size_t count = light_select(indices, list, node->world, node->mesh.radius_m);
     size_t bytes = count * sizeof(indices[0]);
     const render_mesh_program_t *mesh = batch->mesh;
@@ -748,7 +746,7 @@ static void render_upload_lights(render_batch_t *batch, const scene_node_t *node
     float data[RENDER_LOCAL_VECTORS * RENDER_VECTOR_FLOATS] = {0};
     for (size_t i = 0; i < count; i++) {
         size_t offset = i * GLSL_VECTORS_PER_LIGHT * RENDER_VECTOR_FLOATS;
-        render_pack_light(data + offset, &pass->lights[indices[i]]);
+        render_pack_light(data + offset, &list.lights[indices[i]]);
     }
     glUniform4fv(mesh->local, (GLsizei)(count * GLSL_VECTORS_PER_LIGHT), data);
 }
@@ -768,7 +766,7 @@ static void render_node(renderer_t *renderer, render_batch_t *batch, mat4_t view
     const render_pass_t *pass = batch->pass;
     render_mat4(mesh->model, node->world);
     render_mat4(mesh->mvp, mvp);
-    if (pass->light_count != 0)
+    if (pass->local_lights.count != 0)
         render_upload_lights(batch, node);
     if (pass->env.shadow.strength > 0)
         render_mat4(mesh->shadow_clip, mat_mul(renderer->shadow_clip, node->world));

@@ -6,8 +6,9 @@
 
 #include "nn3d/mat.h"
 
-/* A macro lets GLSL use the same literal array bound as the CPU selector. */
+/* These literals are also stringified into the mesh fragment program. */
 #define LIGHTS_PER_DRAW 8
+#define LIGHT_MIN_DISTANCE_M 0.01
 
 typedef enum {
     LIGHT_POINT,
@@ -28,28 +29,33 @@ typedef struct {
     float outer_rad;
 } light_t;
 
-/* A borrowed array. The caller keeps every entry live over the selection. */
+/* Borrowed for the view. A zero count ignores the array, including a NULL pointer. */
 typedef struct {
     const light_t *lights;
     size_t count;
 } light_list_t;
 
 /* True for a finite, nonnegative light with positive range and finite RGB after scaling.
- * A spot needs a normalizable direction and distinct cone cosines with
+ * A spot needs a finite nonzero direction and distinct cone cosines with
  * 0 <= inner < outer <= pi/2. */
 bool light_is_valid(const light_t *light);
+
+/* True for an empty list or a representable array of valid lights. Validate once before
+ * selecting from the same borrowed list for multiple meshes. */
+bool light_list_is_valid(light_list_t list);
 
 /* Smoothly windowed inverse square. Caps the singularity at 1 cm. A negative distance,
  * nonpositive range, nonfinite input or distance at or beyond range returns zero. */
 float light_attenuation(float distance_m, float range_m);
 
 /* Smooth cone factor for the cosine between the spot axis and the outgoing ray.
- * Pass a valid light. A point returns one. */
+ * Pass a valid light. A point returns one. A NULL light or nonfinite cosine returns zero. */
 float light_cone(const light_t *light, float cosine);
 
 /* Writes up to LIGHTS_PER_DRAW indices into a validated list. The mesh's local sphere
  * is centred at its origin. Touching range spheres qualify, ordered by world distance
- * to the mesh centre, then input order. Returns zero for a missing array or bad radius. */
+ * to the mesh centre, then input order. Skips invalid ranges. Returns zero for a missing
+ * array or bad radius. */
 size_t light_select(size_t *out_indices, light_list_t list, mat4_t world, float radius_m);
 
 #endif /* NN_LIGHT_H */

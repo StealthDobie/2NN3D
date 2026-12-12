@@ -6,7 +6,9 @@
 
 The local light test views the front face of the block as a white plane. It samples the
 point light's range, the inner and outer spot cone and the overlap of two colours before
-checking that a zero count restores the original bytes even with a retained light list.
+checking that a zero count restores the sunlit bytes even with a retained light list.
+The switch scene keeps its sunlight, fog and shadows within one code when an out-of-reach
+light selects the local program. A tinted receiver checks the predicted sum at full capacity.
 Two adjacent receivers each need one different emitter, which checks for stale uniforms
 when the count stays constant. The headless suite checks the distance window, cone
 interpolation and per-mesh selection separately.
