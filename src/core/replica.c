@@ -145,11 +145,19 @@ void replica_watch(replica_item_t *item, const replica_view_t *view, vec3_t posi
     if (next == REPLICA_SPAWN || next == REPLICA_DESPAWN) {
         item->event_ticks = 0;
     } else if (item->op == REPLICA_SPAWN || item->op == REPLICA_DESPAWN) {
-        if (ack == NULL)
+        if (ack == NULL || item->event_ticks == 0)
             return;
         uint32_t age = item->last_event - *ack;
-        if (age >= SNAPSHOT_HISTORY || !(item->event_ticks & (UINT32_C(1) << age)))
+        bool recent = age < SNAPSHOT_HISTORY && (item->event_ticks & (UINT32_C(1) << age));
+        /* A slow send rate can put even the previous packet outside the bitmap.
+         * Only accept exact transmissions, never an intervening simulation tick. */
+        uint32_t span = item->last_event - item->first_event;
+        bool regular = item->event_period && age <= span && age % item->event_period == 0;
+        if (!recent && !regular && *ack != item->first_event) {
+            if (!item->event_period && *ack - item->first_event <= INT32_MAX)
+                item->first_event = item->last_event;
             return;
+        }
         item->event_ticks = 0;
     }
     item->op = next;
@@ -398,13 +406,36 @@ static bool replica_before(const replica_queue_t *queue, size_t a, size_t b)
 
 static size_t replica_choose(const replica_queue_t *queue, size_t previous)
 {
-    size_t best = queue->count;
-    for (size_t i = 0; i < queue->count; i++) {
-        if (queue->items[i].op == REPLICA_SKIP ||
-            (previous != queue->count && !replica_before(queue, previous, i)))
+    const replica_item_t *items = queue->items;
+    size_t end = queue->count, best = end;
+    size_t start = previous == end ? 0 : previous + 1;
+    uint32_t wait = previous == end ? UINT32_MAX : items[previous].skipped;
+    uint32_t high = 0;
+
+    /* The next equal wait in the suffix wins immediately. Remember the best
+     * lower wait as we go, so distinct priorities never need a second scan. */
+    for (size_t i = start; i < end; i++) {
+        uint32_t age = items[i].skipped;
+        if (items[i].op == REPLICA_SKIP || age > wait)
             continue;
-        if (best == queue->count || replica_before(queue, i, best))
+        if (age == wait)
+            return i;
+        if (best == end || age > high) {
+            high = age;
             best = i;
+        }
+    }
+    if (start == 0 || wait == 0)
+        return best;
+
+    /* In reverse order, replace ties to keep the lowest index. */
+    while (previous != 0) {
+        size_t i = --previous;
+        uint32_t age = items[i].skipped;
+        if (items[i].op != REPLICA_SKIP && age < wait && age >= high) {
+            high = age;
+            best = i;
+        }
     }
     return best;
 }
@@ -414,6 +445,14 @@ static void replica_mark(replica_item_t *item, uint32_t tick)
     item->skipped = 0;
     if (item->op == REPLICA_SPAWN || item->op == REPLICA_DESPAWN) {
         uint32_t age = tick - item->last_event;
+        if (!item->event_ticks || tick - item->first_event > INT32_MAX) {
+            item->first_event = tick;
+            item->event_period = 0;
+        } else if (item->last_event == item->first_event) {
+            item->event_period = age;
+        } else if (item->event_period != age) {
+            item->event_period = 0;
+        }
         item->event_ticks = age < SNAPSHOT_HISTORY ? item->event_ticks << age : 0;
         item->event_ticks |= 1;
         item->last_event = tick;

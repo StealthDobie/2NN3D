@@ -85,10 +85,13 @@ typedef struct {
     uint32_t skipped;
     uint32_t last_event, event_ticks;
     bool visible;
+    uint32_t first_event, event_period; /* Run of equally spaced event sends, or one tick. */
 } replica_item_t;
 
 /* Refresh an item's interest before each send. Spawn and despawn persist until an ack for
- * a frame carrying that event, or until the opposite transition supersedes it. */
+ * a frame carrying that event, or until the opposite transition supersedes it. Recent
+ * sends and a run of regularly spaced sends are tracked independently of delta history.
+ * Irregular sends outside the bitmap can require extra retries. */
 void replica_watch(replica_item_t *item, const replica_view_t *view, vec3_t position,
                    const uint32_t *ack);
 

@@ -57,6 +57,12 @@ static void test_identity(void);
 static bool selected(void *context, uint32_t id, bool visible);
 /* Move through both distance thresholds, decoding each lifecycle event on the other end. */
 static void test_interest(void);
+/* Delayed feedback spans the baseline window while two ids compete for one slot. */
+static void test_slow_ack(void);
+/* Delayed sparse feedback must match an actual send, including after a skipped interval. */
+static void test_event_period(void);
+/* Stable priority order across disjoint ties, an excluded high wait and saturation. */
+static void test_priority(void);
 /* Verify bounded refresh, quantization and retention of local-only data. */
 static void test_budget(void);
 /* Check typed sparse frames, lost receiver history and a stalled peer on a clean link. */
@@ -85,6 +91,9 @@ int main(void)
 {
     test_identity();
     test_interest();
+    test_slow_ack();
+    test_event_period();
+    test_priority();
     test_budget();
     test_sparse_link();
     test_validation();
@@ -192,6 +201,130 @@ static void test_interest(void)
     puts("PASS interest, one initial spawn, one leave, one return");
     net_destroy(pair[0]);
     net_destroy(pair[1]);
+}
+
+static void test_slow_ack(void)
+{
+    enum {
+        SEND_INTERVAL = 16, FEEDBACK_LAG = 3, SENDS = 24,
+        ONE_RECORD = SNAPSHOT_HEADER_BYTES + MINOR_STRIDE
+    };
+    snapshot_layout_t layout = replica_layout(&MINOR, ONE_RECORD, 2);
+    CHECK(snapshot_init(&sender, layout, sent, sizeof(sent)) == SNAPSHOT_OK);
+    CHECK(snapshot_init(&receiver, layout, received, sizeof(received)) == SNAPSHOT_OK);
+    minor_t object = {.amount = 1};
+    replica_item_t items[] = {
+        {.id = 17, .object = &object},
+        {.id = 18, .object = &object, .op = REPLICA_UPDATE}
+    };
+    replica_queue_t queue = {&MINOR, items, 2, scratch, sizeof(scratch)};
+    replica_view_t view = {.enter_m = 10, .leave_m = 12};
+    uint32_t decoded[SENDS];
+    unsigned spawns = 0, leaves = 0;
+    bool exists = false;
+    for (unsigned i = 0; i < SENDS; i++) {
+        /* Cross tick zero. Lose the first ack, then return exact accepted ticks 48 ticks
+         * late. Every other packet usually belongs to a different network id. */
+        uint32_t tick = (i - 4u) * SEND_INTERVAL;
+        const uint32_t *ack = i > FEEDBACK_LAG ? &decoded[i - FEEDBACK_LAG] : NULL;
+        bool outside = (i >= 7 && i < 16) || i == 17;
+        replica_watch(items, &view, vec_make(outside ? 13.0f : 9.0f, 0, 0), ack);
+        if (i == 4 || i == 19)
+            CHECK(items[0].op == REPLICA_SPAWN); /* Other id, then superseded spawn. */
+        if (i == 5 || i == 21)
+            CHECK(items[0].op == REPLICA_UPDATE);
+        if (i >= 7 && i < 11)
+            CHECK(items[0].op == REPLICA_DESPAWN);
+        if (i >= 11 && i < 16)
+            CHECK(items[0].op == REPLICA_SKIP);
+        size_t bytes = 0;
+        CHECK(replica_send(&sender, tick, ack, &queue, wire, ONE_RECORD, &bytes) == SNAPSHOT_OK);
+        CHECK(bytes == ONE_RECORD && items[0].skipped <= 1 && items[1].skipped <= 1);
+        CHECK(replica_receive(&receiver, &MINOR, wire, bytes, scratch, sizeof(scratch))
+              == SNAPSHOT_OK);
+        const uint8_t *row = snapshot_latest(&receiver, &decoded[i]);
+        CHECK(row != NULL && decoded[i] == tick);
+        uint32_t id;
+        replica_op_t op;
+        minor_t copy = {0};
+        CHECK(replica_read(&MINOR, row, layout.stride, &id, &op, &copy) == REPLICA_OK);
+        if (id == items[0].id) {
+            replica_op_t delivered = replica_deliver(op, &exists);
+            spawns += delivered == REPLICA_SPAWN;
+            leaves += delivered == REPLICA_DESPAWN;
+        } else {
+            CHECK(id == items[1].id && op == REPLICA_UPDATE);
+        }
+    }
+    CHECK(spawns == 2 && leaves == 1 && exists);
+    puts("PASS 48-tick feedback, one-slot churn, dropped ack and wrap");
+}
+
+static void test_event_period(void)
+{
+    enum { SENDS = 3, LIMIT = SNAPSHOT_HEADER_BYTES + MINOR_STRIDE };
+    static const struct {
+        uint32_t ticks[SENDS], absent, accepted;
+    } cases[] = {
+        /* Only feedback for the middle packet arrives. No two sends share a bitmap. */
+        {{UINT32_MAX - 59, UINT32_MAX - 19, 20}, 0, UINT32_MAX - 19},
+        /* The old period would incorrectly accept 80 after a missed send. */
+        {{0, 40, 120}, 80, 120}
+    };
+    replica_view_t view = {.enter_m = 1, .leave_m = 1};
+    vec3_t outside = vec_make(2, 0, 0);
+    snapshot_layout_t layout = replica_layout(&MINOR, LIMIT, 1);
+    for (size_t n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+        CHECK(snapshot_init(&sender, layout, sent, sizeof(sent)) == SNAPSHOT_OK);
+        replica_item_t item = {.id = 1, .visible = true};
+        replica_queue_t queue = {&MINOR, &item, 1, scratch, sizeof(scratch)};
+        for (size_t i = 0; i < SENDS; i++) {
+            size_t bytes = 0;
+            replica_watch(&item, &view, outside, NULL);
+            CHECK(item.op == REPLICA_DESPAWN);
+            CHECK(replica_send(&sender, cases[n].ticks[i], NULL, &queue, wire, LIMIT, &bytes)
+                  == SNAPSHOT_OK);
+        }
+        replica_watch(&item, &view, outside, &cases[n].absent);
+        CHECK(item.op == REPLICA_DESPAWN);
+        replica_watch(&item, &view, outside, &cases[n].accepted);
+        CHECK(item.op == REPLICA_SKIP);
+    }
+}
+
+static void test_priority(void)
+{
+    static const uint32_t waits[] = {1, UINT32_MAX, UINT32_MAX, UINT32_MAX, 0, 5, 1, 0};
+    static const uint32_t order[] = {2, 4, 6, 1, 7, 5};
+    enum {
+        ITEMS = sizeof(waits) / sizeof(waits[0]),
+        SLOTS = sizeof(order) / sizeof(order[0]),
+        LIMIT = SNAPSHOT_HEADER_BYTES + SLOTS * MINOR_STRIDE
+    };
+    minor_t object = {0};
+    replica_item_t items[ITEMS];
+    for (unsigned i = 0; i < ITEMS; i++) {
+        items[i] = (replica_item_t){
+            .id = i + 1, .op = REPLICA_UPDATE, .object = &object, .skipped = waits[i]
+        };
+    }
+    items[2].op = REPLICA_SKIP;
+    replica_queue_t queue = {&MINOR, items, ITEMS, scratch, sizeof(scratch)};
+    snapshot_layout_t layout = replica_layout(&MINOR, LIMIT, ITEMS);
+    CHECK(snapshot_init(&sender, layout, sent, sizeof(sent)) == SNAPSHOT_OK);
+    size_t bytes = 0;
+    CHECK(replica_send(&sender, 1, NULL, &queue, wire, LIMIT, &bytes) == SNAPSHOT_OK);
+    const uint8_t *data = snapshot_latest(&sender, NULL);
+    CHECK(data != NULL && bytes == LIMIT);
+    for (size_t i = 0; i < SLOTS; i++) {
+        minor_t copy = {0};
+        uint32_t id;
+        replica_op_t op;
+        CHECK(replica_read(&MINOR, data + i * layout.stride, layout.stride,
+                           &id, &op, &copy) == REPLICA_OK);
+        CHECK(id == order[i] && op == REPLICA_UPDATE && items[id - 1].skipped == 0);
+    }
+    CHECK(items[2].skipped == 0 && items[ITEMS - 1].skipped == 1);
 }
 
 static void test_budget(void)
