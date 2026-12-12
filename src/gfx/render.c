@@ -247,7 +247,7 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     render_mesh_state();
-    RENDER_TRY(render_shadow_map(renderer, pass));
+    RENDER_TRY(render_shadow_map(renderer, pass, view));
     int32_t destination = 0;
     if (pass->post != NULL)
         RENDER_TRY(render_target_begin(renderer, &destination, pass));
@@ -284,6 +284,10 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
+    renderer->mesh_shadow_splits = shader_uniform(renderer->mesh, "u_shadow_splits");
+    renderer->mesh_shadow_layers = shader_uniform(renderer->mesh, "u_shadow_layers");
+    renderer->mesh_shadow_debug = shader_uniform(renderer->mesh, "u_shadow_debug");
+    renderer->mesh_shadow_transform = shader_uniform(renderer->mesh, "u_shadow_transform[0]");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");

@@ -30,6 +30,9 @@ static const gpu_patch_t GPU_SLOPE = { .x = 65, .y = 63, .width = 28, .height = 
 static const gpu_patch_t GPU_CREST = { .x = 52, .y = 99, .width = 42, .height = 36 };
 static const vec3_t GPU_LUMA = { 0.2126f, 0.7152f, 0.0722f };
 
+/* Compare the exact same receiver and occluder after a world translation. */
+static gpu_status_t gpu_check_cascades(game_t *game);
+
 /* Exercises every switch, then restores bypass at this viewport size. */
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor);
 
@@ -70,7 +73,9 @@ gpu_status_t gpu_check_switches(game_t *game)
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);
-    return full != GPU_OK ? full : half;
+    if (full != GPU_OK || half != GPU_OK)
+        return full != GPU_OK ? full : half;
+    return gpu_check_cascades(game);
 }
 
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
@@ -221,4 +226,42 @@ static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count)
             foreground++;
     }
     return gpu_report("all off, foreground pixels", foreground > 0, foreground);
+}
+
+static gpu_status_t gpu_check_cascades(game_t *game)
+{
+    const unsigned effects = GPU_SHADOW | GPU_CASCADES;
+    gpu_status_t status = GPU_OK;
+    mat4_t shift = mat_translate(vec_make(200, 0, 0));
+    for (unsigned step = 0; step < 2; ++step) {
+        if (step) {
+            for (size_t i = 0; i < game->scene.count; ++i) {
+                scene_node_t *node = &game->scene.nodes[i];
+                if (node->occupied)
+                    node->world = mat_mul(shift, node->world);
+            }
+        }
+        status = gpu_capture(game, &game->baseline, GPU_OFF, 1);
+        if (status != GPU_OK)
+            break;
+        status = gpu_capture(game, &game->candidate, effects, 1);
+        if (status != GPU_OK)
+            break;
+        printf("Cascade offset %u m, draws %" PRIu64 ", triangles %" PRIu64 "\n",
+               step * 200, (uint64_t)game->renderer.stats.draw_calls,
+               (uint64_t)game->renderer.stats.triangles);
+        if (!gpu_check_shadow(game, 1)) {
+            status = GPU_ERR_PICTURE;
+            break;
+        }
+        status = gpu_capture(game, &game->baseline, effects | GPU_CASCADE_TINT, 1);
+        if (status != GPU_OK)
+            break;
+        if (!memcmp(&game->candidate, &game->baseline, sizeof(game->candidate))) {
+            status = GPU_ERR_PICTURE;
+            break;
+        }
+    }
+    scene_update(&game->scene);
+    return status;
 }

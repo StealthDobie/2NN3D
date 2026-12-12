@@ -121,6 +121,13 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
         .post = (effects & GPU_POST) ? &game->post : NULL,
         .width_px = GPU_WIDTH / (int32_t)divisor, .height_px = GPU_HEIGHT / (int32_t)divisor
     };
+    if (effects & GPU_CASCADES) {
+        pass.env.shadow.cascades = SHADOW_MAX_CASCADES;
+        pass.env.shadow.size_px = 512;
+        pass.env.shadow.distance_m = 30;
+        pass.env.shadow.split_blend = 0.5f;
+        pass.env.shadow.debug_cascades = (effects & GPU_CASCADE_TINT) != 0;
+    }
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
     if (render_draw(&game->renderer, &pass) != RENDER_OK)

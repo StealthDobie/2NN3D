@@ -104,6 +104,10 @@ typedef struct {
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
+    shadow_fit_t shadow_fit;
+    int32_t shadow_atlas_px, shadow_tile_px;
+    int32_t mesh_shadow_splits, mesh_shadow_layers;
+    int32_t mesh_shadow_transform, mesh_shadow_debug;
     int32_t mesh_shadow_clip;
     int32_t mesh_shadow_map;
     int32_t mesh_shadow_strength;
