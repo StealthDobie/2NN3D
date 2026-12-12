@@ -27,6 +27,9 @@ static void test_ease_steps(float ratio);
 /* Check frequency units, critical damping and overshoot from rest. */
 static void test_ease_response(void);
 
+/* Test the first nonzero displacement and phase after many complete periods. */
+static void test_ease_limits(void);
+
 /* Both directions across the zero angle must take the short arc. */
 static void test_ease_angles(void);
 
@@ -38,6 +41,7 @@ void test_ease_run(void)
     for (size_t i = 0; i < sizeof(ratios) / sizeof(ratios[0]); i++)
         test_ease_steps(ratios[i]);
     test_ease_response();
+    test_ease_limits();
     test_ease_angles();
 }
 
@@ -146,6 +150,34 @@ static void test_ease_response(void)
                "zero time preserves spring state");
 }
 
+static void test_ease_limits(void)
+{
+    const float tiny = 1e-9f;
+    const float ratios[] = {0, 0.5f, 1, 2};
+    for (size_t i = 0; i < sizeof(ratios) / sizeof(ratios[0]); ++i) {
+        ease_spring_t first = ease_spring((ease_spring_t){0}, 1, 1, ratios[i], tiny);
+        /* From rest, displacement starts at half the acceleration times dt squared. */
+        test_check(fabsf(first.value - 1.97392088e-17f) < 1e-22f,
+                   "spring retains its initial movement");
+    }
+    ease_spring_t slow = ease_spring((ease_spring_t){0}, 1, 1, 1e18f, STEP_S);
+    test_check(fabsf(slow.value - 5.23598776e-20f) < 1e-25f,
+               "overdamped spring retains the slow mode");
+    ease_spring_t start = {.value = 1, .velocity = 3};
+    ease_spring_t end = ease_spring(start, 0, FREQ_HZ, 0, FLT_MAX);
+    test_check(end.value == start.value && end.velocity == start.velocity,
+               "a free spring returns to its state after whole periods");
+    ease_spring_t large = {.value = 1e12f};
+    test_check(ease_spring(large, 0, 1, 0, 0.25f).value == 0 &&
+               ease_spring(large, 0, 1, 0, 0.5f).velocity == 0,
+               "a free spring has exact zero crossings at quarter periods");
+    /* Two Hz for 2^45 seconds at ratio 2^-49 gives a decay exponent of -pi/4. */
+    end = ease_spring(start, 0, FREQ_HZ, ldexpf(1, -49), ldexpf(1, 45));
+    test_check(fabsf(end.value - 0.45593813f) < DAMP_EPS &&
+               fabsf(end.velocity - 1.36781438f) < DAMP_EPS,
+               "near-free motion retains its phase after a long pause");
+}
+
 static void test_ease_angles(void)
 {
     const float radians = 0.01745329252f;
@@ -165,4 +197,19 @@ static void test_ease_angles(void)
                "angle spring approaches zero from above");
     forward = ease_spring_angle(forward, b, FREQ_HZ, 1, FLT_MAX);
     test_check(forward.value == b && forward.velocity == 0, "angle spring settles");
+
+    /* Just inside half a turn. Rounding the gap to float would flip the next step. */
+    const ease_spring_t near = {.value = -0.14159265f};
+    const float tiny = 1e-6f;
+    ease_spring_t first = ease_spring_angle(near, 3, 1, 1, tiny);
+    ease_spring_t split = ease_spring_angle(first, 3, 1, 1, STEP_S);
+    ease_spring_t whole = ease_spring_angle(near, 3, 1, 1, tiny + STEP_S);
+    test_check(first.value >= near.value && split.velocity > 0 &&
+               fabsf(split.value - whole.value) < SPRING_EPS &&
+               fabsf(split.velocity - whole.velocity) < SPRING_EPS,
+               "short arc survives a tiny first frame near the half-turn boundary");
+    const float wrapped = -0.54904933f; /* FLT_MAX radians modulo a turn. */
+    ease_spring_t end = ease_spring_angle(near, FLT_MAX, 1, 1, FLT_MAX);
+    test_check(fabsf(ease_damp_angle(0, FLT_MAX, 0, STEP_S) - wrapped) < DAMP_EPS &&
+               fabsf(end.value - wrapped) < DAMP_EPS, "wrap a large accumulated angle");
 }

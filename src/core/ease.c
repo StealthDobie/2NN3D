@@ -10,6 +10,7 @@
 typedef struct {
     double xx, xv;
     double vx, vv;
+    double approach; /* 1 - xx, computed directly for very small displacements. */
 } spring_step_t;
 
 typedef struct {
@@ -24,6 +25,9 @@ static ease_weights_t ease_weights(float half_life_s, float dt_s);
 
 /* Blends in double precision to preserve the endpoints for large inputs. */
 static float ease_mix(float value, float target, ease_weights_t weights);
+
+/* Keep angular calculations in double precision until the final state is returned. */
+static double ease_wrap(double angle);
 
 /* Computes one transition matrix for all axes of the spring. */
 static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s);
@@ -91,10 +95,11 @@ float ease_damp_angle(float value_rad, float target_rad, float half_life_s, floa
     if (!(dt_s > 0))
         return value_rad;
     ease_weights_t weights = ease_weights(half_life_s, dt_s);
-    double gap = remainder((double)value_rad - target_rad, EASE_TURN_RAD);
-    double angle = weights.keep < weights.approach ? target_rad + gap * weights.keep
-                                                  : value_rad - gap * weights.approach;
-    return (float)remainder(angle, EASE_TURN_RAD);
+    double value = ease_wrap(value_rad), target = ease_wrap(target_rad);
+    double gap = ease_wrap(value - target);
+    double angle = weights.keep < weights.approach ? target + gap * weights.keep
+                                                  : value - gap * weights.approach;
+    return (float)ease_wrap(angle);
 }
 
 ease_spring_t ease_spring(ease_spring_t state, float target, float frequency_hz,
@@ -122,10 +127,15 @@ ease_spring_t ease_spring_angle(ease_spring_t state, float target_rad, float fre
 {
     if (!(dt_s > 0 && frequency_hz > 0 && damping_ratio >= 0))
         return state;
-    state.value = (float)remainder((double)state.value - target_rad, EASE_TURN_RAD);
-    state = ease_spring(state, 0, frequency_hz, damping_ratio, dt_s);
-    state.value = (float)remainder((double)target_rad + state.value, EASE_TURN_RAD);
-    return state;
+    spring_step_t step = spring_step(frequency_hz, damping_ratio, dt_s);
+    double value = ease_wrap(state.value), target = ease_wrap(target_rad);
+    double gap = ease_wrap(value - target);
+    double angle = step.xx < step.approach ? target + gap * step.xx
+                                          : value - gap * step.approach;
+    return (ease_spring_t){
+        .value = (float)ease_wrap(angle + step.xv * state.velocity),
+        .velocity = (float)(step.vx * gap + step.vv * state.velocity)
+    };
 }
 
 static float ease_bounce(float t)
@@ -177,6 +187,17 @@ static float ease_mix(float value, float target, ease_weights_t weights)
     return (float)(weights.keep * value + weights.approach * target);
 }
 
+static double ease_wrap(double angle)
+{
+    const double half_turn = EASE_TURN_RAD / 2;
+    if (fabs(angle) <= half_turn)
+        return angle;
+    if (fabs(angle) <= EASE_TURN_RAD)
+        return angle - copysign(EASE_TURN_RAD, angle);
+    /* Let libm reduce large arguments rather than dividing by a rounded turn. */
+    return atan2(sin(angle), cos(angle));
+}
+
 static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s)
 {
     if (!(dt_s > 0 && frequency_hz > 0 && ratio >= 0))
@@ -184,10 +205,10 @@ static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s)
 
     /* x'' + 2 ratio omega x' + omega^2 x = 0. Double intermediates keep
      * products finite even when a long frame underflows the decay to zero. */
+    const double half = 0.5, quarter = 0.25, third = 1.0 / 3.0;
     double omega = EASE_TURN_RAD * frequency_hz;
     double decay = ratio * omega;
-    double c;
-    double s;
+    spring_step_t step;
     if (ratio > 1) {
         /* Avoid subtracting nearly equal roots at high damping and avoid
          * growing hyperbolic terms multiplied by a vanishing exponential. */
@@ -195,32 +216,48 @@ static spring_step_t spring_step(double frequency_hz, double ratio, double dt_s)
         double slow = omega / factor;
         double fast = omega * factor;
         double tail = exp(-slow * dt_s);
-        s = -tail * expm1(-(fast - slow) * dt_s) / (fast - slow);
-        return (spring_step_t){
+        double s = -tail * expm1(-(fast - slow) * dt_s) / (fast - slow);
+        step = (spring_step_t){
             .xx = tail + slow * s, .xv = s,
-            .vx = -omega * omega * s, .vv = exp(-fast * dt_s) - slow * s
+            .vx = -omega * omega * s, .vv = exp(-fast * dt_s) - slow * s,
+            .approach = -expm1(-slow * dt_s) - slow * s
         };
-    }
-
-    double envelope = exp(-decay * dt_s);
-    if (ratio == 1) {
-        c = envelope;
-        s = envelope * dt_s;
     } else {
-        double rate = omega * sqrt(1 - ratio * ratio);
-        c = envelope * cos(rate * dt_s);
-        s = envelope * sin(rate * dt_s) / rate;
+        double envelope = exp(-decay * dt_s);
+        double c = envelope;
+        double s = envelope * dt_s;
+        if (ratio < 1) {
+            double factor = sqrt(1 - ratio * ratio);
+            double turns = frequency_hz * dt_s;
+            double phase = turns * factor;
+            /* Float inputs give an exact turn count in double. For long, lightly
+             * damped steps reduce it first, then subtract the small frequency shift
+             * using 1 - factor = ratio^2 / (1 + factor). */
+            if (turns >= half && ratio < half)
+                phase = remainder(turns, 1) - turns * ratio * ratio / (1 + factor);
+            double angle = EASE_TURN_RAD * phase;
+            c = fabs(phase) == quarter ? 0 : envelope * cos(angle);
+            s = fabs(phase) == half ? 0 : envelope * sin(angle) / (omega * factor);
+        }
+        step = (spring_step_t){
+            .xx = c + decay * s, .xv = s, .vx = -omega * omega * s, .vv = c - decay * s
+        };
+        step.approach = 1 - step.xx;
     }
-    return (spring_step_t){
-        .xx = c + decay * s, .xv = s, .vx = -omega * omega * s, .vv = c - decay * s
-    };
+    /* Near rest, 1 - xx can lose every bit. The first two nonzero Taylor terms
+     * have relative error below float precision when both products are small. */
+    const double small = 1e-4;
+    double x = omega * dt_s, y = decay * dt_s;
+    if (x < small && y < small)
+        step.approach = x * x * (half - third * y);
+    return step;
 }
 
 static ease_spring_t spring_axis(spring_step_t step, float value, float velocity, float target)
 {
     double offset = (double)value - target;
     return (ease_spring_t){
-        .value = (float)(step.xx * value + (1 - step.xx) * target + step.xv * velocity),
+        .value = (float)(step.xx * value + step.approach * target + step.xv * velocity),
         .velocity = (float)(step.vx * offset + step.vv * velocity)
     };
 }
