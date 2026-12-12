@@ -99,9 +99,12 @@ mat4_t mat_mul(mat4_t a, mat4_t b)
 
 mat4_t mat_translate(vec3_t position)
 {
-    mat4_t m = mat_identity();
+    return mat_replace_translation(mat_identity(), position);
+}
 
-    mat_put_axis(&m, 3, position);
+mat4_t mat_replace_translation(mat4_t m, vec3_t position)
+{
+    mat_put_axis(&m, MAT_ORDER - 1, position);
     return m;
 }
 
