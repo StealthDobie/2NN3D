@@ -171,7 +171,9 @@ void input_end_frame(input_t *in)
 
 float input_axis(const input_t *in, size_t action)
 {
-    if (in != NULL && in->scripted && action < (size_t)INPUT_MAX_ACTIONS)
+    if (in == NULL || action >= (size_t)INPUT_MAX_ACTIONS)
+        return 0;
+    if (in->scripted)
         return in->script_axis[action]; /* Preserve signed zero through replay. */
     input_sample_t s = input_sample(in, action);
     return vec_clampf(s.keys + s.pad, -1.0f, 1.0f) + s.mouse;
@@ -179,7 +181,9 @@ float input_axis(const input_t *in, size_t action)
 
 float input_look_delta(const input_t *in, size_t action, float per_pixel, float per_pad)
 {
-    if (in != NULL && in->scripted && action < (size_t)INPUT_MAX_ACTIONS)
+    if (in == NULL || action >= (size_t)INPUT_MAX_ACTIONS)
+        return 0;
+    if (in->scripted)
         return in->script_axis[action] * per_pixel;
     input_sample_t s = input_sample(in, action);
     float pixels = vec_clampf(s.keys, -1.0f, 1.0f) + s.mouse;
@@ -330,10 +334,9 @@ static void input_stick(input_t *in, size_t first, input_curve_t curve)
 
 static input_sample_t input_sample(const input_t *in, size_t action)
 {
-    input_sample_t s = {0};
-    if (in == NULL || action >= (size_t)INPUT_MAX_ACTIONS)
-        return s;
+    assert(in && !in->scripted && action < (size_t)INPUT_MAX_ACTIONS);
     assert(in->map.axis_count <= (size_t)INPUT_MAX_BINDS);
+    input_sample_t s = {0};
     for (size_t idx = 0; idx < in->map.axis_count; idx++) {
         const input_axis_bind_t *bind = &in->map.axes[idx];
         if (bind->action == action)

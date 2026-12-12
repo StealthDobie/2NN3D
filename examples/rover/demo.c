@@ -7,6 +7,7 @@
 
 #include "demo.h"
 #include "nn3d/entry.h"
+#include "nn3d/gltf_gpu.h"
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
@@ -16,6 +17,8 @@ enum { DEMO_PULSE_MS = 250 };
 static const input_curve_t DEMO_STICK = { .inner = 0.18f, .outer = 0.96f, .exponent = 1.5f };
 static const control_pad_look_t DEMO_PAD_LOOK = { .yaw_rad_s = 2.5f, .pitch_rad_s = 1.5f };
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
+static const float DEMO_MARKER_X_M = -3.9f;
+static const float DEMO_MARKER_Z_M = 14.3f;
 static const float DEMO_DUST_SIZE_M = 0.13f;
 static const float DEMO_DUST_PERIOD_S = 0.06f;
 static const float DEMO_DUST_LIFE_S = 0.65f;
@@ -50,6 +53,13 @@ static const camera_cfg_t DEMO_CAMERA = {
         .extension_s = 0.4f,
         .boom_per_px = 0.004f
     }
+};
+
+static const camera_motion_cfg_t DEMO_MOTION = {
+    .motion_scale = 1, .decay_s = 0.5f, .shake_hz = 9, .shake_rad = 0.025f,
+    .shake_m = 0.05f, .seed = 23,
+    .lead_s = 0.18f, .lead_max_m = 1.2f, .lead_hz = 2, .follow_hz = 2.5f,
+    .speed_fov_rad = 0.15f, .fov_half_life_s = 0.2f
 };
 
 static const control_actions_t DEMO_CONTROL_ACTIONS = {
@@ -156,6 +166,9 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
 /* Uploads one image into texture. */
 static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail);
 
+/* Keeps the uploaded trail marker across course rebuilds. */
+static demo_status_t demo_load_marker(demo_t *demo);
+
 /* Loads the heightfield, its colour, and its mesh. */
 static demo_status_t demo_load_terrain(demo_t *demo);
 
@@ -167,6 +180,9 @@ static demo_status_t demo_build(demo_t *demo);
 
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
+
+/* Anchors the marker just beyond the practice step. */
+static demo_status_t demo_add_marker(demo_t *demo);
 
 /* Spawns one crate-mesh body from the prop table. */
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
@@ -273,6 +289,10 @@ void demo_deinit(demo_t *demo)
         return;
     audio_sound_destroy(demo->switch_sound);
     demo->switch_sound = NULL;
+    gltf_gpu_destroy(demo->marker_gpu);
+    demo->marker_gpu = NULL;
+    gltf_asset_destroy(demo->marker);
+    demo->marker = NULL;
     mesh_deinit(&demo->rover_mesh);
     mesh_deinit(&demo->crate_mesh);
     mesh_deinit(&demo->terrain_mesh);
@@ -406,7 +426,12 @@ static demo_status_t demo_init_rig(demo_t *demo)
         .tuning = DEMO_CONTROL_TUNING
     };
 
-    DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, DEMO_CAMERA)));
+    camera_cfg_t camera = DEMO_CAMERA;
+    if (demo->host.camera_motion) {
+        camera.motion = DEMO_MOTION;
+        camera.motion.full_speed_mps = control.tuning.max_speed_mps;
+    }
+    DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, camera)));
     return demo_from_control(control_init(demo->host.control, control));
 }
 
@@ -424,6 +449,7 @@ static demo_status_t demo_load(demo_t *demo)
     DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp"));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp"));
+    DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
 }
@@ -460,6 +486,21 @@ static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, c
     if (texture_load_2d(texture, path) != TEXTURE_OK)
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
+    return DEMO_OK;
+}
+
+static demo_status_t demo_load_marker(demo_t *demo)
+{
+    assert(demo && !demo->marker && !demo->marker_gpu);
+    char path[PATH_BYTES] = {0};
+    DEMO_TRY(demo_path(demo, path, "meshes/marker.glb"));
+    gltf_status_t status = gltf_asset_create(&demo->marker, path);
+    if (status == GLTF_OK)
+        status = gltf_gpu_create(&demo->marker_gpu, demo->marker);
+    if (status != GLTF_OK) {
+        fprintf(stderr, "%s failed to load (glTF status %d)\n", path, status);
+        return DEMO_ERR_IO;
+    }
     return DEMO_OK;
 }
 
@@ -502,6 +543,7 @@ static demo_status_t demo_build(demo_t *demo)
     scene_t *scene = demo->host.scene;
 
     DEMO_TRY(demo_add_terrain(demo));
+    DEMO_TRY(demo_add_marker(demo));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
@@ -521,6 +563,22 @@ static demo_status_t demo_add_terrain(demo_t *demo)
     };
 
     return demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look);
+}
+
+static demo_status_t demo_add_marker(demo_t *demo)
+{
+    assert(demo && demo->marker_gpu);
+    scene_t *scene = demo->host.scene;
+    size_t anchor = NN_NONE;
+    DEMO_TRY(demo_from_scene(scene_add(scene, &anchor, NN_NONE)));
+    vec3_t base = demo_rest(demo, DEMO_MARKER_X_M, DEMO_MARKER_Z_M, 0);
+    DEMO_TRY(demo_from_scene(scene_set_position(scene, anchor, base)));
+    gltf_placement_t place = { .parent = anchor, .gpu = demo->marker_gpu };
+    size_t needed = 0;
+    gltf_status_t status = gltf_scene_add(scene, &needed, demo->marker, place);
+    if (status == GLTF_ERR_CAPACITY)
+        return DEMO_ERR_LIMIT;
+    return status == GLTF_OK ? DEMO_OK : DEMO_ERR_SCENE;
 }
 
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)

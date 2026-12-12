@@ -224,8 +224,9 @@ void input_end_frame(input_t *in);
  * add pixel deltas on top. Returns 0 for NULL or an unknown action. */
 float input_axis(const input_t *in, size_t action);
 
-/* Keys, pixels and scripted deltas use per_pixel as before. Analog pad axes use
- * the angle for full travel this frame (radians per second times frame seconds). */
+/* Keys, pixels and scripted deltas use per_pixel. Analog pads use the angle for
+ * full travel this frame (radians per second times frame seconds). Returns 0 for
+ * NULL or an unknown action. */
 float input_look_delta(const input_t *in, size_t action, float per_pixel, float per_pad);
 
 /* True on the frame a bound key was freshly pressed. False for NULL or an

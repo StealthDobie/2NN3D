@@ -65,6 +65,11 @@ platform. Its 20 cm edge is below the 25 cm step limit. Keep going toward the or
 bank. The rover can follow gentle rises but loses traction on the steep face.
 **F1** shows the platform's collider.
 
+Look just beyond the platform for the yellow double-chevron sign. Press **C** to fly
+around it and see the frame and striped post. The sign is a [Blender model](../../tests/assets/gltf/README.md)
+loaded from `assets/meshes/marker.glb`. Its two nodes share four materials across seven
+primitives. It is a visual marker with no collider.
+
 Try tapping **Space**, then holding it through the top of a jump. Releasing early
 cuts the climb. You can steer in the air, and the descent is faster than the climb.
 At 60 Hz a jump still works for five steps after driving off the platform. Pressing
@@ -114,6 +119,15 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
+## Chase camera motion
+
+Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
+Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
+and jump with **Space**. The view leads the rover, widens at speed and follows
+height changes smoothly. A hard landing on the terrain adds a short shake.
+Start without the flag to keep the rigid camera. Multiplayer and scripted tests
+always use the rigid camera, regardless of flag order.
+
 ## Camera settings
 
 Press **C** to switch views. When the title shows **settings persistent**, quit and
@@ -159,3 +173,54 @@ To save a frame from the native self-test, run `./build/examples/rover/rover --s
 ## Source
 
 [game.c](game.c) implements the nn3d callbacks. [rover.c](rover.c) manages the window and advances the simulation at a fixed timestep. [demo.c](demo.c) sets up the scene, camera, and lighting. [selftest.c](selftest.c) runs the scripted driving checks for `--self-test`.
+
+## Two-driver practice
+
+Start the optional multiplayer mode from the repository root.
+
+```sh
+./build/examples/rover/rover --multiplayer
+```
+
+For WebGL, build with Emscripten and serve the web build over HTTP. Open
+`examples/rover/rover.html?multiplayer=1`. Both builds run one fixed-tick room
+and two clients in process. They use separate seeded loopback links with 40 ms
+one-way delay and 10% packet loss. No external server is required.
+
+- Wait for the steering guide to arrive. Drive with **WASD** or the arrows.
+  Use the mouse to turn and **Tab** to take the other driver's seat. The
+  unattended rover follows a circular course using the guide sent by the host.
+- The rover with the mast is yours. Your client predicts its motion immediately
+  and reconciles it with the server. The other rover plays back six ticks behind
+  the estimated server time. **R** resets both. **C** switches to free flight.
+- This mode uses planar driving projected onto the terrain. Props stay in place.
+  Jumping, collision response and the **F4** impact preview belong to solo play.
+
+The first HUD row shows the selected player, round-trip time from input receipts,
+estimated input loss in percent and total bytes sent plus received in the last
+second. The second shows prediction corrections per second, mean correction
+distance in metres and the server's running count of repeated inputs.
+
+The host sends a 312-byte guide of compressed steering vectors and rotations
+on a dedicated reliable channel. Inputs and typed pose snapshots use a separate
+route. The deterministic handshake cookies are for this isolated simulation only.
+
+Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
+a display or an offscreen GL driver to exercise both views and draw the HUD.
+
+## Prediction and rewind
+
+Run `./build/examples/rover/rover --rewind` or open `rover.html?rewind=1` to watch a
+repeating solo example. It scripts a short drive and adds a small prediction error.
+
+- Rover saves the player at tick 40, restores that checkpoint and replays 12 steps for that
+  player alone. The HUD counts the steps.
+- A spring smooths the correction on a separate display graph. Watch the remaining error in
+  centimetres fall to zero while the corrected simulation stays still.
+- A downward probe through the checkpoint reports `HISTORY 40 HIT` alongside `LIVE 52 CLEAR`.
+  The HUD uses the tick that the stored physics history actually sampled.
+
+This scripted run repeats without input. Press Escape to quit. It uses the solo course
+and does not load camera settings. Run it separately from `--multiplayer`. For a
+one-frame check at the correction, run `rover --rewind --self-test`. To save that same
+checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.

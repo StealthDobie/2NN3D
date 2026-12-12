@@ -59,7 +59,7 @@ static void entry_sample_axes(input_t *in);
 static void entry_axis(input_t *in, int axis, Sint16 value);
 
 /* Compares the event's instance id with the currently open device. */
-static bool entry_selected(SDL_JoystickID id);
+static bool entry_is_selected(SDL_JoystickID id);
 
 /* Maps a game status onto SDL's continue, success, or failure. */
 static SDL_AppResult entry_result(game_status_t status);
@@ -165,7 +165,7 @@ entry_status_t entry_rumble(float low, float high, uint32_t duration_ms, float s
 #endif
 }
 
-static bool entry_selected(SDL_JoystickID id)
+static bool entry_is_selected(SDL_JoystickID id)
 {
     return entry_pad != NULL && SDL_GetGamepadID(entry_pad) == id;
 }
@@ -190,6 +190,7 @@ static void entry_open_pad(input_t *in, SDL_JoystickID id, bool added)
 {
     if (entry_pad != NULL || !entry_pad_started)
         return;
+    assert(id != 0);
     entry_pad = SDL_OpenGamepad(id);
     if (entry_pad == NULL)
         return;
@@ -205,6 +206,7 @@ static void entry_open_pad(input_t *in, SDL_JoystickID id, bool added)
 
 static void entry_next_pad(input_t *in, SDL_JoystickID removed)
 {
+    assert(entry_pad == NULL && removed != 0);
     int count = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&count);
     if (ids == NULL)
@@ -265,7 +267,7 @@ static void entry_feed_pad(input_t *in, const SDL_Event *event)
         entry_open_pad(in, event->gdevice.which, true);
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
-        if (entry_selected(event->gdevice.which)) {
+        if (entry_is_selected(event->gdevice.which)) {
             input_clear_pad(in);
             SDL_CloseGamepad(entry_pad);
             entry_pad = NULL;
@@ -273,12 +275,12 @@ static void entry_feed_pad(input_t *in, const SDL_Event *event)
         }
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (entry_selected(event->gaxis.which))
+        if (entry_is_selected(event->gaxis.which))
             entry_axis(in, event->gaxis.axis, event->gaxis.value);
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (entry_selected(event->gbutton.which)) {
+        if (entry_is_selected(event->gbutton.which)) {
             input_key_t key = (input_key_t)(INPUT_PAD_SOUTH + event->gbutton.button);
             input_feed_pad_button(in, key, event->gbutton.down);
         }
