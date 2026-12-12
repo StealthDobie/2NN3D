@@ -53,7 +53,7 @@ texture_status_t texture_upload_rgba(texture_t *out_texture, texture_rgba8_t ima
 
 /* Loads an 8-bit image file as an RGBA 2D texture.
  * Fails with TEXTURE_ERR_ARG on a NULL argument or unknown space, TEXTURE_ERR_DECODE when
- * the file is unreadable, TEXTURE_ERR_LIMIT when a dimension is too large,
+ * the file is unreadable, TEXTURE_ERR_LIMIT for dimensions outside the supported range,
  * TEXTURE_ERR_GL when the device refuses the texture. */
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
                                  texture_space_t space);
@@ -69,11 +69,15 @@ float texture_anisotropy_limit(void);
 
 /* Configure a live mipmapped 2D texture. Zero or one disables anisotropy.
  * Larger requests clamp to the device limit. No effect without extension support.
- * Invalid handles, cubemaps, negative or non-finite requests return TEXTURE_ERR_ARG. */
+ * Invalid handles, cubemaps, negative or non-finite requests return TEXTURE_ERR_ARG.
+ * Both anisotropy accessors preserve the active unit's 2D binding. */
 texture_status_t texture_set_anisotropy(texture_t texture, float requested);
 
 /* Read the actual device parameter. Returns 1 without support, 0 for invalid handles. */
 float texture_anisotropy(texture_t texture);
+
+/* True if this nonempty handle names the active unit's current 2D texture. */
+bool texture_is_bound_2d(texture_t texture);
 
 /* Binds the texture to a unit. */
 void texture_bind(texture_t texture, uint32_t unit);

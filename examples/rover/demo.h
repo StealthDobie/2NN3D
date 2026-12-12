@@ -53,6 +53,24 @@ typedef enum {
     DEMO_FILTER_COUNT
 } demo_filter_t;
 
+/* All-zero settings disable every filter. Labels borrow static storage. */
+typedef struct {
+    uint8_t samples;
+    bool fxaa;
+    float anisotropy;
+    const char *label;
+    const char *unavailable;
+} demo_filter_preset_t;
+
+/* A NULL label hides the readout in the neutral view. Other labels have static storage. */
+typedef struct {
+    const char *label;
+    float exposure;
+    render_tone_t tone;
+    float light_scale;
+    bool force_rgba8;
+} demo_preset_t;
+
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
     size_t node;
@@ -117,8 +135,14 @@ typedef struct {
     bool metal;
 } demo_t;
 
+/* Look up one F7 mode. Unknown selectors use the neutral preset. */
+demo_preset_t demo_preset(demo_output_t output);
+
 /* Return the selected lighting and output settings, or the defaults for NULL. */
 render_env_t demo_env(const demo_t *demo);
+
+/* Return the F9 preset, falling back to the unfiltered view for unknown modes. */
+demo_filter_preset_t demo_select_filter(demo_filter_t mode);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
  * Fails with DEMO_ERR_ARG when a host pointer is NULL.

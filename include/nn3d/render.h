@@ -9,17 +9,18 @@
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
+#include "nn3d/render_samples.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
 
 enum {
-    RENDER_MSAA_2X = 2,
-    RENDER_MSAA_4X = 4,
+    RENDER_MSAA_OBJECTS = 3, /* One framebuffer plus colour and depth renderbuffers. */
     RENDER_BLOOM_LEVELS = 5,
+    RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS,
     RENDER_GAME_STAGES = 4,
     /* One additional display image when FXAA precedes a game stage. */
-    RENDER_POOL_TARGETS = 2 * RENDER_BLOOM_LEVELS + RENDER_GAME_STAGES + 1,
+    RENDER_POOL_TARGETS = RENDER_BLOOM_STAGES + RENDER_GAME_STAGES + 1,
     RENDER_CIRCLE_SEGMENTS = 16,
     RENDER_RINGS = 3,
     RENDER_RING_VERTS = RENDER_CIRCLE_SEGMENTS * 2,
@@ -100,7 +101,9 @@ typedef struct {
     int32_t height_px;
 } render_target_t;
 
-/* Independent multisample renderbuffers. Resolve colour only into the scene texture. */
+/* Cached multisample storage follows the size and format of scene_target.
+ * requested != 0 with framebuffer == 0 caches an unsupported count.
+ * actual is nonzero only while all three names are live. Only colour resolves. */
 typedef struct {
     uint32_t framebuffer;
     uint32_t color;
@@ -269,6 +272,10 @@ const char *render_device_name(void);
 
 /* Diagnostic read of the current context's GL error flag. Consumes one pending error. */
 bool render_device_is_ok(void);
+
+/* Count recorded names still live in the current context. Pass zero for unused names.
+ * A deleted name may refer to a new object after another allocation. */
+size_t render_device_count_objects(uint32_t texture, uint32_t framebuffer, uint32_t renderbuffer);
 
 /* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
  * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */

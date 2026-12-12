@@ -14,10 +14,11 @@ enum { GPU_SHADOW_X = 188, GPU_SHADOW_Y = 90, GPU_MIN_RED_DROP = 4 };
 enum {
     GPU_DITHER_MARGIN = 2,
     GPU_FXAA_SHARE = 10,
-    GPU_MSAA_OBJECTS = 3
+    GPU_FXAA_MAX_ROW_WIDTH = 3
 };
 static const float GPU_ANISO_REQUEST = 8.0f;
 static const float GPU_ANISO_INVALID = -1.0f;
+static const float GPU_CHAIN_STRENGTH = 0.1f;
 
 typedef struct {
     const char *name;
@@ -44,6 +45,7 @@ typedef struct {
 
 typedef struct {
     size_t changed;
+    size_t beyond_dither;
     size_t partial;
 } gpu_patch_counts_t;
 
@@ -54,17 +56,26 @@ static const gpu_patch_t GPU_CREST = { .x = 52, .y = 99, .width = 42, .height = 
 static const gpu_patch_t GPU_EDGE = { .x = 174, .y = 76, .width = 44, .height = 32 };
 static const gpu_patch_t GPU_SKY = { .x = 16, .y = 154, .width = 50, .height = 16 };
 static const gpu_patch_t GPU_BOX_EDGE = { .x = 144, .y = 86, .width = 10, .height = 22 };
+/* The slope hides the bottom of the block here only with working depth tests. */
+static const gpu_patch_t GPU_FRONT = { .x = 152, .y = 78, .width = 16, .height = 6 };
+/* Each row crosses the same slanted ridge once, clear of the horizontal crest. */
+static const gpu_patch_t GPU_DIAGONAL = { .x = 0, .y = 106, .width = 32, .height = 20 };
 static const vec3_t GPU_LUMA = { 0.2126f, 0.7152f, 0.0722f };
 
 /* Exercises every switch, then restores bypass at this viewport size. */
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor);
 
-/* Draw one full-size post chain and capture it on the caller's game storage. */
-static gpu_status_t gpu_read_chain(renderer_t *renderer, gpu_frame_t *frame,
-                                    const render_pass_t *pass);
+/* Return the number of tightly packed pixels in this fixture viewport. */
+static size_t gpu_active_pixels(uint32_t divisor);
+
+/* Make the full-size, evenly lit view shared by multisample checks. */
+static render_pass_t gpu_make_msaa_pass(const game_t *game);
 
 /* Keep the full post chain when two samples are unavailable, then restore bypass. */
 static bool gpu_check_msaa_chain(game_t *game);
+
+/* Compare one draw with the first bypass in the borrowed game. */
+static bool gpu_check_chain_frame(game_t *game, const render_pass_t *pass, size_t index);
 
 /* Reuse both renderbuffers when different requests select the same actual coverage. */
 static bool gpu_check_msaa_cache(game_t *game);
@@ -75,8 +86,17 @@ static bool gpu_check_msaa_reuse(renderer_t *renderer, const render_pass_t *pass
 /* A disabled cache survives toggling at the same size but must release stale storage. */
 static bool gpu_check_msaa_resize(renderer_t *renderer, render_pass_t pass);
 
-/* A borrowed texture name must stop accepting filter changes as soon as it is released. */
-static bool gpu_check_released(game_t *game);
+/* Check texture handle lifetimes against the borrowed fixture's live white texture. */
+static bool gpu_check_texture_handles(const game_t *game);
+
+/* Reject a live cubemap made from six copies of the borrowed image path. */
+static bool gpu_check_cube(const char *path);
+
+/* Neither anisotropy call may disturb a different texture on the current unit. */
+static bool gpu_check_binding(texture_t bound, texture_t target);
+
+/* Reject filter changes on a borrowed name once the owning texture is released. */
+static bool gpu_check_released(texture_t borrowed, texture_t bound);
 
 /* Checks every submission counter from the bypass capture, including disabled GPU timing. */
 static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize);
@@ -87,12 +107,19 @@ static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expect
 /* Checks one independent enabled capture against the previously captured bypass. */
 static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigned divisor);
 
+/* Capture an effect in the game fixture. Restore the texture parameter even on failure. */
+static gpu_status_t gpu_capture_switch(game_t *game, uint32_t effect, uint32_t divisor);
+
+/* Check the switch's visual contract against the borrowed fixture's last capture. */
+static bool gpu_check_feature(const game_t *game, uint32_t effect, uint32_t divisor,
+                              size_t changed);
+
 /* Reject changes to a featureless patch or most of the display. */
 static bool gpu_check_fxaa(const game_t *game, uint32_t divisor, size_t changed);
 
 /* Count intermediate edge shades in one row of the fixture. */
-static bool gpu_has_edge_row(const game_t *game, gpu_patch_counts_t *counts, size_t row,
-                              uint32_t divisor);
+static bool gpu_count_edge_row(const game_t *game, gpu_patch_counts_t *counts, size_t row,
+                                uint32_t divisor);
 
 /* Check actual coverage against the device limit before checking the silhouette. */
 static bool gpu_check_msaa(const game_t *game, uint32_t divisor);
@@ -151,8 +178,8 @@ gpu_status_t gpu_check_switches(game_t *game)
     if (!chain)
         return GPU_ERR_PICTURE;
     bool cached = gpu_check_msaa_cache(game);
-    bool released = gpu_check_released(game);
-    if (!cached || !released)
+    bool handles = gpu_check_texture_handles(game);
+    if (!cached || !handles)
         return GPU_ERR_PICTURE;
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
@@ -166,12 +193,13 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
     printf("Viewport %u x %u\n", GPU_WIDTH / divisor, GPU_HEIGHT / divisor);
     const render_target_t *target = &game->renderer.scene_target;
     bool resize = target->width_px != GPU_WIDTH / (int32_t)divisor ||
+                  target->height_px != GPU_HEIGHT / (int32_t)divisor ||
                   target->floating != game->renderer.float_supported;
     gpu_status_t status = gpu_capture(game, &game->baseline, GPU_OFF, divisor);
     if (status != GPU_OK)
         return status;
     bool counters = gpu_check_bypass_stats(&game->renderer.stats, resize);
-    size_t pixels = GPU_PIXELS / (divisor * divisor);
+    size_t pixels = gpu_active_pixels(divisor);
     bool geometry = gpu_has_geometry(&game->baseline, pixels);
     gpu_status_t verdict = counters && geometry ? GPU_OK : GPU_ERR_PICTURE;
     for (size_t i = 0; i < sizeof(GPU_SWITCHES) / sizeof(GPU_SWITCHES[0]); i++) {
@@ -185,53 +213,58 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
     return verdict;
 }
 
-static gpu_status_t gpu_read_chain(renderer_t *renderer, gpu_frame_t *frame,
-                                    const render_pass_t *pass)
+static size_t gpu_active_pixels(uint32_t divisor)
 {
-    assert(renderer != NULL && frame != NULL && pass != NULL);
-    render_status_t status = render_draw(renderer, pass);
-    if (status != RENDER_OK)
-        return GPU_ERR_RENDER;
-    status = render_read_rgba(frame->pixels[0], GPU_WIDTH, GPU_HEIGHT);
-    bool clean = render_device_is_ok();
-    return clean && status == RENDER_OK ? GPU_OK : GPU_ERR_RENDER;
+    assert(divisor == 1 || divisor == GPU_HALF_SIZE_DIVISOR);
+    return GPU_PIXELS / (divisor * divisor);
+}
+
+static render_pass_t gpu_make_msaa_pass(const game_t *game)
+{
+    assert(game != NULL);
+    return (render_pass_t){
+        .scene = &game->scene, .camera = &game->camera,
+        .env = {.light_dir = {.z = -1}, .ambient = 1, .exposure = 1},
+        .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT
+    };
 }
 
 static bool gpu_check_msaa_chain(game_t *game)
 {
     assert(game != NULL);
-    renderer_t *renderer = &game->renderer;
-    render_pass_t pass = {
-        .scene = &game->scene, .camera = &game->camera,
-        .env = {.light_dir = {.z = -1}, .ambient = 1, .exposure = 1, .bloom_strength = 0.1f},
-        .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT, .fxaa = true, .post = &game->post
-    };
+    render_pass_t pass = gpu_make_msaa_pass(game);
+    pass.env.bloom_strength = GPU_CHAIN_STRENGTH;
+    pass.fxaa = true;
+    pass.post = &game->post;
     const uint8_t requests[] = {0, RENDER_MSAA_2X, RENDER_MSAA_2X, 0};
     for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); i++) {
         pass.samples = requests[i];
-        gpu_frame_t *frame = i == 0 ? &game->baseline : &game->candidate;
-        gpu_status_t status = gpu_read_chain(renderer, frame, &pass);
-        if (status != GPU_OK)
-            return gpu_report("MSAA post chain, failed draw", false, i);
-        if (i == 0)
-            continue;
-        bool same = memcmp(frame, &game->baseline, sizeof(*frame)) == 0;
-        if (same != (renderer->scene_samples == 0) || (!pass.samples && !same))
-            return gpu_report("MSAA post chain, unexpected output", false, i);
+        bool valid = gpu_check_chain_frame(game, &pass, i);
+        if (!valid)
+            return gpu_report("MSAA post chain, failed frame", false, i);
     }
-    return gpu_report("MSAA post chain, final samples", true, (size_t)renderer->scene_samples);
+    return gpu_report("MSAA post chain, final samples", true, (size_t)game->renderer.scene_samples);
+}
+
+static bool gpu_check_chain_frame(game_t *game, const render_pass_t *pass, size_t index)
+{
+    assert(game != NULL && pass != NULL);
+    gpu_frame_t *frame = index == 0 ? &game->baseline : &game->candidate;
+    gpu_status_t status = gpu_read_pass(&game->renderer, frame, pass);
+    if (status != GPU_OK || index == 0)
+        return status == GPU_OK;
+    bool same = memcmp(frame, &game->baseline, sizeof(*frame)) == 0;
+    return same == (game->renderer.scene_samples == 0) && (pass->samples || same);
 }
 
 static bool gpu_check_msaa_cache(game_t *game)
 {
     assert(game != NULL);
     renderer_t *renderer = &game->renderer;
-    render_pass_t pass = {
-        .scene = &game->scene, .camera = &game->camera,
-        .env = {.light_dir = {.z = -1}, .ambient = 1, .exposure = 1},
-        .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT
+    render_pass_t pass = gpu_make_msaa_pass(game);
+    const uint8_t requests[] = {
+        RENDER_MSAA_2X, RENDER_MSAA_2X, RENDER_MSAA_4X, RENDER_MSAA_4X, RENDER_MSAA_2X, 0
     };
-    const uint8_t requests[] = {RENDER_MSAA_2X, RENDER_MSAA_4X, RENDER_MSAA_2X, 0};
     for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); i++) {
         pass.samples = requests[i];
         bool reused = gpu_check_msaa_reuse(renderer, &pass);
@@ -251,7 +284,7 @@ static bool gpu_check_msaa_reuse(renderer_t *renderer, const render_pass_t *pass
         return false;
     const render_msaa_t *current = &renderer->msaa;
     if (pass->samples && prior.actual != current->actual)
-        return true;
+        return gpu_count_msaa_objects(prior) == 0;
     return current->framebuffer == prior.framebuffer && current->color == prior.color &&
            current->depth == prior.depth;
 }
@@ -259,38 +292,81 @@ static bool gpu_check_msaa_reuse(renderer_t *renderer, const render_pass_t *pass
 static bool gpu_check_msaa_resize(renderer_t *renderer, render_pass_t pass)
 {
     assert(renderer && !pass.samples && !renderer->scene_samples);
+    render_msaa_t prior = renderer->msaa;
     size_t expected = renderer->target_objects;
-    if (renderer->msaa.framebuffer) {
-        if (expected < GPU_MSAA_OBJECTS)
+    if (prior.framebuffer) {
+        if (expected < RENDER_MSAA_OBJECTS || gpu_count_msaa_objects(prior) != RENDER_MSAA_OBJECTS)
             return false;
-        expected -= GPU_MSAA_OBJECTS;
+        expected -= RENDER_MSAA_OBJECTS;
     }
-    pass.width_px /= GPU_HALF_SIZE_DIVISOR;
+    /* Keeping width fixed catches a cache that compares only the first dimension. */
     pass.height_px /= GPU_HALF_SIZE_DIVISOR;
     render_status_t result = render_draw(renderer, &pass);
+    size_t live = gpu_count_msaa_objects(prior);
     bool clean = render_device_is_ok();
-    bool released = !renderer->msaa.framebuffer && renderer->target_objects == expected;
+    bool released = live == 0 && !renderer->msaa.framebuffer &&
+                    renderer->target_objects == expected;
     return gpu_report("MSAA reuse and release on resize, live targets",
                       result == RENDER_OK && clean && released, renderer->target_objects);
 }
 
-static bool gpu_check_released(game_t *game)
+static bool gpu_check_texture_handles(const game_t *game)
 {
     assert(game != NULL);
     char path[PATH_BYTES] = {0};
-    texture_t owned = texture_empty();
-    gpu_status_t found = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
+    gpu_status_t found = gpu_asset_path(path, sizeof(path), GPU_WHITE_IMAGE);
     if (found != GPU_OK)
         return false;
+    bool cube = gpu_check_cube(path);
+    texture_t owned = texture_empty();
     texture_status_t loaded = texture_load_2d(&owned, path, TEXTURE_SRGB);
     if (loaded != TEXTURE_OK)
         return false;
+    bool binding = gpu_check_binding(game->white, owned);
     texture_t borrowed = owned;
     texture_deinit(&owned);
-    texture_bind(game->white, 0);
+    bool released = gpu_check_released(borrowed, game->white);
+    return cube && binding && released;
+}
+
+static bool gpu_check_cube(const char *path)
+{
+    assert(path != NULL);
+    const char *faces[TEXTURE_CUBE_FACES] = {0};
+    for (size_t i = 0; i < TEXTURE_CUBE_FACES; i++)
+        faces[i] = path;
+    texture_t cube = texture_empty();
+    texture_status_t loaded = texture_load_cube(&cube, faces, TEXTURE_SRGB);
+    if (loaded != TEXTURE_OK)
+        return false;
+    texture_status_t status = texture_set_anisotropy(cube, GPU_ANISO_REQUEST);
+    float actual = texture_anisotropy(cube);
+    texture_deinit(&cube);
+    bool clean = render_device_is_ok();
+    bool rejected = status == TEXTURE_ERR_ARG && actual == 0 && clean;
+    return gpu_report("anisotropy rejects cubemap", rejected, (size_t)rejected);
+}
+
+static bool gpu_check_binding(texture_t bound, texture_t target)
+{
+    assert(bound.id && target.id && bound.id != target.id);
+    texture_bind(bound, 0);
+    texture_status_t status = texture_set_anisotropy(target, GPU_ANISO_REQUEST);
+    bool write = texture_is_bound_2d(bound);
+    float actual = texture_anisotropy(target);
+    bool read = texture_is_bound_2d(bound);
+    bool clean = render_device_is_ok();
+    bool valid = status == TEXTURE_OK && actual >= 1 && clean && write && read;
+    return gpu_report("anisotropy binding preserved after set/get", valid, (size_t)write + read);
+}
+
+static bool gpu_check_released(texture_t borrowed, texture_t bound)
+{
+    assert(borrowed.id && bound.id && borrowed.id != bound.id);
+    texture_bind(bound, 0);
     texture_status_t status = texture_set_anisotropy(borrowed, GPU_ANISO_REQUEST);
     float value = texture_anisotropy(borrowed);
-    float actual = texture_anisotropy(game->white);
+    float actual = texture_anisotropy(bound);
     bool clean = render_device_is_ok();
     bool passed = status == TEXTURE_ERR_ARG && value == 0 && actual == 1 && clean;
     printf("%s released anisotropy handle, status %d, read %.1f, bound texture %.1f\n",
@@ -321,43 +397,59 @@ static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expect
 static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigned divisor)
 {
     assert(game != NULL && divisor > 0);
-    bool anisotropy = feature.effect == GPU_ANISOTROPY;
-    bool passed = true;
-    if (anisotropy)
-        passed = gpu_check_anisotropy(game->white);
-    gpu_status_t status = gpu_capture(game, &game->candidate, feature.effect, divisor);
-    if (anisotropy) {
+    gpu_status_t status = gpu_capture_switch(game, feature.effect, divisor);
+    if (status != GPU_OK)
+        return status;
+    size_t changed = gpu_changed(&game->baseline, &game->candidate, gpu_active_pixels(divisor));
+    /* The white texture is constant. Filtering it must not change the image. */
+    bool same = feature.effect == GPU_ANISOTROPY ||
+                (feature.effect == GPU_MSAA && !game->renderer.scene_samples);
+    bool difference = gpu_report(feature.name, same ? changed == 0 : changed > 0, changed);
+    bool passed = gpu_check_feature(game, feature.effect, divisor, changed);
+    gpu_status_t bypass = gpu_check_restore(game, feature, divisor);
+    if (bypass != GPU_OK)
+        return bypass;
+    return passed && difference ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_capture_switch(game_t *game, uint32_t effect, uint32_t divisor)
+{
+    assert(game != NULL && divisor > 0);
+    bool configured = true;
+    if (effect == GPU_ANISOTROPY)
+        configured = gpu_check_anisotropy(game->white);
+    gpu_status_t status = gpu_capture(game, &game->candidate, effect, divisor);
+    if (effect == GPU_ANISOTROPY) {
         texture_status_t reset = texture_set_anisotropy(game->white, 0);
         if (reset != TEXTURE_OK || texture_anisotropy(game->white) != 1)
             return GPU_ERR_RENDER;
     }
     if (status != GPU_OK)
         return status;
-    size_t pixels = GPU_PIXELS / (divisor * divisor);
-    size_t changed = gpu_changed(&game->baseline, &game->candidate, pixels);
-    /* The white texture is constant. Filtering it must not change the image. */
-    bool same = anisotropy || (feature.effect == GPU_MSAA && !game->renderer.scene_samples);
-    passed = gpu_report(feature.name, same ? changed == 0 : changed > 0, changed) && passed;
-    if (feature.effect == GPU_MSAA)
-        passed = gpu_check_msaa(game, divisor) && passed;
-    if (feature.effect == GPU_FXAA)
-        passed = gpu_check_fxaa(game, divisor, changed) && passed;
-    if (feature.effect & GPU_SHADOW)
-        passed = gpu_check_shadow(game, divisor, (feature.effect & GPU_FILTER) != 0) && passed;
-    if (feature.effect == GPU_POST) {
-        size_t errors = gpu_gray_errors(game, pixels);
-        passed = gpu_report("grayscale mismatches", errors == 0, errors) && passed;
+    return configured ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_check_feature(const game_t *game, uint32_t effect, uint32_t divisor,
+                              size_t changed)
+{
+    assert(game != NULL && divisor > 0);
+    if (effect == GPU_MSAA)
+        return gpu_check_msaa(game, divisor);
+    if (effect == GPU_FXAA)
+        return gpu_check_fxaa(game, divisor, changed);
+    if (effect & GPU_SHADOW)
+        return gpu_check_shadow(game, divisor, (effect & GPU_FILTER) != 0);
+    if (effect == GPU_POST) {
+        size_t errors = gpu_gray_errors(game, gpu_active_pixels(divisor));
+        return gpu_report("grayscale mismatches", errors == 0, errors);
     }
-    gpu_status_t bypass = gpu_check_restore(game, feature, divisor);
-    if (bypass != GPU_OK)
-        return bypass;
-    return passed ? GPU_OK : GPU_ERR_PICTURE;
+    return true;
 }
 
 static gpu_status_t gpu_check_restore(game_t *game, gpu_switch_t feature, uint32_t divisor)
 {
     assert(game != NULL && divisor > 0);
-    size_t pixels = GPU_PIXELS / (divisor * divisor);
+    size_t pixels = gpu_active_pixels(divisor);
     /* Keep filtering selected to check that zero strength still bypasses the whole pass. */
     gpu_status_t status = gpu_capture(game, &game->candidate, feature.effect & GPU_FILTER, divisor);
     if (status != GPU_OK)
@@ -378,11 +470,17 @@ static gpu_status_t gpu_check_restore(game_t *game, gpu_switch_t feature, uint32
 static bool gpu_check_fxaa(const game_t *game, uint32_t divisor, size_t changed)
 {
     assert(game && divisor > 0);
-    size_t pixels = GPU_PIXELS / (divisor * divisor);
+    size_t pixels = gpu_active_pixels(divisor);
     size_t flat = gpu_measure_patch(game, GPU_SKY, divisor, 0).changed;
     bool edges = gpu_report("FXAA changes below 10%", changed < pixels / GPU_FXAA_SHARE, changed);
     bool sky = gpu_report("FXAA flat sky changes", flat == 0, flat);
-    return edges && sky;
+    /* A mirrored tangent smears this single diagonal over four or more pixels per row.
+     * Check average width without requiring a particular MSAA pattern or support. */
+    size_t spread = gpu_measure_patch(game, GPU_DIAGONAL, divisor, 0).beyond_dither;
+    size_t rows = GPU_DIAGONAL.height / divisor;
+    bool narrow = spread >= rows && spread <= rows * GPU_FXAA_MAX_ROW_WIDTH;
+    bool diagonal = gpu_report("FXAA diagonal pixels beyond dither", narrow, spread);
+    return edges && sky && diagonal;
 }
 
 static bool gpu_check_msaa(const game_t *game, uint32_t divisor)
@@ -404,7 +502,11 @@ static bool gpu_check_msaa(const game_t *game, uint32_t divisor)
     if (limit >= RENDER_MSAA_4X && samples != RENDER_MSAA_4X &&
         !game->renderer.scene_target.floating)
         return false;
-    return gpu_check_silhouette(game, divisor);
+    size_t sky = gpu_measure_patch(game, GPU_SKY, divisor, 0).beyond_dither;
+    size_t ground = gpu_measure_patch(game, GPU_FRONT, divisor, 0).beyond_dither;
+    bool flat = gpu_report("MSAA sky pixels beyond dither", sky == 0, sky);
+    bool slope = gpu_report("MSAA ground pixels beyond dither", ground == 0, ground);
+    return gpu_check_silhouette(game, divisor) && flat && slope;
 }
 
 static bool gpu_check_silhouette(const game_t *game, uint32_t divisor)
@@ -415,7 +517,7 @@ static bool gpu_check_silhouette(const game_t *game, uint32_t divisor)
     size_t top = (GPU_BOX_EDGE.y + GPU_BOX_EDGE.height) / divisor;
     for (size_t y = bottom; y < top; y++) {
         size_t row = y * (GPU_WIDTH / divisor);
-        bool valid = gpu_has_edge_row(game, &counts, row, divisor);
+        bool valid = gpu_count_edge_row(game, &counts, row, divisor);
         if (!valid)
             return false;
     }
@@ -424,8 +526,8 @@ static bool gpu_check_silhouette(const game_t *game, uint32_t divisor)
     return hard && mixed;
 }
 
-static bool gpu_has_edge_row(const game_t *game, gpu_patch_counts_t *counts, size_t row,
-                              uint32_t divisor)
+static bool gpu_count_edge_row(const game_t *game, gpu_patch_counts_t *counts, size_t row,
+                                uint32_t divisor)
 {
     assert(game != NULL && counts != NULL && divisor > 0);
     size_t left = row + GPU_BOX_EDGE.x / divisor;
@@ -500,6 +602,7 @@ static gpu_patch_counts_t gpu_measure_patch(const game_t *game, gpu_patch_t patc
             const uint8_t *before = game->baseline.pixels[idx];
             const uint8_t *after = game->candidate.pixels[idx];
             counts.changed += (size_t)(memcmp(before, after, GPU_RGBA) != 0);
+            counts.beyond_dither += (size_t)!gpu_is_same_color(before, after);
             counts.partial += (size_t)gpu_is_partial_shadow(game, idx, sample);
         }
     }
@@ -532,7 +635,7 @@ static bool gpu_check_shadow(const game_t *game, unsigned divisor, bool filtered
     bool shade = gpu_report("cast shadow red drop", drop >= GPU_MIN_RED_DROP,
                             drop > 0 ? (size_t)drop : 0);
     bool softened = gpu_report("partial shadow pixels", (partial > 0) == filtered, partial);
-    size_t brighter = gpu_brighter_pixels(game, GPU_PIXELS / (divisor * divisor));
+    size_t brighter = gpu_brighter_pixels(game, gpu_active_pixels(divisor));
     bool darkened = gpu_report("pixels brightened by shadows", brighter == 0, brighter);
     return open && edge && shade && softened && darkened;
 }

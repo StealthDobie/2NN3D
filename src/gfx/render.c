@@ -248,6 +248,14 @@ bool render_device_is_ok(void)
     return glGetError() == GL_NO_ERROR;
 }
 
+size_t render_device_count_objects(uint32_t texture, uint32_t framebuffer, uint32_t renderbuffer)
+{
+    size_t live = texture && glIsTexture(texture);
+    live += framebuffer && glIsFramebuffer(framebuffer);
+    live += renderbuffer && glIsRenderbuffer(renderbuffer);
+    return live;
+}
+
 render_status_t render_read_rgba(uint8_t *out_pixels, int32_t width_px, int32_t height_px)
 {
     if (out_pixels == NULL)
@@ -416,8 +424,9 @@ static bool render_is_chain_valid(const render_pass_t *pass)
         (pass->stage_count != 0 && pass->stages == NULL) ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
         return false;
+    const render_stage_t *stages = pass->stages;
     for (size_t i = 0; i < pass->stage_count; i++) {
-        const render_stage_t *stage = &pass->stages[i];
+        const render_stage_t *stage = &stages[i];
         if (!render_post_is_live(stage->program) || stage->divisor == 0 ||
             (stage->input != RENDER_DISPLAY && stage->input != RENDER_PREVIOUS) ||
             (i + 1 == pass->stage_count && pass->post == NULL && stage->divisor != 1))

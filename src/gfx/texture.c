@@ -32,14 +32,25 @@ static bool texture_has_anisotropy(void);
 /* Anisotropy requires a 2D handle whose borrowed texture name still exists. */
 static bool texture_is_live_2d(texture_t texture);
 
+/* Return the current unit's 2D binding, or zero when unbound. */
+static GLuint texture_bound_name(void);
+
+/* Apply a clamped value >= 1 to the live texture. Zero selects readback instead.
+ * Return the value without disturbing the active unit's binding. */
+static float texture_access_anisotropy(texture_t texture, float value);
+
 /* Is this a supported transfer function for the texture's RGB channels? */
 static bool texture_is_space_valid(texture_space_t space);
 
 /* Decodes a size-checked image to owned RGBA pixels. The caller frees pixels. */
 static texture_status_t texture_decode(texture_image_t *out_image, const char *path);
 
-/* Rejects a decoded image that is empty or too large. */
-static texture_status_t texture_validate_image(const texture_image_t *image);
+/* Reject non-positive or oversized dimensions with TEXTURE_ERR_LIMIT before byte arithmetic. */
+static texture_status_t texture_validate_dimensions(int32_t width_px, int32_t height_px);
+
+/* Upload checked borrowed pixels into a required empty handle. Propagate allocation failure. */
+static texture_status_t texture_upload_2d(texture_t *out_texture, texture_rgba8_t image,
+                                          texture_space_t space);
 
 /* Creates one texture object. Fails with TEXTURE_ERR_GL when the name is 0. */
 static texture_status_t texture_alloc(texture_t *out_texture, int32_t width_px, int32_t height_px);
@@ -76,20 +87,13 @@ texture_status_t texture_upload_rgba(texture_t *out_texture, texture_rgba8_t ima
     if (out_texture == NULL || image.pixels == NULL || !texture_is_space_valid(space))
         return TEXTURE_ERR_ARG;
     *out_texture = texture_empty();
-    if (image.width_px <= 0 || image.height_px <= 0 ||
-        image.width_px > TEXTURE_MAX_DIM_PX || image.height_px > TEXTURE_MAX_DIM_PX)
-        return TEXTURE_ERR_LIMIT;
+    texture_status_t status = texture_validate_dimensions(image.width_px, image.height_px);
+    if (status != TEXTURE_OK)
+        return status;
     size_t pixels = (size_t)image.width_px * (size_t)image.height_px;
     if (image.bytes < pixels * TEXTURE_CHANNELS)
         return TEXTURE_ERR_ARG;
-    texture_status_t status = texture_alloc(out_texture, image.width_px, image.height_px);
-    if (status != TEXTURE_OK)
-        return status;
-    glBindTexture(GL_TEXTURE_2D, (GLuint)out_texture->id);
-    texture_upload_image(GL_TEXTURE_2D, image, space);
-    glGenerateMipmap(GL_TEXTURE_2D);
-    texture_set_repeat(GL_TEXTURE_2D);
-    return TEXTURE_OK;
+    return texture_upload_2d(out_texture, image, space);
 }
 
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
@@ -102,7 +106,7 @@ texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
     texture_status_t status = texture_decode(&image, path);
     if (status != TEXTURE_OK)
         return status;
-    status = texture_upload_rgba(out_texture, texture_borrow_image(&image), space);
+    status = texture_upload_2d(out_texture, texture_borrow_image(&image), space);
     stbi_image_free(image.pixels);
     return status;
 }
@@ -148,11 +152,7 @@ texture_status_t texture_set_anisotropy(texture_t texture, float requested)
     float limit = texture_anisotropy_limit();
     if (limit <= 1)
         return TEXTURE_OK;
-    GLint previous = 0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-    glBindTexture(GL_TEXTURE_2D, texture.id);
-    glTexParameterf(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, fminf(limit, fmaxf(1, requested)));
-    glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
+    texture_access_anisotropy(texture, fminf(limit, fmaxf(1, requested)));
     return TEXTURE_OK;
 }
 
@@ -162,13 +162,12 @@ float texture_anisotropy(texture_t texture)
         return 0;
     if (!texture_has_anisotropy())
         return 1;
-    float value = 0;
-    GLint previous = 0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-    glBindTexture(GL_TEXTURE_2D, texture.id);
-    glGetTexParameterfv(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, &value);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
-    return value;
+    return texture_access_anisotropy(texture, 0);
+}
+
+bool texture_is_bound_2d(texture_t texture)
+{
+    return texture_is_live(texture) && texture_bound_name() == texture.id;
 }
 
 void texture_bind(texture_t texture, uint32_t unit)
@@ -212,6 +211,30 @@ static bool texture_is_live_2d(texture_t texture)
            glIsTexture(texture.id) == GL_TRUE;
 }
 
+static GLuint texture_bound_name(void)
+{
+    GLint name = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+    return (GLuint)name;
+}
+
+static float texture_access_anisotropy(texture_t texture, float value)
+{
+    assert(texture_is_live(texture));
+    assert(value == 0 || value >= 1);
+    GLuint previous = texture_bound_name();
+    if (previous != texture.id)
+        glBindTexture(GL_TEXTURE_2D, texture.id);
+    if (value == 0) {
+        glGetTexParameterfv(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, &value);
+    } else {
+        glTexParameterf(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, value);
+    }
+    if (previous != texture.id)
+        glBindTexture(GL_TEXTURE_2D, previous);
+    return value;
+}
+
 static bool texture_is_space_valid(texture_space_t space)
 {
     return space == TEXTURE_SRGB || space == TEXTURE_LINEAR;
@@ -230,7 +253,7 @@ static texture_status_t texture_decode(texture_image_t *out_image, const char *p
     texture_image_t image = {
         .pixels = pixels, .width_px = (int32_t)width, .height_px = (int32_t)height
     };
-    texture_status_t status = texture_validate_image(&image);
+    texture_status_t status = texture_validate_dimensions(image.width_px, image.height_px);
     if (status != TEXTURE_OK) {
         stbi_image_free(pixels);
         return status;
@@ -239,13 +262,26 @@ static texture_status_t texture_decode(texture_image_t *out_image, const char *p
     return TEXTURE_OK;
 }
 
-static texture_status_t texture_validate_image(const texture_image_t *image)
+static texture_status_t texture_validate_dimensions(int32_t width_px, int32_t height_px)
 {
-    assert(image != NULL && image->pixels != NULL);
-    if (image->width_px <= 0 || image->height_px <= 0)
-        return TEXTURE_ERR_DECODE;
-    if (image->width_px > TEXTURE_MAX_DIM_PX || image->height_px > TEXTURE_MAX_DIM_PX)
+    if (width_px <= 0 || height_px <= 0 ||
+        width_px > TEXTURE_MAX_DIM_PX || height_px > TEXTURE_MAX_DIM_PX)
         return TEXTURE_ERR_LIMIT;
+    return TEXTURE_OK;
+}
+
+static texture_status_t texture_upload_2d(texture_t *out_texture, texture_rgba8_t image,
+                                          texture_space_t space)
+{
+    assert(out_texture != NULL && !texture_is_live(*out_texture));
+    assert(image.pixels != NULL && texture_is_space_valid(space));
+    texture_status_t status = texture_alloc(out_texture, image.width_px, image.height_px);
+    if (status != TEXTURE_OK)
+        return status;
+    glBindTexture(GL_TEXTURE_2D, (GLuint)out_texture->id);
+    texture_upload_image(GL_TEXTURE_2D, image, space);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    texture_set_repeat(GL_TEXTURE_2D);
     return TEXTURE_OK;
 }
 

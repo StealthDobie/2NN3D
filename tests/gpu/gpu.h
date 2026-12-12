@@ -28,6 +28,8 @@ enum {
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
 
+#define GPU_WHITE_IMAGE "assets/white.ppm"
+
 typedef enum {
     GPU_OK = 0,
     GPU_ERR_ARG,
@@ -98,6 +100,13 @@ void gpu_fixture_deinit(game_t *game);
 /* Captures the selected effects into caller storage. divisor 1 is the full reference size,
  * 2 exercises a smaller post target. Pixels are tightly packed at the selected resolution. */
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor);
+
+/* Draw into borrowed frame storage. Reject missing arguments or an oversized pass.
+ * Returns GPU_ERR_RENDER on draw, readback or device failure. */
+gpu_status_t gpu_read_pass(renderer_t *renderer, gpu_frame_t *out, const render_pass_t *pass);
+
+/* Count actual live objects for a saved multisample target before names can be reused. */
+size_t gpu_count_msaa_objects(render_msaa_t target);
 
 /* Draws the same fixed view as gpu_capture, without a synchronous readback. */
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
