@@ -7,6 +7,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/hud.h"
+#include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/shader.h"
@@ -88,9 +89,21 @@ typedef struct {
     int32_t height_px;
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
+    /* Borrowed for render_draw. Zero count bypasses all local lighting. */
+    const light_t *lights;
+    size_t light_count;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
+
+/* The two mesh variants have separate uniform locations. */
+typedef struct {
+    shader_t shader;
+    int32_t shadow_clip, shadow_map, shadow_strength, shadow_bias;
+    int32_t mvp, normal, light, tint, albedo, ambient, sun;
+    int32_t fog_color, fog_density;
+    int32_t model, local, local_count;
+} render_mesh_program_t;
 
 /* Renderer-owned query state. A pending query is never read until GL reports it ready. */
 typedef struct {
@@ -115,26 +128,14 @@ typedef struct {
     int32_t output_tone;
     bool float_supported;
     bool fallback_logged;
-    shader_t mesh;
+    render_mesh_program_t mesh;
+    render_mesh_program_t lit_mesh;
     shader_t sky;
     shader_t line;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
-    int32_t mesh_shadow_clip;
-    int32_t mesh_shadow_map;
-    int32_t mesh_shadow_strength;
-    int32_t mesh_shadow_bias;
-    int32_t mesh_mvp;
-    int32_t mesh_normal;
-    int32_t mesh_light;
-    int32_t mesh_tint;
-    int32_t mesh_albedo;
-    int32_t mesh_ambient;
-    int32_t mesh_sun;
     int32_t sky_intensity;
-    int32_t mesh_fog_color;
-    int32_t mesh_fog_density;
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;
@@ -147,6 +148,7 @@ typedef struct {
 
 /* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
+ * Fails with RENDER_ERR_LIMIT if the local lights exceed the fragment uniform budget.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
 render_status_t render_init(renderer_t *renderer);
@@ -166,7 +168,8 @@ void render_post_deinit(render_post_t *post);
 
 /* Draws the sky when the pass has one, then visible scene meshes, then
  * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, or an empty or oversized viewport.
+ * pass, scene, or camera, an empty or oversized viewport, or a missing or invalid
+ * nonempty light list. A nonempty list must contain light_count valid entries.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

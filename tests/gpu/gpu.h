@@ -82,6 +82,9 @@ gpu_status_t gpu_profile_frame(game_t *game);
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
 
+/* Verify local lighting on a planar receiver and the empty-list path. */
+gpu_status_t gpu_check_lights(game_t *game);
+
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);
 

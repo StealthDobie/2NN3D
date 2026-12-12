@@ -15,6 +15,10 @@
 
 enum {
     RENDER_ATTRIB_POSITION = 0,
+    RENDER_VECTOR_FLOATS = 4,
+    RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
+    /* Allow one vector per existing fragment uniform, the count and spare slots. */
+    RENDER_RESERVED_VECTORS = 16,
     RENDER_POSITION_FLOATS = 3,
     RENDER_NORMAL_STRIDE = 3,
     RENDER_RGBA_BYTES = 4,
@@ -92,6 +96,12 @@ static render_status_t render_from_camera(camera_status_t status);
  * Fails with RENDER_ERR_SHADER. */
 static render_status_t render_load(renderer_t *renderer);
 
+/* Queries the fragment uniform budget once at startup. */
+static bool render_local_supported(void);
+
+/* Caches the locations in one variant of the mesh shader. */
+static void render_cache_mesh(render_mesh_program_t *mesh);
+
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
 
@@ -137,9 +147,13 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 /* Writes the 3x3 identity into out_normal. */
 static void render_identity_normal(float *out_normal);
 
+/* Uploads the nearest touching lights and the mesh's world matrix. */
+static void render_lights(const render_mesh_program_t *mesh, const render_pass_t *pass,
+                          const scene_node_t *node);
+
 /* Draws one visible textured node. */
-static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
-                        bool receives_shadow);
+static void render_node(renderer_t *renderer, const render_mesh_program_t *mesh,
+                        const render_pass_t *pass, mat4_t view_proj, const scene_node_t *node);
 
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
@@ -181,6 +195,8 @@ render_status_t render_init(renderer_t *renderer)
     if (renderer == NULL)
         return RENDER_ERR_ARG;
     memset(renderer, 0, sizeof(*renderer));
+    if (!render_local_supported())
+        return RENDER_ERR_LIMIT;
     render_status_t status = render_load(renderer);
     if (status != RENDER_OK)
         return status;
@@ -244,7 +260,8 @@ void render_deinit(renderer_t *renderer)
     render_target_deinit(&renderer->scene_target);
     render_post_deinit(&renderer->output);
     render_shadow_deinit(renderer);
-    shader_deinit(&renderer->mesh);
+    shader_deinit(&renderer->mesh.shader);
+    shader_deinit(&renderer->lit_mesh.shader);
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->line);
     render_delete_buffer(&renderer->line_vbo);
@@ -276,36 +293,62 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     return RENDER_OK;
 }
 
+static bool render_local_supported(void)
+{
+    GLint budget = 0;
+#if defined(__EMSCRIPTEN__)
+    glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &budget);
+#else
+    glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &budget);
+    budget /= RENDER_VECTOR_FLOATS;
+#endif
+    return budget >= RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS;
+}
+
 static render_status_t render_load(renderer_t *renderer)
 {
-    bool built = shader_build(&renderer->mesh, GLSL_MESH_VERT, GLSL_MESH_FRAG) == SHADER_OK
+    shader_t *basic = &renderer->mesh.shader;
+    shader_t *local = &renderer->lit_mesh.shader;
+    bool built = shader_build(basic, GLSL_MESH_VERT, GLSL_MESH_FRAG) == SHADER_OK
+              && shader_build(local, GLSL_LOCAL_VERT, GLSL_LOCAL_FRAG) == SHADER_OK
               && shader_build(&renderer->sky, GLSL_SKY_VERT, GLSL_SKY_FRAG) == SHADER_OK
               && shader_build(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG) == SHADER_OK;
 
     if (built)
         return RENDER_OK;
-    shader_deinit(&renderer->mesh);
+    shader_deinit(basic);
+    shader_deinit(local);
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->line);
     return RENDER_ERR_SHADER;
 }
 
+static void render_cache_mesh(render_mesh_program_t *mesh)
+{
+    mesh->shadow_clip = shader_uniform(mesh->shader, "u_shadow_clip");
+    mesh->shadow_map = shader_uniform(mesh->shader, "u_shadow_map");
+    mesh->shadow_strength = shader_uniform(mesh->shader, "u_shadow_strength");
+    mesh->shadow_bias = shader_uniform(mesh->shader, "u_shadow_bias");
+    mesh->mvp = shader_uniform(mesh->shader, "u_mvp");
+    mesh->normal = shader_uniform(mesh->shader, "u_normal");
+    mesh->light = shader_uniform(mesh->shader, "u_light_dir");
+    mesh->tint = shader_uniform(mesh->shader, "u_tint");
+    mesh->albedo = shader_uniform(mesh->shader, "u_albedo");
+    mesh->fog_color = shader_uniform(mesh->shader, "u_fog_color");
+    mesh->fog_density = shader_uniform(mesh->shader, "u_fog_density");
+    mesh->sun = shader_uniform(mesh->shader, "u_sun");
+    mesh->ambient = shader_uniform(mesh->shader, "u_ambient");
+}
+
 static void render_cache(renderer_t *renderer)
 {
-    renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
-    renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
-    renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
-    renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
-    renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
-    renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
-    renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
-    renderer->mesh_tint = shader_uniform(renderer->mesh, "u_tint");
-    renderer->mesh_albedo = shader_uniform(renderer->mesh, "u_albedo");
-    renderer->mesh_fog_color = shader_uniform(renderer->mesh, "u_fog_color");
-    renderer->mesh_fog_density = shader_uniform(renderer->mesh, "u_fog_density");
-    renderer->mesh_sun = shader_uniform(renderer->mesh, "u_sun");
+    render_cache_mesh(&renderer->mesh);
+    render_mesh_program_t *local = &renderer->lit_mesh;
+    render_cache_mesh(local);
+    local->model = shader_uniform(local->shader, "u_model");
+    local->local = shader_uniform(local->shader, "u_local[0]");
+    local->local_count = shader_uniform(local->shader, "u_local_count");
     renderer->sky_intensity = shader_uniform(renderer->sky, "u_sky_intensity");
-    renderer->mesh_ambient = shader_uniform(renderer->mesh, "u_ambient");
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
@@ -350,6 +393,13 @@ static render_status_t render_validate(const render_pass_t *pass)
         !isfinite(env->ambient) || env->ambient < 0 ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
         return RENDER_ERR_ARG;
+    if (pass->light_count > SIZE_MAX / sizeof(light_t) ||
+        (pass->light_count != 0 && pass->lights == NULL))
+        return RENDER_ERR_ARG;
+    for (size_t i = 0; i < pass->light_count; i++) {
+        if (!light_valid(&pass->lights[i]))
+            return RENDER_ERR_ARG;
+    }
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
     if (pass->width_px <= 0 || pass->height_px <= 0)
@@ -410,16 +460,17 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     const scene_t *scene = pass->scene;
 
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
-    render_bind_program(renderer, renderer->mesh);
-    render_shadow_bind(renderer, pass->env.shadow);
-    render_vec3(renderer->mesh_light, pass->env.light_dir);
-    render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
-    render_sampler(renderer->mesh_albedo, RENDER_UNIT_ALBEDO);
-    render_scalar(renderer->mesh_ambient, pass->env.ambient);
-    render_vec3(renderer->mesh_sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
+    const render_mesh_program_t *mesh = pass->light_count ? &renderer->lit_mesh : &renderer->mesh;
+    render_bind_program(renderer, mesh->shader);
+    render_shadow_bind(renderer, mesh, pass->env.shadow);
+    render_vec3(mesh->light, pass->env.light_dir);
+    render_vec3(mesh->fog_color, pass->env.fog_color);
+    render_sampler(mesh->albedo, RENDER_UNIT_ALBEDO);
+    render_scalar(mesh->ambient, pass->env.ambient);
+    render_vec3(mesh->sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
     for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied)
-            render_node(renderer, view_proj, &scene->nodes[idx], pass->env.shadow.strength > 0);
+            render_node(renderer, mesh, pass, view_proj, &scene->nodes[idx]);
     }
 }
 
@@ -510,8 +561,35 @@ static void render_scalar(int32_t location, float value)
         glUniform1f((GLint)location, value);
 }
 
-static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
-                        bool receives_shadow)
+static void render_lights(const render_mesh_program_t *mesh, const render_pass_t *pass,
+                          const scene_node_t *node)
+{
+    size_t indices[LIGHTS_PER_DRAW];
+    size_t count = light_select(indices, pass->lights, pass->light_count, node->world,
+                                node->mesh.radius_m);
+    glUniform1i(mesh->local_count, (GLint)count);
+    if (count == 0)
+        return;
+    render_mat4(mesh->model, node->world);
+    float data[RENDER_LOCAL_VECTORS * RENDER_VECTOR_FLOATS];
+    for (size_t i = 0; i < count; i++) {
+        const light_t *light = &pass->lights[indices[i]];
+        vec3_t energy = vec_scale(light->color, light->intensity);
+        bool spot = light->type == LIGHT_SPOT;
+        vec3_t axis = spot ? vec_normalize(light->direction) : vec_zero();
+        /* A negative inner cosine marks a point. The outer cosine is unused then. */
+        float rows[GLSL_VECTORS_PER_LIGHT * RENDER_VECTOR_FLOATS] = {
+            light->position.x, light->position.y, light->position.z, light->range_m,
+            energy.x, energy.y, energy.z, spot ? cosf(light->inner_rad) : -1.0f,
+            axis.x, axis.y, axis.z, spot ? cosf(light->outer_rad) : 0.0f
+        };
+        memcpy(data + i * GLSL_VECTORS_PER_LIGHT * RENDER_VECTOR_FLOATS, rows, sizeof(rows));
+    }
+    glUniform4fv(mesh->local, (GLsizei)(count * GLSL_VECTORS_PER_LIGHT), data);
+}
+
+static void render_node(renderer_t *renderer, const render_mesh_program_t *mesh,
+                        const render_pass_t *pass, mat4_t view_proj, const scene_node_t *node)
 {
     if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
         return;
@@ -520,12 +598,14 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
         return;
     float normal[MAT_NORMAL_FLOATS];
     render_fill_normal(normal, node->world);
-    render_mat4(renderer->mesh_mvp, mvp);
-    if (receives_shadow)
-        render_mat4(renderer->mesh_shadow_clip, mat_mul(renderer->shadow_clip, node->world));
-    render_mat3(renderer->mesh_normal, normal);
-    render_vec3(renderer->mesh_tint, node->material.tint);
-    render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);
+    render_mat4(mesh->mvp, mvp);
+    if (pass->light_count != 0)
+        render_lights(mesh, pass, node);
+    if (pass->env.shadow.strength > 0)
+        render_mat4(mesh->shadow_clip, mat_mul(renderer->shadow_clip, node->world));
+    render_mat3(mesh->normal, normal);
+    render_vec3(mesh->tint, node->material.tint);
+    render_scalar(mesh->fog_density, node->material.fog_per_m);
     texture_bind(node->texture, (uint32_t)RENDER_UNIT_ALBEDO);
     renderer->stats.texture_binds++;
     mesh_draw(node->mesh);

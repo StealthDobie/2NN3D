@@ -70,6 +70,9 @@ gpu_status_t gpu_check_switches(game_t *game)
     gpu_status_t output = gpu_check_output(game);
     if (output != GPU_OK)
         return output;
+    gpu_status_t lights = gpu_check_lights(game);
+    if (lights != GPU_OK)
+        return lights;
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);

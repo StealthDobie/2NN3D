@@ -42,6 +42,7 @@ add_library(nn3d_core STATIC
     src/core/quat.c
     src/core/vec.c
     src/core/color.c
+    src/core/light.c
     src/core/mat.c
     src/core/particle.c
     src/core/perf.c

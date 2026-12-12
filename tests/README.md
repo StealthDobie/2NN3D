@@ -4,6 +4,11 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The local light test views the front face of the block as a white plane. It samples the
+point light's range, the inner and outer spot cone and the overlap of two colours before
+checking that an empty list restores the original bytes. The headless suite checks the
+distance window, cone interpolation and per-mesh selection separately.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel

@@ -40,19 +40,20 @@ render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pas
     return status;
 }
 
-void render_shadow_bind(renderer_t *renderer, shadow_cfg_t cfg)
+void render_shadow_bind(renderer_t *renderer, const render_mesh_program_t *mesh,
+                        shadow_cfg_t cfg)
 {
     assert(renderer != NULL);
-    glUniform1f(renderer->mesh_shadow_strength, cfg.strength);
-    glUniform1f(renderer->mesh_shadow_bias, cfg.bias);
+    glUniform1f(mesh->shadow_strength, cfg.strength);
+    glUniform1f(mesh->shadow_bias, cfg.bias);
     if (cfg.strength == 0) {
         /* Both samplers may use the complete albedo texture when depth is unused. */
-        glUniform1i(renderer->mesh_shadow_map, RENDER_UNIT_ALBEDO);
+        glUniform1i(mesh->shadow_map, RENDER_UNIT_ALBEDO);
         return;
     }
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
     render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
-    glUniform1i(renderer->mesh_shadow_map, RENDER_UNIT_SHADOW);
+    glUniform1i(mesh->shadow_map, RENDER_UNIT_SHADOW);
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
 }
 

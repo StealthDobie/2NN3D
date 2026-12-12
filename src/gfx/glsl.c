@@ -1,8 +1,18 @@
 /* glsl.c: owns the source text of the scene programs. */
 
 #include "glsl.h"
+#include "nn3d/light.h"
 
-const char GLSL_MESH_VERT[] =
+#define GLSL_TEXT_IMPL(value) #value
+#define GLSL_TEXT(value) GLSL_TEXT_IMPL(value)
+#define GLSL_LOCAL_PREFIX "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n"
+
+const char GLSL_LOCAL_VERT[] =
+    GLSL_LOCAL_PREFIX
+    "#ifdef LOCAL_LIGHTS\n"
+    "uniform mat4 u_model;\n"
+    "out vec3 v_world;\n"
+    "#endif\n"
     "in vec3 a_position;\n"
     "in vec3 a_normal;\n"
     "in vec2 a_uv;\n"
@@ -15,12 +25,44 @@ const char GLSL_MESH_VERT[] =
     "void main()\n"
     "{\n"
     "    v_shadow = (u_shadow_clip * vec4(a_position, 1.0)).xyz * 0.5 + 0.5;\n"
+    "#ifdef LOCAL_LIGHTS\n"
+    "    v_world = (u_model * vec4(a_position, 1.0)).xyz;\n"
+    "#endif\n"
     "    v_normal = u_normal * a_normal;\n"
     "    v_uv = a_uv;\n"
     "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
     "}\n";
 
-const char GLSL_MESH_FRAG[] =
+const char GLSL_LOCAL_FRAG[] =
+    GLSL_LOCAL_PREFIX
+    "#ifdef LOCAL_LIGHTS\n"
+    "const int rows = " GLSL_TEXT(GLSL_VECTORS_PER_LIGHT) ";\n"
+    "const float minDistance = 0.01;\n"
+    "in vec3 v_world;\n"
+    "uniform vec4 u_local[LOCAL_LIGHTS * rows];\n"
+    "uniform int u_local_count;\n"
+    "vec3 local_lights(vec3 normal)\n"
+    "{\n"
+    "    vec3 sum = vec3(0.0);\n"
+    "    for (int i = 0; i < u_local_count; i++) {\n"
+    "        vec4 p = u_local[i * rows];\n"
+    "        vec4 energy = u_local[i * rows + 1];\n"
+    "        vec4 axis = u_local[i * rows + 2];\n"
+    "        vec3 delta = p.xyz - v_world;\n"
+    "        float d = length(delta);\n"
+    "        if (d <= 0.0 || d >= p.w) continue;\n"
+    "        vec3 L = delta / d;\n"
+    "        float cone = energy.w < 0.0 ? 1.0 :\n"
+    "            smoothstep(axis.w, energy.w, dot(axis.xyz, -L));\n"
+    "        float ratio = d / p.w;\n"
+    "        float q = ratio * ratio;\n"
+    "        float window = 1.0 - q * q;\n"
+    "        float falloff = window / max(d, minDistance);\n"
+    "        sum += energy.rgb * max(dot(normal, L), 0.0) * cone * falloff * falloff;\n"
+    "    }\n"
+    "    return sum;\n"
+    "}\n"
+    "#endif\n"
     "in vec3 v_normal;\n"
     "in vec2 v_uv;\n"
     "in vec3 v_shadow;\n"
@@ -63,10 +105,17 @@ const char GLSL_MESH_FRAG[] =
     "        }\n"
     "    }\n"
     "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
+    "#ifdef LOCAL_LIGHTS\n"
+    "    light += local_lights(normal);\n"
+    "#endif\n"
     "    vec3 albedo = texture(u_albedo, v_uv).rgb * u_tint;\n"
     "    float visibility = exp(-u_fog_density / gl_FragCoord.w);\n"
     "    f_color = vec4(mix(u_fog_color, albedo * light, visibility), 1.0);\n"
     "}\n";
+
+/* Both variants share one source. The prefix, when present, follows the dialect. */
+const char *const GLSL_MESH_VERT = GLSL_LOCAL_VERT + (sizeof(GLSL_LOCAL_PREFIX) - 1);
+const char *const GLSL_MESH_FRAG = GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX) - 1);
 
 const char GLSL_SKY_VERT[] =
     "in vec3 a_position;\n"
