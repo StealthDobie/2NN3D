@@ -1,9 +1,11 @@
 /* Fixed-layout snapshots. A delta replaces whole slots in one acknowledged state. */
+#include <assert.h>
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
 
 #include "nn3d/snapshot.h"
+#include "snapshot_wire.h"
 
 /* All multibyte header fields are little-endian. A full frame carries no change bitmap. */
 enum {
@@ -19,29 +21,58 @@ enum {
     SNAP_HALF_BITS = 16
 };
 
-/* Read unaligned wire fields without relying on the host byte order. */
-static uint16_t snapshot_read16(const uint8_t *src);
-/* Read a tick from the validated header. */
-static uint32_t snapshot_read32(const uint8_t *src);
-/* Store the low-order byte first. */
-static void snapshot_write16(uint8_t *dst, uint16_t value);
-/* Store a tick as two little-endian halves. */
-static void snapshot_write32(uint8_t *dst, uint32_t value);
-/* Reject duplicates, older ticks and exactly half a wrap. */
-static bool snapshot_forward(const snapshot_t *history, uint32_t tick);
-/* Locate the caller-owned slot for a tick, irrespective of whether it is populated. */
+/* A validated header names the baseline only for delta frames. */
+typedef struct {
+    uint32_t tick;
+    uint32_t prior;
+    snapshot_view_t body;
+    bool delta;
+} snapshot_header_t;
+
+/* Reject duplicates, older frames and exactly half a wrap. */
+static bool snapshot_is_forward(const snapshot_t *history, uint32_t tick);
+
+/* Locate the caller-owned slot for one tick. */
 static uint8_t *snapshot_slot(const snapshot_t *history, uint32_t tick);
-/* Resolve only an actually retained tick strictly before the frame and inside its window. */
+
+/* Resolve a retained baseline strictly before this frame inside its window. */
 static const uint8_t *snapshot_base(const snapshot_t *history, uint32_t tick, uint32_t base);
-/* Mark the completed slot valid and invalidate skipped or expired ticks. */
-static void snapshot_commit(snapshot_t *history, uint32_t tick);
-/* Return the bitmap size rounded up to whole bytes. */
-static size_t snapshot_mask_bytes(snapshot_layout_t layout);
-/* Write changed slots in ascending order, setting one low-bit-first flag per replacement. */
-static void snapshot_delta(snapshot_layout_t layout, uint8_t *mask,
+
+/* Choose the shorter payload size. A tie favors the full frame. */
+static size_t snapshot_delta_size(snapshot_layout_t layout, snapshot_view_t state,
+                                  const uint8_t *base);
+
+/* Store the fixed fields after checking total frame capacity. */
+static void snapshot_write_header(uint8_t *out, snapshot_layout_t layout, snapshot_header_t header);
+
+/* Store replacements in slot order, one low-bit-first flag per replacement. */
+static void snapshot_delta(uint8_t *mask, snapshot_layout_t layout,
                            const uint8_t *base, const uint8_t *state);
-/* Check the complete replacement list and all unused bits before touching the output slot. */
-static bool snapshot_check_delta(snapshot_layout_t layout, const uint8_t *mask, size_t size);
+
+/* Retain a completed slot while expiring the old ones. */
+static void snapshot_commit(snapshot_t *history, uint32_t tick);
+
+/* Publish a frame only after validation succeeds. */
+static snapshot_status_t snapshot_accept(snapshot_t *history, snapshot_scratch_t scratch,
+                                         snapshot_view_t frame, snapshot_check_t check);
+
+/* Round up the change bitmap to whole bytes. */
+static size_t snapshot_mask_bytes(snapshot_layout_t layout);
+
+/* Check the fixed fields against the negotiated layout. */
+static snapshot_status_t snapshot_parse(const snapshot_t *history, snapshot_header_t *header,
+                                        snapshot_view_t frame);
+
+/* Reconstruct a delta without mutating the destination on rejection. */
+static snapshot_status_t snapshot_expand(const snapshot_t *history, uint8_t *dst,
+                                         const snapshot_header_t *header);
+
+/* Check exact replacement count and all unused mask bits. */
+static bool snapshot_is_delta(snapshot_layout_t layout, const uint8_t *mask, size_t size);
+
+/* Reconstruct one validated change list against its retained baseline. */
+static void snapshot_restore(uint8_t *dst, snapshot_layout_t layout, const uint8_t *mask,
+                             const uint8_t *base);
 
 size_t snapshot_storage_bytes(snapshot_layout_t layout)
 {
@@ -64,6 +95,55 @@ snapshot_status_t snapshot_init(snapshot_t *history, snapshot_layout_t layout,
     return SNAPSHOT_OK;
 }
 
+snapshot_status_t snapshot_encode(snapshot_t *history, snapshot_output_t output,
+                                  snapshot_tick_t stamp, snapshot_view_t state)
+{
+    if (!history || !history->storage || !state.bytes || !output.bytes ||
+        !output.written || state.size != history->state_bytes)
+        return SNAPSHOT_ERR_ARG;
+    if (!snapshot_is_forward(history, stamp.tick))
+        return SNAPSHOT_ERR_ORDER;
+    const uint8_t *base = NULL;
+    if (stamp.ack)
+        base = snapshot_base(history, stamp.tick, *stamp.ack);
+    size_t body = base ? snapshot_delta_size(history->layout, state, base) : state.size;
+    if (output.capacity < SNAPSHOT_HEADER_BYTES + body)
+        return SNAPSHOT_ERR_SPACE;
+
+    bool delta = body < state.size;
+    snapshot_header_t header = {
+        .tick = stamp.tick, .prior = delta ? *stamp.ack : 0, .delta = delta
+    };
+    snapshot_write_header(output.bytes, history->layout, header);
+    uint8_t *payload = output.bytes + SNAPSHOT_HEADER_BYTES;
+    if (delta && body == snapshot_mask_bytes(history->layout))
+        memset(payload, 0, body);
+    else if (delta)
+        snapshot_delta(payload, history->layout, base, state.bytes);
+    else
+        memcpy(payload, state.bytes, body);
+    memcpy(snapshot_slot(history, stamp.tick), state.bytes, state.size);
+    snapshot_commit(history, stamp.tick);
+    *output.written = SNAPSHOT_HEADER_BYTES + body;
+    return SNAPSHOT_OK;
+}
+
+/* Raw decoding publishes directly only after the complete frame passes validation. */
+snapshot_status_t snapshot_decode(snapshot_t *history, const uint8_t *data, size_t size)
+{
+    snapshot_view_t frame = {.bytes = data, .size = size};
+    return snapshot_accept(history, (snapshot_scratch_t){0}, frame, (snapshot_check_t){0});
+}
+
+snapshot_status_t snapshot_decode_checked(snapshot_t *history, snapshot_scratch_t scratch,
+                                          snapshot_view_t frame, snapshot_check_t check)
+{
+    const snapshot_policy_t *policy = check.policy;
+    if (!policy || !policy->accept || !scratch.bytes)
+        return SNAPSHOT_ERR_ARG;
+    return snapshot_accept(history, scratch, frame, check);
+}
+
 const uint8_t *snapshot_latest(const snapshot_t *history, uint32_t *out_tick)
 {
     if (history == NULL || history->present == 0)
@@ -73,138 +153,83 @@ const uint8_t *snapshot_latest(const snapshot_t *history, uint32_t *out_tick)
     return snapshot_slot(history, history->latest);
 }
 
-snapshot_status_t snapshot_encode(snapshot_t *history, uint32_t tick, const uint32_t *ack,
-                                  const uint8_t *state, size_t state_bytes,
-                                  uint8_t *out, size_t capacity, size_t *out_size)
+snapshot_status_t snapshot_count(snapshot_stats_t *stats, snapshot_view_t frame,
+                                 bool sending, size_t buffer_depth)
 {
-    if (history == NULL || history->storage == NULL || state == NULL || out == NULL ||
-        out_size == NULL || state_bytes != history->state_bytes)
+    if (!stats || !frame.bytes || frame.size < SNAPSHOT_HEADER_BYTES)
         return SNAPSHOT_ERR_ARG;
-    if (!snapshot_forward(history, tick))
-        return SNAPSHOT_ERR_ORDER;
-    snapshot_layout_t layout = history->layout;
-    const uint8_t *base = ack == NULL ? NULL : snapshot_base(history, tick, *ack);
-    size_t body = state_bytes;
-    if (base != NULL) {
-        size_t delta = snapshot_mask_bytes(layout);
-        for (size_t i = 0; i < state_bytes && delta < body; i += layout.stride) {
-            if (memcmp(base + i, state + i, layout.stride) != 0)
-                delta += layout.stride;
-        }
-        if (delta < body)
-            body = delta;
-        else
-            base = NULL;
-    }
-    if (capacity < SNAPSHOT_HEADER_BYTES + body)
-        return SNAPSHOT_ERR_SPACE;
-    out[SNAP_KIND] = base == NULL ? SNAP_FULL : SNAP_DELTA;
-    out[SNAP_STRIDE] = layout.stride;
-    snapshot_write16(out + SNAP_TYPE, layout.type);
-    snapshot_write16(out + SNAP_COUNT, layout.count);
-    snapshot_write32(out + SNAP_TICK, tick);
-    snapshot_write32(out + SNAP_BASE, base == NULL ? 0 : *ack);
-    if (base == NULL)
-        memcpy(out + SNAPSHOT_HEADER_BYTES, state, body);
-    else
-        snapshot_delta(layout, out + SNAPSHOT_HEADER_BYTES, base, state);
-    memcpy(snapshot_slot(history, tick), state, state_bytes);
-    snapshot_commit(history, tick);
-    *out_size = SNAPSHOT_HEADER_BYTES + body;
-    return SNAPSHOT_OK;
-}
-
-snapshot_status_t snapshot_decode(snapshot_t *history, const uint8_t *data, size_t size)
-{
-    return snapshot_decode_checked(history, data, size, NULL, 0, NULL, NULL);
-}
-
-snapshot_status_t snapshot_decode_checked(snapshot_t *history, const uint8_t *data, size_t size,
-                                          uint8_t *scratch, size_t capacity,
-                                          snapshot_check_t check, void *context)
-{
-    if (history == NULL || history->storage == NULL || data == NULL)
-        return SNAPSHOT_ERR_ARG;
-    if (check != NULL && scratch == NULL)
-        return SNAPSHOT_ERR_ARG;
-    if (check != NULL && capacity < history->state_bytes)
-        return SNAPSHOT_ERR_SPACE;
-    snapshot_layout_t layout = history->layout;
-    if (size < SNAPSHOT_HEADER_BYTES || data[SNAP_KIND] > SNAP_DELTA ||
-        data[SNAP_STRIDE] != layout.stride || snapshot_read16(data + SNAP_TYPE) != layout.type ||
-        snapshot_read16(data + SNAP_COUNT) != layout.count)
+    if (frame.bytes[SNAP_KIND] > SNAP_DELTA)
         return SNAPSHOT_ERR_FORMAT;
-    uint32_t tick = snapshot_read32(data + SNAP_TICK);
-    uint32_t prior = snapshot_read32(data + SNAP_BASE);
-    if (!snapshot_forward(history, tick))
-        return SNAPSHOT_ERR_ORDER;
-    const uint8_t *body = data + SNAPSHOT_HEADER_BYTES;
-    size_t length = size - SNAPSHOT_HEADER_BYTES;
-    uint8_t *dst = check == NULL ? snapshot_slot(history, tick) : scratch;
-    if (data[SNAP_KIND] == SNAP_FULL) {
-        if (prior != 0 || length != history->state_bytes)
-            return SNAPSHOT_ERR_FORMAT;
-        memcpy(dst, body, length);
-    } else {
-        if (length >= history->state_bytes || !snapshot_check_delta(layout, body, length))
-            return SNAPSHOT_ERR_FORMAT;
-        const uint8_t *base = snapshot_base(history, tick, prior);
-        if (base == NULL)
-            return SNAPSHOT_ERR_BASE;
-        const uint8_t *next = body + snapshot_mask_bytes(layout);
-        for (size_t i = 0; i < layout.count; i++) {
-            bool changed = (body[i / SNAP_BYTE_BITS] & (1u << (i % SNAP_BYTE_BITS))) != 0;
-            size_t offset = i * layout.stride;
-            memcpy(dst + offset, changed ? next : base + offset, layout.stride);
-            if (changed)
-                next += layout.stride;
-        }
-    }
-    if (check != NULL) {
-        if (!check(dst, layout, context))
-            return SNAPSHOT_ERR_FORMAT;
-        memcpy(snapshot_slot(history, tick), dst, history->state_bytes);
-    }
-    snapshot_commit(history, tick);
+    uint64_t *total = sending ? &stats->sent : &stats->received;
+    if (frame.size > UINT64_MAX - *total)
+        return SNAPSHOT_ERR_RANGE;
+    *total += frame.size;
+    stats->last_bytes = frame.size;
+    stats->buffer_depth = buffer_depth;
+    stats->baseline_age = frame.bytes[SNAP_KIND] == SNAP_FULL ? 0 :
+        snapshot_read32(frame.bytes + SNAP_TICK) - snapshot_read32(frame.bytes + SNAP_BASE);
     return SNAPSHOT_OK;
 }
 
-static uint16_t snapshot_read16(const uint8_t *src)
+snapshot_status_t snapshot_rates(snapshot_stats_t *stats, double seconds)
 {
+    if (stats == NULL || !isfinite(seconds) || seconds <= 0)
+        return SNAPSHOT_ERR_ARG;
+    double sent = (double)stats->sent / seconds;
+    double received = (double)stats->received / seconds;
+    if (!isfinite(sent) || !isfinite(received))
+        return SNAPSHOT_ERR_RANGE;
+    stats->sent_per_second = sent;
+    stats->received_per_second = received;
+    stats->sent = 0;
+    stats->received = 0;
+    return SNAPSHOT_OK;
+}
+
+uint16_t snapshot_read16(const uint8_t *src)
+{
+    assert(src);
     return (uint16_t)(src[0] | (uint16_t)src[1] << SNAP_BYTE_BITS);
 }
 
-static uint32_t snapshot_read32(const uint8_t *src)
+uint32_t snapshot_read32(const uint8_t *src)
 {
+    assert(src);
     return snapshot_read16(src) | ((uint32_t)snapshot_read16(src + sizeof(uint16_t))
                                    << SNAP_HALF_BITS);
 }
 
-static void snapshot_write16(uint8_t *dst, uint16_t value)
+void snapshot_write16(uint8_t *dst, uint16_t value)
 {
+    assert(dst);
     dst[0] = (uint8_t)value;
     dst[1] = (uint8_t)(value >> SNAP_BYTE_BITS);
 }
 
-static void snapshot_write32(uint8_t *dst, uint32_t value)
+void snapshot_write32(uint8_t *dst, uint32_t value)
 {
+    assert(dst);
     snapshot_write16(dst, (uint16_t)value);
     snapshot_write16(dst + sizeof(uint16_t), (uint16_t)(value >> SNAP_HALF_BITS));
 }
 
-static bool snapshot_forward(const snapshot_t *history, uint32_t tick)
+static bool snapshot_is_forward(const snapshot_t *history, uint32_t tick)
 {
+    assert(history);
     uint32_t distance = tick - history->latest;
     return history->present == 0 || (distance != 0 && distance <= INT32_MAX);
 }
 
 static uint8_t *snapshot_slot(const snapshot_t *history, uint32_t tick)
 {
+    assert(history && history->storage);
+    assert(history->state_bytes);
     return history->storage + (tick % SNAPSHOT_HISTORY) * history->state_bytes;
 }
 
 static const uint8_t *snapshot_base(const snapshot_t *history, uint32_t tick, uint32_t base)
 {
+    assert(history && history->storage);
     uint32_t age = tick - base;
     uint32_t index = history->latest - base;
     if (age == 0 || age >= SNAPSHOT_HISTORY || index >= SNAPSHOT_HISTORY ||
@@ -213,22 +238,38 @@ static const uint8_t *snapshot_base(const snapshot_t *history, uint32_t tick, ui
     return snapshot_slot(history, base);
 }
 
-static void snapshot_commit(snapshot_t *history, uint32_t tick)
+static size_t snapshot_delta_size(snapshot_layout_t layout, snapshot_view_t state,
+                                  const uint8_t *base)
 {
-    uint32_t shift = tick - history->latest;
-    history->present = shift < SNAPSHOT_HISTORY ? history->present << shift : 0;
-    history->present |= 1;
-    history->latest = tick;
+    assert(layout.stride && state.size == (size_t)layout.count * layout.stride);
+    assert(base && state.bytes);
+    size_t delta = snapshot_mask_bytes(layout);
+    if (delta < state.size && !memcmp(base, state.bytes, state.size))
+        return delta;
+    for (size_t i = 0; i < state.size && delta < state.size; i += layout.stride) {
+        if (memcmp(base + i, state.bytes + i, layout.stride))
+            delta += layout.stride;
+    }
+    return delta < state.size ? delta : state.size;
 }
 
-static size_t snapshot_mask_bytes(snapshot_layout_t layout)
+static void snapshot_write_header(uint8_t *out, snapshot_layout_t layout, snapshot_header_t header)
 {
-    return ((size_t)layout.count + SNAP_BYTE_BITS - 1) / SNAP_BYTE_BITS;
+    assert(out && layout.count && layout.stride);
+    assert(header.delta || header.prior == 0);
+    out[SNAP_KIND] = header.delta ? SNAP_DELTA : SNAP_FULL;
+    out[SNAP_STRIDE] = layout.stride;
+    snapshot_write16(out + SNAP_TYPE, layout.type);
+    snapshot_write16(out + SNAP_COUNT, layout.count);
+    snapshot_write32(out + SNAP_TICK, header.tick);
+    snapshot_write32(out + SNAP_BASE, header.prior);
 }
 
-static void snapshot_delta(snapshot_layout_t layout, uint8_t *mask,
+static void snapshot_delta(uint8_t *mask, snapshot_layout_t layout,
                            const uint8_t *base, const uint8_t *state)
 {
+    assert(mask && base && state);
+    assert(layout.count && layout.stride);
     size_t bytes = snapshot_mask_bytes(layout);
     memset(mask, 0, bytes);
     uint8_t *next = mask + bytes;
@@ -242,12 +283,98 @@ static void snapshot_delta(snapshot_layout_t layout, uint8_t *mask,
     }
 }
 
-static bool snapshot_check_delta(snapshot_layout_t layout, const uint8_t *mask, size_t size)
+static void snapshot_commit(snapshot_t *history, uint32_t tick)
+{
+    assert(history && history->storage);
+    assert(snapshot_is_forward(history, tick));
+    uint32_t shift = tick - history->latest;
+    history->present = shift < SNAPSHOT_HISTORY ? history->present << shift : 0;
+    history->present |= 1;
+    history->latest = tick;
+}
+
+static snapshot_status_t snapshot_accept(snapshot_t *history, snapshot_scratch_t scratch,
+                                         snapshot_view_t frame, snapshot_check_t check)
+{
+    if (!history || !history->storage || !frame.bytes)
+        return SNAPSHOT_ERR_ARG;
+    const snapshot_policy_t *policy = check.policy;
+    if (policy && scratch.capacity < history->state_bytes)
+        return SNAPSHOT_ERR_SPACE;
+    snapshot_header_t header = {0};
+    snapshot_status_t status = snapshot_parse(history, &header, frame);
+    if (status != SNAPSHOT_OK)
+        return status;
+
+    /* Full frames can be checked in the immutable datagram. Only a delta needs a
+     * reconstruction buffer. Without a policy the final slot doubles as that buffer. */
+    uint8_t *slot = snapshot_slot(history, header.tick);
+    const uint8_t *state = header.body.bytes;
+    if (header.delta) {
+        uint8_t *work = policy ? scratch.bytes : slot;
+        status = snapshot_expand(history, work, &header);
+        if (status != SNAPSHOT_OK)
+            return status;
+        state = work;
+    } else if (header.prior || header.body.size != history->state_bytes) {
+        return SNAPSHOT_ERR_FORMAT;
+    }
+    if (policy && !policy->accept(state, history->layout, check.context))
+        return SNAPSHOT_ERR_FORMAT;
+    if (state != slot)
+        memcpy(slot, state, history->state_bytes);
+    snapshot_commit(history, header.tick);
+    return SNAPSHOT_OK;
+}
+
+static size_t snapshot_mask_bytes(snapshot_layout_t layout)
+{
+    return ((size_t)layout.count + SNAP_BYTE_BITS - 1) / SNAP_BYTE_BITS;
+}
+
+static snapshot_status_t snapshot_parse(const snapshot_t *history, snapshot_header_t *header,
+                                        snapshot_view_t frame)
+{
+    assert(history && header && frame.bytes);
+    const uint8_t *data = frame.bytes;
+    snapshot_layout_t layout = history->layout;
+    if (frame.size < SNAPSHOT_HEADER_BYTES || data[SNAP_KIND] > SNAP_DELTA ||
+        data[SNAP_STRIDE] != layout.stride || snapshot_read16(data + SNAP_TYPE) != layout.type ||
+        snapshot_read16(data + SNAP_COUNT) != layout.count)
+        return SNAPSHOT_ERR_FORMAT;
+    uint32_t tick = snapshot_read32(data + SNAP_TICK);
+    if (!snapshot_is_forward(history, tick))
+        return SNAPSHOT_ERR_ORDER;
+    *header = (snapshot_header_t){
+        .tick = tick, .prior = snapshot_read32(data + SNAP_BASE),
+        .body = {.bytes = data + SNAPSHOT_HEADER_BYTES, .size = frame.size - SNAPSHOT_HEADER_BYTES},
+        .delta = data[SNAP_KIND] == SNAP_DELTA
+    };
+    return SNAPSHOT_OK;
+}
+
+static snapshot_status_t snapshot_expand(const snapshot_t *history, uint8_t *dst,
+                                         const snapshot_header_t *header)
+{
+    assert(history && history->storage && dst);
+    assert(header && header->delta && header->body.bytes);
+    snapshot_view_t body = header->body;
+    if (body.size >= history->state_bytes ||
+        !snapshot_is_delta(history->layout, body.bytes, body.size))
+        return SNAPSHOT_ERR_FORMAT;
+    const uint8_t *base = snapshot_base(history, header->tick, header->prior);
+    if (!base)
+        return SNAPSHOT_ERR_BASE;
+    snapshot_restore(dst, history->layout, body.bytes, base);
+    return SNAPSHOT_OK;
+}
+
+static bool snapshot_is_delta(snapshot_layout_t layout, const uint8_t *mask, size_t size)
 {
     size_t bytes = snapshot_mask_bytes(layout);
     if (size < bytes)
         return false;
-    unsigned tail = layout.count % SNAP_BYTE_BITS;
+    size_t tail = layout.count % SNAP_BYTE_BITS;
     if (tail != 0 && (mask[bytes - 1] >> tail) != 0)
         return false;
     size_t expected = bytes;
@@ -258,33 +385,18 @@ static bool snapshot_check_delta(snapshot_layout_t layout, const uint8_t *mask, 
     return expected == size;
 }
 
-bool snapshot_count(snapshot_stats_t *stats, bool sending, const uint8_t *frame, size_t bytes,
-                    size_t buffer_depth)
+static void snapshot_restore(uint8_t *dst, snapshot_layout_t layout, const uint8_t *mask,
+                             const uint8_t *base)
 {
-    if (stats == NULL || frame == NULL || bytes < SNAPSHOT_HEADER_BYTES ||
-        frame[SNAP_KIND] > SNAP_DELTA)
-        return false;
-    uint64_t *total = sending ? &stats->sent : &stats->received;
-    if (bytes > UINT64_MAX - *total)
-        return false;
-    *total += bytes;
-    stats->last_bytes = bytes;
-    stats->buffer_depth = buffer_depth;
-    stats->baseline_age = frame[SNAP_KIND] == SNAP_FULL ? 0 :
-        snapshot_read32(frame + SNAP_TICK) - snapshot_read32(frame + SNAP_BASE);
-    return true;
-}
-
-bool snapshot_rates(snapshot_stats_t *stats, double seconds)
-{
-    if (stats == NULL || !isfinite(seconds) || seconds <= 0)
-        return false;
-    double sent = (double)stats->sent / seconds;
-    double received = (double)stats->received / seconds;
-    if (!isfinite(sent) || !isfinite(received))
-        return false;
-    stats->sent_per_second = sent;
-    stats->received_per_second = received;
-    stats->sent = stats->received = 0;
-    return true;
+    assert(dst && mask && base);
+    assert(layout.count && layout.stride);
+    memcpy(dst, base, (size_t)layout.count * layout.stride);
+    const uint8_t *next = mask + snapshot_mask_bytes(layout);
+    for (size_t i = 0; i < layout.count; i++) {
+        uint8_t bit = (uint8_t)(1u << (i % SNAP_BYTE_BITS));
+        if (!(mask[i / SNAP_BYTE_BITS] & bit))
+            continue;
+        memcpy(dst + i * layout.stride, next, layout.stride);
+        next += layout.stride;
+    }
 }
