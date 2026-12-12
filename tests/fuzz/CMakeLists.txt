@@ -19,6 +19,7 @@ function(nn3d_add_fuzzer loader)
 endfunction()
 
 nn3d_add_fuzzer(obj obj_result.c)
+nn3d_add_fuzzer(snapshot)
 
 foreach(parser IN ITEMS ws_handshake ws_frame)
     nn3d_add_fuzzer(${parser})

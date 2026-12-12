@@ -1,4 +1,5 @@
 /* Fixed-layout snapshots. A delta replaces whole slots in one acknowledged state. */
+#include <math.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -115,8 +116,19 @@ snapshot_status_t snapshot_encode(snapshot_t *history, uint32_t tick, const uint
 
 snapshot_status_t snapshot_decode(snapshot_t *history, const uint8_t *data, size_t size)
 {
+    return snapshot_decode_checked(history, data, size, NULL, 0, NULL, NULL);
+}
+
+snapshot_status_t snapshot_decode_checked(snapshot_t *history, const uint8_t *data, size_t size,
+                                          uint8_t *scratch, size_t capacity,
+                                          snapshot_check_t check, void *context)
+{
     if (history == NULL || history->storage == NULL || data == NULL)
         return SNAPSHOT_ERR_ARG;
+    if (check != NULL && scratch == NULL)
+        return SNAPSHOT_ERR_ARG;
+    if (check != NULL && capacity < history->state_bytes)
+        return SNAPSHOT_ERR_SPACE;
     snapshot_layout_t layout = history->layout;
     if (size < SNAPSHOT_HEADER_BYTES || data[SNAP_KIND] > SNAP_DELTA ||
         data[SNAP_STRIDE] != layout.stride || snapshot_read16(data + SNAP_TYPE) != layout.type ||
@@ -128,7 +140,7 @@ snapshot_status_t snapshot_decode(snapshot_t *history, const uint8_t *data, size
         return SNAPSHOT_ERR_ORDER;
     const uint8_t *body = data + SNAPSHOT_HEADER_BYTES;
     size_t length = size - SNAPSHOT_HEADER_BYTES;
-    uint8_t *dst = snapshot_slot(history, tick);
+    uint8_t *dst = check == NULL ? snapshot_slot(history, tick) : scratch;
     if (data[SNAP_KIND] == SNAP_FULL) {
         if (prior != 0 || length != history->state_bytes)
             return SNAPSHOT_ERR_FORMAT;
@@ -147,6 +159,11 @@ snapshot_status_t snapshot_decode(snapshot_t *history, const uint8_t *data, size
             if (changed)
                 next += layout.stride;
         }
+    }
+    if (check != NULL) {
+        if (!check(dst, layout, context))
+            return SNAPSHOT_ERR_FORMAT;
+        memcpy(snapshot_slot(history, tick), dst, history->state_bytes);
     }
     snapshot_commit(history, tick);
     return SNAPSHOT_OK;
@@ -239,4 +256,35 @@ static bool snapshot_check_delta(snapshot_layout_t layout, const uint8_t *mask, 
             expected += layout.stride;
     }
     return expected == size;
+}
+
+bool snapshot_count(snapshot_stats_t *stats, bool sending, const uint8_t *frame, size_t bytes,
+                    size_t buffer_depth)
+{
+    if (stats == NULL || frame == NULL || bytes < SNAPSHOT_HEADER_BYTES ||
+        frame[SNAP_KIND] > SNAP_DELTA)
+        return false;
+    uint64_t *total = sending ? &stats->sent : &stats->received;
+    if (bytes > UINT64_MAX - *total)
+        return false;
+    *total += bytes;
+    stats->last_bytes = bytes;
+    stats->buffer_depth = buffer_depth;
+    stats->baseline_age = frame[SNAP_KIND] == SNAP_FULL ? 0 :
+        snapshot_read32(frame + SNAP_TICK) - snapshot_read32(frame + SNAP_BASE);
+    return true;
+}
+
+bool snapshot_rates(snapshot_stats_t *stats, double seconds)
+{
+    if (stats == NULL || !isfinite(seconds) || seconds <= 0)
+        return false;
+    double sent = (double)stats->sent / seconds;
+    double received = (double)stats->received / seconds;
+    if (!isfinite(sent) || !isfinite(received))
+        return false;
+    stats->sent_per_second = sent;
+    stats->received_per_second = received;
+    stats->sent = stats->received = 0;
+    return true;
 }

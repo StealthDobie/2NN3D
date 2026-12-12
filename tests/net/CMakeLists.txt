@@ -8,6 +8,11 @@ target_link_libraries(nn3d_snapshot_test PRIVATE nn3d_core)
 target_compile_options(nn3d_snapshot_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 add_test(NAME nn3d_snapshot_test COMMAND nn3d_snapshot_test)
 
+add_executable(nn3d_replica_test replica.c)
+target_link_libraries(nn3d_replica_test PRIVATE nn3d_core)
+target_compile_options(nn3d_replica_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_replica_test COMMAND nn3d_replica_test)
+
 if(EMSCRIPTEN)
     configure_file(browser.html browser.html COPYONLY)
     add_executable(nn3d_net_browser browser.c)

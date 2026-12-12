@@ -38,6 +38,8 @@ add_library(nn3d_core STATIC
     src/core/net.c
     src/core/net_loop.c
     src/core/snapshot.c
+    src/core/replica.c
+    src/core/replica_motion.c
     src/core/generation.c
     src/core/id.c
     src/core/quat.c
