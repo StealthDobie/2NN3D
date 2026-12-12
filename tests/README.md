@@ -4,6 +4,16 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+For GGX materials the GPU harness lights a white plane head-on. Half exposure avoids
+clipping the reference. The rough dielectric must be within four sRGB codes of Lambert
+at the centre and no pixel can exceed its Lambert counterpart. The polished metal must
+brighten at the mirror direction and darken away from it. A flat normal map must restore
+every byte while a tilted one moves the highlight. Single-texel linear maps exercise
+green roughness and blue metallic independently in HDR and forced RGBA8. An additional
+check loads the authored [Toy Car maps](assets/ToyCar/README.md). Only base colour uses sRGB.
+The CPU tests exercise UV orientation, singular charts and generated frames on decoded
+geometry. Split mirrored seams before computing tangents on a custom mesh.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel

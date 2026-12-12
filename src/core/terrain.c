@@ -294,7 +294,11 @@ static mesh_vertex_t terrain_make_vertex(const terrain_t *terrain, size_t ix, si
     assert(iz < terrain->grid);
     if (terrain_normal(terrain, &normal, x, z) != TERRAIN_OK)
         normal = vec_up();
+    /* U increases along X at fixed Z. Its derivative is perpendicular to the
+     * heightfield normal. Increasing V points towards +Z, giving a negative sign. */
+    vec3_t tangent = vec_normalize(vec_make(normal.y, -normal.x, 0));
     return (mesh_vertex_t){
+        .tangent = {tangent.x, tangent.y, tangent.z, -1},
         .px = x, .py = terrain_sample(terrain, ix, iz), .pz = z,
         .nx = normal.x, .ny = normal.y, .nz = normal.z,
         .u = (float)ix / cells, .v = (float)iz / cells

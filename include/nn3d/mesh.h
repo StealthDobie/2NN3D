@@ -25,6 +25,14 @@ typedef struct {
     float radius_m; /* Local bounding sphere centred on the mesh origin. */
 } mesh_t;
 
+/* Unit tangent and sign. Bitangent = w * cross(unit normal, xyz). */
+typedef struct {
+    float x;
+    float y;
+    float z;
+    float w;
+} mesh_tangent_t;
+
 typedef struct {
     float px;
     float py;
@@ -34,6 +42,7 @@ typedef struct {
     float nz;
     float u;
     float v;
+    mesh_tangent_t tangent;
 } mesh_vertex_t;
 
 /* CPU mesh. vertices and indices are owned. */
@@ -66,6 +75,13 @@ mesh_status_t mesh_cpu_parse_obj(mesh_cpu_t *out_cpu, const char *path);
  * Embedded NUL is a parse error. NULL bytes are valid only with size zero (no face).
  * Supply empty output storage. On parse, limit or allocation failure it remains empty. */
 mesh_status_t mesh_cpu_parse_obj_buffer(mesh_cpu_t *out_cpu, const uint8_t *bytes, size_t size);
+
+/* Compute tangent frames in place after updating positions, normals or UVs.
+ * Supply an indexed triangle list. Split vertices at mirrored UV seams. Singular
+ * UVs use a stable perpendicular. Invalid data or zero normals give MESH_ERR_ARG.
+ * Oversize arrays return MESH_ERR_LIMIT. Scratch failure returns MESH_ERR_ALLOC.
+ * On failure all vertex data is unchanged. */
+mesh_status_t mesh_cpu_tangents(mesh_cpu_t *cpu);
 
 /* Releases CPU arrays. Safe on a zeroed mesh. */
 void mesh_cpu_deinit(mesh_cpu_t *cpu);

@@ -79,6 +79,9 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
 
+/* Compare Lambert and GGX, exercise generated maps and an authored texture set. */
+gpu_status_t gpu_check_material(game_t *game);
+
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
 

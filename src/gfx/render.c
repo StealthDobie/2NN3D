@@ -137,6 +137,13 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 /* Writes the 3x3 identity into out_normal. */
 static void render_identity_normal(float *out_normal);
 
+/* Bind a requested 2D map or point its inactive sampler at the complete albedo. */
+static void render_data_map(renderer_t *renderer, texture_t map, int32_t unit,
+                            int32_t sampler, int32_t enabled);
+
+/* Send one node's material factors and optional maps to the mesh program. */
+static void render_material(renderer_t *renderer, const scene_material_t *material);
+
 /* Draws one visible textured node. */
 static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
                         bool receives_shadow);
@@ -297,6 +304,17 @@ static void render_cache(renderer_t *renderer)
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
     renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
+    renderer->mesh_model = shader_uniform(renderer->mesh, "u_model");
+    renderer->mesh_eye = shader_uniform(renderer->mesh, "u_eye");
+    renderer->mesh_sky_ambient = shader_uniform(renderer->mesh, "u_sky_ambient");
+    renderer->mesh_ggx = shader_uniform(renderer->mesh, "u_ggx");
+    renderer->mesh_metallic = shader_uniform(renderer->mesh, "u_metallic");
+    renderer->mesh_roughness = shader_uniform(renderer->mesh, "u_roughness");
+    renderer->mesh_emissive = shader_uniform(renderer->mesh, "u_emissive");
+    renderer->mesh_normal_map = shader_uniform(renderer->mesh, "u_normal_map");
+    renderer->mesh_has_normal = shader_uniform(renderer->mesh, "u_has_normal");
+    renderer->mesh_packed_map = shader_uniform(renderer->mesh, "u_packed_map");
+    renderer->mesh_has_packed = shader_uniform(renderer->mesh, "u_has_packed");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
     renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
     renderer->mesh_tint = shader_uniform(renderer->mesh, "u_tint");
@@ -348,6 +366,9 @@ static render_status_t render_validate(const render_pass_t *pass)
         !isfinite(env->sun_intensity) || env->sun_intensity < 0 ||
         !isfinite(env->sky_intensity) || env->sky_intensity < 0 ||
         !isfinite(env->ambient) || env->ambient < 0 ||
+        !isfinite(env->sky_ambient.x) || env->sky_ambient.x < 0 ||
+        !isfinite(env->sky_ambient.y) || env->sky_ambient.y < 0 ||
+        !isfinite(env->sky_ambient.z) || env->sky_ambient.z < 0 ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
@@ -412,6 +433,10 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     render_bind_program(renderer, renderer->mesh);
     render_shadow_bind(renderer, pass->env.shadow);
+    /* camera_view has already resolved and validated this binding. */
+    vec3_t eye = mat_translation(scene->nodes[pass->camera->node.slot].world);
+    render_vec3(renderer->mesh_eye, eye);
+    render_vec3(renderer->mesh_sky_ambient, pass->env.sky_ambient);
     render_vec3(renderer->mesh_light, pass->env.light_dir);
     render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
     render_sampler(renderer->mesh_albedo, RENDER_UNIT_ALBEDO);
@@ -510,6 +535,38 @@ static void render_scalar(int32_t location, float value)
         glUniform1f((GLint)location, value);
 }
 
+static void render_data_map(renderer_t *renderer, texture_t map, int32_t unit,
+                            int32_t sampler, int32_t enabled)
+{
+    bool present = texture_is_live(map);
+    glUniform1i(enabled, present);
+    render_sampler(sampler, present ? unit : RENDER_UNIT_ALBEDO);
+    if (present) {
+        texture_bind(map, (uint32_t)unit);
+        renderer->stats.texture_binds++;
+    }
+}
+
+static void render_material(renderer_t *renderer, const scene_material_t *material)
+{
+    render_vec3(renderer->mesh_tint, material->tint);
+    render_scalar(renderer->mesh_fog_density, material->fog_per_m);
+    glUniform1i(renderer->mesh_ggx, material->ggx);
+    if (!material->ggx) {
+        render_sampler(renderer->mesh_normal_map, RENDER_UNIT_ALBEDO);
+        render_sampler(renderer->mesh_packed_map, RENDER_UNIT_ALBEDO);
+        return;
+    }
+    render_scalar(renderer->mesh_metallic, material->metallic);
+    render_scalar(renderer->mesh_roughness, material->roughness);
+    vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
+    render_vec3(renderer->mesh_emissive, emission);
+    render_data_map(renderer, material->normal_map, RENDER_UNIT_NORMAL,
+                    renderer->mesh_normal_map, renderer->mesh_has_normal);
+    render_data_map(renderer, material->metallic_roughness, RENDER_UNIT_PACKED,
+                    renderer->mesh_packed_map, renderer->mesh_has_packed);
+}
+
 static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
                         bool receives_shadow)
 {
@@ -520,12 +577,12 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
         return;
     float normal[MAT_NORMAL_FLOATS];
     render_fill_normal(normal, node->world);
+    render_mat4(renderer->mesh_model, node->world);
     render_mat4(renderer->mesh_mvp, mvp);
     if (receives_shadow)
         render_mat4(renderer->mesh_shadow_clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(renderer->mesh_normal, normal);
-    render_vec3(renderer->mesh_tint, node->material.tint);
-    render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);
+    render_material(renderer, &node->material);
     texture_bind(node->texture, (uint32_t)RENDER_UNIT_ALBEDO);
     renderer->stats.texture_binds++;
     mesh_draw(node->mesh);

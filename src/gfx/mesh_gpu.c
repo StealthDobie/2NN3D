@@ -10,6 +10,8 @@ enum {
     MESH_ATTRIB_POSITION = 0,
     MESH_ATTRIB_NORMAL = 1,
     MESH_ATTRIB_UV = 2,
+    MESH_ATTRIB_TANGENT = 3,
+    MESH_TANGENT_FLOATS = 4,
     MESH_POSITION_FLOATS = 3,
     MESH_UV_FLOATS = 2
 };
@@ -17,7 +19,7 @@ enum {
 /* Builds the GPU buffers. Deletes them on failure. */
 static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu);
 
-/* Binds the three vertex attributes. The array buffer is already bound. */
+/* Binds the four vertex attributes. The array buffer is already bound. */
 static void mesh_bind_attribs(void);
 
 /* Deletes any non-zero buffer names. */
@@ -99,6 +101,9 @@ static void mesh_bind_attribs(void)
     glEnableVertexAttribArray(MESH_ATTRIB_UV);
     glVertexAttribPointer(MESH_ATTRIB_UV, MESH_UV_FLOATS, GL_FLOAT, GL_FALSE, stride,
                           (void *)offsetof(mesh_vertex_t, u));
+    glEnableVertexAttribArray(MESH_ATTRIB_TANGENT);
+    glVertexAttribPointer(MESH_ATTRIB_TANGENT, MESH_TANGENT_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, tangent));
 }
 
 static void mesh_delete_names(uint32_t vao, uint32_t vbo, uint32_t ebo)

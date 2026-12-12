@@ -73,6 +73,21 @@ static void test_scene_errors(void)
     test_check(scene.nodes[first].material.fog_per_m == 0, "neighbor keeps default material");
     test_check(test_near_vec(scene.nodes[first].material.tint, vec_make(1, 1, 1)),
                "default material leaves texture colours unchanged");
+    scene_material_t rough = scene.nodes[first].material;
+    test_check(rough.ggx && rough.roughness == 1 && rough.metallic == 0,
+               "default is a rough GGX dielectric");
+    rough.metallic = 2;
+    test_check(scene_set_material(&scene, first, rough) == SCENE_ERR_ARG, "reject excess metal");
+    rough = scene_material_default();
+    rough.roughness = NAN;
+    test_check(scene_set_material(&scene, first, rough) == SCENE_ERR_ARG, "reject NaN roughness");
+    rough = scene_material_default();
+    rough.normal_map.id = 1;
+    test_check(scene_set_material(&scene, first, rough) == SCENE_ERR_ARG, "reject cube data map");
+    rough = scene_material_default();
+    rough.emissive_strength = -1;
+    test_check(scene_set_material(&scene, first, rough) == SCENE_ERR_ARG, "negative emission");
+    test_check(scene.nodes[first].material.roughness == 1, "bad factors leave material intact");
     material.fog_per_m = NAN;
     scene_status_t status = scene_set_material(&scene, second, material);
     test_check(status == SCENE_ERR_ARG, "reject non-finite fog density");

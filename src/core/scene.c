@@ -16,6 +16,12 @@
             return scene_try_s_;              \
     } while (0)
 
+/* RGB radiances and colour factors must be finite and nonnegative. */
+static bool scene_color_valid(vec3_t color);
+
+/* A borrowed material map is either absent or a 2D texture with dimensions. */
+static bool scene_map_valid(texture_t map);
+
 /* Interpolates one borrowed TRS node in place in the presentation graph. */
 static void scene_blend_node(scene_node_t *node, float alpha);
 
@@ -210,10 +216,31 @@ scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, text
     return scene_set_visible(scene, node, true);
 }
 
+scene_material_t scene_material_default(void)
+{
+    return (scene_material_t){.tint = {1, 1, 1}, .ggx = true, .roughness = 1};
+}
+
+static bool scene_color_valid(vec3_t color)
+{
+    return isfinite(color.x) && color.x >= 0 && isfinite(color.y) && color.y >= 0 &&
+           isfinite(color.z) && color.z >= 0;
+}
+
+static bool scene_map_valid(texture_t map)
+{
+    return !map.id || (map.width_px > 0 && map.height_px > 0);
+}
+
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material)
 {
     SCENE_TRY(scene_validate(scene, node));
-    if (!isfinite(material.fog_per_m) || material.fog_per_m < 0)
+    if (!isfinite(material.fog_per_m) || material.fog_per_m < 0 ||
+        !isfinite(material.metallic) || material.metallic < 0 || material.metallic > 1 ||
+        !isfinite(material.roughness) || material.roughness < 0 || material.roughness > 1 ||
+        !isfinite(material.emissive_strength) || material.emissive_strength < 0 ||
+        !scene_color_valid(material.tint) || !scene_color_valid(material.emissive) ||
+        !scene_map_valid(material.metallic_roughness) || !scene_map_valid(material.normal_map))
         return SCENE_ERR_ARG;
     scene->nodes[node].material = material;
     return SCENE_OK;
@@ -343,7 +370,7 @@ static void scene_clear_node(scene_node_t *node, size_t parent)
     node->world = mat_identity();
     node->mesh = mesh_empty();
     node->texture = (texture_t){ .id = 0, .width_px = 0, .height_px = 0 };
-    node->material = (scene_material_t){ .tint = vec_make(1, 1, 1) };
+    node->material = scene_material_default();
     node->visible = false;
 }
 

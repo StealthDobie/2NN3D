@@ -115,7 +115,15 @@ static mesh_status_t sky_build_cpu(mesh_cpu_t *out_cpu)
     out_cpu->index_count = (size_t)SKY_INDEX_COUNT;
     memcpy(out_cpu->vertices, SKY_VERTICES, sizeof(SKY_VERTICES));
     memcpy(out_cpu->indices, SKY_INDICES, sizeof(SKY_INDICES));
-    return MESH_OK;
+    /* The sky shader only needs positions. Give its direction-only cube a valid
+     * fallback frame even though there is no parameterized 2D surface. */
+    for (size_t i = 0; i < out_cpu->vertex_count; i++) {
+        mesh_vertex_t *vertex = out_cpu->vertices + i;
+        vertex->nx = vertex->px;
+        vertex->ny = vertex->py;
+        vertex->nz = vertex->pz;
+    }
+    return mesh_cpu_tangents(out_cpu);
 }
 
 static skybox_status_t sky_from_mesh(mesh_status_t status)

@@ -2,6 +2,12 @@
 #define NN_RENDER_UNITS_H
 
 /* Mesh colour and caster depth are sampled simultaneously by the material shader. */
-enum { RENDER_UNIT_ALBEDO = 0, RENDER_UNIT_SHADOW = 1, RENDER_UNIT_SCENE = RENDER_UNIT_ALBEDO };
+enum {
+    RENDER_UNIT_ALBEDO = 0,
+    RENDER_UNIT_SHADOW = 1,
+    RENDER_UNIT_NORMAL = 2,
+    RENDER_UNIT_PACKED = 3,
+    RENDER_UNIT_SCENE = RENDER_UNIT_ALBEDO
+};
 
 #endif /* NN_RENDER_UNITS_H */

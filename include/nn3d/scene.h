@@ -41,11 +41,24 @@ typedef struct {
     bool valid;
 } scene_history_t;
 
-/* Linear RGB tint and exponential fog density per metre. Zero density disables fog. */
+/* Albedo is the sRGB texture decoded to linear RGB times tint. Zero fog disables it.
+ * New nodes start with scene_material_default(). Old tint-only initializers keep
+ * Lambert shading. Enable ggx for the following factors and borrowed data maps.
+ * Use TEXTURE_LINEAR on both maps. An empty handle means no map. */
 typedef struct {
     vec3_t tint;
     float fog_per_m;
+    bool ggx;
+    float metallic; /* [0, 1], multiplied by the packed blue channel. */
+    float roughness; /* [0, 1] perceptual, multiplied by the packed green channel. */
+    texture_t metallic_roughness;
+    texture_t normal_map; /* Tangent space, +Y up. Flat RGB8 is (128, 128, 255). */
+    vec3_t emissive; /* Linear colour, independent of light and shadow. */
+    float emissive_strength;
 } scene_material_t;
+
+/* White, fully rough GGX dielectric with no data maps, emission or fog. */
+scene_material_t scene_material_default(void);
 
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
@@ -131,7 +144,8 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
 
-/* Stores a material. Fails with SCENE_ERR_ARG for a negative or nonfinite fog density. */
+/* Stores a material. Invalid factors, negative or nonfinite colour, fog or emission,
+ * and nonempty map handles without positive dimensions return SCENE_ERR_ARG. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Shows or hides a node. A hidden node is not drawn. */

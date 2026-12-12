@@ -54,6 +54,7 @@ typedef struct {
     render_tone_t tone;
     vec3_t line_color;
     shadow_cfg_t shadow;
+    vec3_t sky_ambient; /* Flat linear specular radiance for GGX. Black disables it. */
 } render_env_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -126,6 +127,17 @@ typedef struct {
     int32_t mesh_shadow_strength;
     int32_t mesh_shadow_bias;
     int32_t mesh_mvp;
+    int32_t mesh_model;
+    int32_t mesh_eye;
+    int32_t mesh_sky_ambient;
+    int32_t mesh_ggx;
+    int32_t mesh_metallic;
+    int32_t mesh_roughness;
+    int32_t mesh_emissive;
+    int32_t mesh_normal_map;
+    int32_t mesh_has_normal;
+    int32_t mesh_packed_map;
+    int32_t mesh_has_packed;
     int32_t mesh_normal;
     int32_t mesh_light;
     int32_t mesh_tint;
