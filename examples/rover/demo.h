@@ -4,6 +4,7 @@
 #include "nn3d/audio.h"
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
+#include "nn3d/gltf.h"
 #include "nn3d/particle.h"
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
@@ -55,6 +56,8 @@ typedef struct {
     course_t course;
     terrain_t terrain;
     skybox_t sky;
+    gltf_asset_t *marker;
+    gltf_gpu_t *marker_gpu;
     mesh_t rover_mesh;
     mesh_t crate_mesh;
     mesh_t terrain_mesh;

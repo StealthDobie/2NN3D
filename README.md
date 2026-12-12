@@ -9,7 +9,7 @@ SDL3 handles windowing and input. The renderer uses calls shared by OpenGL 3.3 c
 - CMake 3.16 or newer and a C11 compiler
 - SDL3 (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
 
-stb_image is vendored in `third_party/`.
+The source tree includes [stb_image and cgltf](third_party/README.md).
 
 ## Build and test
 
@@ -32,15 +32,15 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Math, scene, physics, terrain, camera, controller, input state, timestep, OBJ parsing. No SDL, no OpenGL |
+| `src/core/` | Math, scene, physics, terrain, camera, controller, input state, timestep, OBJ and glTF loading. No SDL, no OpenGL |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
 | `tests/` | Headless core tests and the engine GPU harness |
-| `third_party/` | stb_image |
+| `third_party/` | stb_image and cgltf |
 
 Three libraries come out of the build:
 
-- `nn3d_core`: everything in `src/core`. Links only libm and stb_image.
+- `nn3d_core`: everything in `src/core`. Links libm, stb_image and cgltf.
 - `nn3d`: the core plus the window and renderer.
 - `nn3d_main`: the process entry point. It calls four functions the game defines.
 
@@ -77,6 +77,30 @@ void game_destroy(game_t *game);            /* release everything */
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
+
+## Loading a glTF scene
+
+[gltf.h](include/nn3d/gltf.h) imports static glTF 2.0 triangle meshes with opaque base
+colours and optional PNG or JPEG textures. Use `gltf_asset_create` for a local `.gltf` or
+`.glb` and its relative files. Use `gltf_asset_create_memory` for self-contained bytes.
+Both paths work headlessly. Inspect the primitive arrays with `gltf_asset_mesh`.
+
+1. With a graphics context current, call `gltf_gpu_create` once per asset. Skip this step
+   for a headless scene.
+2. Pass the asset to `gltf_scene_add` with a `gltf_placement_t` containing a parent index
+   (or `NN_NONE`) and the upload (or `NULL`). Each instance borrows the same GPU resources.
+   The loader places the default scene, falling back to the first scene or all parentless
+   nodes if the file has no scenes. Multiple primitives share the first primitive's transform.
+3. Call `scene_update` before reading world transforms. Both systems use +Y up.
+   The [glTF front](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#coordinate-system-and-units)
+   faces +Z. Rotate the parent half a turn around Y to face the engine's -Z forward.
+4. Once the instances are gone, call `gltf_gpu_destroy` with the context current, then
+   `gltf_asset_destroy`.
+
+`GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
+Only free slots above the parent are eligible. The loader keeps supplied tangents and
+generates missing ones from UVs. Shading uses the base colour only. Skins, animations,
+morph targets, sparse accessors, compressed geometry and KTX2 are unsupported.
 
 ## Recording and replaying input
 

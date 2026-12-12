@@ -1,0 +1,102 @@
+"""Regenerate the small geometry fixtures and the two self-contained fuzz seeds."""
+
+import base64
+import json
+from pathlib import Path
+import struct
+import zlib
+
+HERE = Path(__file__).resolve().parent
+TESTS = HERE.parents[1]
+CORPUS = TESTS / "fuzz" / "corpus" / "gltf"
+
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def png_chunk(tag, payload):
+    return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload))
+
+
+def texels():
+    # The upper-left texel times (0.85, 0.495, 0.51) reproduces the golden's block tint.
+    # Three other colours make the wrong UV origin or an absent texture visible.
+    rows = bytes([0, 255, 170, 85, 0, 0, 255, 0, 0, 255, 0, 255, 0, 0])
+    header = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header)
+            + png_chunk(b"IDAT", zlib.compress(rows)) + png_chunk(b"IEND", b""))
+
+
+def document(points, indices, width):
+    binary = bytearray()
+    for x, y, z in points:
+        binary.extend(struct.pack("<5f", x, y, z, 0.25, 0.25))
+    index_start = len(binary)
+    for i in indices:
+        binary.extend(i.to_bytes(width, "little"))
+    layout = {
+        "asset": {"version": "2.0"},
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1},
+                                    "indices": 2, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.85, 0.495, 0.51, 1],
+                                                "baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": len(points),
+             "min": list(map(min, zip(*points))), "max": list(map(max, zip(*points)))},
+            {"bufferView": 0, "componentType": 5126, "type": "VEC2", "count": len(points),
+             "byteOffset": 12},
+            {"bufferView": 1, "componentType": {1: 5121, 4: 5125}[width], "type": "SCALAR",
+             "count": len(indices)}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": index_start, "byteStride": 20, "target": 34962},
+            {"buffer": 0, "byteOffset": index_start, "byteLength": len(binary) - index_start,
+             "target": 34963}]}
+    return layout, binary
+
+
+def triangles():
+    doc, data = document([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [0, 1, 2], 1)
+    struct.pack_into("<2f", data, 32, 0.75, 0.25)
+    struct.pack_into("<2f", data, 52, 0.25, 0.75)
+    doc["nodes"] = [{"mesh": 0, "translation": [0, 0, 2]},
+                    {"children": [0], "translation": [1, 0, 0], "scale": [1, 1, 2]}]
+    doc["scenes"][0]["nodes"] = [1]
+    doc["buffers"] = [{"byteLength": len(data), "uri": "data:application/octet-stream;base64,"
+                       + base64.b64encode(data).decode()}]
+    doc["images"] = [{"uri": "data:image/png;base64," + base64.b64encode(texels()).decode()}]
+    (CORPUS / "triangle.gltf").write_bytes(encode(doc) + b"\n")
+    doc["buffers"][0]["uri"] = "pair.bin"
+    doc["images"][0]["uri"] = "four%20texels.png"
+    doc["meshes"][0]["primitives"].append({"attributes": {"POSITION": 0}})
+    (HERE / "pair.gltf").write_text(json.dumps(doc, indent=2) + "\n")
+    (HERE / "pair.bin").write_bytes(data)
+    (HERE / "four texels.png").write_bytes(texels())
+
+
+def chunk(tag, data, padding):
+    data += padding * (-len(data) % 4)
+    return struct.pack("<I4s", len(data), tag) + data
+
+
+def block():
+    points, indices = [], []
+    for line in (TESTS / "gpu/assets/block.obj").read_text().splitlines():
+        if line.startswith("v "):
+            points.append(tuple(map(float, line.split()[1:])))
+        elif line.startswith("f "):
+            a, b, c, d = (int(value) - 1 for value in line.split()[1:])
+            indices.extend([a, b, c, a, c, d])
+    doc, data = document(points, indices, 4)
+    doc["images"] = [{"bufferView": 2, "mimeType": "image/png"}]
+    doc["bufferViews"].append({"buffer": 0, "byteOffset": len(data), "byteLength": len(texels())})
+    data.extend(texels())
+    doc["buffers"] = [{"byteLength": len(data)}]
+    body = chunk(b"JSON", encode(doc), b" ") + chunk(b"BIN\0", data, b"\0")
+    (CORPUS / "block.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, len(body) + 12) + body)
+
+
+triangles()
+block()

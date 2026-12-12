@@ -32,6 +32,10 @@ add_library(nn3d_stb STATIC third_party/stb_image.c)
 target_include_directories(nn3d_stb PUBLIC third_party)
 target_compile_options(nn3d_stb PRIVATE -w)
 
+add_library(nn3d_cgltf STATIC third_party/cgltf.c)
+target_include_directories(nn3d_cgltf PUBLIC third_party)
+target_compile_options(nn3d_cgltf PRIVATE -w)
+
 # nn3d_core: math, scene, physics, terrain, input state, OBJ parsing.
 # No SDL and no OpenGL, so it builds and tests headless.
 add_library(nn3d_core STATIC
@@ -64,6 +68,12 @@ add_library(nn3d_core STATIC
     src/core/scene.c
     src/core/shadow.c
     src/core/mesh.c
+    src/core/gltf.c
+    src/core/gltf_validate.c
+    src/core/gltf_scene.c
+    src/core/gltf_mesh.c
+    src/core/gltf_frame.c
+    src/core/gltf_image.c
     src/core/terrain.c
     src/core/physics_ray.c
     src/core/physics.c
@@ -77,7 +87,7 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
-target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
+target_link_libraries(nn3d_core PUBLIC nn3d_stb m PRIVATE nn3d_cgltf)
 
 add_subdirectory(src/net)
 
@@ -122,6 +132,7 @@ add_library(nn3d STATIC
     src/platform/window.c
     src/platform/host.c
     src/gfx/mesh_gpu.c
+    src/gfx/gltf_gpu.c
     src/gfx/texture.c
     src/gfx/shader.c
     src/gfx/glsl.c
