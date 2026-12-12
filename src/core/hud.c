@@ -6,6 +6,15 @@
 
 #include "nn3d/hud.h"
 
+enum {
+    HUD_ANCHOR_COLUMNS = 3,
+    HUD_CLIP_W = MAT_ORDER - 1,
+    HUD_COLUMN_Y = MAT_ORDER,
+    HUD_COLUMN_Z = HUD_COLUMN_Y + MAT_ORDER,
+    HUD_COLUMN_T = HUD_COLUMN_Z + MAT_ORDER
+};
+
+static const double HUD_ROUNDOFF = 2 * FLT_EPSILON;
 static const float HUD_CLIP_SPAN = 2.0f;
 static const float HUD_HALF = 0.5f;
 static const uint8_t HUD_FONT[][HUD_ROWS] = {
@@ -19,128 +28,136 @@ static const uint8_t HUD_FONT[][HUD_ROWS] = {
     {2,5,3,1,6}, {0,0,7,0,0}, {0,0,0,0,2}, {1,1,2,4,4}, {0,0,0,0,0}
 };
 
-/* Resolves a character to five bitmap rows. */
-static const uint8_t *hud_find_glyph(char letter);
+/* Preserve signs until clipping. Points behind the eye must never mirror the arrow. */
+typedef struct {
+    double x;
+    double y;
+    float w;
+} hud_direction_t;
 
-/* Emits one rectangle per vertical stroke. On error the caller rolls back count. */
-static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_style_t style);
+/* Check logical viewport inputs before deriving size or display scale. */
+static bool hud_is_layout_view(hud_view_t view, hud_layout_cfg_t cfg);
 
-/* Checks the invariants of borrowed triangle storage. */
-static bool hud_is_valid_batch(const hud_batch_t *batch);
-
-/* True if the rectangle is finite with positive dimensions. */
+/* Require positive dimensions with finite bounds. */
 static bool hud_is_rect(hud_rect_t rect);
 
-/* Tests whether a projected component is indistinguishable from zero at float precision. */
-static bool hud_axis_zero(const float *row, vec3_t position, float value, float w);
+/* Form the homogeneous direction in the required layout's logical coordinates. */
+static hud_direction_t hud_project_direction(const hud_layout_t *layout, mat4_t clip,
+                                             vec3_t position);
+
+/* Recognise float cancellation in a required matrix row near the camera axis. */
+static bool hud_is_axis_zero(const float *row, vec3_t position, float value, float w);
+
+/* Clip an optical projection to the inset border without reversing its sign. */
+static hud_marker_t hud_place_marker(hud_rect_t safe, hud_direction_t direction, double border);
+
+/* Check the bounds of borrowed triangle storage. */
+static bool hud_is_valid_batch(const hud_batch_t *batch);
+
+/* Resolve a character to immutable bitmap rows. */
+static const uint8_t *hud_find_glyph(char letter);
+
+/* Emit one rectangle per vertical stroke. A full batch propagates HUD_ERR_LIMIT. */
+static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_style_t style);
+
+/* Append one column from required rows. On overflow the caller rolls back. */
+static hud_status_t hud_append_column(hud_batch_t *batch, hud_text_style_t style,
+                                      const uint8_t *rows, uint32_t bit);
 
 hud_status_t hud_layout_init(hud_layout_t *out, hud_view_t view, hud_layout_cfg_t cfg)
 {
-    hud_insets_t in = cfg.inset;
-    if (out == NULL || view.width_px <= 0 || view.height_px <= 0 || !(view.scale > 0) ||
-        !(cfg.reference_width > 0 && cfg.reference_height > 0 && cfg.user_scale > 0) ||
-        !(in.left >= 0 && in.top >= 0 && in.right >= 0 && in.bottom >= 0))
+    if (!out || !hud_is_layout_view(view, cfg))
         return HUD_ERR_ARG;
     float width = (float)view.width_px / view.scale;
     float height = (float)view.height_px / view.scale;
-    hud_rect_t safe = {in.left, in.top, width - in.left - in.right, height - in.top - in.bottom};
+    hud_insets_t inset = cfg.inset;
+    hud_rect_t safe = {
+        .x = inset.left, .y = inset.top,
+        .width = width - inset.left - inset.right,
+        .height = height - inset.top - inset.bottom
+    };
     float scale = fminf(width / cfg.reference_width, height / cfg.reference_height);
     scale *= cfg.user_scale;
     if (!hud_is_rect(safe) || !isfinite(scale) || scale <= 0)
         return HUD_ERR_ARG;
-    *out = (hud_layout_t){safe, width, height, scale, view.scale};
+    *out = (hud_layout_t){
+        .safe = safe, .width = width, .height = height, .scale = scale, .density = view.scale
+    };
+    assert(out->scale > 0);
+    assert(out->density > 0);
     return HUD_OK;
 }
 
 hud_status_t hud_anchor(hud_rect_t *out, const hud_layout_t *layout, hud_anchor_t anchor,
                          hud_rect_t rect)
 {
-    enum { COLUMNS = 3 };
-    if (out == NULL || layout == NULL || anchor < HUD_TOP_LEFT || anchor > HUD_BOTTOM_RIGHT ||
+    if (!out || !layout || anchor < HUD_TOP_LEFT || anchor > HUD_BOTTOM_RIGHT ||
         !hud_is_rect(rect) || !hud_is_rect(layout->safe) || !(layout->scale > 0))
         return HUD_ERR_ARG;
     hud_rect_t area = layout->safe;
-    float width = rect.width * layout->scale, height = rect.height * layout->scale;
-    float dx = rect.x * layout->scale, dy = rect.y * layout->scale;
-    int col = (int)anchor % COLUMNS, row = (int)anchor / COLUMNS;
-    float x = area.x + (area.width - width) * (float)col * HUD_HALF;
+    float width = rect.width * layout->scale;
+    float height = rect.height * layout->scale;
+    float horizontal = rect.x * layout->scale;
+    float vertical = rect.y * layout->scale;
+    size_t column = (size_t)anchor % HUD_ANCHOR_COLUMNS;
+    size_t row = (size_t)anchor / HUD_ANCHOR_COLUMNS;
+    float x = area.x + (area.width - width) * (float)column * HUD_HALF;
     float y = area.y + (area.height - height) * (float)row * HUD_HALF;
-    hud_rect_t placed = {x + (col == COLUMNS - 1 ? -dx : dx),
-                         y + (row == COLUMNS - 1 ? -dy : dy), width, height};
+    hud_rect_t placed = {
+        .x = x + (column == HUD_ANCHOR_COLUMNS - 1 ? -horizontal : horizontal),
+        .y = y + (row == HUD_ANCHOR_COLUMNS - 1 ? -vertical : vertical),
+        .width = width, .height = height
+    };
     if (!hud_is_rect(placed))
         return HUD_ERR_ARG;
     *out = placed;
+    assert(out->width > 0);
+    assert(out->height > 0);
     return HUD_OK;
 }
 
 float hud_pixel_size(const hud_layout_t *layout, float reference)
 {
-    if (layout == NULL || !(layout->density > 0 && layout->scale > 0 && reference > 0))
+    if (!layout || !(layout->density > 0 && layout->scale > 0 && reference > 0))
         return 0;
     float pixels = reference * layout->scale * layout->density;
-    return isfinite(pixels) ? fmaxf(1, roundf(pixels)) / layout->density : 0;
+    if (!isfinite(pixels))
+        return 0;
+    float size = fmaxf(1, roundf(pixels)) / layout->density;
+    return isfinite(size) ? size : 0;
 }
 
-static bool hud_axis_zero(const float *row, vec3_t position, float value, float w)
+hud_status_t hud_project(hud_marker_t *out, const hud_layout_t *layout, hud_marker_view_t view,
+                         vec3_t position)
 {
-    enum { Y = MAT_ORDER, Z = Y + MAT_ORDER, T = Z + MAT_ORDER };
-    /* The composed view and projection round in float. Allow for cancellation in the
-     * dot product and for small errors in camera orientation that grow with depth. */
-    const double roundoff = 2 * FLT_EPSILON;
-    double scale = fabs((double)row[0] * position.x) + fabs((double)row[Y] * position.y)
-                 + fabs((double)row[Z] * position.z) + fabs(row[T]) + fabs(w);
-    return fabs(value) <= roundoff * scale;
-}
-
-hud_status_t hud_project(hud_marker_t *out, const hud_layout_t *layout, mat4_t clip,
-                          vec3_t position, float padding)
-{
-    if (out == NULL || layout == NULL || !hud_is_rect(layout->safe) || !(padding >= 0) ||
+    if (!out || !layout || !hud_is_rect(layout->safe) || !(view.padding >= 0) ||
         !isfinite(layout->width) || !isfinite(layout->height) ||
         layout->width <= 0 || layout->height <= 0)
         return HUD_ERR_ARG;
-    hud_rect_t area = layout->safe;
-    float rx = area.width * HUD_HALF - padding, ry = area.height * HUD_HALF - padding;
-    if (rx <= 0 || ry <= 0)
+    hud_rect_t safe = layout->safe;
+    float radius_x = safe.width * HUD_HALF - view.padding;
+    float radius_y = safe.height * HUD_HALF - view.padding;
+    if (radius_x <= 0 || radius_y <= 0)
         return HUD_ERR_ARG;
-    vec3_t p = mat_mul_point(clip, position);
-    enum { W = MAT_ORDER - 1 };
-    float w = clip.m[W] * position.x + clip.m[MAT_ORDER + W] * position.y
-            + clip.m[MAT_FLOATS - MAT_ORDER - 1] * position.z + clip.m[MAT_FLOATS - 1];
-    if (!isfinite(w) || !isfinite(p.x) || !isfinite(p.y))
+    hud_direction_t direction = hud_project_direction(layout, view.clip, position);
+    if (!isfinite(direction.x) || !isfinite(direction.y) || !isfinite(direction.w))
         return HUD_ERR_ARG;
-    float cx = area.x + area.width * HUD_HALF, cy = area.y + area.height * HUD_HALF;
-    /* Keep the direction homogeneous until after clipping. A negative w must not reverse it. */
-    double dx = (double)p.x * layout->width * HUD_HALF;
-    double dy = -(double)p.y * layout->height * HUD_HALF;
-    if (w > 0) {
-        dx += (double)w * (layout->width * HUD_HALF - cx);
-        dy += (double)w * (layout->height * HUD_HALF - cy);
-    } else if (hud_axis_zero(&clip.m[0], position, p.x, w) &&
-               hud_axis_zero(&clip.m[1], position, p.y, w)) {
-        dx = 0;
-        dy = 1;
-    }
-    double edge = fmax(fabs(dx) / rx, fabs(dy) / ry);
-    hud_marker_t marker = { .behind = w <= 0, .clamped = w <= 0 || edge > w };
-    double divisor = marker.clamped ? edge : w;
-    marker.x = cx + (float)(dx / divisor);
-    marker.y = cy + (float)(dy / divisor);
-    if (marker.clamped) {
-        double length = hypot(dx, dy);
-        marker.arrow_x = (float)(dx / length);
-        marker.arrow_y = (float)(dy / length);
-    }
-    *out = marker;
+    double border = fmax(fabs(direction.x) / radius_x, fabs(direction.y) / radius_y);
+    *out = hud_place_marker(safe, direction, border);
+    assert(isfinite(out->x));
+    assert(isfinite(out->y));
     return HUD_OK;
 }
 
 float hud_bearing(vec3_t eye, vec3_t forward, vec3_t target)
 {
-    vec3_t delta = vec_sub(target, eye);
-    double cross = (double)forward.x * delta.z - (double)forward.z * delta.x;
-    double dot = (double)forward.x * delta.x + (double)forward.z * delta.z;
-    return cross == 0 && dot == 0 ? 0 : (float)atan2(cross, dot);
+    double x = (double)target.x - eye.x;
+    double z = (double)target.z - eye.z;
+    double cross = (double)forward.x * z - (double)forward.z * x;
+    double dot = (double)forward.x * x + (double)forward.z * z;
+    if (!isfinite(cross) || !isfinite(dot) || (cross == 0 && dot == 0))
+        return 0;
+    return (float)atan2(cross, dot);
 }
 
 const char *hud_key_name(input_key_t key)
@@ -165,29 +182,25 @@ const char *hud_key_name(input_key_t key)
 
 const char *hud_binding_label(const input_map_t *map, size_t action)
 {
-    if (map == NULL || action >= INPUT_MAX_ACTIONS ||
+    if (!map || action >= INPUT_MAX_ACTIONS ||
         (map->edge_count && !map->edges) || (map->axis_count && !map->axes))
         return NULL;
-    for (size_t i = 0; i < map->edge_count; i++) {
+    for (size_t i = 0; i < map->edge_count; ++i) {
         const input_edge_bind_t *bind = &map->edges[i];
-        if (bind->action == action && hud_key_name(bind->key) != NULL)
-            return hud_key_name(bind->key);
+        const char *name = bind->action == action ? hud_key_name(bind->key) : NULL;
+        if (name != NULL)
+            return name;
     }
-    for (size_t i = 0; i < map->axis_count; i++) {
+    for (size_t i = 0; i < map->axis_count; ++i) {
         const input_axis_bind_t *bind = &map->axes[i];
-        if (bind->action == action && bind->source == INPUT_SOURCE_KEYS) {
-            const char *key = hud_key_name(bind->positive);
-            if (key != NULL || hud_key_name(bind->negative) != NULL)
-                return key != NULL ? key : hud_key_name(bind->negative);
-        }
+        if (bind->action != action || bind->source != INPUT_SOURCE_KEYS)
+            continue;
+        const char *positive = hud_key_name(bind->positive);
+        const char *name = positive ? positive : hud_key_name(bind->negative);
+        if (name != NULL)
+            return name;
     }
     return NULL;
-}
-
-static bool hud_is_rect(hud_rect_t rect)
-{
-    return isfinite(rect.x) && isfinite(rect.y) && isfinite(rect.width) &&
-           isfinite(rect.height) && rect.width > 0 && rect.height > 0;
 }
 
 hud_status_t hud_make_projection(mat4_t *out, hud_view_t view)
@@ -237,6 +250,77 @@ hud_status_t hud_append_text(hud_batch_t *batch, const char *text, size_t length
     return HUD_OK;
 }
 
+static bool hud_is_layout_view(hud_view_t view, hud_layout_cfg_t cfg)
+{
+    hud_insets_t inset = cfg.inset;
+    return view.width_px > 0 && view.height_px > 0 && view.scale > 0 &&
+           cfg.reference_width > 0 && cfg.reference_height > 0 && cfg.user_scale > 0 &&
+           inset.left >= 0 && inset.top >= 0 && inset.right >= 0 && inset.bottom >= 0;
+}
+
+static bool hud_is_rect(hud_rect_t rect)
+{
+    return rect.width > 0 && rect.height > 0 && isfinite(rect.x) && isfinite(rect.y) &&
+           isfinite(rect.x + rect.width) && isfinite(rect.y + rect.height);
+}
+
+static hud_direction_t hud_project_direction(const hud_layout_t *layout, mat4_t clip,
+                                             vec3_t position)
+{
+    assert(layout != NULL);
+    assert(hud_is_rect(layout->safe));
+    vec3_t projected = mat_mul_point(clip, position);
+    float w = clip.m[HUD_CLIP_W] * position.x + clip.m[HUD_COLUMN_Y + HUD_CLIP_W] * position.y
+            + clip.m[HUD_COLUMN_Z + HUD_CLIP_W] * position.z + clip.m[MAT_FLOATS - 1];
+    double x = (double)projected.x * layout->width * HUD_HALF;
+    double y = -(double)projected.y * layout->height * HUD_HALF;
+    hud_rect_t safe = layout->safe;
+    if (w > 0) {
+        x += (double)w * ((layout->width - safe.width) * HUD_HALF - safe.x);
+        y += (double)w * ((layout->height - safe.height) * HUD_HALF - safe.y);
+    } else if (hud_is_axis_zero(&clip.m[0], position, projected.x, w) &&
+               hud_is_axis_zero(&clip.m[1], position, projected.y, w)) {
+        x = 0;
+        y = 1;
+    }
+    return (hud_direction_t){.x = x, .y = y, .w = w};
+}
+
+static bool hud_is_axis_zero(const float *row, vec3_t position, float value, float w)
+{
+    assert(row != NULL);
+    if (!isfinite(value))
+        return false;
+    double scale = fabs((double)row[0] * position.x) + fabs((double)row[HUD_COLUMN_Y] * position.y)
+                 + fabs((double)row[HUD_COLUMN_Z] * position.z) + fabs(row[HUD_COLUMN_T]) + fabs(w);
+    return fabs(value) <= HUD_ROUNDOFF * scale;
+}
+
+static hud_marker_t hud_place_marker(hud_rect_t safe, hud_direction_t direction, double border)
+{
+    assert(hud_is_rect(safe));
+    assert(border > 0 || direction.w > 0);
+    bool behind = direction.w <= 0;
+    bool clamped = behind || border > direction.w;
+    double divisor = clamped ? border : direction.w;
+    hud_marker_t marker = {
+        .behind = behind, .clamped = clamped,
+        .x = safe.x + safe.width * HUD_HALF + (float)(direction.x / divisor),
+        .y = safe.y + safe.height * HUD_HALF + (float)(direction.y / divisor)
+    };
+    if (clamped) {
+        double length = hypot(direction.x, direction.y);
+        marker.arrow_x = (float)(direction.x / length);
+        marker.arrow_y = (float)(direction.y / length);
+    }
+    return marker;
+}
+
+static bool hud_is_valid_batch(const hud_batch_t *batch)
+{
+    return batch != NULL && batch->vertices != NULL && batch->count <= batch->capacity;
+}
+
 static const uint8_t *hud_find_glyph(char letter)
 {
     enum {
@@ -263,27 +347,36 @@ static hud_status_t hud_append_glyph(hud_batch_t *batch, char letter, hud_text_s
 {
     assert(hud_is_valid_batch(batch));
     const uint8_t *rows = hud_find_glyph(letter);
-    for (size_t col = 0; col < HUD_COLS; col++) {
-        unsigned bit = 1u << (HUD_COLS - 1 - col);
-        for (size_t row = 0; row < HUD_ROWS; row++) {
-            if ((rows[row] & bit) == 0)
-                continue;
-            size_t first = row;
-            while (row + 1 < HUD_ROWS && (rows[row + 1] & bit))
-                row++;
-            hud_rect_t rect = { .x = style.x + (float)col * style.pixel_size,
-                                .y = style.y + (float)first * style.pixel_size,
-                                .width = style.pixel_size,
-                                .height = (float)(row - first + 1) * style.pixel_size };
-            hud_status_t status = hud_append_rect(batch, rect);
-            if (status != HUD_OK)
-                return status;
-        }
+    assert(rows != NULL);
+    for (size_t index = 0; index < HUD_COLS; ++index) {
+        uint32_t bit = 1u << (HUD_COLS - 1 - index);
+        hud_text_style_t column = style;
+        column.x += (float)index * style.pixel_size;
+        hud_status_t status = hud_append_column(batch, column, rows, bit);
+        if (status != HUD_OK)
+            return status;
     }
     return HUD_OK;
 }
 
-static bool hud_is_valid_batch(const hud_batch_t *batch)
+static hud_status_t hud_append_column(hud_batch_t *batch, hud_text_style_t style,
+                                      const uint8_t *rows, uint32_t bit)
 {
-    return batch != NULL && batch->vertices != NULL && batch->count <= batch->capacity;
+    assert(hud_is_valid_batch(batch));
+    assert(rows && bit);
+    float cell = style.pixel_size;
+    for (size_t row = 0; row < HUD_ROWS; row++) {
+        if ((rows[row] & bit) == 0)
+            continue;
+        size_t first = row;
+        while (row + 1 < HUD_ROWS && (rows[row + 1] & bit)) {
+            ++row;
+        }
+        hud_rect_t rect = {.x = style.x, .y = style.y + (float)first * cell,
+                           .width = cell, .height = (float)(row - first + 1) * cell};
+        hud_status_t status = hud_append_rect(batch, rect);
+        if (status != HUD_OK)
+            return status;
+    }
+    return HUD_OK;
 }

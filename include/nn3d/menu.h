@@ -33,7 +33,10 @@ typedef struct {
     menu_kind_t kind;
     size_t label;
     bool disabled;
-    int32_t value, minimum, maximum, step;
+    int32_t value;
+    int32_t minimum;
+    int32_t maximum;
+    int32_t step;
     size_t first_text;
     const menu_page_t *child;
     size_t binding;
@@ -55,7 +58,8 @@ typedef struct {
     size_t capture_text;
     input_key_t *const *bindings;
     size_t binding_count;
-    float delay_s, repeat_s;
+    float delay_s;
+    float repeat_s;
 } menu_cfg_t;
 
 typedef struct {
@@ -63,6 +67,7 @@ typedef struct {
     size_t focus;
 } menu_level_t;
 
+/* Depth counts saved levels. Only the current binding may be capturing. */
 typedef struct {
     menu_cfg_t cfg;
     menu_level_t current;
@@ -75,13 +80,20 @@ typedef struct {
 } menu_t;
 
 /* Feed a held direction every frame and one-frame edges for accept, back, click and key.
- * Mouse coordinates and bounds use the same logical units as the HUD. */
+ * Mouse coordinates and bounds use the same logical units as the HUD. Set elapsed_s
+ * to the time since the preceding frame, including on frames with no fresh presses. */
 typedef struct {
     menu_direction_t direction;
-    bool accept, back;
+    bool accept;
+    bool back;
+    float elapsed_s;
+    /* A fresh press can coincide with a different key chosen for binding capture. */
+    bool direction_pressed;
     input_key_t key;
-    bool moved, clicked;
-    float x, y;
+    bool moved;
+    bool clicked;
+    float x;
+    float y;
 } menu_frame_t;
 
 typedef struct {
@@ -91,26 +103,35 @@ typedef struct {
 
 /* Submit each nonempty batch with its own colour. The focused row also carries a solid bar. */
 typedef struct {
-    hud_batch_t normal, focused, disabled;
+    hud_batch_t normal;
+    hud_batch_t focused;
+    hud_batch_t disabled;
 } menu_layers_t;
 
-/* Starts at the first enabled item. Bad tables or nonpositive repeat intervals fail. */
+/* Write the first enabled row of borrowed root to menu. NULL, malformed tables or
+ * nonpositive repeat intervals fail with MENU_ERR_ARG. No resources to release. */
 menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root);
 
 /* Optional physical input adapter. Arrows and D-pad move, Enter or South accepts, Escape
  * or East goes back. Cursor coordinates initially use input units. Scale x and y by
  * window_hud_units_per_point when using window_display_scale for the HUD. Pass a custom
- * frame to remap navigation or supply scripted input. */
+ * frame to remap navigation or supply scripted input. A NULL input gives an empty
+ * frame. This snapshot leaves elapsed_s at zero for the host to set. */
 menu_frame_t menu_read_input(const input_t *in);
 
 /* One call per frame. The accept edge that starts capture cannot bind itself. Back cancels.
  * A direction held across capture, activation or Back must change or release before moving.
- * A click activates its row. Clicking a slider's left or right half steps it accordingly. */
+ * Clicking the left or right half of a slider steps it accordingly. A caller can update
+ * item values or disabled flags between frames. Keep all other fields intact. Pass a live
+ * menu plus a writable event. Invalid frames or pages return MENU_ERR_ARG. Entering too
+ * many submenus returns MENU_ERR_LIMIT. Step before drawing after changing an item. */
 menu_status_t menu_step(menu_t *menu, menu_event_t *out, menu_frame_t frame,
-                        menu_layout_t layout, float elapsed_s);
+                        menu_layout_t layout);
 
 /* Appends all rows using the same rectangles as hit testing. On error no counts change.
- * MENU_ERR_LIMIT covers insufficient geometry storage and text too large for the bounds. */
+ * Borrow the live menu with one enabled focus. Supply distinct writable storage per used
+ * layer. MENU_ERR_ARG covers invalid state or arguments. MENU_ERR_LIMIT covers insufficient
+ * geometry storage or text too large for the bounds. */
 menu_status_t menu_draw(const menu_t *menu, menu_layers_t *layers, menu_layout_t layout);
 
 #endif /* NN_MENU_H */

@@ -18,6 +18,7 @@ enum {
     GPU_FOG = 2,
     GPU_POST = 4,
     GPU_TIMER = 8,
+    GPU_FILTER = 16,
     GPU_PROFILE_FRAMES = 4,
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
@@ -81,9 +82,6 @@ gpu_status_t gpu_profile_frame(game_t *game);
 
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);
-
-/* Draws an anchored menu over the current viewport and checks the actual focus pixels. */
-gpu_status_t gpu_check_menu(game_t *game, unsigned divisor);
 
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */

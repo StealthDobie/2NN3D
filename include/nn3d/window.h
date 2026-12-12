@@ -41,10 +41,10 @@ void window_drawable_size(const window_t *window, int32_t *out_width_px, int32_t
 float window_display_scale(const window_t *window);
 
 /* Multiply window cursor coordinates by this factor for menu hit testing when the
- * HUD uses window_display_scale. Returns one when no density is available. */
+ * HUD uses window_display_scale. A NULL window or unavailable density returns one. */
 float window_hud_units_per_point(const window_t *window);
 
-/* Safe distances for hud_layout_cfg_t in those same logical units. All zero if unavailable.
+/* Safe distances for hud_layout_cfg_t in those same units. Zero if unavailable or NULL.
  * Query on the main thread after a resize or display change. */
 hud_insets_t window_safe_insets(const window_t *window);
 
