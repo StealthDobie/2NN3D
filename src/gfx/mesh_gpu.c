@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include "gl.h"
+#include "mesh_layout.h"
 #include "nn3d/mesh_gpu.h"
 
 enum {
@@ -16,9 +17,6 @@ enum {
 
 /* Builds the GPU buffers. Deletes them on failure. */
 static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu);
-
-/* Binds the three vertex attributes. The array buffer is already bound. */
-static void mesh_bind_attribs(void);
 
 /* Deletes any non-zero buffer names. */
 static void mesh_delete_names(uint32_t vao, uint32_t vbo, uint32_t ebo);
@@ -86,7 +84,7 @@ static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     return MESH_OK;
 }
 
-static void mesh_bind_attribs(void)
+void mesh_bind_attribs(void)
 {
     GLsizei stride = (GLsizei)sizeof(mesh_vertex_t);
 

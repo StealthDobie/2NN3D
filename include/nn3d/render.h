@@ -10,6 +10,7 @@
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
+#include "nn3d/scatter.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
@@ -46,7 +47,28 @@ typedef struct {
     float ambient;
     vec3_t line_color;
     shadow_cfg_t shadow;
+    /* XZ direction, peak displacement in local metres for a one-metre blade, and
+     * caller-controlled phase time. A zero direction or strength disables wind. */
+    vec3_t wind_dir;
+    float wind_strength_m;
+    float wind_time_s;
 } render_env_t;
+
+/* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
+ * Supply a mesh_upload mesh, one opaque or cutout material and positive scales.
+ * Instances receive shadows without casting. Grass enables wind, two-sided rendering
+ * and wrapped lighting. Zero distance disables shrinking and the distance gate. */
+typedef struct {
+    mesh_t mesh;
+    texture_t texture;
+    scene_material_t material;
+    const instance_t *instances;
+    size_t count;
+    const instance_cell_t *cells;
+    size_t cell_count;
+    float max_distance_m;
+    bool grass;
+} render_batch_t;
 
 /* Caller-owned fullscreen program. The input is the scene colour before the HUD. */
 typedef struct {
@@ -78,7 +100,18 @@ typedef struct {
     int32_t height_px;
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
+    const render_batch_t *batches;
+    size_t batch_count;
 } render_pass_t;
+
+/* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
+typedef struct {
+    shader_t shader;
+    uint32_t vao, vbo;
+    int32_t view_proj, eye, wind, time, distance, grass;
+    int32_t light, ambient, albedo, tint, cutoff, coverage, fog_color, fog_density;
+    int32_t shadow_clip, shadow_map, shadow_strength, shadow_bias;
+} render_instances_t;
 
 typedef vec3_t render_vert_t;
 
@@ -99,6 +132,7 @@ typedef struct {
     perf_render_t stats;
     render_timer_t timer;
     draw_queue_t queue;
+    render_instances_t instances;
     render_target_t post_target;
     shader_t mesh;
     shader_t cutout_shadow;

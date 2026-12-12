@@ -70,9 +70,10 @@ gpu_status_t gpu_check_switches(game_t *game)
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);
-    if (full == GPU_OK && half == GPU_OK)
-        return gpu_check_queue(game);
-    return full != GPU_OK ? full : half;
+    if (full != GPU_OK || half != GPU_OK)
+        return full != GPU_OK ? full : half;
+    gpu_status_t queue = gpu_check_queue(game);
+    return queue == GPU_OK ? gpu_check_field(game) : queue;
 }
 
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)

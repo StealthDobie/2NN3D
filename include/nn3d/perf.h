@@ -32,6 +32,8 @@ typedef struct {
     uint64_t texture_binds;
     uint64_t gpu_ns;
     bool gpu_available;
+    uint64_t instances_drawn;
+    uint64_t cells_visible;
 } perf_render_t;
 
 typedef struct {
@@ -88,7 +90,7 @@ perf_status_t perf_frame_end(perf_t *perf, uint64_t now_ns, size_t fixed_steps, 
  * nearest rank. Hitches strictly exceed median times the configured multiplier. */
 perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out);
 
-/* Appends four rows of text to caller-owned triangles. style sets the origin and cell size.
+/* Appends five rows of text to caller-owned triangles. style sets the origin and cell size.
  * The renderer supplies the colour at submission. Failure leaves batch->count unchanged. */
 perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summary,
                                  hud_text_style_t style);

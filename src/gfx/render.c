@@ -8,6 +8,7 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "render_instances.h"
 #include "render_metrics.h"
 #include "render_post.h"
 #include "render_shadow.h"
@@ -185,6 +186,8 @@ render_status_t render_init(renderer_t *renderer)
         return status;
     render_cache(renderer);
     status = render_make_lines(renderer);
+    if (status == RENDER_OK)
+        status = render_instances_init(&renderer->instances);
     if (status != RENDER_OK) {
         render_deinit(renderer);
         return status;
@@ -229,6 +232,7 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
+    render_instances_deinit(&renderer->instances);
     render_target_deinit(&renderer->post_target);
     render_shadow_deinit(renderer);
     shader_deinit(&renderer->cutout_shadow);
@@ -247,6 +251,9 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
+    mat4_t camera = mat_identity();
+    if (pass->batch_count && mat_rigid_inverse(&camera, view) != MAT_OK)
+        return RENDER_ERR_CAMERA;
     draw_view_t gather = {view, projection, pass->height_px, renderer->mesh.program,
                           pass->env.shadow.strength > 0};
     if (!draw_collect(&renderer->queue, pass->scene, gather))
@@ -260,7 +267,10 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     render_clear(pass->env.clear_color);
     if (pass->sky != NULL)
         render_sky(renderer, pass->sky, view, projection);
-    render_scene(renderer, pass, mat_mul(projection, view));
+    mat4_t view_proj = mat_mul(projection, view);
+    if (pass->batch_count)
+        render_instances_draw(renderer, pass, view_proj, mat_translation(camera));
+    render_scene(renderer, pass, view_proj);
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
         render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
@@ -348,7 +358,7 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
-    return RENDER_OK;
+    return render_instances_validate(pass);
 }
 
 static render_status_t render_from_camera(camera_status_t status)

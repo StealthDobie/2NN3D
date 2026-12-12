@@ -26,7 +26,7 @@ static void test_perf_scopes(void);
 /* Checks actual glyph geometry, including the missing GPU measurement and capacity rollback. */
 static void test_perf_overlay(void);
 
-/* Checks four expected text rows against the geometry the overlay actually submitted. */
+/* Checks five expected text rows against the geometry the overlay actually submitted. */
 static void test_perf_rows(const hud_batch_t *actual, const char *const *rows);
 
 void test_perf_run(void)
@@ -112,18 +112,21 @@ static void test_perf_overlay(void)
                                          .scope_ns = { [PERF_PRESENT] = 9 * TEST_MS } } };
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build overlay");
     const char *missing[] = { "MEAN 0.00 P99 0.00 WORST 0.00 MS", "FPS 0.0  STEPS 0",
-                              "CPU 3.00 MS  GPU N/A", "DRAWS 0  TRIS 0" };
+                              "CPU 3.00 MS  GPU N/A", "DRAWS 0  TRIS 0",
+                              "INSTANCES 0  CELLS 0" };
     test_perf_rows(&batch, missing);
     stats.mean_ns = 8 * TEST_MS;
     stats.p99_ns = 12 * TEST_MS;
     stats.worst_ns = 12 * TEST_MS;
     stats.latest.fixed_steps = 1;
     stats.latest.render = (perf_render_t){ .gpu_available = true, .gpu_ns = TEST_MS / 2,
-                                           .draw_calls = 5, .triangles = 49 };
+                                           .draw_calls = 5, .triangles = 49,
+                                           .instances_drawn = 20736, .cells_visible = 36 };
     batch.count = 0;
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build timed overlay");
     const char *timed[] = { "MEAN 8.00 P99 12.00 WORST 12.00 MS", "FPS 125.0  STEPS 1",
-                            "CPU 3.00 MS  GPU 0.50 MS", "DRAWS 5  TRIS 49" };
+                            "CPU 3.00 MS  GPU 0.50 MS", "DRAWS 5  TRIS 49",
+                            "INSTANCES 20736  CELLS 36" };
     test_perf_rows(&batch, timed);
     batch.capacity = batch.count;
     batch.count = 1;
@@ -133,7 +136,7 @@ static void test_perf_overlay(void)
 
 static void test_perf_rows(const hud_batch_t *actual, const char *const *rows)
 {
-    enum { TEST_ROWS = 4 };
+    enum { TEST_ROWS = 5 };
     hud_batch_t expected = { .vertices = test_perf_expected, .capacity = TEST_OVERLAY_VERTS };
     hud_text_style_t style = { .pixel_size = 1 };
     for (size_t i = 0; i < TEST_ROWS; i++) {

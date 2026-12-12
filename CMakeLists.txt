@@ -53,6 +53,7 @@ add_library(nn3d_core STATIC
     src/core/input.c
     src/core/scene.c
     src/core/draw_queue.c
+    src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
     src/core/terrain.c
@@ -113,6 +114,9 @@ add_library(nn3d STATIC
     src/platform/window.c
     src/platform/host.c
     src/gfx/mesh_gpu.c
+    src/gfx/grass.c
+    src/gfx/glsl_instances.c
+    src/gfx/render_instances.c
     src/gfx/texture.c
     src/gfx/shader.c
     src/gfx/glsl.c
