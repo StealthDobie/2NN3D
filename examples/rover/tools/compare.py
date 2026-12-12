@@ -32,8 +32,11 @@ def replay_identity():
 def measure(binary, directory, name):
     assets = binary.parent / "assets"
     capture = directory / f"{name}.ppm"
+    # CI mounts the checkout under a different owner. Trust just this script's
+    # checkout for this one revision query without changing the user's Git config.
     revision = subprocess.check_output(
-        ["git", "describe", "--always", "--abbrev=40", "--exclude=*", "--dirty"],
+        ["git", "-c", f"safe.directory={ROOT}", "describe", "--always", "--abbrev=40",
+         "--exclude=*", "--dirty"],
         text=True, cwd=ROOT).strip()
     run = {
         "version": 1,
