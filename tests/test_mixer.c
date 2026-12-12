@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <string.h>
 
 #include "nn3d/mixer.h"
 #include "test.h"
@@ -27,6 +28,8 @@ static void test_mixer_stereo(mixer_t *mixer);
 static void test_mixer_nonfinite(mixer_t *mixer);
 /* Check that silent loops, fades and one-shots keep time across render calls. */
 static void test_mixer_silence(mixer_t *mixer);
+/* Compare a muted multi-wrap block with the next audible frame of continuous playback. */
+static void test_mixer_resume(mixer_t *mixer);
 /* Measure equal power, a camera-relative source and clamped radial Doppler. */
 static void test_mixer_spatial(mixer_t *mixer);
 /* Verify the approaching, receding and disabled Doppler cases. */
@@ -57,6 +60,7 @@ void test_mixer_run(void)
     test_mixer_stereo(&mixer);
     test_mixer_nonfinite(&mixer);
     test_mixer_silence(&mixer);
+    test_mixer_resume(&mixer);
     test_mixer_spatial(&mixer);
     test_mixer_doppler(&mixer);
     test_mixer_pool(&mixer);
@@ -179,6 +183,35 @@ static void test_mixer_silence(mixer_t *mixer)
     test_check(mixer_set_volume(mixer, MIXER_MASTER, 1) == MIXER_OK &&
                mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0.25f && out[1] == 0,
                "unmute resumes at the current loop phase");
+}
+
+static void test_mixer_resume(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    enum {
+        QUIET_FRAMES = 257,
+        FADE_FRAMES = QUIET_FRAMES + 3,
+        AUDIBLE_FRAMES = 8
+    };
+    float scratch[QUIET_FRAMES * MIXER_CHANNELS] = {0};
+    float resumed[AUDIBLE_FRAMES * MIXER_CHANNELS] = {0};
+    test_check(mixer_init(mixer, 1) == MIXER_OK, "init mute comparison");
+    mixer_request_t bed = mixer_request(FOUR);
+    bed.pitch = 1.35f;
+    bed.pan = -1;
+    test_check(mixer_crossfade(mixer, NULL, &bed, 0) == MIXER_OK, "start left loop");
+    bed.pitch = 0.7f;
+    bed.pan = 1;
+    test_check(mixer_crossfade(mixer, NULL, &bed, FADE_FRAMES) == MIXER_OK, "fade toward right");
+    mixer_t reference = *mixer;
+    test_check(mixer_set_volume(mixer, MIXER_AMBIENCE, 0) == MIXER_OK, "mute beds");
+    test_check(mixer_render(mixer, scratch, QUIET_FRAMES) == MIXER_OK, "skip muted loops");
+    test_check(mixer_render(&reference, scratch, QUIET_FRAMES) == MIXER_OK, "render live loops");
+    test_check(mixer_set_volume(mixer, MIXER_AMBIENCE, 1) == MIXER_OK, "unmute beds");
+    test_check(mixer_render(mixer, resumed, AUDIBLE_FRAMES) == MIXER_OK, "resume beds");
+    test_check(mixer_render(&reference, scratch, AUDIBLE_FRAMES) == MIXER_OK, "render reference");
+    test_check(memcmp(scratch, resumed, sizeof(resumed)) == 0 && mixer_active_count(mixer) == 1,
+               "unmuted loop phase and remaining crossfade equal continuous playback");
 }
 
 static void test_mixer_spatial(mixer_t *mixer)
@@ -431,17 +464,19 @@ static void test_mixer_bed_ramp(mixer_t *mixer)
     request.pan = 1;
     test_check(mixer_crossfade(mixer, NULL, &request, MIXER_RATE) == MIXER_OK, "mixer_crossfade");
     test_check(mixer_set_volume(mixer, MIXER_MASTER, 0) == MIXER_OK, "mixer_set_volume");
+    for (size_t i = 0; i < MIXER_RATE / 2; i += BLOCK) {
+        test_check(mixer_render(mixer, out, BLOCK) == MIXER_OK, "advance muted fade");
+    }
+    test_check(mixer_set_volume(mixer, MIXER_MASTER, 1) == MIXER_OK, "mixer_set_volume");
     bool linear = true;
-    for (size_t i = 0; i < MIXER_RATE; i += BLOCK) {
-        if (i == MIXER_RATE / 2)
-            test_check(mixer_set_volume(mixer, MIXER_MASTER, 1) == MIXER_OK, "mixer_set_volume");
-        if (!test_check(mixer_render(mixer, out, BLOCK) == MIXER_OK, "render fade block"))
+    for (size_t i = MIXER_RATE / 2; i < MIXER_RATE; i += BLOCK) {
+        mixer_status_t status = mixer_render(mixer, out, BLOCK);
+        test_check(status == MIXER_OK, "render fade block");
+        if (status != MIXER_OK)
             return;
-        if (i >= MIXER_RATE / 2) {
-            float t = (float)(i + 1) / (float)MIXER_RATE;
-            linear = linear && fabsf(out[0] - (1 - t)) < TEST_MIXER_EPSILON &&
-                     fabsf(out[1] - t) < TEST_MIXER_EPSILON;
-        }
+        float t = (float)(i + 1) / (float)MIXER_RATE;
+        linear = linear && fabsf(out[0] - (1 - t)) < TEST_MIXER_EPSILON &&
+                 fabsf(out[1] - t) < TEST_MIXER_EPSILON;
     }
     test_check(linear, "muted ramp resumes at the expected sample gain");
     test_check(out[BLOCK * MIXER_CHANNELS - 2] == 0 && out[BLOCK * MIXER_CHANNELS - 1] == 1 &&

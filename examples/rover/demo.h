@@ -44,6 +44,7 @@ typedef struct {
     control_t *control;
     input_t *input;
     const char *asset_root;
+    bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
@@ -53,6 +54,9 @@ typedef struct {
 typedef struct {
     demo_host_t host;
     audio_sound_t *switch_sound;
+    audio_sound_t *breeze;
+    audio_sound_t *gust;
+    float wind_gain;
     course_t course;
     terrain_t terrain;
     skybox_t sky;

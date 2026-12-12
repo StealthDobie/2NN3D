@@ -8,7 +8,10 @@
 
 #include "nn3d/audio.h"
 
-enum { AUDIO_BLOCK_FRAMES = 256, AUDIO_QUEUE = MIXER_VOICES };
+enum {
+    AUDIO_BLOCK_FRAMES = 256,
+    AUDIO_QUEUE = MIXER_VOICES
+};
 
 /* The game thread owns this list. clip borrows storage until audio_sound_destroy. */
 struct audio_sound {
@@ -405,7 +408,9 @@ static void SDLCALL audio_fill(void *context, SDL_AudioStream *stream, int bytes
     if (remaining > device->stats.largest_request_frames) {
         device->stats.largest_request_frames = remaining;
     }
-    audio_drain(device);
+    if (device->stats.pending) {
+        audio_drain(device);
+    }
     /* Every successful iteration removes at least one frame from this byte request. */
     while (remaining) {
         size_t frames = remaining > AUDIO_BLOCK_FRAMES ? AUDIO_BLOCK_FRAMES : remaining;

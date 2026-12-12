@@ -59,6 +59,11 @@ static bool device_load_tone(void);
 /* Reject borrowed buffers or altered dimensions before any callback can consume them. */
 static bool device_test_views(void);
 
+#ifndef __EMSCRIPTEN__
+/* Yield while the native callback drains. Propagate a failed system sleep. */
+static bool device_wait(void);
+#endif
+
 int device_start(void)
 {
     if (device_sound)
@@ -132,18 +137,33 @@ int main(void)
     time_t start = time(NULL);
     while (result == DEVICE_WAIT && difftime(time(NULL), start) < DEVICE_TIMEOUT_S) {
         result = device_poll();
-#if !defined(__STDC_NO_THREADS__) && !defined(__APPLE__)
-        struct timespec delay = {.tv_nsec = DEVICE_POLL_NS};
-        int slept = thrd_sleep(&delay, NULL);
-        if (slept < 0)
+        if (result != DEVICE_WAIT)
             break;
-#endif
+        bool waited = device_wait();
+        if (!waited)
+            break;
     }
     device_end();
     if (result != DEVICE_DONE) {
         fputs("overlapping voices failed or timed out\n", stderr);
     }
     return result == DEVICE_DONE ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+static bool device_wait(void)
+{
+#if defined(__APPLE__) || !defined(__STDC_NO_THREADS__)
+    const struct timespec delay = {.tv_nsec = DEVICE_POLL_NS};
+#if defined(__APPLE__)
+    /* Apple provides POSIX sleep but no C11 threads.h. */
+    return nanosleep(&delay, NULL) == 0;
+#else
+    return thrd_sleep(&delay, NULL) == 0;
+#endif
+#else
+    /* Platforms without either sleep API still have the bounded wall-clock check. */
+    return true;
+#endif
 }
 #endif
 

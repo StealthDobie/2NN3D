@@ -61,7 +61,12 @@ Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
 as the breeze builds and fades. Each press advances through the 11 curves, then
-wraps to linear. The gust affects only the cloth.
+wraps to linear. The gust moves the cloth without pushing the rover.
+
+The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
+fills. Press **F2** again while moving to crossfade into the other wind loop over
+a quarter second. **R** silences the wind until the next preview. The ambience volume
+follows the cloth independently of the camera sound.
 
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
@@ -69,10 +74,11 @@ It reads the rover's motion at each fixed step. Its three bands have no collider
 
 ## Camera sound
 
-Press C near the rover to hear the camera click and a quieter, higher note from the rover.
-In free flight, turn to put the rover on one side and press C again. The second note pans
-with the rover and varies in pitch. Fly beyond 24 m before switching back to hear the
-click alone. Camera switching also works without a playback device.
+Press **C** near the rover to hear the camera click and a quieter, higher note from the rover.
+In free flight, turn to put the rover on one side and press **C** again. The second note pans
+with the rover and varies in pitch and gain. Its pitch also responds to the speed
+at which the camera approaches or leaves the rover. Fly beyond 24 m before switching
+back to hear the click alone. Camera switching also works without a playback device.
 
 ## Shadow filtering
 
@@ -89,6 +95,15 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 ```
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
+
+## Chase camera motion
+
+Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
+Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
+and jump with **Space**. The view leads the rover, widens at speed and follows
+height changes smoothly. A hard landing on the terrain adds a short shake.
+Start without the flag to keep the rigid camera. Multiplayer and scripted tests
+always use the rigid camera, regardless of flag order.
 
 ## Camera settings
 
@@ -164,3 +179,20 @@ route. The deterministic handshake cookies are for this isolated simulation only
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
 a display or an offscreen GL driver to exercise both views and draw the HUD.
+
+## Prediction and rewind
+
+Run `./build/examples/rover/rover --rewind` or open `rover.html?rewind=1` to watch a
+repeating solo example. It scripts a short drive and adds a small prediction error.
+
+- Rover saves the player at tick 40, restores that checkpoint and replays 12 steps for that
+  player alone. The HUD counts the steps.
+- A spring smooths the correction on a separate display graph. Watch the remaining error in
+  centimetres fall to zero while the corrected simulation stays still.
+- A downward probe through the checkpoint reports `HISTORY 40 HIT` alongside `LIVE 52 CLEAR`.
+  The HUD uses the tick that the stored physics history actually sampled.
+
+This scripted run repeats without input. Press Escape to quit. It uses the solo course
+and does not load camera settings. Run it separately from `--multiplayer`. For a
+one-frame check at the correction, run `rover --rewind --self-test`. To save that same
+checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.

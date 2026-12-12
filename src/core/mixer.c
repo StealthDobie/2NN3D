@@ -86,8 +86,11 @@ static void mixer_mix(mixer_voice_t *voice, float *out, size_t frames, mixer_lev
 /* Pan a live point source or steer a stereo image without collapsing it at centre. */
 static mixer_pan_t mixer_pan(const mixer_voice_t *voice, mixer_levels_t levels);
 
-/* Retire a fading bed on its last ramp frame. */
-static void mixer_fade(mixer_voice_t *voice);
+/* Advance a silent voice across the block without touching PCM or the mix buffer. */
+static void mixer_skip(mixer_voice_t *voice, size_t frames, float pitch);
+
+/* Advance a live bed's ramp by at most its remaining frames. */
+static void mixer_fade(mixer_voice_t *voice, size_t frames);
 
 /* Accumulate one live voice into a writable stereo frame. */
 static void mixer_add_frame(const mixer_voice_t *voice, float *frame, mixer_pan_t pan,
@@ -95,6 +98,9 @@ static void mixer_add_frame(const mixer_voice_t *voice, float *frame, mixer_pan_
 
 /* Interpolate a required sample pair with independent silence for invalid values. */
 static float mixer_sample(const float *samples, size_t index, size_t next, float fraction);
+
+/* Bound a finite PCM sample or a sum of at most MIXER_VOICES stereo images. */
+static float mixer_limit(float sample);
 
 /* Wrap a live loop or retire a one-shot at its end. */
 static double mixer_advance(mixer_voice_t *voice, double cursor, float pitch);
@@ -249,15 +255,17 @@ mixer_status_t mixer_render(mixer_t *mixer, float *stereo, size_t frames)
         if (!voice->id)
             continue;
         mixer_levels_t levels = mixer_levels(mixer, voice);
-        if (levels.gain > 0) {
-            channels += voice->clip.stereo ? MIXER_CHANNELS : 1;
+        if (levels.gain == 0) {
+            mixer_skip(voice, frames, levels.pitch);
+            continue;
         }
+        channels += voice->clip.stereo ? MIXER_CHANNELS : 1;
         mixer_mix(voice, stereo, frames, levels);
     }
     /* One mono input is already bounded before gain and pan. */
     if (channels > 1) {
         for (size_t i = 0; i < samples; ++i) {
-            stereo[i] = vec_clampf(stereo[i], -1, 1);
+            stereo[i] = mixer_limit(stereo[i]);
         }
     }
     mixer->frames += frames;
@@ -503,21 +511,16 @@ static void mixer_set_fade(mixer_voice_t *voice, uint64_t next, uint32_t frames)
 static void mixer_mix(mixer_voice_t *voice, float *out, size_t frames, mixer_levels_t levels)
 {
     assert(voice && voice->id);
-    assert(out != NULL);
-    mixer_pan_t pan = {0};
-    if (levels.gain > 0) {
-        pan = mixer_pan(voice, levels);
-    }
+    assert(out && levels.gain > 0);
+    mixer_pan_t pan = mixer_pan(voice, levels);
     double cursor = voice->cursor;
     for (size_t i = 0; i < frames && voice->id; ++i) {
         if (voice->fade_left) {
-            mixer_fade(voice);
+            mixer_fade(voice, 1);
         }
         if (!voice->id)
             break;
-        if (levels.gain > 0) {
-            mixer_add_frame(voice, out + i * MIXER_CHANNELS, pan, cursor);
-        }
+        mixer_add_frame(voice, out + i * MIXER_CHANNELS, pan, cursor);
         cursor = mixer_advance(voice, cursor, levels.pitch);
     }
     voice->cursor = cursor;
@@ -539,12 +542,32 @@ static mixer_pan_t mixer_pan(const mixer_voice_t *voice, mixer_levels_t levels)
                          .to_right = gain * sqrtf(pan)};
 }
 
-static void mixer_fade(mixer_voice_t *voice)
+static void mixer_skip(mixer_voice_t *voice, size_t frames, float pitch)
+{
+    assert(voice && voice->id);
+    assert(voice->clip.frames > 0);
+    if (voice->fade_left) {
+        mixer_fade(voice, frames);
+    }
+    if (!voice->id)
+        return;
+    double end = voice->cursor + (double)frames * pitch;
+    double length = (double)voice->clip.frames;
+    if (end < length) {
+        voice->cursor = end;
+    } else if (voice->loop) {
+        voice->cursor = fmod(end, length);
+    } else {
+        voice->id = 0;
+    }
+}
+
+static void mixer_fade(mixer_voice_t *voice, size_t frames)
 {
     assert(voice != NULL);
     assert(voice->fade_left > 0);
     /* Work from the endpoint so rounding at one frame cannot skew the next. */
-    --voice->fade_left;
+    voice->fade_left = frames >= voice->fade_left ? 0 : voice->fade_left - (uint32_t)frames;
     voice->envelope = (float)(voice->target - voice->fade_left * voice->fade_step);
     if (!voice->fade_left && voice->target == 0) {
         voice->id = 0;
@@ -590,13 +613,19 @@ static float mixer_sample(const float *samples, size_t index, size_t next, float
         first = 0;
     }
     if (fraction == 0)
-        return vec_clampf(first, -1, 1);
+        return mixer_limit(first);
     float second = samples[next];
     if (!isfinite(second)) {
         second = 0;
     }
     float sample = first + (second - first) * fraction;
-    return isfinite(sample) ? vec_clampf(sample, -1, 1) : 0;
+    return isfinite(sample) ? mixer_limit(sample) : 0;
+}
+
+static float mixer_limit(float sample)
+{
+    assert(isfinite(sample));
+    return fmaxf(-1, fminf(1, sample));
 }
 
 static double mixer_advance(mixer_voice_t *voice, double cursor, float pitch)
