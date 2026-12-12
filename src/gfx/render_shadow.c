@@ -103,19 +103,30 @@ static void render_shadow_casters(renderer_t *renderer, const scene_t *scene)
     glViewport(0, 0, RENDER_SHADOW_SIZE_PX, RENDER_SHADOW_SIZE_PX);
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT);
-    /* The flat shader needs only position and a matrix. This target discards its colour. */
+    /* Opaque casters need only a position. Cutouts must also sample the albedo alpha. */
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(RENDER_SHADOW_SLOPE_FACTOR, RENDER_SHADOW_DEPTH_UNITS);
-    render_bind_program(renderer, renderer->line);
-    for (size_t idx = 0; idx < scene->count; idx++) {
-        const scene_node_t *node = &scene->nodes[idx];
-        if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) ||
-            !texture_is_live(node->texture))
+    render_bindings_t bindings = {0};
+    uint32_t current = 0;
+    for (size_t i = 0; i < renderer->queue.count; i++) {
+        const draw_entry_t *entry = &renderer->queue.entries[i];
+        if (!entry->caster)
             continue;
+        const scene_node_t *node = &scene->nodes[entry->node];
+        bool cutout = node->material.blend == SCENE_CUTOUT;
+        shader_t shader = cutout ? renderer->cutout_shadow : renderer->line;
+        if (shader.program != current) {
+            render_bind_program(renderer, shader);
+            current = shader.program;
+            if (cutout)
+                glUniform1i(renderer->cutout_albedo, RENDER_UNIT_ALBEDO);
+        }
+        if (cutout)
+            glUniform1f(renderer->cutout_threshold, node->material.cutoff);
         mat4_t clip = mat_mul(renderer->shadow_clip, node->world);
-        glUniformMatrix4fv(renderer->line_mvp, 1, GL_FALSE, clip.m);
-        mesh_draw(node->mesh);
-        render_count_mesh(renderer, node->mesh);
+        int32_t mvp = cutout ? renderer->cutout_mvp : renderer->line_mvp;
+        glUniformMatrix4fv(mvp, 1, GL_FALSE, clip.m);
+        render_submit(renderer, &bindings, entry->mesh, cutout ? node->texture : texture_empty());
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
 }

@@ -215,7 +215,33 @@ scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t 
     SCENE_TRY(scene_validate(scene, node));
     if (!isfinite(material.fog_per_m) || material.fog_per_m < 0)
         return SCENE_ERR_ARG;
+    if (material.blend < SCENE_OPAQUE || material.blend > SCENE_BLENDED ||
+        !(material.opacity >= 0 && material.opacity <= 1) ||
+        !(material.cutoff >= 0 && material.cutoff <= 1))
+        return SCENE_ERR_ARG;
     scene->nodes[node].material = material;
+    return SCENE_OK;
+}
+
+scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail)
+{
+    SCENE_TRY(scene_validate(scene, node));
+    if (detail != NULL) {
+        if (detail->count >= SCENE_MAX_LODS ||
+            !isfinite(detail->max_distance_m) || detail->max_distance_m < 0 ||
+            !isfinite(detail->min_radius_px) || detail->min_radius_px < 0)
+            return SCENE_ERR_ARG;
+        float previous = INFINITY;
+        for (size_t i = 0; i < detail->count; i++) {
+            const scene_lod_t *lod = &detail->levels[i];
+            if (!(lod->below_px > 0 && lod->below_px < previous) ||
+                !mesh_is_live(lod->mesh) || lod->mesh.index_count <= 0 ||
+                !isfinite(lod->mesh.radius_m) || lod->mesh.radius_m < 0)
+                return SCENE_ERR_ARG;
+            previous = lod->below_px;
+        }
+    }
+    scene->nodes[node].detail = detail;
     return SCENE_OK;
 }
 
@@ -344,6 +370,7 @@ static void scene_clear_node(scene_node_t *node, size_t parent)
     node->mesh = mesh_empty();
     node->texture = (texture_t){ .id = 0, .width_px = 0, .height_px = 0 };
     node->material = (scene_material_t){ .tint = vec_make(1, 1, 1) };
+    node->detail = NULL;
     node->visible = false;
 }
 

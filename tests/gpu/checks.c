@@ -70,6 +70,8 @@ gpu_status_t gpu_check_switches(game_t *game)
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);
+    if (full == GPU_OK && half == GPU_OK)
+        return gpu_check_queue(game);
     return full != GPU_OK ? full : half;
 }
 
@@ -101,7 +103,7 @@ static bool gpu_check_bypass_stats(const perf_render_t *stats)
     bool draws = gpu_expect_count("draw calls", stats->draw_calls, 2);
     bool triangles = gpu_expect_count("triangles", stats->triangles, 24);
     bool programs = gpu_expect_count("program binds", stats->program_binds, 1);
-    bool textures = gpu_expect_count("texture binds", stats->texture_binds, 2);
+    bool textures = gpu_expect_count("texture binds", stats->texture_binds, 1);
     bool timing = gpu_expect_count("GPU timing available", stats->gpu_available, 0);
     return draws && triangles && programs && textures && timing;
 }

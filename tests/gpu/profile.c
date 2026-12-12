@@ -81,7 +81,7 @@ static gpu_status_t gpu_measured_scene(game_t *game)
            stats.program_binds, stats.texture_binds);
     /* Both meshes are drawn into shadow and scene, followed by one fullscreen triangle. */
     if (stats.draw_calls != 5 || stats.triangles != 49 || stats.program_binds != 3 ||
-        stats.texture_binds != (resize ? 6u : 5u))
+        stats.texture_binds != (resize ? 5u : 4u))
         return GPU_ERR_PICTURE;
     return GPU_OK;
 }
