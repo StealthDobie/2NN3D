@@ -4,6 +4,7 @@
 
 #include "gpu.h"
 #include "nn3d/color.h"
+#include "nn3d/gltf_gpu.h"
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 
@@ -16,13 +17,13 @@ static const camera_cfg_t GPU_CAMERA = {
 };
 static const vec3_t GPU_EYE = { 0, 3.8f, 8 };
 static const vec3_t GPU_LOOK = { 0, -3.4f, -8 };
-static const vec3_t GPU_BLOCK_TINT = { 0.85f, 0.33f, 0.17f };
 static const vec3_t GPU_GROUND_TINT = { 0.43f, 0.72f, 0.29f };
 static const float GPU_FOG_PER_M = 0.08f;
 static const render_env_t GPU_ENV = {
     .clear_color = { 0.16f, 0.36f, 0.67f }, .fog_color = { 0.59f, 0.71f, 0.83f },
     .light_dir = { 1, -0.75f, -0.4f }, .ambient = 0.23f,
-    .sun_color = {1, 1, 1}, .sky_intensity = 1, .exposure = 1, .tone = RENDER_TONE_NONE,
+    .sun_color = {.x = 1, .y = 1, .z = 1}, .sky_intensity = 1,
+    .exposure = 1, .tone = RENDER_TONE_NONE,
     .shadow = { .radius_m = 12, .bias = 0.00005f, .strength = 0.8f }
 };
 
@@ -35,7 +36,7 @@ static const char GPU_GRAYSCALE[] =
     "    color = vec4(vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722))), 1.0);\n"
     "}\n";
 
-/* Loads both fixture meshes and the shared opaque texel into zeroed game handles. */
+/* Loads the textured GLB occluder beside the OBJ receiver. */
 static gpu_status_t gpu_load_assets(game_t *game);
 
 /* Uploads the named OBJ into an empty handle, releasing CPU vertices after upload. */
@@ -44,8 +45,8 @@ static gpu_status_t gpu_load_mesh(mesh_t *out, const char *asset);
 /* Builds the fixture roots in a fresh graph. Their transforms remain fixed. */
 static gpu_status_t gpu_build_scene(game_t *game);
 
-/* Adds one textured root to the graph, returning its slot for material changes. */
-static gpu_status_t gpu_add_surface(game_t *game, size_t *out_node, mesh_t mesh, vec3_t tint);
+/* Adds the receiver and records its slot for material changes. */
+static gpu_status_t gpu_add_ground(game_t *game);
 
 /* Places a free camera looking at the block from above the near end of the slope. */
 static gpu_status_t gpu_place_camera(game_t *game);
@@ -83,7 +84,8 @@ void gpu_fixture_deinit(game_t *game)
 {
     if (game == NULL || game->window == NULL)
         return;
-    mesh_deinit(&game->block);
+    gltf_gpu_destroy(game->block_gpu);
+    gltf_asset_destroy(game->block);
     mesh_deinit(&game->ridge);
     texture_deinit(&game->white);
     render_post_deinit(&game->post);
@@ -133,6 +135,7 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     pass.env.sun_intensity = 1 - pass.env.ambient;
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
+    pass.env.shadow.filtered = (effects & GPU_FILTER) != 0;
     if (render_draw(&game->renderer, &pass) != RENDER_OK)
         return GPU_ERR_RENDER;
     return GPU_OK;
@@ -145,12 +148,20 @@ static gpu_status_t gpu_load_assets(game_t *game)
     gpu_status_t status = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
     if (status != GPU_OK)
         return status;
-    if (texture_load_2d(&game->white, path, TEXTURE_SRGB) != TEXTURE_OK)
+    texture_status_t load = texture_load_2d(&game->white, path, TEXTURE_SRGB);
+    if (load != TEXTURE_OK)
         return GPU_ERR_ASSET;
     status = gpu_load_mesh(&game->ridge, "assets/ridge.obj");
     if (status != GPU_OK)
         return status;
-    return gpu_load_mesh(&game->block, "assets/block.obj");
+    status = gpu_asset_path(path, sizeof(path), "assets/block.glb");
+    if (status != GPU_OK)
+        return status;
+    if (gltf_asset_create(&game->block, path) != GLTF_OK)
+        return GPU_ERR_ASSET;
+    if (gltf_gpu_create(&game->block_gpu, game->block) != GLTF_OK)
+        return GPU_ERR_ASSET;
+    return GPU_OK;
 }
 
 static gpu_status_t gpu_load_mesh(mesh_t *out, const char *asset)
@@ -173,16 +184,13 @@ static gpu_status_t gpu_build_scene(game_t *game)
     assert(game != NULL);
     if (scene_init(&game->scene) != SCENE_OK)
         return GPU_ERR_SCENE;
-    size_t ground = NN_NONE;
-    gpu_status_t status = gpu_add_surface(game, &ground, game->ridge, GPU_GROUND_TINT);
+    gpu_status_t status = gpu_add_ground(game);
     if (status != GPU_OK)
         return status;
-    if (scene_capture_ref(&game->scene, &game->ground, ground) != SCENE_OK)
+    size_t needed = 0;
+    gltf_placement_t place = { .parent = NN_NONE, .gpu = game->block_gpu };
+    if (gltf_scene_add(&game->scene, &needed, game->block, place) != GLTF_OK)
         return GPU_ERR_SCENE;
-    size_t block = NN_NONE;
-    status = gpu_add_surface(game, &block, game->block, GPU_BLOCK_TINT);
-    if (status != GPU_OK)
-        return status;
     status = gpu_place_camera(game);
     if (status != GPU_OK)
         return status;
@@ -190,15 +198,18 @@ static gpu_status_t gpu_build_scene(game_t *game)
     return GPU_OK;
 }
 
-static gpu_status_t gpu_add_surface(game_t *game, size_t *out_node, mesh_t mesh, vec3_t tint)
+static gpu_status_t gpu_add_ground(game_t *game)
 {
-    assert(game != NULL && out_node != NULL);
-    if (scene_add(&game->scene, out_node, NN_NONE) != SCENE_OK)
+    assert(game != NULL);
+    size_t ground = NN_NONE;
+    if (scene_add(&game->scene, &ground, NN_NONE) != SCENE_OK)
         return GPU_ERR_SCENE;
-    if (scene_set_drawable(&game->scene, *out_node, mesh, game->white) != SCENE_OK)
+    if (scene_set_drawable(&game->scene, ground, game->ridge, game->white) != SCENE_OK)
         return GPU_ERR_SCENE;
-    scene_material_t material = { .tint = color_linear_rgb(tint) };
-    if (scene_set_material(&game->scene, *out_node, material) != SCENE_OK)
+    scene_material_t material = { .tint = color_linear_rgb(GPU_GROUND_TINT) };
+    if (scene_set_material(&game->scene, ground, material) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_capture_ref(&game->scene, &game->ground, ground) != SCENE_OK)
         return GPU_ERR_SCENE;
     return GPU_OK;
 }
