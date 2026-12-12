@@ -174,10 +174,10 @@ static gltf_status_t gltf_import(gltf_asset_t *asset, cgltf_data *data, const ch
     status = gltf_read_nodes(asset, data);
     if (status != GLTF_OK)
         return status;
-    status = gltf_read_meshes(asset, data);
+    status = gltf_read_meshes(asset, data, GLTF_MAX_BYTES);
     if (status != GLTF_OK)
         return status;
-    return gltf_read_images(asset, data, path);
+    return gltf_read_images(asset, data, path, GLTF_MAX_BYTES);
 }
 
 static gltf_status_t gltf_align_bin(cgltf_data *data)

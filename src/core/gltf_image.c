@@ -34,7 +34,8 @@ static gltf_status_t gltf_read_image_size(gltf_image_t *out, gltf_source_t sourc
 /* Loads top-row-first RGBA pixels at the dimensions approved by the caller. */
 static gltf_status_t gltf_load_image_pixels(gltf_image_t *out, gltf_source_t source);
 
-gltf_status_t gltf_read_images(gltf_asset_t *asset, const cgltf_data *data, const char *path)
+gltf_status_t gltf_read_images(gltf_asset_t *asset, const cgltf_data *data,
+                               const char *path, size_t remaining)
 {
     assert(asset && data);
     if (!data->images_count)
@@ -43,7 +44,6 @@ gltf_status_t gltf_read_images(gltf_asset_t *asset, const cgltf_data *data, cons
     if (!asset->images)
         return GLTF_ERR_ALLOC;
     asset->info.images = data->images_count;
-    size_t remaining = GLTF_MAX_BYTES;
     for (size_t i = 0; i < data->images_count; i++) {
         const cgltf_image *image = &data->images[i];
         gltf_status_t status = gltf_read_image(&asset->images[i], &remaining, image, path);
