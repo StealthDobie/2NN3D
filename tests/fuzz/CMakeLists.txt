@@ -18,8 +18,8 @@ function(nn3d_add_fuzzer loader)
     add_dependencies(nn3d_fuzz_smoke "smoke_${target}")
 endfunction()
 
-nn3d_add_fuzzer(obj obj_result.c)
 nn3d_add_fuzzer(snapshot)
+nn3d_add_fuzzer(obj obj_result.c)
 
 foreach(parser IN ITEMS ws_handshake ws_frame)
     nn3d_add_fuzzer(${parser})
