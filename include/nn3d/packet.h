@@ -10,7 +10,10 @@ enum {
     PACKET_WINDOW = 32,
     PACKET_PAYLOAD = 256,
     PACKET_HEADER_BYTES = 21,
-    PACKET_BYTES = PACKET_HEADER_BYTES + PACKET_PAYLOAD
+    PACKET_BYTES = PACKET_HEADER_BYTES + PACKET_PAYLOAD,
+    PACKET_CONTROL = 0,
+    PACKET_ROUTE_BYTES = 1,
+    PACKET_ROUTED_BYTES = PACKET_ROUTE_BYTES + PACKET_BYTES
 };
 
 typedef enum {
@@ -81,7 +84,16 @@ typedef struct {
     uint8_t data[PACKET_PAYLOAD];
 } packet_message_t;
 
-/* Use a separate identity per session. The game owns setup and session authentication.
+/* On a shared carrier, prefix every datagram with one route byte outside the stream.
+ * Zero selects handshake_message. Each other agreed value selects one independent
+ * channel of this session. Require the prefix and reject unknown routes before indexing.
+ * Pass the remaining bytes to the selected reader. Only after a successful decode,
+ * apply receipts to that channel's tx, even on ack-only frames. Do not acknowledge
+ * an ack-only frame. Use the same route for replies and retries. Charge the prefix
+ * and the complete inner frame against both packet and rate limits. Single-channel
+ * peers may omit routing only when control and data are distinguished externally.
+ *
+ * Use a separate identity per session. The game owns setup and session authentication.
  * Pass the exact received length to packet_reader. Keep wire and message storage disjoint.
  * Both sides supply the expected identity. A zero payload is reserved for an ack-only frame.
  * Read failures preserve message and ack. Discard the stream after any failure. */

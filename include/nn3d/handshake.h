@@ -73,7 +73,10 @@ handshake_status_t handshake_init(handshake_t *client, packet_identity_t game,
 /* Route known peers to their own session. For all unknown peers, pass a shared zeroed
  * scratch session and server settings. Only a valid response changes the scratch session
  * to OPEN. Then move it into a peer slot and clear scratch. Pass NULL settings for clients.
- * Use a new peer handle after disconnect. The carrier owns its own address mappings.
+ * Stateless admission starts above the carrier. UDP already reserves an address slot and
+ * reports NET_CONNECTED before exposing the first datagram. This is a transport handle,
+ * not an open session. Wait for OPEN before joining a player or accepting game traffic.
+ * Bound and expire unadmitted transport slots separately. Use a fresh handle on reconnect.
  *
  * Receive and poll return true only when out holds one HANDSHAKE_BYTES datagram to send.
  * Check phase even on false. Each incoming datagram permits at most one equal-sized reply. */
