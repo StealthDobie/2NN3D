@@ -8,10 +8,20 @@
 #include <string.h>
 
 #include "gpu.h"
+#include "nn3d/menu.h"
 
 enum { GPU_SHADOW_X = 188, GPU_SHADOW_Y = 90, GPU_MIN_RED_DROP = 4 };
 /* The fullscreen output triangle is visible work, never a shadow caster. */
 enum { GPU_OUTPUT_DRAWS = 1, GPU_OUTPUT_TRIANGLES = 1 };
+
+/* Expected samples in the half-size reference image, in pixels from its top left. */
+enum {
+    GPU_MENU_ROWS = 2,
+    GPU_MENU_BAR_X = 56,
+    GPU_MENU_TEXT_X = 64,
+    GPU_MENU_PLAY_Y = 49,
+    GPU_MENU_BACK_Y = 69
+};
 
 typedef struct {
     const char *name;
@@ -46,6 +56,12 @@ static const gpu_patch_t GPU_CREST = { .x = 52, .y = 99, .width = 42, .height = 
 /* The block's shadow crosses this uniformly lit patch to the right of the block. */
 static const gpu_patch_t GPU_EDGE = { .x = 174, .y = 76, .width = 44, .height = 32 };
 static const vec3_t GPU_LUMA = { 0.2126f, 0.7152f, 0.0722f };
+static const hud_layout_cfg_t GPU_MENU_LAYOUT = {
+    .reference_width = 160, .reference_height = 90, .user_scale = 1
+};
+static const hud_rect_t GPU_MENU_PANEL = {.x = 8, .y = 6, .width = 96, .height = 40};
+static const float GPU_MENU_PIXEL = 2;
+
 static const float GPU_FOV_GAIN_RAD = 0.25f;
 static const float GPU_LAST_TILE_Z_M = -50;
 static const float GPU_OUTSIDE_Z_M = -200;
@@ -80,6 +96,15 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor);
 
 /* Checks every submission counter from the bypass capture, including disabled GPU timing. */
 static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize);
+
+/* Draw an anchored panel for the required renderer. Report layout or readback failures. */
+static gpu_status_t gpu_check_menu(game_t *game, unsigned divisor);
+
+/* Pack two rows into the required scene scratch space. Fail on a layout or menu error. */
+static gpu_status_t gpu_build_menu(game_t *game, menu_layers_t *layers, menu_layout_t rows);
+
+/* Check the focus shape plus the text colours in the required panel capture. */
+static gpu_status_t gpu_check_rows(const game_t *game, unsigned divisor, hud_view_t view);
 
 /* Reports the actual and expected values of one named bypass metric. */
 static bool gpu_expect_count(const char *label, uint64_t actual, uint64_t expected);
@@ -161,7 +186,83 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
             verdict = status;
         }
     }
-    return verdict;
+    status = gpu_check_menu(game, divisor);
+    return verdict == GPU_OK ? status : verdict;
+}
+
+static gpu_status_t gpu_check_menu(game_t *game, unsigned divisor)
+{
+    assert(game != NULL);
+    assert(divisor == 1 || divisor == GPU_HALF_SIZE_DIVISOR);
+    hud_view_t view = {.width_px = GPU_WIDTH / (int32_t)divisor,
+                       .height_px = GPU_HEIGHT / (int32_t)divisor, .scale = 1};
+    hud_layout_t layout = {0};
+    hud_status_t status = hud_layout_init(&layout, view, GPU_MENU_LAYOUT);
+    if (status != HUD_OK)
+        return GPU_ERR_RUN;
+    hud_rect_t panel = {0};
+    status = hud_anchor(&panel, &layout, HUD_BOTTOM_RIGHT, GPU_MENU_PANEL);
+    if (status != HUD_OK)
+        return GPU_ERR_RUN;
+    menu_layout_t rows = {.bounds = panel, .pixel_size = hud_pixel_size(&layout, GPU_MENU_PIXEL)};
+    menu_layers_t layers = {0};
+    gpu_status_t menu = gpu_build_menu(game, &layers, rows);
+    if (menu != GPU_OK)
+        return menu;
+    renderer_t *renderer = &game->renderer;
+    render_status_t draw = render_draw_hud_rect(renderer, view, panel, vec_zero());
+    if (draw == RENDER_OK)
+        draw = render_draw_hud_batch(renderer, view, &layers.normal, vec_make(1, 1, 1));
+    if (draw == RENDER_OK)
+        draw = render_draw_hud_batch(renderer, view, &layers.focused, vec_make(0, 1, 1));
+    if (draw == RENDER_OK)
+        draw = render_read_rgba((uint8_t *)game->candidate.pixels, view.width_px, view.height_px);
+    if (draw != RENDER_OK)
+        return GPU_ERR_RENDER;
+    return gpu_check_rows(game, divisor, view);
+}
+
+static gpu_status_t gpu_build_menu(game_t *game, menu_layers_t *layers, menu_layout_t rows)
+{
+    assert(game != NULL);
+    assert(layers != NULL);
+    const char *words[] = {"Play", "Back"};
+    menu_item_t items[] = {{.kind = MENU_ACTION}, {.kind = MENU_ACTION, .label = 1}};
+    menu_page_t page = {.items = items, .count = GPU_MENU_ROWS};
+    menu_cfg_t cfg = {.strings = words, .string_count = GPU_MENU_ROWS, .delay_s = 1, .repeat_s = 1};
+    menu_t menu = {0};
+    menu_status_t status = menu_init(&menu, cfg, &page);
+    if (status != MENU_OK)
+        return GPU_ERR_RUN;
+    size_t half = GPU_OVERLAY_VERTICES / GPU_MENU_ROWS;
+    *layers = (menu_layers_t){
+        .normal = {.vertices = game->overlay_vertices, .capacity = half},
+        .focused = {.vertices = game->overlay_vertices + half, .capacity = half}
+    };
+    status = menu_draw(&menu, layers, rows);
+    return status == MENU_OK ? GPU_OK : GPU_ERR_RUN;
+}
+
+static gpu_status_t gpu_check_rows(const game_t *game, unsigned divisor, hud_view_t view)
+{
+    assert(game && (divisor == 1 || divisor == GPU_HALF_SIZE_DIVISOR));
+    /* The upper P and lower B have lit upper-left cells. Only the upper row has a bar. */
+    size_t scale = GPU_HALF_SIZE_DIVISOR / divisor;
+    size_t width = (size_t)view.width_px;
+    size_t height = (size_t)view.height_px;
+    size_t upper = (height - 1 - GPU_MENU_PLAY_Y * scale) * width;
+    size_t lower = (height - 1 - GPU_MENU_BACK_Y * scale) * width;
+    size_t bar = GPU_MENU_BAR_X * scale;
+    size_t text = GPU_MENU_TEXT_X * scale;
+    const uint8_t active[] = {0, 255, 255};
+    const uint8_t idle[] = {255, 255, 255};
+    const uint8_t black[] = {0, 0, 0};
+    bool ok = memcmp(game->candidate.pixels[upper + bar], active, GPU_RGB) == 0 &&
+              memcmp(game->candidate.pixels[lower + bar], black, GPU_RGB) == 0 &&
+              memcmp(game->candidate.pixels[upper + text], active, GPU_RGB) == 0 &&
+              memcmp(game->candidate.pixels[lower + text], idle, GPU_RGB) == 0;
+    printf("%s anchored menu at %zu x %zu\n", ok ? "PASS" : "FAIL", width, height);
+    return ok ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize)

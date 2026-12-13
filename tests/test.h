@@ -36,6 +36,7 @@ void test_settings_run(void);
 void test_mixer_run(void);
 void test_perf_run(void);
 void test_hud_run(void);
+void test_menu_run(void);
 void test_shadow_run(void);
 void test_color_run(void);
 void test_daylight_run(void);
