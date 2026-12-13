@@ -23,6 +23,8 @@ typedef struct {
     uint32_t ebo;
     int32_t index_count;
     float radius_m; /* Local bounding sphere centred on the mesh origin. */
+    uint32_t skin_vbo; /* Optional four-influence stream, separate from rigid vertices. */
+    size_t joint_count;
 } mesh_t;
 
 typedef struct {

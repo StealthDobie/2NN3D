@@ -50,6 +50,8 @@ void test_timestep_run(void);
 void test_input_run(void);
 void test_quat_run(void);
 void test_ease_run(void);
+void test_animation_run(void);
+void test_rig_run(void);
 void test_camera_run(void);
 void test_control_run(const char *dir);
 void test_control_replay_run(void);

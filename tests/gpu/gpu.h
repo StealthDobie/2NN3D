@@ -120,6 +120,9 @@ gpu_status_t gpu_raise_block(game_t *game);
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
 
+/* Compare rigid and skinned two-joint bars and measure shadow movement. */
+gpu_status_t gpu_check_bar(game_t *game);
+
 /* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
 gpu_status_t gpu_check_bloom(game_t *game);
 

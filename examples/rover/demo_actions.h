@@ -23,7 +23,8 @@ typedef enum {
     /* Keep this binding distinct from the other pending Rover previews. */
     DEMO_ACTION_QUEUE = 23,
     DEMO_ACTION_DAYLIGHT = 24,
-    DEMO_ACTION_COUNT = DEMO_ACTION_DAYLIGHT + 1
+    DEMO_ACTION_PENNANT = 26,
+    DEMO_ACTION_COUNT = DEMO_ACTION_PENNANT + 1
 } demo_action_t;
 
 #endif /* ROVER_DEMO_ACTIONS_H */
