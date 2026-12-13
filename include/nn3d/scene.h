@@ -41,14 +41,28 @@ typedef struct {
     bool valid;
 } scene_history_t;
 
-/* Albedo is the sRGB texture decoded to linear RGB times tint. Zero fog disables it.
- * New nodes start with scene_material_default(). Old tint-only initializers keep
- * Lambert shading. Enable ggx for the following factors and borrowed data maps.
- * Use TEXTURE_LINEAR on normal and metallic-roughness maps, TEXTURE_SRGB on
- * emissive colour. An empty handle means no map. */
+typedef enum {
+    SCENE_OPAQUE = 0,
+    SCENE_CUTOUT,
+    SCENE_BLENDED
+} scene_blend_t;
+
+/* Albedo is the sRGB texture decoded to linear RGB times tint. Zero fog density disables fog.
+ * New nodes start with scene_material_default(). Tint-only initializers keep Lambert shading.
+ * Enable ggx to use the additional factors and borrowed maps. Use TEXTURE_LINEAR on normal
+ * and metallic-roughness maps, TEXTURE_SRGB on emissive colour. An empty handle means no map.
+ *
+ * Opaque ignores texture alpha. Cutouts discard alpha below cutoff in both passes.
+ * Blended surfaces multiply straight texture alpha by opacity, receive shadows but never
+ * cast them. The shader premultiplies the final colour for ONE, ONE_MINUS_SRC_ALPHA.
+ * Set opacity explicitly for a blended surface. */
 typedef struct {
     vec3_t tint;
     float fog_per_m;
+    scene_blend_t blend;
+    float cutoff;
+    float opacity;
+    bool no_shadow;
     bool ggx;
     float metallic; /* [0, 1], multiplied by the packed blue channel. */
     float roughness; /* [0, 1] perceptual, multiplied by the packed green channel. */
@@ -59,6 +73,27 @@ typedef struct {
     float emissive_strength;
     texture_t emissive_map; /* Decoded RGB multiplies the emissive colour. */
 } scene_material_t;
+
+enum { SCENE_MAX_LODS = 4 };
+
+/* The ordinary mesh is level zero. Each following mesh has a strictly smaller positive
+ * switch radius in drawable pixels. Supply all bounds about the same local origin. */
+typedef struct {
+    mesh_t mesh;
+    float below_px;
+} scene_lod_t;
+
+/* Zero disables each cull. Distance is measured to the node origin. The radius threshold
+ * uses the largest sphere across all levels. count is the number of additional meshes.
+ * finest is the highest quality allowed, from 0 (base) through count (coarsest).
+ * The same descriptor serves any target. Keep all supplied meshes live while borrowed. */
+typedef struct {
+    float max_distance_m;
+    float min_radius_px;
+    size_t count;
+    scene_lod_t levels[SCENE_MAX_LODS - 1];
+    size_t finest;
+} scene_detail_t;
 
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
@@ -75,6 +110,7 @@ typedef struct {
     mesh_t mesh;
     texture_t texture;
     scene_material_t material;
+    const scene_detail_t *detail;
 
     uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
@@ -146,13 +182,17 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
 
-/* White, fully rough GGX dielectric with no data maps, emission or fog. */
+/* Opaque white, fully rough GGX dielectric with no data maps, emission or fog. */
 scene_material_t scene_material_default(void);
 
-/* Stores a material. Invalid factors, negative or nonfinite colour, fog or emission,
- * emission exceeding float range, or nonempty map handles without positive
- * dimensions return SCENE_ERR_ARG. */
+/* Returns SCENE_ERR_ARG for unknown blend modes, opacity, cutoff, metallic or roughness
+ * outside [0, 1], negative or nonfinite colour, fog or emission, nonfinite normal scale,
+ * emission exceeding float range, or nonempty map handles without positive dimensions. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
+
+/* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.
+ * Every level must name a live mesh. Returns SCENE_ERR_ARG for invalid distances or levels. */
+scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail);
 
 /* Shows or hides a node. A hidden node is not drawn. */
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);

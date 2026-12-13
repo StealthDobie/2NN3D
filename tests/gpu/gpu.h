@@ -7,6 +7,9 @@
 #include "nn3d/render.h"
 #include "nn3d/window.h"
 
+/* The fullscreen output triangle binds and then releases the scene colour texture. */
+enum { GPU_OUTPUT_DRAWS = 1, GPU_OUTPUT_TRIANGLES = 1, GPU_OUTPUT_BINDS = 2 };
+
 enum {
     GPU_WIDTH = 320,
     GPU_HEIGHT = 180,
@@ -27,6 +30,7 @@ enum {
     GPU_CASCADES = 1u << 10,
     GPU_CASCADE_TINT = 1u << 11,
     GPU_DEFAULT_TILE = 1u << 12,
+    GPU_GGX_GROUND = 1u << 13,
     GPU_PROFILE_FRAMES = 4,
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
@@ -133,6 +137,9 @@ gpu_status_t gpu_check_output(game_t *game);
 
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);
+
+/* Verifies albedo binding counts, compositing, depth rejection and shared caster LOD. */
+gpu_status_t gpu_check_queue(game_t *game);
 
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */

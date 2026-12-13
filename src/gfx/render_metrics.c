@@ -7,6 +7,7 @@
 #endif
 
 #include "render_metrics.h"
+#include "render_units.h"
 
 enum { RENDER_TRIANGLE_INDICES = 3 };
 
@@ -29,6 +30,24 @@ static void render_timer_poll(renderer_t *renderer, render_timer_t *timer);
 /* Discard invalid samples from a borrowed timer without releasing its query. */
 static void render_timer_reset(render_timer_t *timer);
 #endif
+
+void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
+                   texture_t texture)
+{
+    assert(renderer && bindings);
+    assert(mesh_is_live(mesh));
+    if (texture.id != 0 && bindings->texture != texture.id) {
+        texture_bind(texture, RENDER_UNIT_ALBEDO);
+        renderer->stats.texture_binds++;
+        bindings->texture = texture.id;
+    }
+    if (bindings->vao != mesh.vao) {
+        glBindVertexArray(mesh.vao);
+        bindings->vao = mesh.vao;
+    }
+    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
+    render_count_mesh(renderer, mesh);
+}
 
 void render_bind_program(renderer_t *renderer, shader_t shader)
 {
