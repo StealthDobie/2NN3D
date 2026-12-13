@@ -75,6 +75,7 @@ add_library(nn3d_core STATIC
     src/core/draw_queue.c
     src/core/shadow.c
     src/core/mesh.c
+    src/core/world.c
     src/core/gltf.c
     src/core/gltf_validate.c
     src/core/gltf_scene.c
