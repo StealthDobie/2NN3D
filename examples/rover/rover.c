@@ -467,14 +467,27 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
     if (measure) {
-        uint64_t elapsed = host_ticks_ns() - start;
         perf_render_t stats = rover->renderer.stats;
-        if (stats.gpu_available && stats.gpu_ns > elapsed)
-            elapsed = stats.gpu_ns;
-        quality_level_t next = quality_sample(&rover->quality, elapsed);
+        quality_frame_t frame = {
+            .cadence_ns = rover->quality_prev_ns ? start - rover->quality_prev_ns : 0,
+            .cpu_ns = host_ticks_ns() - start,
+            .gpu_ns = stats.gpu_ns,
+            .gpu_supported = stats.gpu_supported,
+            .gpu_fresh = stats.gpu_fresh
+        };
+        rover->quality_prev_ns = start;
+        uint64_t budget = rover->quality.budget_ns;
+        quality_level_t next = quality_sample_frame(&rover->quality, frame);
+        if (rover->quality.budget_ns != budget) {
+            window_set_frame_budget(rover->window, rover->quality.budget_ns);
+            fprintf(stderr, "rover: adaptive target 60 Hz\n");
+        }
         if (next != level)
             fprintf(stderr, "rover: adaptive quality %s\n", next == QUALITY_HIGH ? "high" :
                     next == QUALITY_BALANCED ? "balanced" : "low");
+    } else if (rover->quality_prev_ns) {
+        rover->quality_prev_ns = 0;
+        quality_interrupt(&rover->quality);
     }
     return ROVER_OK;
 }

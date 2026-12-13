@@ -52,6 +52,10 @@ hud_insets_t window_safe_insets(const window_t *window);
  * sleeps so the caller's loop does not spin faster than the fallback rate. */
 void window_swap(window_t *window);
 
+/* Set the software frame period when there is no native vsync. Zero restores 60 Hz.
+ * Browser presentation still follows requestAnimationFrame. */
+void window_set_frame_budget(window_t *window, uint64_t budget_ns);
+
 /* True when the swap is paced by the display. */
 bool window_has_vsync(const window_t *window);
 

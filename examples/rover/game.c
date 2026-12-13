@@ -17,9 +17,7 @@ enum {
     GAME_LINK_STEPS = 600,
     GAME_SWITCH = GAME_LINK_STEPS / 2,
     GAME_DECIMAL = 10,
-    GAME_FRAME_DIGITS = 3,
-    GAME_BUDGET_120_NS = 8333333,
-    GAME_BUDGET_60_NS = 16666667
+    GAME_FRAME_DIGITS = 3
 };
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
@@ -116,10 +114,12 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         free(game);
         return GAME_ERR;
     }
-    uint64_t budget = args.quality == GAME_QUALITY_AUTO120 ? GAME_BUDGET_120_NS : 0;
-    if (args.quality == GAME_QUALITY_AUTO60)
-        budget = GAME_BUDGET_60_NS;
-    quality_init(&game->rover.quality, budget);
+    if (args.quality == GAME_QUALITY_AUTO120)
+        quality_init_auto120(&game->rover.quality);
+    else
+        quality_init(&game->rover.quality,
+                     args.quality == GAME_QUALITY_AUTO60 ? QUALITY_BUDGET_60_NS : 0);
+    window_set_frame_budget(game->rover.window, game->rover.quality.budget_ns);
     game->rover.quality_limited = args.quality == GAME_QUALITY_LOW;
     game_status_t status = game_start(game);
     if (status != GAME_OK) {
