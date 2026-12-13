@@ -12,6 +12,7 @@ from statistics import median
 import subprocess
 import sys
 from threading import Thread
+from urllib.parse import unquote, urlsplit
 
 SAMPLES = 120
 NANOSECONDS_PER_SECOND = 1_000_000_000
@@ -81,6 +82,13 @@ class GameFiles(SimpleHTTPRequestHandler):
         pass
 
 
+def fetched_asset(response, origin, paths):
+    url = urlsplit(response.url)
+    path = unquote(url.path.lstrip("/"))
+    if (url.scheme, url.netloc) == origin and path.startswith("assets/") and response.ok:
+        paths.add(path)
+
+
 def browser(html, preset):
     from playwright.sync_api import sync_playwright
 
@@ -103,7 +111,11 @@ def browser(html, preset):
                         window.routeWasHidden ||= document.hidden;
                     });
                 """)
-                address = f"http://127.0.0.1:{server.server_port}/{html.name}"
+                authority = f"127.0.0.1:{server.server_port}"
+                origin = ("http", authority)
+                external_assets = set()
+                page.on("response", lambda response: fetched_asset(response, origin, external_assets))
+                address = f"http://{authority}/{html.name}"
                 page.goto(f"{address}?lod={preset}&lod-run=1")
                 for _ in range(240):
                     if failures or any(line.startswith("LOD intervals_ns ") for line in lines):
@@ -122,6 +134,7 @@ def browser(html, preset):
                     "chrome": chromium.version,
                     "chrome_renderer": renderer,
                     "device_pixel_ratio": page.evaluate("window.devicePixelRatio"),
+                    "external_assets": sorted(external_assets),
                 }
             finally:
                 chromium.close()
@@ -131,18 +144,29 @@ def browser(html, preset):
 
 
 def artifact_paths(entry, web):
-    if web:
-        return [entry.with_suffix(suffix) for suffix in (".html", ".js", ".wasm", ".data")]
     assets = entry.parent / "assets"
-    if not assets.is_dir():
+    if not web and not assets.is_dir():
         raise ValueError("Rover assets are missing beside the native executable")
-    return [entry] + sorted(path for path in assets.rglob("*") if path.is_file())
+    generated = [entry.with_suffix(ext) for ext in (".html", ".js", ".wasm", ".data")]
+    inputs = generated if web else [entry]
+    return inputs + sorted(path for path in assets.rglob("*") if path.is_file())
 
 
 def describe_files(entry, web):
     files = artifact_paths(entry, web)
     return {path.relative_to(entry.parent).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in files}
+
+
+def effective_files(entry, web, before, after, external_assets):
+    if web:
+        package = {entry.with_suffix(ext).name for ext in (".html", ".js", ".wasm", ".data")}
+        keys = package | set(external_assets)
+    else:
+        keys = before.keys() | after.keys()
+    if any(name not in before or before[name] != after.get(name) for name in keys):
+        raise ValueError("build or assets changed during the benchmark")
+    return {name: before[name] for name in sorted(keys)}
 
 
 def main():
@@ -160,10 +184,10 @@ def main():
     else:
         lines = desktop(entry, args.preset)
         environment = {"target": "native"}
-    if before != describe_files(entry, web):
-        raise ValueError("build or assets changed during the benchmark")
+    after = describe_files(entry, web)
+    identities = effective_files(entry, web, before, after, environment.get("external_assets", ()))
     result = report(lines, args.preset)
-    result.update(environment, artifact_sha256=before)
+    result.update(environment, artifact_sha256=identities)
     print(json.dumps(result, indent=2))
 
 
