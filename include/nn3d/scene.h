@@ -66,7 +66,8 @@ typedef struct {
     bool ggx;
     float metallic; /* [0, 1], multiplied by the packed blue channel. */
     float roughness; /* [0, 1] perceptual, multiplied by the packed green channel. */
-    texture_t metallic_roughness;
+    texture_t metallic_roughness; /* Numeric RGB. Green is roughness and blue is metallic. */
+    float occlusion_strength; /* [0, 1], using red in the same map. Zero ignores red. */
     texture_t normal_map; /* Tangent space, +Y up. Flat RGB8 is (128, 128, 255). */
     float normal_scale; /* Multiply tangent-space X and Y. Default 1, zero flattens. */
     vec3_t emissive; /* Linear colour, independent of light and shadow. */

@@ -65,6 +65,7 @@ static const float ROVER_TRIM_PX = 32;
 static const float ROVER_LEAN_PX = 60;
 static const float ROVER_CULL_M = 38;
 static const float ROVER_CULL_PX = 3;
+static const float ROVER_FINISH_REFLECTION = 0.35f;
 static const float ROVER_SLAT_CUTOFF = 0.5f;
 static const float ROVER_CRATE_OPACITY = 0.42f;
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
@@ -386,6 +387,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .scene = &rover->presentation,
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
+        .reflection_probe = rover->demo.metal ? &rover->demo.sky : NULL,
         .physics = &rover->physics,
         .env = demo_env(&rover->demo),
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
@@ -395,6 +397,8 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     pennant_status_t flag = pennant_present(&rover->demo.pennant, &pass, rover->render_alpha);
     if (flag != PENNANT_OK)
         return rover_report(ROVER_ERR_DRAW, "pennant pose", (int)flag);
+    if (pass.reflection_probe != NULL)
+        pass.env.reflection_strength = ROVER_FINISH_REFLECTION;
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
     daylight_t day = {0};
     ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));

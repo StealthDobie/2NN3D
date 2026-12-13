@@ -167,6 +167,10 @@ static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *
     out->material.emissive_strength = 1;
     if (material->normal_texture.texture)
         out->material.normal_scale = material->normal_texture.scale;
+    const cgltf_texture_view *ao = &material->occlusion_texture;
+    if (ao->texture && ao->texture == base->metallic_roughness_texture.texture &&
+        ao->texcoord == 0 && !ao->has_transform)
+        out->material.occlusion_strength = ao->scale;
     return gltf_read_maps(out, material, data, has_uv);
 }
 
@@ -174,7 +178,9 @@ static bool gltf_is_material_valid(const cgltf_material *material)
 {
     assert(material);
     const cgltf_pbr_metallic_roughness *base = &material->pbr_metallic_roughness;
-    return gltf_is_factor_valid(base->base_color_factor, GLTF_XYZW) &&
+    return (!material->occlusion_texture.texture ||
+            scene_is_unit_factor(material->occlusion_texture.scale)) &&
+           gltf_is_factor_valid(base->base_color_factor, GLTF_XYZW) &&
            gltf_is_factor_valid(material->emissive_factor, GLTF_XYZ) &&
            scene_is_unit_factor(base->metallic_factor) &&
            scene_is_unit_factor(base->roughness_factor) && isfinite(material->normal_texture.scale);

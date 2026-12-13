@@ -71,6 +71,7 @@ typedef struct {
     vec3_t line_color;
     shadow_cfg_t shadow;
     vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
+    float reflection_strength; /* [0, 1], mix between default specular and a borrowed probe. */
 } render_env_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -128,6 +129,7 @@ typedef struct {
     const scene_t *scene;
     const camera_t *camera;
     const skybox_t *sky;
+    const skybox_t *reflection_probe; /* Optional cubemap for specular, independent of sky. */
     const physics_world_t *physics;
     render_env_t env;
     const render_stage_t *stages; /* Borrowed in array order after bloom and display output. */
@@ -194,6 +196,9 @@ typedef struct {
     int32_t ground;
     int32_t falloff;
     int32_t sky_ambient;
+    int32_t reflection_probe;
+    int32_t reflection_strength;
+    int32_t occlusion_strength;
     int32_t cutoff;
     int32_t opacity;
     int32_t ggx;

@@ -24,8 +24,9 @@ enum {
      * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * Daylight adds zenith, horizon, ground, enable, falloff and three ray columns.
+     * Effects add the probe sampler, blend and packed occlusion strength.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8,
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 3,
     RENDER_SPARE_VECTORS = 15,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
@@ -164,6 +165,9 @@ static render_status_t render_build_skin(shader_t *out, const char *vertex, cons
 
 /* Resolves the common analytic sky uniforms in either program. */
 static render_day_uniforms_t render_day_cache(shader_t shader);
+
+/* Set up the borrowed cubemap on a distinct unit. An absent probe disables sampling. */
+static void render_bind_reflection(renderer_t *renderer, const render_batch_t *batch);
 
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
@@ -616,6 +620,9 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->model = shader_uniform(mesh->shader, "u_model");
     mesh->eye = shader_uniform(mesh->shader, "u_eye");
     mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
+    mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
+    mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
+    mesh->occlusion_strength = shader_uniform(mesh->shader, "u_occlusion_strength");
     mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
     mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
     mesh->roughness = shader_uniform(mesh->shader, "u_roughness");
@@ -679,7 +686,9 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
-        !render_is_light_color(env->sky_ambient) || !render_is_chain_valid(pass))
+        !render_is_light_color(env->sky_ambient) ||
+        !(env->reflection_strength >= 0 && env->reflection_strength <= 1) ||
+        !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
@@ -869,6 +878,22 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     glDepthMask(GL_TRUE);
 }
 
+static void render_bind_reflection(renderer_t *renderer, const render_batch_t *batch)
+{
+    assert(renderer && batch && batch->pass && batch->mesh);
+    const render_pass_t *pass = batch->pass;
+    const skybox_t *probe = pass->reflection_probe;
+    float strength = probe && texture_is_live(probe->texture) ? pass->env.reflection_strength : 0;
+    render_sampler(batch->mesh->reflection_probe, RENDER_UNIT_REFLECTION);
+    render_scalar(batch->mesh->reflection_strength, strength);
+    if (strength == 0)
+        return;
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_REFLECTION);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, (GLuint)probe->texture.id);
+    glActiveTexture(GL_TEXTURE0);
+    renderer->stats.texture_binds++;
+}
+
 static void render_bind_lighting(renderer_t *renderer, const render_batch_t *batch,
                                  const render_day_view_t *day)
 {
@@ -878,6 +903,7 @@ static void render_bind_lighting(renderer_t *renderer, const render_batch_t *bat
     render_shadow_bind(renderer, mesh, pass->env.shadow);
     render_vec3(mesh->eye, day->eye);
     render_vec3(mesh->sky_ambient, pass->env.sky_ambient);
+    render_bind_reflection(renderer, batch);
     glUniform1i(mesh->day, pass->daylight != NULL);
     if (pass->daylight != NULL) {
         const daylight_t *sample = pass->daylight;
@@ -1039,6 +1065,7 @@ static void render_apply_material(renderer_t *renderer, const render_mesh_progra
         return;
     render_scalar(mesh->metallic, material->metallic);
     render_scalar(mesh->roughness, material->roughness);
+    render_scalar(mesh->occlusion_strength, material->occlusion_strength);
     render_scalar(mesh->normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
     render_vec3(mesh->emissive, emission);

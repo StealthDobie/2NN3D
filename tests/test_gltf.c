@@ -219,6 +219,8 @@ static void test_gltf_triangle(scene_t *scene)
         scene_material_t material = mesh->material;
         test_check(material.ggx && material.metallic == 0.625f && material.roughness == 0.375f &&
                    material.normal_scale == 0.5f, "import GGX factors and normal scale");
+        test_check(material.occlusion_strength == 0.75f,
+                   "import packed ambient occlusion with the authored strength");
         test_check(material.emissive_strength == 1 &&
                    test_near_vec(material.emissive, vec_make(0.125f, 0.25f, 0.5f)),
                    "glTF emission uses linear RGB factors");

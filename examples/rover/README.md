@@ -57,7 +57,9 @@ unavailable. The next press restores the original view.
 
 Press **M** to see the metal finish. Orbit the camera to catch highlights on the
 raised edges of the blue panels. A normal map shapes those edges. A packed map
-alternates polished and rough metal and keeps the yellow stripe painted. Three
+alternates polished and rough metal and keeps the yellow stripe painted. Its red
+channel darkens ambient light along panel seams. The polished surfaces reflect the
+sky cubemap, with rougher surfaces using blurrier mip levels. Three
 amber bars use an emissive map and stay lit in shadow. Press **M** again to
 restore the original finish.
 
