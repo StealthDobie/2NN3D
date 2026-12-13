@@ -18,15 +18,23 @@ if(EMSCRIPTEN)
     endif()
     option(NN3D_ROVER_SPLIT_ASSETS "Serve the terrain shard beside the Rover web preload" OFF)
     if(NN3D_ROVER_SPLIT_ASSETS)
+        set(terrain_pack "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
+        file(SIZE "${terrain_pack}" terrain_bytes)
+        if(terrain_bytes LESS 1 OR terrain_bytes GREATER 65536)
+            message(FATAL_ERROR "Rover practice terrain pack exceeds its byte budget")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${terrain_pack}")
+        set(web_manifest "${CMAKE_CURRENT_BINARY_DIR}/web_asset_manifest.js")
+        file(WRITE "${web_manifest}" "const roverTerrainBytes = ${terrain_bytes};\n")
         set(web_pack "${CMAKE_CURRENT_SOURCE_DIR}/web_asset_pack.js")
-        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_pack}")
-        target_link_options(rover PRIVATE "--pre-js=${web_pack}" "--exclude-file=*terrain.pack")
+        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_manifest}" "${web_pack}")
+        target_link_options(rover PRIVATE "--pre-js=${web_manifest}" "--pre-js=${web_pack}"
+            "--exclude-file=*terrain.pack")
         add_custom_command(TARGET rover POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory
                 "$<TARGET_FILE_DIR:rover>/assets/textures"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack"
-                "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
+                "${terrain_pack}" "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
             VERBATIM)
     endif()
     set_target_properties(rover PROPERTIES SUFFIX ".html")
