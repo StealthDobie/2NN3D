@@ -5,6 +5,8 @@
 
 #include "nn3d/quat.h"
 
+enum { QUAT_BASIS_AXES = MAT_ORDER - 1 };
+
 static const float QUAT_REVERSE = -1.0f;
 static const float QUAT_HALF = 0.5f;
 static const float QUAT_DOUBLE = 2.0f;
@@ -97,6 +99,18 @@ mat4_t quat_matrix(quat_t rotation)
         xz + wy, yz - wx, 1 - (xx + yy), 0,
         0, 0, 0, 1
     }};
+}
+
+mat4_t quat_matrix_trs(vec3_t position, quat_t rotation, vec3_t scale)
+{
+    /* Scaling the basis columns avoids two full matrix products per local transform. */
+    const float factors[QUAT_BASIS_AXES] = {scale.x, scale.y, scale.z};
+    mat4_t local = quat_matrix(rotation);
+    for (size_t axis = 0; axis < QUAT_BASIS_AXES; ++axis) {
+        for (size_t row = 0; row < QUAT_BASIS_AXES; ++row)
+            local.m[axis * MAT_ORDER + row] *= factors[axis];
+    }
+    return mat_replace_translation(local, position);
 }
 
 static quat_t quat_axis_angle(vec3_t axis, float radians)

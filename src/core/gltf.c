@@ -62,14 +62,35 @@ const gltf_image_t *gltf_asset_image(const gltf_asset_t *asset, size_t index)
     return &asset->images[index];
 }
 
+anim_skeleton_t gltf_asset_skeleton(const gltf_asset_t *asset)
+{
+    return asset ? asset->skeleton : (anim_skeleton_t){0};
+}
+
+const anim_clip_t *gltf_asset_clip(const gltf_asset_t *asset, size_t index)
+{
+    if (!asset || index >= asset->info.clips)
+        return NULL;
+    return &asset->animations[index].clip;
+}
+
 void gltf_asset_destroy(gltf_asset_t *asset)
 {
     if (!asset)
         return;
-    for (size_t i = 0; i < asset->info.meshes; i++)
+    for (size_t i = 0; i < asset->info.meshes; i++) {
         mesh_cpu_deinit(&asset->meshes[i].cpu);
+        free(asset->meshes[i].weights);
+    }
     for (size_t i = 0; i < asset->info.images; i++)
         stbi_image_free(asset->images[i].pixels);
+    for (size_t i = 0; i < asset->info.clips; ++i) {
+        free(asset->animations[i].channels);
+        free(asset->animations[i].keys);
+        free(asset->animations[i].times_s);
+    }
+    free(asset->animations);
+    free(asset->joints);
     free(asset->images);
     free(asset->meshes);
     free(asset->nodes);
@@ -175,6 +196,11 @@ static gltf_status_t gltf_import(gltf_asset_t *asset, cgltf_data *data, const ch
     status = gltf_read_meshes(asset, data, GLTF_MAX_BYTES);
     if (status != GLTF_OK)
         return status;
+    if (data->skins_count) {
+        status = gltf_read_skin(asset, data, GLTF_MAX_BYTES);
+        if (status != GLTF_OK)
+            return status;
+    }
     return gltf_read_images(asset, data, path, GLTF_MAX_BYTES);
 }
 

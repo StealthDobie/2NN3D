@@ -16,6 +16,7 @@ typedef struct {
 typedef struct {
     scene_t scene;
     size_t slots[SCENE_MAX_NODES];
+    nn_ref_t skin_nodes[SCENE_MAX_NODES];
     const gltf_asset_t *asset;
     gltf_placement_t placement;
 } gltf_stage_t;
@@ -62,6 +63,10 @@ gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asse
     if (placement.gpu && placement.gpu->asset != asset)
         return GLTF_ERR_ARG;
     *out_needed = asset->info.slots;
+    if (placement.skin_nodes && !asset->skeleton.count)
+        return GLTF_ERR_ARG;
+    if (placement.skin_nodes && placement.skin_capacity < asset->info.meshes)
+        return GLTF_ERR_CAPACITY;
     if (*out_needed > SCENE_MAX_NODES)
         return GLTF_ERR_CAPACITY;
     gltf_stage_t *stage = malloc(sizeof(*stage));
@@ -71,8 +76,12 @@ gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asse
     stage->asset = asset;
     stage->placement = placement;
     gltf_status_t status = gltf_populate(stage);
-    if (status == GLTF_OK)
+    if (status == GLTF_OK) {
         memcpy(scene, &stage->scene, sizeof(*scene));
+        if (placement.skin_nodes)
+            memcpy(placement.skin_nodes, stage->skin_nodes,
+                   asset->info.meshes * sizeof(*stage->skin_nodes));
+    }
     free(stage);
     return status;
 }
@@ -153,6 +162,7 @@ static gltf_status_t gltf_read_transform(gltf_node_t *out, gltf_visit_t visit,
         return GLTF_ERR_UNSUPPORTED;
     if (node->has_matrix && (node->has_translation || node->has_rotation || node->has_scale))
         return GLTF_ERR_FORMAT;
+    out->source_index = cgltf_node_index(data, node);
     out->parent = visit.parent;
     if (node->mesh) {
         out->first_mesh = first[cgltf_mesh_index(data, node->mesh)];
@@ -252,6 +262,9 @@ static gltf_status_t gltf_attach_surface(gltf_stage_t *stage, size_t slot, size_
 {
     assert(stage && mesh < stage->asset->info.meshes);
     const gltf_mesh_t *part = &stage->asset->meshes[mesh];
+    if (stage->placement.skin_nodes &&
+        scene_capture_ref(&stage->scene, &stage->skin_nodes[mesh], slot) != SCENE_OK)
+        return GLTF_ERR_SCENE;
     const gltf_gpu_t *gpu = stage->placement.gpu;
     scene_material_t material = part->material;
     texture_t texture = gpu ? gpu->white : (texture_t){0};

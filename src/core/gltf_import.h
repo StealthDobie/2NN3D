@@ -21,6 +21,12 @@ typedef struct {
     size_t size;
 } gltf_source_t;
 
+/* One entry per source node. Joint is NN_NONE for objects outside the skeleton. */
+typedef struct {
+    size_t joint;
+    bool weighted;
+} gltf_target_t;
+
 /* Only for functions that acquire no resources. */
 #define GLTF_TRY(expr)                             \
     do {                                           \
@@ -31,6 +37,13 @@ typedef struct {
 
 /* Deducts count elements from the byte budget only if the entire span fits. */
 gltf_status_t gltf_charge_bytes(size_t *remaining, size_t count, size_t stride);
+
+/* Read one skin. All clips share a byte budget for decoded times and values. */
+gltf_status_t gltf_read_skin(gltf_asset_t *asset, const cgltf_data *data, size_t clip_bytes);
+
+/* Decode animation channels into the remapped skeleton before releasing the document. */
+gltf_status_t gltf_read_clips(gltf_asset_t *asset, const cgltf_data *data,
+                              const gltf_target_t *targets, size_t remaining);
 
 /* Checks layout before cgltf or the mesh reader touches any binary accessor. */
 gltf_status_t gltf_validate(cgltf_data *data);

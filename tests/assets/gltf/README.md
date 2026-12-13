@@ -30,3 +30,9 @@ python3 examples/rover/tools/gen_assets.py
 Rebuild them with
 `python3 tests/assets/gltf/make_fixtures.py`. Check the exports in the
 [Khronos validator](https://github.khronos.org/glTF-Validator/).
+
+[make_rig.py](make_rig.py) generates the original triangle in `rig.gltf` and `rig.bin`.
+Run `python3 tests/assets/gltf/make_rig.py` from the repository root. Its child-first skin
+uses weights that deliberately sum to 0.5 to test import normalization. Four rotation
+clips encode quarter turns with normalized signed and unsigned bytes and shorts. This fixture is
+for the importer test only and is expected to fail glTF's unit-weight validation.
