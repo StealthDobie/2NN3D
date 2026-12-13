@@ -2,10 +2,30 @@
 
 #include "glsl.h"
 
+/* The renderer substitutes the queried palette capacity for the array bound.
+ * Attribute locations are shared with the separate stream in mesh_gpu.c. */
+#define GLSL_SKIN                                                                 \
+    "layout(location=4) in vec4 a_joints;\n"                                     \
+    "layout(location=5) in vec4 a_weights;\n"                                    \
+    "uniform bool u_skinned;\n"                                                 \
+    "uniform mat4 u_skin[%zu];\n"                                                \
+    "mat4 skin_matrix() {\n"                                                    \
+    "    ivec4 j = ivec4(a_joints);\n"                                          \
+    "    return u_skin[j.x] * a_weights.x + u_skin[j.y] * a_weights.y +\n"        \
+    "           u_skin[j.z] * a_weights.z + u_skin[j.w] * a_weights.w;\n"          \
+    "}\n"
+
 const char GLSL_MESH_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
+    /* Singular blended transforms have no inverse. Keep the original normal. */
+    "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
     "in vec3 a_normal;\n"
     "in vec2 a_uv;\n"
+    "in vec4 a_tangent;\n"
+    "uniform mat4 u_model;\n"
+    "out vec3 v_world;\n"
+    "out vec4 v_tangent;\n"
     "uniform mat4 u_mvp;\n"
     "uniform mat4 u_shadow_clip;\n"
     "out vec3 v_shadow;\n"
@@ -14,10 +34,26 @@ const char GLSL_MESH_VERT[] =
     "out vec2 v_uv;\n"
     "void main()\n"
     "{\n"
-    "    v_shadow = (u_shadow_clip * vec4(a_position, 1.0)).xyz * 0.5 + 0.5;\n"
-    "    v_normal = u_normal * a_normal;\n"
+    "    vec4 position = vec4(a_position, 1.0);\n"
+    "    vec3 normal = a_normal;\n"
+    "    mat3 tangent_basis = mat3(1.0);\n"
+    "    if (u_skinned) {\n"
+    "        mat4 skin = skin_matrix();\n"
+    "        position = skin * position;\n"
+    "        mat3 basis = mat3(skin);\n"
+    "        if (abs(determinant(basis)) > SKIN_MIN_DETERMINANT) {\n"
+    "            tangent_basis = basis;\n"
+    "            normal = transpose(inverse(basis)) * normal;\n"
+    "        }\n"
+    "    }\n"
+    "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
+    "    v_normal = u_normal * normal;\n"
+    "    v_world = (u_model * position).xyz;\n"
+    "    mat3 model = mat3(u_model) * tangent_basis;\n"
+    "    float handedness = a_tangent.w * sign(determinant(model));\n"
+    "    v_tangent = vec4(model * a_tangent.xyz, handedness);\n"
     "    v_uv = a_uv;\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    gl_Position = u_mvp * position;\n"
     "}\n";
 
 /* Project the fragment centre onto the world camera plane. The same sky radiance
@@ -50,6 +86,21 @@ const char GLSL_DAY_FRAG[] =
 
 const char GLSL_MESH_FRAG[] =
     "in vec3 v_normal;\n"
+    "in vec3 v_world;\n"
+    "in vec4 v_tangent;\n"
+    "uniform vec3 u_eye;\n"
+    "uniform vec3 u_sky_ambient;\n"
+    "uniform bool u_ggx;\n"
+    "uniform float u_metallic;\n"
+    "uniform float u_roughness;\n"
+    "uniform vec3 u_emissive;\n"
+    "uniform highp sampler2D u_emissive_map;\n"
+    "uniform bool u_has_emissive;\n"
+    "uniform float u_normal_scale;\n"
+    "uniform highp sampler2D u_packed_map;\n"
+    "uniform highp sampler2D u_normal_map;\n"
+    "uniform bool u_has_packed;\n"
+    "uniform bool u_has_normal;\n"
     "in vec2 v_uv;\n"
     "in vec3 v_shadow;\n"
     "uniform highp sampler2D u_shadow_map;\n"
@@ -71,7 +122,7 @@ const char GLSL_MESH_FRAG[] =
     "uniform vec3 u_sun;\n"
     "uniform bool u_day;\n"
     "uniform vec3 u_ground;\n"
-    "uniform float u_eye, u_falloff;\n"
+    "uniform float u_falloff;\n"
     GLSL_DAY_RADIANCE
     /* The first omitted term of log((1 - exp(-q)) / q) is -q^4 / 2880,
      * below 3.5e-8 in magnitude over this interval. As in daylight_fog,
@@ -84,7 +135,7 @@ const char GLSL_MESH_FRAG[] =
     "    float q = abs(u_falloff * dy);\n"
     "    float logMean = q < SERIES_LIMIT ? q * (q * LOG_QUADRATIC + LOG_LINEAR) :\n"
     "        log(1.0 - exp(-q)) - log(u_falloff) - log(abs(dy));\n"
-    "    float lower = u_eye + min(dy, 0.0);\n"
+    "    float lower = u_eye.y + min(dy, 0.0);\n"
     "    float logDepth = log(u_fog_density) - log(gl_FragCoord.w) + logMean;\n"
     "    return exp(-exp(min(logDepth - u_falloff * lower, LOG_OPAQUE)));\n"
     "}\n"
@@ -136,11 +187,65 @@ const char GLSL_MESH_FRAG[] =
     "    float d = shadow_tap(pos, low + ivec2(1, 1), dim, origin, gradient);\n"
     "    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"
     "}\n"
+    /* The sun's units are normalized to a white Lambert receiver at normal incidence.
+     * Multiply the BRDF by pi to preserve that convention. The two square roots in
+     * visibility are the height-correlated Smith masking and shadowing terms. */
+    "const float PI = 3.14159265;\n"
+    "const float MIN_ROUGHNESS = 0.089;\n"
+    "const float EPS = 1e-7;\n"
+    "vec3 material_emission()\n"
+    "{\n"
+    "    if (!u_has_emissive) return u_emissive;\n"
+    "    return u_emissive * texture(u_emissive_map, v_uv).rgb;\n"
+    "}\n"
+    "vec3 mapped_normal(vec3 n)\n"
+    "{\n"
+    "    if (!u_has_normal || u_normal_scale == 0.0) return n;\n"
+    "    vec3 data = texture(u_normal_map, v_uv).rgb;\n"
+    "    vec2 xy = clamp((data.xy * 255.0 - 128.0) / 127.0, -1.0, 1.0);\n"
+    "    if (max(abs(xy.x), abs(xy.y)) < EPS && data.z > 0.5) return n;\n"
+    "    vec3 t = v_tangent.xyz - n * dot(n, v_tangent.xyz);\n"
+    "    if (dot(t, t) < EPS || abs(v_tangent.w) < EPS) return n;\n"
+    "    t = normalize(t);\n"
+    "    vec3 b = sign(v_tangent.w) * cross(n, t);\n"
+    "    float divisor = max(1.0, abs(u_normal_scale));\n"
+    "    vec3 local = vec3(xy * (u_normal_scale / divisor), (data.z * 2.0 - 1.0) / divisor);\n"
+    "    vec3 mapped = mat3(t, b, n) * local;\n"
+    "    return dot(mapped, mapped) > EPS ? normalize(mapped) : n;\n"
+    "}\n"
+    "vec3 ggx(vec3 base, vec3 n, vec3 l, float shadow, vec3 ambient)\n"
+    "{\n"
+    "    vec2 factors = vec2(u_roughness, u_metallic);\n"
+    "    if (u_has_packed) factors *= texture(u_packed_map, v_uv).gb;\n"
+    "    float rough = max(factors.x, MIN_ROUGHNESS);\n"
+    "    float alpha = rough * rough;\n"
+    "    float a2 = alpha * alpha;\n"
+    "    vec3 f0 = mix(vec3(0.04), base, factors.y);\n"
+    "    vec3 diffuse = base * (1.0 - factors.y);\n"
+    "    vec3 specular = u_day ? ambient : u_sky_ambient;\n"
+    "    vec3 indirect = diffuse * ambient + f0 * specular + material_emission();\n"
+    "    vec3 eye = u_eye - v_world;\n"
+    "    vec3 v = eye / max(length(eye), EPS);\n"
+    "    float nl = clamp(dot(n, l), 0.0, 1.0);\n"
+    "    float nv = clamp(dot(n, v), 0.0, 1.0);\n"
+    "    if (nl <= 0.0 || nv <= 0.0) return indirect;\n"
+    "    vec3 h = normalize(v + l);\n"
+    "    float nh = clamp(dot(n, h), 0.0, 1.0);\n"
+    "    float vh = clamp(dot(v, h), 0.0, 1.0);\n"
+    "    float d = (1.0 - nh * nh) + nh * nh * a2;\n"
+    "    float distribution = a2 / (PI * d * d);\n"
+    "    float smithV = nl * sqrt(nv * nv * (1.0 - a2) + a2);\n"
+    "    float smithL = nv * sqrt(nl * nl * (1.0 - a2) + a2);\n"
+    "    float visibility = 0.5 / max(smithV + smithL, EPS);\n"
+    "    vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);\n"
+    "    vec3 brdf = (1.0 - f) * diffuse / PI + distribution * visibility * f;\n"
+    "    return indirect + u_sun * (PI * nl * shadow) * brdf;\n"
+    "}\n"
     "void main()\n"
     "{\n"
     "    vec3 normal = normalize(v_normal);\n"
     "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
-    "    float ndotl = max(dot(normal, -travel), 0.0);\n"
+    "    float shadow = 1.0;\n"
     "    int layer = 0;\n"
     "    if (u_shadow_strength > 0.0) {\n"
     "        vec2 gradient = shadow_gradient();\n"
@@ -159,25 +264,41 @@ const char GLSL_MESH_FRAG[] =
     "        if ((u_shadow_layers == 0 || layer < u_shadow_layers) &&\n"
     "            all(greaterThanEqual(pos, vec3(0.0))) && all(lessThanEqual(pos, vec3(1.0)))) {\n"
     "            float coverage = shadow_coverage(pos, dim, origin, gradient);\n"
-    "            ndotl *= 1.0 - u_shadow_strength * coverage;\n"
+    "            shadow -= u_shadow_strength * coverage;\n"
     "        }\n"
     "    }\n"
+    "    if (u_ggx) normal = mapped_normal(normal);\n"
     "    vec3 ambient = u_day ? mix(u_ground, u_zenith, normal.y * 0.5 + 0.5) :\n"
     "        vec3(u_ambient);\n"
-    "    vec3 light = ambient + u_sun * ndotl;\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
-    "    if (texel.a < u_cutoff) discard;\n"
     "    vec3 albedo = texel.rgb * u_tint;\n"
     "    if (u_shadow_debug && layer < u_shadow_layers && u_shadow_strength > 0.0) {\n"
     "        vec3 tint = layer == 0 ? vec3(1,0,0) : layer == 1 ? vec3(0,1,0)\n"
     "                  : layer == 2 ? vec3(0,0,1) : vec3(1,1,0);\n"
     "        albedo = mix(albedo, tint, 0.4);\n"
     "    }\n"
-    "    f_color = vec4(fog_surface(albedo * light), 1.0);\n"
+    "    vec3 lit;\n"
+    "    if (u_ggx) {\n"
+    "        lit = ggx(clamp(albedo, 0.0, 1.0), normal, -travel, shadow, ambient);\n"
+    "    } else {\n"
+    "        float ndotl = max(dot(normal, -travel), 0.0) * shadow;\n"
+    "        lit = albedo * (ambient + u_sun * ndotl);\n"
+    "    }\n"
+    /* Sample all maps before a cutout discards neighbours needed for mip derivatives. */
+    "    if (texel.a < u_cutoff) discard;\n"
+    "    f_color = vec4(fog_surface(lit), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 
+/* Both shadow programs clamp only after skinning and projection. */
+#define GLSL_SHADOW_POSITION                                                       \
+    "    vec4 position = vec4(a_position, 1.0);\n"                                \
+    "    if (u_skinned) position = skin_matrix() * position;\n"                   \
+    "    gl_Position = u_mvp * position;\n"                                      \
+    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+
 const char GLSL_CUTOUT_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
     "in vec2 a_uv;\n"
     "uniform mat4 u_mvp;\n"
@@ -186,8 +307,7 @@ const char GLSL_CUTOUT_VERT[] =
     "void main()\n"
     "{\n"
     "    v_uv = a_uv;\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
-    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+    GLSL_SHADOW_POSITION
     "}\n";
 
 const char GLSL_CUTOUT_FRAG[] =
@@ -221,13 +341,13 @@ const char GLSL_SKY_FRAG[] =
     "}\n";
 
 const char GLSL_LINE_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp;\n"
     "uniform bool u_clamp_near;\n"
     "void main()\n"
     "{\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
-    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+    GLSL_SHADOW_POSITION
     "}\n";
 
 const char GLSL_LINE_FRAG[] =

@@ -4,6 +4,19 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+For GGX materials the GPU harness lights a white plane head-on. Half exposure avoids
+clipping the reference. The rough dielectric must be within four sRGB codes of Lambert
+at the centre and no pixel can exceed its Lambert counterpart. The polished metal must
+brighten at the mirror direction and darken away from it. A flat normal map must restore
+every byte, as must a zero normal scale. Separate X and Y tilts test which side of
+the quad brightens with ordinary UVs, mirrored U and a reflected model. An unclipped
+sample under a grazing light must agree with the CPU evaluation within two sRGB codes.
+Single-texel linear maps exercise
+green roughness and blue metallic independently in HDR and forced RGBA8. An additional
+check loads the authored [Toy Car maps](assets/ToyCar/README.md). Only base colour uses sRGB.
+The CPU tests exercise UV orientation, singular charts and generated frames on decoded
+geometry. Split mirrored seams before computing tangents on a custom mesh.
+
 The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
 display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
 intermediate colours while keeping the sky and the ground in front of the block within
@@ -22,8 +35,21 @@ Switching between equivalent counts reuses the same framebuffer and renderbuffer
 With MSAA off, a height-only resize must release the three multisample objects. The
 harness checks the saved names on the device after resizing and after teardown.
 
+The generated two-joint bar compares an ordinary rigid upload with a weighted bind pose
+byte for byte. It then bends the second joint by a quarter turn and checks silhouette
+movement and both gained and lost shadow pixels on the white floor.
+With the node outside both the frustum and the fitted shadow slices, a palette that
+moves the bar into view must produce a colour draw and a caster per slice. The shadow
+must darken the white floor in both the opaque and cutout passes. Removing the palette
+restores rigid culling on the next frame.
+Short, oversized, stale and duplicate skin bindings must fail before drawing.
+The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
+from the original glTF buffers. Its silhouette and shadow must both move.
+
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
+An animated mesh crosses a screen threshold when posed. A coarse mesh with an
+incompatible joint count must fail before either pass starts.
 The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
 depths produce identical pixels in either insertion order. At equal depth they follow
 scene order even when texture names descend. An opaque quad hides the layer behind it.
@@ -135,9 +161,20 @@ corpus. The single CI fuzz step runs each registered target for about 30 seconds
 ## glTF scene checks
 
 The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
-all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
+all three unsigned index widths, mirrored UVs, texture references and failed placement.
+The frame test clears every tangent in a copy of the Blender marker, regenerates the
+frames and compares handedness against each exported vertex. The GPU harness
 loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
 base-colour factor matches the original block tint in the existing llvmpipe golden.
+The switch tests keep that block on Lambert. The GGX check imports the embedded triangle,
+verifies that its four texture views share two GPU uploads, then samples both through
+emission with the lights off. The linear view must read brighter than the sRGB view.
+
+The headless [animation tests](test_animation.c) cover key sampling, loop boundaries,
+shortest-arc rotations, interruption and planar root motion. [Imported rig tests](test_rig.c)
+check bind identity, two complete loops at 60 Hz, the strip's tip at one second, expanded
+corner weights and a reversed joint list with non-unit weights. Joint poses consume no
+scene slots. A short placement span leaves the scene untouched.
 
 To run the in-memory glTF loader through libFuzzer, configure the Clang build above
 and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies the binary

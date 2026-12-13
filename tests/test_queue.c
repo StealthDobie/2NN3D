@@ -70,6 +70,12 @@ static void test_queue_invalid_limits(scene_t *scene);
 /* Fill the queue with colliding texture groups, check stable ties and verify invalidation. */
 static void test_queue_full(test_queue_fixture_t *fixture);
 
+/* An animated node entering the frustum must share its posed bound with the caster pass. */
+static void test_queue_pose(test_queue_fixture_t *fixture);
+
+/* The pose can cross a screen threshold. Every selectable mesh needs a compatible palette. */
+static void test_queue_pose_levels(test_queue_fixture_t *fixture, size_t slot, draw_view_t view);
+
 /* Tests the intersection of the colour and shadow lists. */
 static void test_queue_shadows(test_queue_fixture_t *fixture);
 
@@ -85,6 +91,7 @@ void test_queue_run(void)
     test_queue_detail(fixture);
     test_queue_presets(fixture);
     test_queue_shadows(fixture);
+    test_queue_pose(fixture);
     free(fixture);
 }
 
@@ -422,6 +429,75 @@ static void test_queue_shadows(test_queue_fixture_t *fixture)
                queue->entries[0].caster && !queue->entries[0].visible &&
                !queue->entries[1].caster && !queue->entries[2].caster,
                "keep off-camera cutouts and filter transparent or opted-out casters");
+}
+
+static void test_queue_pose(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    size_t slot = NN_NONE;
+    bool added = test_add_root(scene, &slot, vec_make(8, 0, -4));
+    if (!test_check(added, "place animated root outside the camera"))
+        return;
+    mesh_t mesh = {.vao = 1, .index_count = 6, .radius_m = 1, .skin_vbo = 2, .joint_count = 1};
+    scene_status_t status = scene_set_drawable(scene, slot, mesh, (texture_t){.id = 1});
+    test_check(status == SCENE_OK, "install animated mesh");
+    scene_update(scene);
+    mat4_t joint = mat_translate(vec_make(-6, 0, 0));
+    draw_skin_t skin = {.matrices = &joint, .count = 1};
+    status = scene_capture_ref(scene, &skin.node, slot);
+    test_check(status == SCENE_OK, "capture animated node");
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    view.skins = &skin;
+    view.skin_count = 1;
+    draw_status_t result = draw_collect(queue, scene, view);
+    const draw_entry_t *entry = &queue->entries[0];
+    test_check(result == DRAW_OK && queue->count == 1 && entry->visible && entry->caster &&
+               entry->radius_m == 7 && queue->skin_by_slot[slot] == 1,
+               "the animated bound reaches the view and the shadow pass");
+    view.skin_count = 0;
+    result = draw_collect(queue, scene, view);
+    test_check(result == DRAW_OK && queue->count == 1 && !entry->visible && entry->caster &&
+               entry->radius_m == 1 && !queue->skin_by_slot[slot],
+               "an omitted palette restores the off-camera bind pose");
+    view.skin_count = 1;
+    test_queue_pose_levels(fixture, slot, view);
+    ++skin.node.generation;
+    result = draw_collect(queue, scene, view);
+    test_check(result == DRAW_ERR_ARG && !queue->count, "reject stale animation palette");
+}
+
+static void test_queue_pose_levels(test_queue_fixture_t *fixture, size_t slot, draw_view_t view)
+{
+    assert(fixture && slot < fixture->scene.count && view.skin_count == 1);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    mesh_t base = scene->nodes[slot].mesh;
+    scene_detail_t detail = {.count = 1, .levels = {{.mesh = base, .below_px = 20}}};
+    mesh_t *coarse = &detail.levels[0].mesh;
+    coarse->vao = 7;
+    coarse->radius_m = 2;
+    test_check(scene_set_position(scene, slot, vec_make(0, 0, -20)) == SCENE_OK,
+               "place skin at the detail transition");
+    test_check(scene_set_detail(scene, slot, &detail) == SCENE_OK, "attach skinned detail");
+    scene_update(scene);
+    const draw_entry_t *entry = &queue->entries[0];
+    draw_status_t result = draw_collect(queue, scene, view);
+    test_check(result == DRAW_OK && queue->count == 1 && entry->mesh.vao == base.vao &&
+               entry->radius_m == 8, "pose the largest level before selecting the fine mesh");
+    view.skin_count = 0;
+    result = draw_collect(queue, scene, view);
+    test_check(result == DRAW_OK && queue->count == 1 && entry->mesh.vao == coarse->vao &&
+               entry->radius_m == 2, "bind pose falls below the detail threshold");
+    view.skin_count = 1;
+    ++coarse->joint_count;
+    result = draw_collect(queue, scene, view);
+    test_check(result == DRAW_ERR_ARG && !queue->count, "reject an incompatible coarse mesh");
+    test_check(scene_set_detail(scene, slot, NULL) == SCENE_OK, "release skinned levels");
 }
 
 static uint32_t test_queue_mesh(test_queue_fixture_t *fixture, draw_view_t view, float depth)

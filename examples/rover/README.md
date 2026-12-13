@@ -27,8 +27,10 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
+| M | Toggle a metallic finish on the rover |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
+| B | Show or hide the animated trail flag |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
@@ -55,6 +57,12 @@ at the same exposure. The next two views return to neutral exposure with ACES an
 four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
 with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
 unavailable. The next press restores the original view.
+
+Press **M** to see the metal finish. Orbit the camera to catch highlights on the
+raised edges of the blue panels. A normal map shapes those edges. A packed map
+alternates polished and rough metal and keeps the yellow stripe painted. Three
+amber bars use an emissive map and stay lit in shadow. Press **M** again to
+restore the original finish.
 
 ## Physical controller checks
 
@@ -119,6 +127,18 @@ Drive through it with **W**. **GATE** shows the last crossing, **BEGIN** on entr
 a 3 m sphere around the rover, including the gate. **HIT** shows the first solid body slot
 and its world normal (X, Y, Z) within 8 m straight ahead. Turn away to see **CLEAR**.
 
+## Trail flag
+
+Press **B** at the starting line. A cyan pennant rises on the right. Watch the fabric
+and its shadow swing while the base stays planted. Press **B** again to hide and pause it.
+
+With the flag visible, press **F2** to crossfade between a gentle sway and a gust.
+Press **F2** again during the fade to reverse it from the current pose.
+
+Watch the base slide sideways during a gust. Each fixed step extracts root motion
+from the [two-joint glTF](assets/meshes/pennant.gltf) and moves the scene node once.
+The renderer blends the last two poses using the camera's frame alpha.
+
 ## Roof windsock
 
 Hold **W** to inflate the striped windsock, then strafe with **A** or **D**. The mouth
@@ -127,7 +147,7 @@ Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
 as the breeze builds and fades. Each press advances through the 11 curves, then
-wraps to linear. The gust moves the cloth without pushing the rover.
+wraps to linear. A visible pennant also responds to **F2**.
 
 The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
 fills. Press **F2** again while moving to crossfade into the other wind loop over

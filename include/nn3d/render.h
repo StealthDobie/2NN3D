@@ -69,6 +69,7 @@ typedef struct {
     render_tone_t tone;
     vec3_t line_color;
     shadow_cfg_t shadow;
+    vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
 } render_env_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -101,6 +102,9 @@ typedef struct {
     int32_t width_px;
     int32_t height_px;
 } render_target_t;
+
+/* Mesh and shadow submissions share one palette across all detail levels. */
+typedef draw_skin_t render_skin_t;
 
 /* Cached multisample storage follows the size and format of scene_target.
  * requested != 0 with framebuffer == 0 caches an unsupported count.
@@ -138,9 +142,14 @@ typedef struct {
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
-    /* Borrowed. Replaces the clear sky or cubemap, sun, ambient and fog colour. Set
-     * env.sky_intensity to one for neutral sky and hemisphere lighting. */
+    /* Borrowed. Replaces the clear sky or cubemap, sun and fog colour. Its hemisphere
+     * replaces both env.ambient and env.sky_ambient. Set env.sky_intensity to one for
+     * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
+    /* Borrowed for this draw. Each node may appear at most once. Omit a palette
+     * to draw the mesh in bind pose. */
+    const render_skin_t *skins;
+    size_t skin_count;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
@@ -193,6 +202,8 @@ typedef struct {
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
+    int32_t cutout_skinned;
+    int32_t cutout_skin;
     int32_t cutout_albedo;
     int32_t cutout_threshold;
     int32_t mesh_cutoff;
@@ -208,6 +219,11 @@ typedef struct {
     int32_t mesh_ground;
     int32_t mesh_falloff;
     shader_t line;
+    size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
+    int32_t mesh_skinned;
+    int32_t mesh_skin;
+    int32_t line_skinned;
+    int32_t line_skin;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
@@ -224,6 +240,19 @@ typedef struct {
     int32_t mesh_shadow_bias;
     int32_t mesh_shadow_filtered;
     int32_t mesh_mvp;
+    int32_t mesh_model;
+    int32_t mesh_sky_ambient;
+    int32_t mesh_ggx;
+    int32_t mesh_metallic;
+    int32_t mesh_roughness;
+    int32_t mesh_emissive;
+    int32_t mesh_emissive_map;
+    int32_t mesh_has_emissive;
+    int32_t mesh_normal_map;
+    int32_t mesh_has_normal;
+    int32_t mesh_normal_scale;
+    int32_t mesh_packed_map;
+    int32_t mesh_has_packed;
     int32_t mesh_normal;
     int32_t mesh_light;
     int32_t mesh_tint;
@@ -246,6 +275,7 @@ typedef struct {
 
 /* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
+ * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
 render_status_t render_init(renderer_t *renderer);
@@ -273,6 +303,8 @@ void render_post_deinit(render_post_t *post);
  * [0, 1], nonfinite time, an invalid stage list, an uninitialized game post effect or a
  * borrowed detail table whose level count or finest level is out of range.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
+ * Stale or duplicate skin references and palettes incompatible with any detail level
+ * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

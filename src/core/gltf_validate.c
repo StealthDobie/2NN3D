@@ -16,7 +16,7 @@ static gltf_status_t gltf_check_view(const cgltf_buffer_view *view);
 /* Proves every element fits, including the final one in a strided view. */
 static gltf_status_t gltf_check_accessor(const cgltf_accessor *accessor);
 
-/* Checks the resource formats supported by the base-colour renderer. */
+/* Checks the resource formats supported by the material renderer. */
 static gltf_status_t gltf_check_textures(const cgltf_data *data);
 
 gltf_status_t gltf_validate(cgltf_data *data)
@@ -41,10 +41,13 @@ static gltf_status_t gltf_check_header(const cgltf_data *data)
 {
     if (!data || !data->asset.version || strcmp(data->asset.version, "2.0") != 0)
         return GLTF_ERR_FORMAT;
-    if (data->extensions_required_count || data->skins_count || data->animations_count)
+    if (data->extensions_required_count || data->skins_count > 1 ||
+        (data->animations_count && !data->skins_count) ||
+        (data->skins_count && data->meshes_count != 1))
         return GLTF_ERR_UNSUPPORTED;
     if (data->nodes_count > GLTF_MAX_ITEMS || data->meshes_count > GLTF_MAX_ITEMS ||
-        data->images_count > GLTF_MAX_ITEMS)
+        data->images_count > GLTF_MAX_ITEMS || data->animations_count > GLTF_MAX_ITEMS ||
+        (data->skins_count && data->skins[0].joints_count > GLTF_MAX_ITEMS))
         return GLTF_ERR_LIMIT;
     return GLTF_OK;
 }

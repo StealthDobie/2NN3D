@@ -86,6 +86,9 @@ static const float GPU_OUTSIDE_Z_M = -200;
 /* Compare identical receivers before and after translating the entire view. */
 static gpu_status_t gpu_check_cascades(game_t *game);
 
+/* Check the same point under the block's shadow with the fixture's off-origin eye. */
+static gpu_status_t gpu_check_ggx_receiver(game_t *game);
+
 /* Translate the complete fixture until scene_update restores the local poses. */
 static void gpu_move_fixture(scene_t *scene, int32_t offset_m);
 
@@ -226,9 +229,15 @@ gpu_status_t gpu_check_switches(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
+    gpu_status_t bar = gpu_check_bar(game);
+    if (bar != GPU_OK)
+        return bar;
     gpu_status_t bloom = gpu_check_bloom(game);
     if (bloom != GPU_OK)
         return bloom;
+    gpu_status_t material = gpu_check_material(game);
+    if (material != GPU_OK)
+        return material;
     gpu_status_t output = gpu_check_output(game);
     if (output != GPU_OK)
         return output;
@@ -890,9 +899,39 @@ static gpu_status_t gpu_check_tint(game_t *game)
         ? GPU_OK : GPU_ERR_PICTURE;
 }
 
+static gpu_status_t gpu_check_ggx_receiver(game_t *game)
+{
+    assert(game != NULL);
+    const size_t sample = GPU_SHADOW_Y * GPU_WIDTH + GPU_SHADOW_X;
+    const unsigned shade = GPU_GGX_GROUND | GPU_SHADOW | GPU_CASCADES | GPU_FILTER;
+    gpu_status_t status = gpu_capture(game, &game->baseline, GPU_OFF, 1);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_capture(game, &game->candidate, GPU_GGX_GROUND, 1);
+    if (status != GPU_OK)
+        return status;
+    const uint8_t *base = game->baseline.pixels[sample];
+    const uint8_t *test = game->candidate.pixels[sample];
+    bool distinct = !gpu_is_same_color(base, test);
+    status = gpu_capture(game, &game->baseline, shade, 1);
+    if (status != GPU_OK)
+        return status;
+    int32_t drop = test[0] - base[0];
+    status = gpu_capture(game, &game->candidate, shade | GPU_CASCADE_TINT, 1);
+    if (status != GPU_OK)
+        return status;
+    bool tinted = !gpu_is_same_color(base, test);
+    bool valid = distinct && tinted && drop >= GPU_MIN_RED_DROP;
+    return gpu_report("GGX shadow and cascade tint, red drop", valid, drop > 0 ? (size_t)drop : 0)
+        ? GPU_OK : GPU_ERR_PICTURE;
+}
+
 static gpu_status_t gpu_check_cascades(game_t *game)
 {
     assert(game != NULL);
+    gpu_status_t receiver = gpu_check_ggx_receiver(game);
+    if (receiver != GPU_OK)
+        return receiver;
     for (uint32_t count = SHADOW_MIN_CASCADES; count < SHADOW_MAX_CASCADES; count++) {
         game->cascade_count = count;
         gpu_status_t status = gpu_check_tiles(game);

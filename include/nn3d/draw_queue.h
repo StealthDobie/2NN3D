@@ -22,6 +22,7 @@ typedef struct {
     draw_key_t key;
     size_t node;
     mesh_t mesh;
+    float radius_m; /* Posed local bound across all levels, also used for caster culling. */
     bool visible;
     bool caster;
 } draw_entry_t;
@@ -39,8 +40,16 @@ typedef struct {
 typedef struct {
     draw_entry_t entries[SCENE_MAX_NODES];
     draw_history_t history[SCENE_MAX_NODES];
+    size_t skin_by_slot[SCENE_MAX_NODES]; /* Palette index plus one, or zero for bind pose. */
     size_t count;
 } draw_queue_t;
+
+/* A borrowed presentation-time palette. Every level must use the same skeleton. */
+typedef struct {
+    nn_ref_t node;
+    const mat4_t *matrices;
+    size_t count;
+} draw_skin_t;
 
 typedef struct {
     mat4_t view;
@@ -48,6 +57,8 @@ typedef struct {
     int32_t height_px; /* Actual scene target in drawable pixels, independent of UI density. */
     uint32_t program;
     bool shadows;
+    const draw_skin_t *skins; /* Optional, with one palette per animated node. */
+    size_t skin_count;
 } draw_view_t;
 
 /* Exact major radius of a projected sphere in a perspective view with square pixels.
@@ -61,7 +72,8 @@ size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px
 
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
  * unchanged through submission. Off-camera casters stay in the list when shadows are on.
- * No allocation. An invalid view, missing storage or malformed borrowed level range returns
+ * No allocation. An invalid view, missing storage, malformed level range, stale or duplicate
+ * skin reference, or a palette that does not match its mesh returns
  * DRAW_ERR_ARG. On failure an existing queue is empty. Its history belongs to that viewport. */
 draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view);
 
