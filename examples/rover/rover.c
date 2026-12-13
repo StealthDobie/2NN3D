@@ -232,7 +232,7 @@ rover_status_t rover_init(rover_t *rover, rover_options_t options)
 
 rover_status_t rover_enable_multiplayer(rover_t *rover)
 {
-    if (!rover || rover->convoy)
+    if (!rover || rover->convoy || rover->pause.open)
         return ROVER_ERR_ARG;
     return convoy_create(&rover->convoy, &rover->demo, ROVER_STEP_S);
 }
@@ -271,12 +271,17 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
         return ROVER_ERR_ARG;
 
     const input_t *in = &rover->input;
-    *out_quit = input_has_quit(in) || input_is_pressed(in, DEMO_ACTION_QUIT);
+    bool paused = rover->pause.open;
+    *out_quit = input_has_quit(in) || (!paused && input_is_pressed(in, DEMO_ACTION_QUIT));
     if (*out_quit)
         return ROVER_OK;
     convoy_latch(rover->convoy, in);
     bool chase = demo_is_chasing(&rover->demo);
-    ROVER_TRY(rover_simulate(rover, rover_elapsed_s(rover)));
+    float elapsed_s = rover_elapsed_s(rover);
+    if (!rover->convoy)
+        ROVER_TRY(rover_pause_step(rover, elapsed_s));
+    if (!paused && !rover->pause.open)
+        ROVER_TRY(rover_simulate(rover, elapsed_s));
     if (rover->settings_path[0] && chase != demo_is_chasing(&rover->demo)) {
         if (rover_save_settings(rover) != ROVER_OK)
             rover_disable_settings(rover);
@@ -382,6 +387,10 @@ static const char *rover_select_bloom_label(const rover_t *rover)
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
     assert(rover != NULL);
+    if (rover->pause.open)
+        return rover_pause_draw(rover, view);
+    if (!rover->convoy)
+        ROVER_TRY(rover_draw_prompt(rover, view));
     hud_rect_t panel = {
         .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_MARGIN_PX,
         .width = ROVER_PANEL_WIDTH_PX, .height = ROVER_PANEL_HEIGHT_PX

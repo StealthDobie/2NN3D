@@ -22,8 +22,15 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
+| Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
+
+In solo play the lower HUD shows the current **Camera** and **Reset** keys.
+Rebind either in the pause menu and the prompt updates when you resume.
+
+The **Crate** readout shows how many degrees to turn left or right from the
+camera's heading to face the push crate. **Ahead** means it is straight ahead.
 
 To see the glow, use F7 to select AUTO LIGHT 4X and press F8 once. Look along the
 ridge against the sky or the sunlit edges of the crates. Press F8 again
@@ -106,6 +113,20 @@ and watch each boundary follow the camera. A third press restores the fixed map.
 Park beside the crate and press **F3** to compare the edges of its shadow. The HUD
 briefly shows the selected mode. Nearest is the default. Filtered blends four
 samples to soften the edge.
+
+## Pause menu
+
+In solo play, press **Tab** to pause. Move the mouse to point at a row and click it,
+or use **Up** and **Down** to move the gold focus bar and **Enter** to select.
+Press **Escape** to cancel a key change, return to the previous page or resume play.
+
+- **Camera** and **Reset** accept an unused letter. Choosing the other action's letter
+  swaps the bindings. Movement keys stay reserved.
+- **Marker** points out the push crate, including when it leaves the screen.
+  Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
+  or gold. Click either half of the size row to decrease or increase it.
+
+These changes last until the game exits.
 
 ## Browser
 
