@@ -27,22 +27,53 @@ if(EMSCRIPTEN)
         target_compile_definitions(rover PRIVATE NN3D_ROVER_THIN)
         target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj")
     endif()
-    option(NN3D_ROVER_SPLIT_ASSETS "Serve the terrain shard beside the Rover web preload" OFF)
+    option(NN3D_ROVER_SPLIT_ASSETS "Serve scene-specific assets beside the Rover preload" OFF)
     if(NN3D_ROVER_SPLIT_ASSETS)
+        set(terrain_pack "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
+        set(neon_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon")
+        set(neon_runtime
+            course.txt height.bmp world.json road.pack hero.glb road.glb
+            arrival.glb relay.glb terminal.glb concrete-base.jpg concrete-normal.jpg
+            concrete-arm.png reflection-px.jpg reflection-nx.jpg reflection-py.jpg
+            reflection-ny.jpg reflection-pz.jpg reflection-nz.jpg)
+        set(practice_manifest "")
+        set(neon_manifest "")
+        set(neon_sources "")
+        set(neon_total 0)
+        file(SIZE "${terrain_pack}" terrain_bytes)
+        if(terrain_bytes LESS 1 OR terrain_bytes GREATER 65536)
+            message(FATAL_ERROR "Rover practice terrain pack exceeds its byte budget")
+        endif()
+        string(APPEND practice_manifest "['assets/textures/terrain.pack', ${terrain_bytes}]")
+        foreach(name IN LISTS neon_runtime)
+            set(asset "${neon_dir}/${name}")
+            file(SIZE "${asset}" asset_bytes)
+            math(EXPR neon_total "${neon_total} + ${asset_bytes}")
+            if(asset_bytes LESS 1 OR asset_bytes GREATER 2097152 OR neon_total GREATER 4194304)
+                message(FATAL_ERROR "Rover Neon asset exceeds its byte budget: ${name}")
+            endif()
+            list(APPEND neon_sources "${asset}")
+            string(APPEND neon_manifest "['assets/neon/${name}', ${asset_bytes}],")
+        endforeach()
+        # Recalculate exact limits when a source changes, even when only its contents change.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${terrain_pack}" ${neon_sources})
+        set(web_manifest "${CMAKE_CURRENT_BINARY_DIR}/web_asset_manifest.js")
+        file(WRITE "${web_manifest}"
+            "const roverPracticeAssets = [${practice_manifest}];\n"
+            "const roverNeonAssets = [${neon_manifest}];\n")
         set(web_pack "${CMAKE_CURRENT_SOURCE_DIR}/web_asset_pack.js")
-        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_pack}")
-        target_link_options(rover PRIVATE "--pre-js=${web_pack}"
-            "--exclude-file=*terrain.pack" "--exclude-file=*road.pack")
+        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_pack}" "${web_manifest}")
+        target_link_options(rover PRIVATE "--pre-js=${web_manifest}" "--pre-js=${web_pack}"
+            "--exclude-file=*terrain.pack" "--exclude-file=*/assets/neon/*")
         add_custom_command(TARGET rover POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory
                 "$<TARGET_FILE_DIR:rover>/assets/textures"
                 "$<TARGET_FILE_DIR:rover>/assets/neon"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack"
-                "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
+                "${terrain_pack}" "$<TARGET_FILE_DIR:rover>/assets/textures/"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon/road.pack"
-                "$<TARGET_FILE_DIR:rover>/assets/neon/road.pack"
+                ${neon_sources} "$<TARGET_FILE_DIR:rover>/assets/neon/"
             VERBATIM)
     endif()
     if(NOT NN3D_ROVER_TERRAIN_DETAIL)

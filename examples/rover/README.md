@@ -382,9 +382,12 @@ fixtures beyond the curbs are decorative.
 
 The wet road uses a repeating colour scan, a normal map, and a packed roughness and
 occlusion map. Local lamps light the road and the coupe. Material reflections use a
-rainy night cubemap. With `NN3D_ROVER_SPLIT_ASSETS=ON`, Chrome fetches the route's
-road pack separately from the main preload. The practice course requests its own
-terrain pack.
+rainy night cubemap. With `NN3D_ROVER_SPLIT_ASSETS=ON`, serve the generated
+`assets/` folder beside the HTML, JavaScript, WebAssembly, and preload files.
+The build keeps Neon assets outside the main preload. `?neon=1` fetches the
+route's manifest, course, height, models, maps, reflections, and road pack.
+The practice course fetches its terrain pack and skips all Neon files. The
+loader checks each file against its build-time byte count before starting.
 
 [Vehicle and probe credits](assets/neon/hero-credits.md) and
 [surface credits](assets/neon/surface-credits.md) identify the CC0 sources.

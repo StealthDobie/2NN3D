@@ -22,6 +22,11 @@ for slug, label in [('asphalt_track','asphalt'),('concrete_tile_facade','concret
                            for g in [channels[1].getpixel((x,y))]
                            for u,v in [(x/size,y/size)]])
             im = Image.merge('RGB', (channels[0], rough, Image.new('L',(size,size))))
+        if dst == "arm":
+            red, green, _ = im.split()
+            levels = [min(255, round(i / 8) * 8) for i in range(256)]
+            im = Image.merge("RGB", (red.point(levels), green.point(levels),
+                                     Image.new("L", im.size)))
         p = Path('ready')/f'{label}-{dst}.jpg'
         if dst == "arm": p = p.with_suffix(".png")
         im.save(p, quality=85, optimize=True, subsampling=0)
