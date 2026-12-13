@@ -85,6 +85,9 @@ static void rover_count_crates(const rover_t *rover, size_t *counts);
 /* Format the active preview counters in the required buffer. Fail on truncation. */
 static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_t capacity);
 
+/* Choose the HUD label by priority. Widen the panel for shadow and impact notices. */
+static const char *rover_hud_label(const rover_t *rover, hud_rect_t *panel, const char *mode);
+
 /* Label the active HUD mode. Returns ROVER_ERR_DRAW on failure. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
 
@@ -411,14 +414,32 @@ static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_
     return rover_is_complete_line(length, capacity) ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
+static const char *rover_hud_label(const rover_t *rover, hud_rect_t *panel, const char *mode)
+{
+    assert(rover && panel);
+    static const char *const shadows[DEMO_SHADOW_COUNT] = {
+        "SHADOWS - FIXED", "SHADOWS - FITTED", "SHADOWS - TINT"
+    };
+    if (rover->demo.shadow_notice_s > 0) {
+        panel->width = ROVER_NOTICE_WIDTH;
+        if (rover->demo.cascade_notice)
+            return shadows[rover->demo.shadow_mode];
+        return rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
+    }
+    if (mode != NULL)
+        return mode;
+    if (rover->show_impacts) {
+        panel->width = ROVER_NOTICE_WIDTH;
+        return rover->impact_notice_s > 0 ? rover->impact_label : "IMPACT - READY";
+    }
+    return demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
+}
+
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
     assert(rover);
     hud_rect_t panel = { .x = 16, .y = 16, .width = 180, .height = 30 };
     static const hud_text_style_t label = { .x = 24, .y = 23, .pixel_size = 3, .color = {1, 1, 1} };
-    static const char *const shadows[DEMO_SHADOW_COUNT] = {
-        "SHADOWS - FIXED", "SHADOWS - FITTED", "SHADOWS - TINT"
-    };
     char counters[ROVER_COUNTER_BYTES] = {0};
     const char *mode = windsock_label(&rover->demo.windsock);
     bool preview = rover->demo.show_queue || rover->demo.show_grass;
@@ -427,18 +448,7 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
         panel.width = (float)strlen(counters) * (float)HUD_ADVANCE * label.pixel_size + panel.x;
         mode = counters;
     }
-    if (rover->demo.shadow_notice_s > 0) {
-        mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
-        if (rover->demo.cascade_notice)
-            mode = shadows[rover->demo.shadow_mode];
-        panel.width = ROVER_NOTICE_WIDTH;
-    }
-    if (rover->show_impacts && mode == NULL) {
-        mode = rover->impact_notice_s > 0 ? rover->impact_label : "IMPACT - READY";
-        panel.width = ROVER_NOTICE_WIDTH;
-    }
-    if (mode == NULL)
-        mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
+    mode = rover_hud_label(rover, &panel, mode);
     render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel,
                                                    ROVER_HUD_BACKGROUND);
     if (status != RENDER_OK)
@@ -446,7 +456,9 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     status = render_draw_hud_text(&rover->renderer, view, mode, label);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);
-    return rover->show_impacts ? rover_draw_probes(rover, view) : ROVER_OK;
+    if (rover->show_impacts)
+        return rover_draw_probes(rover, view);
+    return ROVER_OK;
 }
 
 static rover_status_t rover_draw_probes(rover_t *rover, hud_view_t view)

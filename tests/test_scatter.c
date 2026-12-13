@@ -250,15 +250,20 @@ static void test_scatter_check(const terrain_t *terrain, scatter_kind_t kind,
 static void test_scatter_cell(const terrain_t *terrain, scatter_kind_t kind,
                               const scatter_buffer_t *out, instance_cell_t cell)
 {
+    float left_m = 0;
+    float right_m = 0;
     for (size_t i = cell.first; i < cell.first + cell.count; i++) {
         instance_t item = out->instances[i];
         vec3_t offset = vec_sub(item.position, cell.centre);
+        left_m = fmaxf(left_m, -offset.x);
+        right_m = fmaxf(right_m, offset.x);
         test_check(vec_length(offset) <= cell.radius_m && item.scale <= cell.max_scale &&
                    item.scale >= kind.min_scale && item.scale <= kind.max_scale,
                    "cell contains each origin and scale");
         test_scatter_surface(terrain, kind, item.position);
         test_scatter_spacing(out, kind, i);
     }
+    test_check(test_near(left_m, right_m), "cell centre bisects the sampled X span");
 }
 
 static void test_scatter_surface(const terrain_t *terrain, scatter_kind_t kind, vec3_t p)
@@ -299,6 +304,8 @@ static void test_scatter_view(void)
     view.max_distance_m = 0;
     test_check(scatter_is_visible(&view, cell), "distance bypass");
     view.max_distance_m = 20;
+    cell.centre.z = -(view.max_distance_m + cell.radius_m);
+    test_check(scatter_is_visible(&view, cell), "cell tangent to maximum distance stays visible");
     cell.centre.z = -20.5f;
     test_check(scatter_is_visible(&view, cell), "distance intersects cell");
     cell.count = 0;

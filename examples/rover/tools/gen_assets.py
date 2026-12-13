@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the demo meshes and BMP textures. Deterministic, no third-party modules."""
+"""Write the demo meshes, BMP textures and WAV cues. Deterministic, no third-party modules."""
 
 import math
 import shutil
@@ -252,6 +252,25 @@ def write_switch_sound():
                        * math.sin(math.tau * 660 * i / rate)) for i in range(frames))
         clip.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
 
+
+def write_wind(name, seed, window):
+    """Filter a repeating noise buffer so the loop seam has the same spectrum as its middle."""
+    rate = 12000
+    noise = []
+    for _ in range(rate):
+        seed = (1664525 * seed + 1013904223) & 0xffffffff
+        noise.append((seed >> 16) - 32768)
+    # A short circular average softens the hiss. Remove slow drift with a wider average.
+    samples = []
+    for i in range(rate):
+        smooth = sum(noise[i - j] for j in range(window)) // window
+        drift = sum(noise[i - j] for j in range(96)) // 96
+        samples.append(max(-32768, min(32767, smooth - drift)))
+    with wave.open(str(ROOT / "assets" / name), "wb") as clip:
+        clip.setparams((1, 2, rate, len(samples), "NONE", "not compressed"))
+        clip.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+
 # Named records describe the player, collision props and input bindings in any order.
 COURSE = """player 0 16 0 0 0 1
 rock -16 -10 1.4 0 0 1 0 1
@@ -290,6 +309,8 @@ def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
+    write_wind("breeze.wav", 17, 24)
+    write_wind("gust.wav", 51, 12)
 
     (ROOT / "assets" / "course.txt").write_text(COURSE, encoding="ascii")
     crate = box_mesh((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))
