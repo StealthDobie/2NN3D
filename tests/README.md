@@ -60,6 +60,20 @@ at full bloom strength. At each resize the harness checks the recorded texture,
 framebuffer and renderbuffer names against the driver, accounting for name reuse.
 After teardown none may still be live.
 
+The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
+Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
+crest unchanged. The harness subtracts the bypass counters for two, three and four 512-pixel
+tiles. With both meshes in every tile, each tile adds two caster draws and 24 triangles.
+Moving the ridge into just the last tile or beyond all four reduces the caster draws to five
+or four. Setting strength to zero must restore the bypass image and counters even with debug
+tint. A separate check moves the block 200 m toward the light. Its shadow must stay on
+the same patch in fitted mode and disappear in fixed mode. The harness also switches
+between 512-pixel tiles and the default 1024-pixel tiles to exercise atlas resizing.
+
+The headless suite covers split order, tight sphere bounds for both narrow and wide
+lenses, corner containment, snapping, rotation and invalid inputs. Both suites check
+that the fitted tiles follow the chase camera's wider field of view.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel
@@ -67,6 +81,27 @@ and text pixels. GPU time may read `n/a` until a result is available, or for the
 the driver withholds the timer. The reference image is captured before the overlay is drawn.
 
 ![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
+
+## Audio mixer
+
+The headless harness renders float stereo buffers in `test_mixer.c`. The full native build
+runs `ctest --test-dir build -R nn3d_audio_device -V` using SDL's dummy output. The test
+checks that a 16-bit stereo WAV retains separate left and right samples. It then
+generates an 8-bit, 24 kHz mono WAV. Before starting output, the test requires the device
+to reject a longer view, a false stereo flag and a variant backed by unrelated storage.
+It plays the valid sound twice, checks that two voices were active at once and waits until
+both finish and another output block passes.
+
+For a full Emscripten build serve the build directory over HTTP, visit `tests/audio/`
+and press **Play two voices**. After the first pass, switch tabs and return. A second pair
+must finish without another click. The page reports both results in sequence.
+
+The SDL 3.4.2 Emscripten backend uses a main-thread ScriptProcessor callback. Its
+default Web Audio block is twice SDL's normal frame count, 2048 at 44.1 and 48 kHz.
+The input byte request can differ when SDL resamples. The mixer uses the requested
+byte count and renders in chunks of at most 256 frames. Native callbacks can run
+concurrently with game code. The playback queue shares SDL's stream lock, while file
+loading and conversion run on the game thread outside the lock.
 
 ## Seeded properties and OBJ fuzzing
 
