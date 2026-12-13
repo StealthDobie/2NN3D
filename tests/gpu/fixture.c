@@ -99,6 +99,11 @@ void gpu_fixture_deinit(game_t *game)
     game->window = NULL;
 }
 
+shadow_cfg_t gpu_copy_shadow(void)
+{
+    return GPU_ENV.shadow;
+}
+
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor)
 {
     if (out == NULL)
@@ -240,9 +245,15 @@ static gpu_status_t gpu_build_scene(game_t *game)
     gpu_status_t status = gpu_add_ground(game);
     if (status != GPU_OK)
         return status;
+    size_t block = game->scene.count;
     size_t needed = 0;
     gltf_placement_t place = { .parent = NN_NONE, .gpu = game->block_gpu };
     if (gltf_scene_add(&game->scene, &needed, game->block, place) != GLTF_OK)
+        return GPU_ERR_SCENE;
+    if (needed != 1 || game->scene.count != block + 1)
+        return GPU_ERR_SCENE;
+    game->block_mesh = game->scene.nodes[block].mesh;
+    if (!mesh_is_live(game->block_mesh))
         return GPU_ERR_SCENE;
     status = gpu_place_camera(game);
     if (status != GPU_OK)

@@ -148,6 +148,8 @@ typedef struct {
     demo_bloom_t bloom;
     demo_filter_t filter;
     bool anisotropic;
+    bool daylight_active;
+    float sky_hour;
 } demo_t;
 
 /* Look up one F7 mode. Unknown selectors use the neutral preset. */

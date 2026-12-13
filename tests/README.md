@@ -200,6 +200,25 @@ cmake --build build
 xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
 ```
 
+The daylight checks compare the noon horizon to fogged ground. Midnight must use fewer
+draws than noon and match the pixels and draw count with shadows disabled. With the sun
+off, the harness checks the horizon and a white block's top and side at full and quarter
+sky intensity. A black wall isolates fog opacity for horizontal, ascending and descending
+rays, which are compared to the CPU integral. The Mesa command also produces
+`noon-new.ppm` and `midnight-new.ppm`. Review both images, then stage them separately.
+Leave the shadowed-scene reference alone when adding only the two daylight references.
+
+```sh
+cp build/tests/gpu/noon-new.ppm tests/gpu/assets/noon.ppm
+cp build/tests/gpu/midnight-new.ppm tests/gpu/assets/midnight.ppm
+cmake -S . -B build
+cmake --build build
+xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
+```
+
+The desktop and web harnesses load all three references. A missing reference fails
+the run. Each comparison uses the same pixel budget and per-channel thresholds.
+
 A PR that changes a golden shows the before and after images and explains the visible change.
 
 ## Run in Chrome

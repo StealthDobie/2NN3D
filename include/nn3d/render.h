@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
@@ -137,9 +138,19 @@ typedef struct {
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
+    /* Borrowed. Replaces the clear sky or cubemap, sun, ambient and fog colour. Set
+     * env.sky_intensity to one for neutral sky and hemisphere lighting. */
+    const daylight_t *daylight;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
+
+/* Uniforms shared by the procedural sky and its horizon fog. */
+typedef struct {
+    int32_t rays;
+    int32_t zenith;
+    int32_t horizon;
+} render_day_uniforms_t;
 
 /* Renderer-owned query state. A pending query is never read until GL reports it ready. */
 typedef struct {
@@ -187,6 +198,15 @@ typedef struct {
     int32_t mesh_cutoff;
     int32_t mesh_opacity;
     shader_t sky;
+    shader_t day;
+    render_day_uniforms_t day_sky;
+    render_day_uniforms_t day_mesh;
+    int32_t day_sun;
+    int32_t day_light;
+    int32_t mesh_day;
+    int32_t mesh_eye;
+    int32_t mesh_ground;
+    int32_t mesh_falloff;
     shader_t line;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
@@ -249,9 +269,10 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * an invalid light or exposure, an unknown tone curve, bloom strength outside [0, 1],
- * nonfinite time, an invalid stage list, an uninitialized game post effect or a borrowed
- * detail table whose level count or finest level is out of range.
+ * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside
+ * [0, 1], nonfinite time, an invalid stage list, an uninitialized game post effect or a
+ * borrowed detail table whose level count or finest level is out of range.
+ * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
