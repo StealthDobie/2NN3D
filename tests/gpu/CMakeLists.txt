@@ -1,4 +1,4 @@
-add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c day.c)
+add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c queue.c day.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 

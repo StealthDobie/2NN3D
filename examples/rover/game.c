@@ -6,18 +6,29 @@
 #include <string.h>
 
 #include "convoy.h"
+#include "lod.h"
 #include "nn3d/game.h"
 #include "rollback.h"
 #include "rover.h"
 #include "selftest.h"
 
-enum { GAME_FIRST_ARG = 1, GAME_LINK_STEPS = 600, GAME_SWITCH = GAME_LINK_STEPS / 2 };
+enum {
+    GAME_FIRST_ARG = 1,
+    GAME_LINK_STEPS = 600,
+    GAME_SWITCH = GAME_LINK_STEPS / 2,
+    GAME_DECIMAL = 10,
+    GAME_FRAME_DIGITS = 3
+};
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
+static const char GAME_FULL_FLAG[] = "--lod=full";
+static const char GAME_LEAN_FLAG[] = "--lod=lean";
+static const char GAME_RUN_FLAG[] = "--lod-run";
+static const char GAME_HOLD_FLAG[] = "--lod-frame=";
 
 /* The command line: play, or run the scripted check and exit.
  * frame_path is the optional picture the check writes, or NULL. */
@@ -25,6 +36,10 @@ typedef struct {
     bool self_test;
     bool grayscale;
     bool multiplayer;
+    bool preview;
+    bool lean;
+    bool run;
+    size_t hold;
     bool rewind;
     bool motion;
     const char *frame_path;
@@ -34,13 +49,26 @@ struct game {
     rover_t rover;
     rollback_t *rollback;
     game_args_t args;
+    lod_t *tour;
 };
 
-/* Parse the requested play mode, optional pass and self-test output. */
+/* Select play, the fixed LOD tour or the self-test. Unknown arguments are ignored. */
 static game_args_t game_parse_args(int argc, char **argv);
 
-/* Ignore unknown flags. Only a self-test accepts an optional output path. */
-static void game_parse_option(game_args_t *args, const char *arg);
+/* Process one non-null argument. Invalid sample indices fail before opening a window. */
+static void game_parse_flag(game_args_t *args, const char *arg);
+
+/* Parse a decimal sample index. Return PERF_FRAME_CAPACITY if absent or out of range. */
+static size_t game_parse_hold(const char *value);
+
+/* Report invalid tour indices or mutually exclusive startup modes. */
+static game_status_t game_validate_args(game_args_t args);
+
+/* Enable requested presentation options on a fresh game. Reports failed setup. */
+static game_status_t game_start(game_t *game);
+
+/* Present one frame of a live camera tour. Translate completion or failure for the host. */
+static game_status_t game_tour(lod_t *tour);
 
 /* Runs the scripted check in place of a frame and maps its verdict to
  * GAME_DONE or GAME_ERR, so the program exits with the result. */
@@ -56,35 +84,28 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = NULL;
 
     game_args_t args = game_parse_args(argc, argv);
-    if (args.rewind && args.multiplayer) {
-        fprintf(stderr, "rover: choose either --rewind or --multiplayer\n");
-        return GAME_ERR;
-    }
+    game_status_t valid = game_validate_args(args);
+    if (valid != GAME_OK)
+        return valid;
     game_t *game = calloc(1, sizeof(*game));
     if (game == NULL)
         return GAME_ERR;
-    /* Both scripted runs use the reference camera. The shared room supplies poses directly. */
-    bool interactive = !args.self_test && !args.rewind;
+    game->args = args;
+    bool interactive = !args.self_test && !args.run && !args.rewind;
     rover_options_t options = {
         .interactive = interactive,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
-    if (rover_init(&game->rover, options) != ROVER_OK) {
+    rover_status_t opened = rover_init(&game->rover, options);
+    if (opened != ROVER_OK) {
         free(game);
         return GAME_ERR;
     }
-    rover_status_t status = ROVER_OK;
-    if (args.multiplayer)
-        status = rover_enable_multiplayer(&game->rover);
-    else if (args.rewind)
-        status = rollback_create(&game->rollback, &game->rover);
-    if (status == ROVER_OK && args.grayscale)
-        status = rover_enable_grayscale(&game->rover);
-    if (status != ROVER_OK) {
+    game_status_t status = game_start(game);
+    if (status != GAME_OK) {
         game_destroy(game);
-        return GAME_ERR;
+        return status;
     }
-    game->args = args;
     *out_game = game;
     return GAME_OK;
 }
@@ -98,8 +119,6 @@ input_t *game_input(game_t *game)
 
 game_status_t game_frame(game_t *game)
 {
-    bool quit = false;
-
     if (game == NULL)
         return GAME_ERR;
     if (game->rollback) {
@@ -120,7 +139,11 @@ game_status_t game_frame(game_t *game)
         return game_check_link(&game->rover);
     if (game->args.self_test)
         return game_self_test(game, game->args.frame_path);
-    if (rover_frame(&game->rover, &quit) != ROVER_OK)
+    if (game->tour)
+        return game_tour(game->tour);
+    bool quit = false;
+    rover_status_t status = rover_frame(&game->rover, &quit);
+    if (status != ROVER_OK)
         return GAME_ERR;
     if (quit)
         return GAME_DONE;
@@ -131,6 +154,7 @@ void game_destroy(game_t *game)
 {
     if (game == NULL)
         return;
+    lod_destroy(game->tour);
     rollback_destroy(game->rollback);
     rover_deinit(&game->rover);
     free(game);
@@ -138,33 +162,114 @@ void game_destroy(game_t *game)
 
 static game_args_t game_parse_args(int argc, char **argv)
 {
-    game_args_t args = { .self_test = false, .frame_path = NULL };
-
+    game_args_t args = {.hold = NN_NONE};
+#ifdef NN3D_ROVER_THIN
+    args.lean = true;
+#endif
     if (argv == NULL)
         return args;
     for (int idx = GAME_FIRST_ARG; idx < argc; idx++) {
-        if (argv[idx] != NULL)
-            game_parse_option(&args, argv[idx]);
+        if (argv[idx])
+            game_parse_flag(&args, argv[idx]);
     }
     assert(args.frame_path == NULL || args.self_test);
     return args;
 }
 
-static void game_parse_option(game_args_t *args, const char *arg)
+static void game_parse_flag(game_args_t *args, const char *arg)
 {
     assert(args && arg);
-    if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0)
+    size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
+    if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0) {
         args->self_test = true;
-    else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0)
+    } else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0) {
         args->multiplayer = true;
-    else if (strcmp(arg, GAME_REWIND_FLAG) == 0)
+    } else if (strcmp(arg, GAME_REWIND_FLAG) == 0) {
         args->rewind = true;
-    else if (strcmp(arg, GAME_MOTION_FLAG) == 0)
+    } else if (strcmp(arg, GAME_MOTION_FLAG) == 0) {
         args->motion = true;
-    else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0)
+    } else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0) {
         args->grayscale = true;
-    else if (args->self_test && args->frame_path == NULL && arg[0] != '-')
+    } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
+        args->preview = true;
+        args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
+    } else if (strcmp(arg, GAME_RUN_FLAG) == 0) {
+        args->run = true;
+    } else if (strncmp(arg, GAME_HOLD_FLAG, prefix) == 0) {
+        args->run = true;
+        args->hold = game_parse_hold(arg + prefix);
+    } else if (args->self_test && !args->frame_path && arg[0] != '-') {
         args->frame_path = arg;
+    }
+}
+
+static size_t game_parse_hold(const char *value)
+{
+    assert(value);
+    if (!value[0])
+        return PERF_FRAME_CAPACITY;
+    size_t frame = 0;
+    for (size_t i = 0; i < GAME_FRAME_DIGITS && value[i]; ++i) {
+        if (value[i] < '0' || value[i] > '9')
+            return PERF_FRAME_CAPACITY;
+        frame = frame * GAME_DECIMAL + (size_t)(value[i] - '0');
+        if (!value[i + 1] && frame < PERF_FRAME_CAPACITY)
+            return frame;
+    }
+    return PERF_FRAME_CAPACITY;
+}
+
+static game_status_t game_validate_args(game_args_t args)
+{
+    if (args.hold != NN_NONE && args.hold >= PERF_FRAME_CAPACITY) {
+        fprintf(stderr, "rover: invalid LOD frame index\n");
+        return GAME_ERR;
+    }
+    if (args.run && (args.multiplayer || args.self_test || args.rewind)) {
+        fprintf(stderr, "rover: run the LOD tour separately from other modes\n");
+        return GAME_ERR;
+    }
+    if (args.rewind && args.multiplayer) {
+        fprintf(stderr, "rover: choose either --rewind or --multiplayer\n");
+        return GAME_ERR;
+    }
+    return GAME_OK;
+}
+
+static game_status_t game_start(game_t *game)
+{
+    assert(game);
+    rover_status_t status = ROVER_OK;
+    if (game->args.multiplayer)
+        status = rover_enable_multiplayer(&game->rover);
+    else if (game->args.rewind)
+        status = rollback_create(&game->rollback, &game->rover);
+    if (status == ROVER_OK && game->args.grayscale)
+        status = rover_enable_grayscale(&game->rover);
+    if (status != ROVER_OK)
+        return GAME_ERR;
+    game->rover.lean_lod = game->args.lean;
+    game->rover.demo.show_queue = game->args.preview;
+    if (game->args.run) {
+        lod_status_t started = lod_create(&game->tour, &game->rover, game->args.hold);
+        if (started != LOD_OK) {
+            fprintf(stderr, "rover: LOD tour unavailable (status %d)\n", (int)started);
+            return GAME_ERR;
+        }
+    }
+    return GAME_OK;
+}
+
+static game_status_t game_tour(lod_t *tour)
+{
+    assert(tour);
+    lod_status_t status = lod_frame(tour);
+    if (status == LOD_OK)
+        return GAME_OK;
+    if (status == LOD_DONE)
+        return GAME_DONE;
+    fprintf(stderr, "rover: LOD tour stopped (status %d)\n", (int)status);
+    return GAME_ERR;
 }
 
 static game_status_t game_self_test(game_t *game, const char *frame_path)

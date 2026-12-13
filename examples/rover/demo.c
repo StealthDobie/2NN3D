@@ -13,6 +13,9 @@
 #include "nn3d/path.h"
 
 enum { DEMO_STRIPE_COLORS = 2 };
+enum { DEMO_PANEL_PX = 16, DEMO_PLANK_PX = 4, DEMO_ALPHA = 3, DEMO_RGBA = DEMO_ALPHA + 1 };
+static const uint8_t DEMO_RIM[DEMO_RGBA] = {92, 48, 22, 255};
+static const uint8_t DEMO_WOOD[DEMO_RGBA] = {186, 122, 64, 255};
 
 enum {
     DEMO_SWITCH_EVENT = 1,
@@ -229,6 +232,9 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
 /* Uploads one image into texture. */
 static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail);
 
+/* Upload a cutout texture with gaps between boards. The caller owns the GPU handle. */
+static demo_status_t demo_upload_slats(texture_t *out);
+
 /* Keeps the uploaded trail marker across course rebuilds. */
 static demo_status_t demo_load_marker(demo_t *demo);
 
@@ -392,14 +398,35 @@ void demo_deinit(demo_t *demo)
     gltf_asset_destroy(demo->marker);
     demo->marker = NULL;
     mesh_deinit(&demo->rover_mesh);
+    mesh_deinit(&demo->crate_fine);
+    mesh_deinit(&demo->crate_trim);
     mesh_deinit(&demo->crate_mesh);
     mesh_deinit(&demo->terrain_mesh);
     texture_deinit(&demo->rover_tex);
     texture_deinit(&demo->crate_tex);
+    texture_deinit(&demo->crate_slats);
     texture_deinit(&demo->rock_tex);
     texture_deinit(&demo->terrain_tex);
     skybox_deinit(&demo->sky);
     terrain_deinit(&demo->terrain);
+}
+
+demo_status_t demo_load_detail(demo_t *demo, bool fine)
+{
+    if (!demo || !demo->host.asset_root || !mesh_is_live(demo->crate_mesh))
+        return DEMO_ERR_ARG;
+    demo_status_t status = DEMO_OK;
+    if (!mesh_is_live(demo->crate_trim))
+        status = demo_load_mesh(demo, &demo->crate_trim, "meshes/crate-trim.obj");
+#ifdef NN3D_ROVER_THIN
+    (void)fine;
+#else
+    if (status == DEMO_OK && fine && !mesh_is_live(demo->crate_fine))
+        status = demo_load_mesh(demo, &demo->crate_fine, "meshes/crate-fine.obj");
+#endif
+    if (status == DEMO_OK && !texture_is_live(demo->crate_slats))
+        status = demo_upload_slats(&demo->crate_slats);
+    return status;
 }
 
 demo_status_t demo_begin_frame(demo_t *demo)
@@ -627,6 +654,27 @@ static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, c
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
     return DEMO_OK;
+}
+
+static demo_status_t demo_upload_slats(texture_t *out)
+{
+    assert(out);
+    uint8_t pixels[DEMO_PANEL_PX * DEMO_PANEL_PX][DEMO_RGBA] = {0};
+    size_t edge = DEMO_PANEL_PX - 1;
+    for (size_t i = 0; i < DEMO_PANEL_PX * DEMO_PANEL_PX; ++i) {
+        size_t x = i % DEMO_PANEL_PX;
+        size_t y = i / DEMO_PANEL_PX;
+        bool rim = x == 0 || x == edge || y == 0 || y == edge;
+        memcpy(pixels[i], rim ? DEMO_RIM : DEMO_WOOD, DEMO_RGBA);
+        if (!rim && y % DEMO_PLANK_PX == 0)
+            pixels[i][DEMO_ALPHA] = 0;
+    }
+    texture_rgba8_t image = {
+        .pixels = pixels[0], .bytes = sizeof(pixels),
+        .width_px = DEMO_PANEL_PX, .height_px = DEMO_PANEL_PX
+    };
+    texture_status_t loaded = texture_upload_rgba(out, image, TEXTURE_SRGB);
+    return loaded == TEXTURE_OK ? DEMO_OK : DEMO_ERR_IO;
 }
 
 static demo_status_t demo_load_marker(demo_t *demo)
@@ -899,6 +947,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     }
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
+    if (input_is_pressed(in, DEMO_ACTION_QUEUE))
+        demo->show_queue = !demo->show_queue;
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
         demo->windsock = windsock_gust(demo->windsock);
         demo->shadow_notice_s = 0;
