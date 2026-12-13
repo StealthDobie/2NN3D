@@ -22,7 +22,13 @@ static const camera_cfg_t GPU_CAMERA = {
 static const vec3_t GPU_EYE = { 0, 3.8f, 8 };
 static const vec3_t GPU_LOOK = { 0, -3.4f, -8 };
 static const vec3_t GPU_GROUND_TINT = { 0.43f, 0.72f, 0.29f };
+static const float GPU_GROUND_METALLIC = 0.5f;
+static const float GPU_GROUND_ROUGHNESS = 0.65f;
 static const float GPU_FOG_PER_M = 0.08f;
+/* Force the local program while the light misses both receiver bounds. */
+static const light_t GPU_DISTANT_POINT = {
+    .position = {0, 1000, 0}, .color = {1, 1, 1}, .intensity = 1, .range_m = 1
+};
 static const render_env_t GPU_ENV = {
     .clear_color = { 0.16f, 0.36f, 0.67f }, .fog_color = { 0.59f, 0.71f, 0.83f },
     .light_dir = { 1, -0.75f, -0.4f }, .ambient = 0.23f,
@@ -52,8 +58,70 @@ static gpu_status_t gpu_build_scene(game_t *game);
 /* Adds the receiver and records its slot for material changes. */
 static gpu_status_t gpu_add_ground(game_t *game);
 
+/* Choose the receiver shading and fog for the requested switch combination. */
+static scene_material_t gpu_ground_material(unsigned effects);
+
 /* Places a free camera looking at the block from above the near end of the slope. */
 static gpu_status_t gpu_place_camera(game_t *game);
+
+gpu_status_t gpu_scene_init(scene_t *scene, camera_t *camera, const game_t *game)
+{
+    if (!scene || !camera || !game)
+        return GPU_ERR_ARG;
+    *camera = game->camera;
+    size_t eye = NN_NONE;
+    if (scene_init(scene) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_add(scene, &eye, NN_NONE) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_capture_ref(scene, &camera->node, eye) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    return GPU_OK;
+}
+
+gpu_status_t gpu_quad_init(gpu_quad_t *quad, const game_t *game, vec3_t shape)
+{
+    if (!quad || !game)
+        return GPU_ERR_ARG;
+    gpu_status_t status = gpu_quad_upload(&quad->mesh, shape, false, false);
+    if (status != GPU_OK)
+        return status;
+    scene_t *scene = &quad->scene;
+    status = gpu_scene_init(scene, &quad->camera, game);
+    if (status != GPU_OK)
+        return status;
+    if (scene_add(scene, &quad->surface, NN_NONE) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    if (scene_set_drawable(scene, quad->surface, quad->mesh, game->white) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    return GPU_OK;
+}
+
+gpu_status_t gpu_quad_upload(mesh_t *out, vec3_t shape, bool mirror_u, bool reverse)
+{
+    if (!out || !(shape.x > 0 && shape.y > 0 && shape.z < 0))
+        return GPU_ERR_ARG;
+    float left = mirror_u ? 1 : 0;
+    float right = 1 - left;
+    mesh_vertex_t vertices[] = {
+        {.px = -shape.x, .py = -shape.y, .pz = shape.z, .nz = 1, .u = left},
+        {.px =  shape.x, .py = -shape.y, .pz = shape.z, .nz = 1, .u = right},
+        {.px =  shape.x, .py =  shape.y, .pz = shape.z, .nz = 1, .u = right, .v = 1},
+        {.px = -shape.x, .py =  shape.y, .pz = shape.z, .nz = 1, .u = left, .v = 1}
+    };
+    uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    uint32_t reversed[] = {0, 2, 1, 0, 3, 2};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
+        .indices = reverse ? reversed : indices,
+        .index_count = sizeof(indices) / sizeof(indices[0])
+    };
+    if (mesh_cpu_tangents(&cpu) != MESH_OK)
+        return GPU_ERR_ASSET;
+    mesh_status_t status = mesh_upload(out, &cpu);
+    return status == MESH_OK ? GPU_OK : GPU_ERR_ASSET;
+}
 
 gpu_status_t gpu_fixture_init(game_t *game)
 {
@@ -141,10 +209,7 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
 {
     if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
         return GPU_ERR_ARG;
-    scene_material_t ground = {
-        .tint = color_linear_rgb(GPU_GROUND_TINT),
-        .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
-    };
+    scene_material_t ground = gpu_ground_material(effects);
     size_t ground_node = NN_NONE;
     if (scene_resolve_ref(&game->scene, &ground_node, game->ground) != SCENE_OK)
         return GPU_ERR_SCENE;
@@ -173,6 +238,8 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
     pass.env.shadow.filtered = (effects & GPU_FILTER) != 0;
+    if (effects & GPU_REMOTE_LIGHT)
+        pass.local_lights = (light_list_t){.lights = &GPU_DISTANT_POINT, .count = 1};
     if (render_draw(&game->renderer, &pass) != RENDER_OK)
         return GPU_ERR_RENDER;
     return GPU_OK;
@@ -250,7 +317,12 @@ static gpu_status_t gpu_build_scene(game_t *game)
     gltf_placement_t place = { .parent = NN_NONE, .gpu = game->block_gpu };
     if (gltf_scene_add(&game->scene, &needed, game->block, place) != GLTF_OK)
         return GPU_ERR_SCENE;
+    /* Keep the switch tests on their original Lambert reference. GGX has its own fixture. */
     if (needed != 1 || game->scene.count != block + 1)
+        return GPU_ERR_SCENE;
+    scene_material_t material = game->scene.nodes[block].material;
+    material.ggx = false;
+    if (scene_set_material(&game->scene, block, material) != SCENE_OK)
         return GPU_ERR_SCENE;
     game->block_mesh = game->scene.nodes[block].mesh;
     if (!mesh_is_live(game->block_mesh))
@@ -270,12 +342,26 @@ static gpu_status_t gpu_add_ground(game_t *game)
         return GPU_ERR_SCENE;
     if (scene_set_drawable(&game->scene, ground, game->ridge, game->white) != SCENE_OK)
         return GPU_ERR_SCENE;
-    scene_material_t material = { .tint = color_linear_rgb(GPU_GROUND_TINT) };
+    scene_material_t material = gpu_ground_material(GPU_OFF);
     if (scene_set_material(&game->scene, ground, material) != SCENE_OK)
         return GPU_ERR_SCENE;
     if (scene_capture_ref(&game->scene, &game->ground, ground) != SCENE_OK)
         return GPU_ERR_SCENE;
     return GPU_OK;
+}
+
+static scene_material_t gpu_ground_material(unsigned effects)
+{
+    scene_material_t ground = {
+        .tint = color_linear_rgb(GPU_GROUND_TINT),
+        .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
+    };
+    if (effects & GPU_GGX_GROUND) {
+        ground.ggx = true;
+        ground.metallic = GPU_GROUND_METALLIC;
+        ground.roughness = GPU_GROUND_ROUGHNESS;
+    }
+    return ground;
 }
 
 static gpu_status_t gpu_place_camera(game_t *game)

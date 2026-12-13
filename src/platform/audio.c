@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <SDL3/SDL.h>
 
@@ -22,16 +23,20 @@ struct audio_sound {
 
 typedef struct {
     mixer_request_t request;
+    uint64_t handle;
     uint32_t fade_frames;
     bool bed;
 } audio_command_t;
 
 /* The stream lock protects the mixer, pending commands, counters and callback failure.
+ * Each live mixer slot inherits its command handle. next_handle survives device reopen.
  * Only game-thread code touches the owners list or opens and closes the stream. */
 typedef struct {
     SDL_AudioStream *stream;
     mixer_t mixer;
     audio_command_t commands[AUDIO_QUEUE];
+    uint64_t handles[MIXER_VOICES];
+    uint64_t next_handle;
     audio_stats_t stats;
     float block[AUDIO_BLOCK_FRAMES * MIXER_CHANNELS];
     audio_sound_t *sounds;
@@ -57,8 +62,23 @@ static bool audio_is_request(const mixer_request_t *request);
 /* Look up one exact borrowed view before taking the callback lock. */
 static bool audio_has_clip(mixer_clip_t clip);
 
-/* Append a checked command. Report stream, device or queue errors to the caller. */
-static audio_status_t audio_enqueue(const mixer_request_t *request, bool bed, uint32_t frames);
+/* Append a checked, borrowed request. Publish an optional handle only on success.
+ * Report device, stream or queue errors to the caller. */
+static audio_status_t audio_enqueue(uint64_t *id, const mixer_request_t *request, bool bed,
+                                    uint32_t frames);
+
+/* Find a pending handle under the stream lock. The pending count means absent. */
+static size_t audio_pending(uint64_t id);
+
+/* Cancel one valid queued index under the stream lock, preserving admission order. */
+static void audio_cancel(size_t index);
+
+/* Update the required queued request under lock. Invalid motion gives AUDIO_ERR_ARG. */
+static audio_status_t audio_move_pending(mixer_request_t *request, vec3_t position_m,
+                                         vec3_t velocity_mps);
+
+/* Resolve a locked handle to the current mixer id. A retired slot yields zero. */
+static uint64_t audio_live_id(uint64_t id);
 
 /* Open the shared device on demand. Balance subsystem ownership on failure. */
 static audio_status_t audio_open(void);
@@ -90,8 +110,9 @@ static void SDLCALL audio_fill(void *context, SDL_AudioStream *stream, int bytes
 /* Admit pending plays at a block boundary of a locked device. */
 static void audio_drain(audio_device_t *device);
 
-/* Forward one locked command to the required mixer, preserving its admission result. */
-static mixer_status_t audio_admit(mixer_t *mixer, const audio_command_t *command);
+/* Bind a required command's handle to its admitted slot on the locked device.
+ * Return the mixer's rejection status unchanged. */
+static mixer_status_t audio_admit(audio_device_t *device, const audio_command_t *command);
 
 /* Render one bounded block into the required locked stream or report a stream fault. */
 static audio_status_t audio_block(audio_device_t *device, SDL_AudioStream *stream, size_t frames);
@@ -130,7 +151,7 @@ audio_status_t audio_sound_play(audio_sound_t *sound)
     if (!sound)
         return AUDIO_ERR_ARG;
     mixer_request_t request = mixer_request(sound->clip);
-    return audio_play(&request);
+    return audio_play(NULL, &request);
 }
 
 mixer_clip_t audio_sound_clip(const audio_sound_t *sound)
@@ -138,18 +159,59 @@ mixer_clip_t audio_sound_clip(const audio_sound_t *sound)
     return sound ? sound->clip : (mixer_clip_t){0};
 }
 
-audio_status_t audio_play(const mixer_request_t *request)
+audio_status_t audio_play(uint64_t *id, const mixer_request_t *request)
 {
     if (!audio_is_request(request))
         return AUDIO_ERR_ARG;
-    return audio_enqueue(request, false, 0);
+    return audio_enqueue(id, request, false, 0);
+}
+
+audio_status_t audio_stop(uint64_t id)
+{
+    if (!id)
+        return AUDIO_ERR_ARG;
+    audio_status_t status = audio_lock();
+    if (status != AUDIO_OK)
+        return status;
+    size_t index = audio_pending(id);
+    if (index < audio_output.stats.pending) {
+        audio_cancel(index);
+        return audio_unlock(AUDIO_OK);
+    }
+    uint64_t live = audio_live_id(id);
+    if (!live)
+        return audio_unlock(AUDIO_ERR_VOICE);
+    mixer_status_t stopped = mixer_stop(&audio_output.mixer, live);
+    assert(stopped == MIXER_OK);
+    audio_output.stats.active = mixer_active_count(&audio_output.mixer);
+    return audio_unlock(stopped == MIXER_OK ? AUDIO_OK : AUDIO_ERR_VOICE);
+}
+
+audio_status_t audio_move(uint64_t id, vec3_t position_m, vec3_t velocity_mps)
+{
+    if (!id)
+        return AUDIO_ERR_ARG;
+    audio_status_t status = audio_lock();
+    if (status != AUDIO_OK)
+        return status;
+    size_t index = audio_pending(id);
+    if (index < audio_output.stats.pending) {
+        mixer_request_t *request = &audio_output.commands[index].request;
+        status = audio_move_pending(request, position_m, velocity_mps);
+        return audio_unlock(status);
+    }
+    uint64_t live = audio_live_id(id);
+    if (!live)
+        return audio_unlock(AUDIO_ERR_VOICE);
+    mixer_status_t moved = mixer_move(&audio_output.mixer, live, position_m, velocity_mps);
+    return audio_unlock(moved == MIXER_OK ? AUDIO_OK : AUDIO_ERR_ARG);
 }
 
 audio_status_t audio_crossfade(const mixer_request_t *request, uint32_t frames)
 {
     if (!audio_is_request(request))
         return AUDIO_ERR_ARG;
-    return audio_enqueue(request, true, frames);
+    return audio_enqueue(NULL, request, true, frames);
 }
 
 audio_status_t audio_set_listener(mat4_t camera_world, vec3_t velocity_mps)
@@ -270,7 +332,8 @@ static bool audio_has_clip(mixer_clip_t clip)
     return false;
 }
 
-static audio_status_t audio_enqueue(const mixer_request_t *request, bool bed, uint32_t frames)
+static audio_status_t audio_enqueue(uint64_t *id, const mixer_request_t *request, bool bed,
+                                    uint32_t frames)
 {
     assert(request != NULL);
     assert(audio_output.owners > 0);
@@ -280,18 +343,72 @@ static audio_status_t audio_enqueue(const mixer_request_t *request, bool bed, ui
     status = audio_lock();
     if (status != AUDIO_OK)
         return status;
-    if (audio_output.failed) {
-        status = AUDIO_ERR_STREAM;
-    } else if (audio_output.stats.pending == AUDIO_QUEUE) {
-        status = AUDIO_ERR_FULL;
-    } else {
-        size_t index = audio_output.stats.pending;
-        audio_output.commands[index] = (audio_command_t){
-            .request = *request, .fade_frames = frames, .bed = bed
-        };
-        ++audio_output.stats.pending;
+    if (audio_output.failed)
+        return audio_unlock(AUDIO_ERR_STREAM);
+    if (audio_output.stats.pending == AUDIO_QUEUE)
+        return audio_unlock(AUDIO_ERR_FULL);
+    uint64_t handle = 0;
+    if (id) {
+        if (audio_output.next_handle == UINT64_MAX)
+            return audio_unlock(AUDIO_ERR_FULL);
+        handle = ++audio_output.next_handle;
     }
-    return audio_unlock(status);
+    size_t index = audio_output.stats.pending;
+    audio_output.commands[index] = (audio_command_t){
+        .request = *request, .handle = handle, .fade_frames = frames, .bed = bed
+    };
+    ++audio_output.stats.pending;
+    status = audio_unlock(AUDIO_OK);
+    if (status == AUDIO_OK && id) {
+        *id = handle;
+    }
+    return status;
+}
+
+static size_t audio_pending(uint64_t id)
+{
+    assert(id != 0);
+    assert(audio_output.stats.pending <= AUDIO_QUEUE);
+    for (size_t i = 0; i < audio_output.stats.pending; ++i) {
+        if (audio_output.commands[i].handle == id)
+            return i;
+    }
+    return audio_output.stats.pending;
+}
+
+static void audio_cancel(size_t index)
+{
+    assert(index < audio_output.stats.pending);
+    assert(audio_output.stats.pending <= AUDIO_QUEUE);
+    --audio_output.stats.pending;
+    size_t remaining = audio_output.stats.pending - index;
+    audio_command_t *slot = &audio_output.commands[index];
+    memmove(slot, slot + 1, remaining * sizeof(*slot));
+}
+
+static audio_status_t audio_move_pending(mixer_request_t *request, vec3_t position_m,
+                                         vec3_t velocity_mps)
+{
+    assert(request != NULL);
+    if (!request->positioned)
+        return AUDIO_ERR_ARG;
+    mixer_request_t moved = *request;
+    moved.source.position_m = position_m;
+    moved.source.velocity_mps = velocity_mps;
+    if (!mixer_is_valid(&moved))
+        return AUDIO_ERR_ARG;
+    request->source = moved.source;
+    return AUDIO_OK;
+}
+
+static uint64_t audio_live_id(uint64_t id)
+{
+    assert(id != 0);
+    for (size_t i = 0; i < MIXER_VOICES; ++i) {
+        if (audio_output.handles[i] == id)
+            return audio_output.mixer.voices[i].id;
+    }
+    return 0;
 }
 
 static audio_status_t audio_open(void)
@@ -372,8 +489,8 @@ static void audio_stop_voices(const float *samples)
     for (size_t i = 0; i < MIXER_VOICES; ++i) {
         const mixer_voice_t *voice = &mixer->voices[i];
         if (voice->id && voice->clip.samples == samples) {
-            bool stopped = mixer_stop(mixer, voice->id);
-            assert(stopped);
+            mixer_status_t stopped = mixer_stop(mixer, voice->id);
+            assert(stopped == MIXER_OK);
             (void)stopped;
         }
     }
@@ -442,7 +559,7 @@ static void audio_drain(audio_device_t *device)
     assert(device->stats.pending <= AUDIO_QUEUE);
     for (size_t i = 0; i < device->stats.pending; ++i) {
         const audio_command_t *command = &device->commands[i];
-        mixer_status_t result = audio_admit(&device->mixer, command);
+        mixer_status_t result = audio_admit(device, command);
         if (result == MIXER_OK) {
             ++device->stats.started;
         } else {
@@ -456,13 +573,27 @@ static void audio_drain(audio_device_t *device)
     }
 }
 
-static mixer_status_t audio_admit(mixer_t *mixer, const audio_command_t *command)
+static mixer_status_t audio_admit(audio_device_t *device, const audio_command_t *command)
 {
-    assert(mixer != NULL);
+    assert(device != NULL);
     assert(command != NULL);
-    if (command->bed)
-        return mixer_crossfade(mixer, NULL, &command->request, command->fade_frames);
-    return mixer_play(mixer, NULL, &command->request);
+    mixer_t *mixer = &device->mixer;
+    uint64_t live = 0;
+    mixer_status_t status = MIXER_OK;
+    if (command->bed) {
+        status = mixer_crossfade(mixer, &live, &command->request, command->fade_frames);
+    } else {
+        status = mixer_play(mixer, &live, &command->request);
+    }
+    if (status != MIXER_OK)
+        return status;
+    for (size_t i = 0; i < MIXER_VOICES; ++i) {
+        if (mixer->voices[i].id == live) {
+            device->handles[i] = command->handle;
+            return MIXER_OK;
+        }
+    }
+    return MIXER_ERR_VOICE;
 }
 
 static audio_status_t audio_block(audio_device_t *device, SDL_AudioStream *stream, size_t frames)

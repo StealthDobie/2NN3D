@@ -14,6 +14,8 @@ static const float CAMERA_TEST_HEIGHT_M = 2.0f;
 static const float CAMERA_TEST_BOOM_MAX_RAD = 1.0f;
 static const float CAMERA_TEST_BOOM_PER_PX = 0.01f;
 static const float CAMERA_TEST_BIG_PX = 10000.0f;
+/* Pin the rounded boundary independently of MAT_PI and the platform's acosf. */
+static const float CAMERA_TEST_PI = 3.14159265358979323846f;
 
 static const float CAMERA_TEST_EPS = 1e-6f;
 static const float CAMERA_TEST_POSE_EPS = 1e-5f;
@@ -276,6 +278,11 @@ static void test_camera_errors(void)
 
     bad.lens.far_m = bad.lens.near_m;
     test_check(camera_init(&camera, bad) == CAMERA_ERR_ARG, "far must exceed near");
+    bad = CAMERA_TEST_CFG;
+    bad.lens.fov_y_rad = CAMERA_TEST_PI;
+    test_check(camera_init(&camera, bad) == CAMERA_ERR_ARG, "field of view must stay below pi");
+    bad.lens.fov_y_rad = nextafterf(CAMERA_TEST_PI, 0);
+    test_check(camera_init(&camera, bad) == CAMERA_OK, "field of view just below pi is valid");
     bad = CAMERA_TEST_CFG;
     bad.chase.boom_min_rad = bad.chase.boom_max_rad + 1.0f;
     test_check(camera_init(&camera, bad) == CAMERA_ERR_ARG, "boom limits must be ordered");

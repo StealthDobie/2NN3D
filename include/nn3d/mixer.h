@@ -10,6 +10,7 @@
 enum {
     MIXER_RATE = 48000,
     MIXER_CHANNELS = 2,
+    MIXER_RAMP_FRAMES = MIXER_RATE / 500, /* Two milliseconds at the output rate. */
     MIXER_VOICES = 32,
     MIXER_EVENTS = 64,
     MIXER_VARIANTS = 8,
@@ -20,7 +21,8 @@ typedef enum {
     MIXER_OK = 0,
     MIXER_ERR_ARG,
     MIXER_ERR_LIMIT,
-    MIXER_ERR_DISTANT
+    MIXER_ERR_DISTANT,
+    MIXER_ERR_VOICE
 } mixer_status_t;
 
 typedef enum {
@@ -73,11 +75,19 @@ typedef struct {
     mixer_source_t source;
 } mixer_request_t;
 
+/* The last audible source settings exclude bus volume and the sample envelope. */
+typedef struct {
+    float gain;
+    float pan;
+    float pitch;
+} mixer_levels_t;
+
 /* Public storage for a fixed pool. Treat the contents as read-only after init.
  * A nonzero id identifies a live voice until completion, theft or explicit stop. */
 typedef struct {
     mixer_clip_t clip;
     mixer_source_t source;
+    mixer_levels_t last;
     uint64_t id;
     double cursor;
     float gain;
@@ -108,6 +118,9 @@ typedef struct {
     mixer_voice_t voices[MIXER_VOICES];
     mixer_event_t history[MIXER_EVENTS];
     float volume[MIXER_BUSES];
+    /* Stolen voices leave only premixed PCM, never a borrowed clip. */
+    float tails[MIXER_BUSES][MIXER_RAMP_FRAMES * MIXER_CHANNELS];
+    size_t tail_frames;
     vec3_t listener_m;
     vec3_t listener_mps;
     vec3_t right;
@@ -136,14 +149,17 @@ mixer_status_t mixer_set_volume(mixer_t *mixer, mixer_bus_t bus, float gain);
 /* Optional id receives the new voice on success. The mixer copies the request, borrowing
  * only its sample arrays. A full pool replaces an existing voice even if the new one
  * has lower priority. Lowest priority loses first, then quietest effective gain.
+ * A stolen voice releases its clip immediately. Its final samples fade under the new voice.
  * MIXER_ERR_ARG reports invalid storage or settings. MIXER_ERR_LIMIT reports event limits.
  * MIXER_ERR_DISTANT rejects out-of-range starts. Rejection preserves random state. */
 mixer_status_t mixer_play(mixer_t *mixer, uint64_t *id, const mixer_request_t *request);
 
-/* Stop a live voice in caller storage. Missing mixer or absent id returns false. */
-bool mixer_stop(mixer_t *mixer, uint64_t id);
+/* Stop a live voice in the borrowed pool. A missing or uninitialized mixer or zero id
+ * gives MIXER_ERR_ARG. A nonzero id with no live voice gives MIXER_ERR_VOICE. */
+mixer_status_t mixer_stop(mixer_t *mixer, uint64_t id);
 
-/* Update a live positioned voice. Missing mixer, invalid coordinates or an absent
+/* Update a live positioned voice. Crossing maximum_m ramps over MIXER_RAMP_FRAMES
+ * without stopping playback. Missing mixer, invalid coordinates or an absent
  * positioned voice give MIXER_ERR_ARG. */
 mixer_status_t mixer_move(mixer_t *mixer, uint64_t id, vec3_t position_m, vec3_t velocity_mps);
 

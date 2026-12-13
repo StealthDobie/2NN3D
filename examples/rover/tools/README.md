@@ -9,7 +9,7 @@ From the repository root, run
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target rover
 python3 examples/rover/tools/compare.py build/pair --record build/examples/rover/rover
-python3 examples/rover/tools/compare.py build/pair
+python3 examples/rover/tools/compare.py build/pair --budget-fps 120 --budget-fps 60
 ```
 
 The first Python command creates a **new** directory with `color.json`, `grayscale.json`
@@ -34,15 +34,26 @@ its minimum. The v1 replay bytes stay unchanged.
 `measurements` covers the last 120 frames in the engine's performance history.
 `tick_through_swap_ns` gives median, nearest-rank p99 and worst wall time from
 one fixed tick through rendering and window swap, including any vsync wait.
-This measures host elapsed time. `scene_draw_calls` totals scene and post-process
-submissions over that window, excluding HUD. Capture readback and hashing happen
-outside the timer. The runner checks each capture SHA-256 and dimensions, then
-counts changed RGB pixels at tick 300. Interpret timings on the measured host.
+This measures host elapsed time. `scene_draw_calls` and `scene_triangles` total
+scene and post-process submissions over that window, excluding HUD. Capture readback
+and gameplay hashing happen outside that timer. The runner checks each capture SHA-256
+and dimensions, then counts changed RGB pixels at tick 300.
+
+Each record stores the last 120 intervals between completed window swaps.
+`swap_cadence_ns` summarizes their median, nearest-rank p95 and p99, and worst
+interval. The cadence includes host work between swaps and any presentation waits.
+An interval describes the application's swap calls. Use display measurement to
+establish physical presentation timing. Use the repeatable `--budget-fps` option
+to count intervals strictly over each requested budget. Choose budgets for the
+device under test. The example uses about 8.33 ms and 16.67 ms. Budget counts are
+measurements and never pass or fail a comparison. Re-record older pairs that
+predate swap interval logging to report a frame budget.
 
 Run `ctest --test-dir build -R rover_compare_test --output-on-failure` for the valid
 pair and negative controls. The test swaps the first two action IDs without changing
 their count, changes the initial scene or tuning, alters one gameplay hash and
 truncates a capture in separate trials. It also removes required metadata from both
-records or supplies a shared replay digest that differs from the local fixture.
-Each must fail comparison. This GPU test
-is available when CMake finds Python in a Git checkout.
+records, supplies a shared replay digest that differs from the local fixture, and
+removes one swap interval. Shared invalid gameplay hashes and incomplete or
+non-finite measurements must fail as well. This GPU test is available when CMake
+finds Python in a Git checkout.

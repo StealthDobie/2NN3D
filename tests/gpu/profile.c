@@ -10,7 +10,7 @@
 /* Two mesh textures, the shadow map, two fullscreen inputs and one final unbind. */
 enum { GPU_STEADY_TEXTURE_BINDS = 6 };
 static const hud_view_t GPU_VIEW = { .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT, .scale = 1 };
-static const hud_rect_t GPU_PANEL = { .x = 1, .y = 1, .width = 210, .height = 38 };
+static const hud_rect_t GPU_PANEL = { .x = 1, .y = 1, .width = 210, .height = 45 };
 static const hud_text_style_t GPU_TEXT = { .x = 4, .y = 3, .pixel_size = 1, .color = {1, 1, 1} };
 
 /* Includes browser callback pacing in the interval between consecutive presentations. */

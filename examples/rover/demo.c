@@ -7,21 +7,26 @@
 
 #include "demo.h"
 #include "nn3d/color.h"
+#include "nn3d/entry.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
-enum { DEMO_STRIPE_COLORS = 2 };
+enum { DEMO_PULSE_MS = 250, DEMO_STRIPE_COLORS = 2 };
 enum { DEMO_PANEL_PX = 16, DEMO_PLANK_PX = 4, DEMO_ALPHA = 3, DEMO_RGBA = DEMO_ALPHA + 1 };
 static const uint8_t DEMO_RIM[DEMO_RGBA] = {92, 48, 22, 255};
 static const uint8_t DEMO_WOOD[DEMO_RGBA] = {186, 122, 64, 255};
+
+static const input_curve_t DEMO_STICK = { .inner = 0.18f, .outer = 0.96f, .exponent = 1.5f };
+static const control_pad_look_t DEMO_PAD_LOOK = { .yaw_rad_s = 2.5f, .pitch_rad_s = 1.5f };
 
 enum {
     DEMO_SWITCH_EVENT = 1,
     DEMO_SWITCH_VOICES = 2,
     DEMO_SWITCH_PER_S = 20,
     DEMO_WIND_EVENT = 2,
+    DEMO_FLUTTER_EVENT = 3,
     DEMO_WIND_VARIANTS = 2,
     DEMO_WIND_FADE_FRAMES = MIXER_RATE / 4
 };
@@ -56,7 +61,9 @@ static const float DEMO_SWITCH_GAIN = 0.25f;
 static const float DEMO_SWITCH_GAIN_MAX = 0.4f;
 static const float DEMO_SWITCH_PITCH_MIN = 1.2f;
 static const float DEMO_SWITCH_PITCH_MAX = 1.4f;
-static const float DEMO_SWITCH_RANGE_M = 24.0f;
+static const float DEMO_AUDIO_RANGE_M = 24.0f;
+static const float DEMO_FLUTTER_GAIN = 0.18f;
+static const float DEMO_FLUTTER_PITCH = 1.8f;
 static const float DEMO_WIND_GAIN = 0.3f;
 static const float DEMO_WIND_PITCH_MIN = 0.85f;
 static const float DEMO_WIND_PITCH_MAX = 1.15f;
@@ -168,6 +175,8 @@ static const control_tuning_t DEMO_CONTROL_TUNING = {
 
 static const scene_material_t DEMO_OUTDOOR = { .tint = {1, 1, 1}, .fog_per_m = 0.008f };
 
+static const float DEMO_LAMP_STRENGTH = 2;
+
 static const render_env_t DEMO_ENV = {
     /* RGB of the generated sky horizon, expressed as normalized texture samples. */
     .fog_color = { 0.77647f, 0.85882f, 0.95294f },
@@ -243,7 +252,14 @@ static demo_status_t demo_path(const demo_t *demo, char *buf, const char *tail);
 static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char *tail);
 
 /* Uploads one image into texture. */
-static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail);
+static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail,
+                                       texture_space_t space);
+
+/* Load the rover finish into the borrowed demo. demo_deinit releases partial uploads. */
+static demo_status_t demo_load_finish(demo_t *demo);
+
+/* Change the player's finish. A failed assignment preserves the previous HUD state. */
+static demo_status_t demo_set_metal(demo_t *demo, bool enabled);
 
 /* Upload a cutout texture with gaps between boards. The caller owns the GPU handle. */
 static demo_status_t demo_upload_slats(texture_t *out);
@@ -297,6 +313,9 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
 /* Consumes the live demo's frame edges in order. Propagates the first action failure. */
 static demo_status_t demo_apply_edges(demo_t *demo);
 
+/* Report requested controller checks using the borrowed frame snapshot. */
+static void demo_pad_feedback(const input_t *in, float frame_s);
+
 /* On F9 update the terrain sampler only when entering or leaving its preview.
  * The loaded terrain must be live. An invalid texture leaves the preset unchanged. */
 static demo_status_t demo_cycle_filter(demo_t *demo);
@@ -307,18 +326,30 @@ static void demo_apply_shadow_edges(demo_t *demo, const input_t *in);
 /* Toggle the trail flag on demand. Ignore a full scene but propagate path, IO or scene errors. */
 static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in);
 
+/* Toggle visibility flags after the pennant action succeeds. */
+static void demo_apply_visibility_edges(demo_t *demo, const input_t *in);
+
 /* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
 static demo_status_t demo_switch_cue(const demo_t *demo);
 
 /* Build the positional layer from a borrowed camera clip at the vehicle's current pose. */
-static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
-                                           vec3_t velocity_mps);
+static mixer_request_t demo_switch_request(mixer_clip_t clip, mixer_source_t source);
+
+/* Sample a vehicle node relative to the live camera into required caller storage.
+ * The borrowed demo is required. Propagate scene, physics or listener errors. */
+static demo_status_t demo_audio_source(const demo_t *demo, mixer_source_t *source, size_t node);
 
 /* Estimate the live camera velocity before switching from chase or free flight. */
 static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps);
 
 /* Crossfade two looping previews on the borrowed demo. Invalid requests fail the frame. */
-static demo_status_t demo_wind_cue(const demo_t *demo);
+static demo_status_t demo_wind_cue(demo_t *demo);
+
+/* Start or move the roof loop on the required demo. Propagate pose or audio input errors. */
+static demo_status_t demo_follow_cloth(demo_t *demo);
+
+/* Stop the required demo's cloth preview on reset. An expired handle is already silent. */
+static demo_status_t demo_stop_flutter(demo_t *demo);
 
 /* Drive the ambience bus from the live windsock. Ignore unavailable playback. */
 static demo_status_t demo_wind_volume(demo_t *demo);
@@ -400,7 +431,8 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
         return DEMO_ERR_IO;
     }
     input_map_t map = { .axes = demo->course.axes, .axis_count = demo->course.axis_count,
-                        .edges = demo->course.edges, .edge_count = demo->course.edge_count };
+                        .edges = demo->course.edges, .edge_count = demo->course.edge_count,
+                        .left_stick = DEMO_STICK, .right_stick = DEMO_STICK };
     if (input_init(host.input, map) != INPUT_OK)
         return DEMO_ERR_ARG;
     demo_status_t status = demo_init_rig(demo);
@@ -433,6 +465,9 @@ void demo_deinit(demo_t *demo)
     mesh_deinit(&demo->crate_trim);
     mesh_deinit(&demo->crate_mesh);
     mesh_deinit(&demo->terrain_mesh);
+    texture_deinit(&demo->metal_finish.emissive_map);
+    texture_deinit(&demo->metal_finish.normal_map);
+    texture_deinit(&demo->metal_finish.metallic_roughness);
     texture_deinit(&demo->rover_tex);
     texture_deinit(&demo->crate_tex);
     texture_deinit(&demo->crate_slats);
@@ -460,17 +495,20 @@ demo_status_t demo_load_detail(demo_t *demo, bool fine)
     return status;
 }
 
-demo_status_t demo_begin_frame(demo_t *demo)
+demo_status_t demo_begin_frame(demo_t *demo, float frame_s)
 {
-    if (demo == NULL || demo->host.input == NULL)
+    if (!demo || !demo->host.input || !isfinite(frame_s) || frame_s < 0)
         return DEMO_ERR_ARG;
+    demo_pad_feedback(demo->host.input, frame_s);
     DEMO_TRY(demo_apply_edges(demo));
     if (demo->chase) {
-        float look_y = input_axis(demo->host.input, DEMO_ACTION_LOOK_Y);
+        /* The boom takes pixels. Match free pitch speed without scaling mouse deltas. */
+        float pixels = DEMO_PAD_LOOK.pitch_rad_s * frame_s / DEMO_CAMERA.chase.boom_per_px;
+        float look_y = input_look_delta(demo->host.input, DEMO_ACTION_LOOK_Y, 1, pixels);
 
         DEMO_TRY(demo_from_camera(camera_add_boom(demo->host.camera, look_y)));
     }
-    DEMO_TRY(demo_from_control(control_look(demo->host.control)));
+    DEMO_TRY(demo_from_control(control_look_frame(demo->host.control, frame_s, NULL)));
     DEMO_TRY(demo_from_control(control_latch(demo->host.control)));
     scene_update(demo->host.scene);
     return DEMO_OK;
@@ -499,10 +537,15 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     camera_obstacles_t obstacles = { .world = demo->host.physics, .terrain = &demo->terrain };
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
+    if (demo->show_grass)
+        demo->grass_time_s += elapsed_s;
     demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
     if (demo->daylight_active)
         demo->sky_hour = fmodf(demo->sky_hour + elapsed_s * DEMO_HOURS_PER_S, DEMO_DAY_H);
     scene_update(demo->host.scene);
+    if (demo->flutter_voice) {
+        DEMO_TRY(demo_follow_cloth(demo));
+    }
     return demo_wind_volume(demo);
 }
 
@@ -525,6 +568,7 @@ demo_status_t demo_reset(demo_t *demo)
 {
     if (demo == NULL)
         return DEMO_ERR_ARG;
+    DEMO_TRY(demo_stop_flutter(demo));
     DEMO_TRY(demo_to_chase(demo));
     DEMO_TRY(demo_reset_dust(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
@@ -569,6 +613,7 @@ static render_env_t demo_linear_env(void)
     env.fog_color = color_linear_rgb(env.fog_color);
     env.line_color = color_linear_rgb(env.line_color);
     env.ambient = color_srgb_to_linear(env.ambient);
+    env.sky_ambient = vec_scale(env.fog_color, env.ambient);
     /* A white surface facing the sun should remain white under the neutral preset. */
     env.sun_intensity = 1 - env.ambient;
     return env;
@@ -580,6 +625,7 @@ static render_env_t demo_apply_preset(render_env_t env, demo_output_t output)
     assert(preset.exposure > 0 && preset.light_scale > 0);
     env.sun_intensity *= preset.light_scale;
     env.ambient *= preset.light_scale;
+    env.sky_ambient = vec_scale(env.sky_ambient, preset.light_scale);
     env.sky_intensity *= preset.light_scale;
     env.exposure = preset.exposure;
     env.tone = preset.tone;
@@ -602,6 +648,7 @@ static demo_status_t demo_init_rig(demo_t *demo)
         .physics = demo->host.physics,
         .input = demo->host.input,
         .actions = DEMO_CONTROL_ACTIONS,
+        .pad_look = DEMO_PAD_LOOK,
         .tuning = DEMO_CONTROL_TUNING
     };
 
@@ -632,9 +679,10 @@ static demo_status_t demo_load(demo_t *demo)
         return status;
     DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
-    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
-    DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp"));
-    DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp"));
+    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_finish(demo));
     DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
@@ -675,16 +723,46 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
     return DEMO_OK;
 }
 
-static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail)
+static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail,
+                                       texture_space_t space)
 {
     assert(demo != NULL && texture != NULL && tail != NULL);
     char path[PATH_BYTES] = {0};
 
     DEMO_TRY(demo_path(demo, path, tail));
-    texture_status_t status = texture_load_2d(texture, path, TEXTURE_SRGB);
+    texture_status_t status = texture_load_2d(texture, path, space);
     if (status != TEXTURE_OK)
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
+    return DEMO_OK;
+}
+
+static demo_status_t demo_load_finish(demo_t *demo)
+{
+    assert(demo);
+    scene_material_t *finish = &demo->metal_finish;
+    *finish = DEMO_OUTDOOR;
+    finish->ggx = true;
+    finish->metallic = 1;
+    finish->roughness = 1;
+    finish->normal_scale = 1;
+    finish->emissive = vec_make(1, 1, 1);
+    finish->emissive_strength = DEMO_LAMP_STRENGTH;
+    DEMO_TRY(demo_load_texture(demo, &finish->normal_map, "textures/rover_normal.bmp",
+                               TEXTURE_LINEAR));
+    DEMO_TRY(demo_load_texture(demo, &finish->metallic_roughness, "textures/rover_packed.bmp",
+                               TEXTURE_LINEAR));
+    return demo_load_texture(demo, &finish->emissive_map, "textures/rover_lamps.bmp", TEXTURE_SRGB);
+}
+
+static demo_status_t demo_set_metal(demo_t *demo, bool enabled)
+{
+    assert(demo && demo->host.scene);
+    scene_material_t finish = enabled ? demo->metal_finish : DEMO_OUTDOOR;
+    scene_status_t status = scene_set_material(demo->host.scene, demo->player.node, finish);
+    if (status != SCENE_OK)
+        return demo_from_scene(status);
+    demo->metal = enabled;
     return DEMO_OK;
 }
 
@@ -733,7 +811,8 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     if (terrain_init_image(&demo->terrain, path, DEMO_TERRAIN_CELL_M, DEMO_HEIGHT_SCALE_M)
         != TERRAIN_OK)
         return DEMO_ERR_IO;
-    DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_color.bmp"));
+    DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_color.bmp",
+                               TEXTURE_SRGB));
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
 
@@ -838,6 +917,8 @@ static demo_status_t demo_add_player(demo_t *demo)
     };
 
     DEMO_TRY(demo_add_drawn(demo, &player->node, NN_NONE, look));
+    if (demo->metal)
+        DEMO_TRY(demo_set_metal(demo, true));
 
     physics_desc_t desc = {
         .node = player->node,
@@ -949,6 +1030,24 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m)
     return vec_make(x_m, ground_m + lift_m, z_m);
 }
 
+static void demo_pad_feedback(const input_t *in, float frame_s)
+{
+    assert(in != NULL);
+    bool stop = input_is_pressed(in, DEMO_ACTION_STOP_RUMBLE);
+    if (stop || input_is_pressed(in, DEMO_ACTION_RUMBLE)) {
+        float scale = stop ? 0 : DEMO_HALF;
+        entry_status_t result = entry_rumble(1, 1, DEMO_PULSE_MS, scale);
+        fprintf(stderr, "rumble scale=%g result=%d\n", scale, result);
+    }
+    bool pressed = input_is_pressed(in, DEMO_ACTION_JUMP);
+    if (pressed || input_is_pressed(in, DEMO_ACTION_SAMPLE)) {
+        fprintf(stderr, "frame_s=%g forward=%g strafe=%g look=(%g,%g) jump=%g pressed=%d\n",
+                frame_s, input_axis(in, DEMO_ACTION_FORWARD), input_axis(in, DEMO_ACTION_STRAFE),
+                input_axis(in, DEMO_ACTION_LOOK_X), input_axis(in, DEMO_ACTION_LOOK_Y),
+                input_axis(in, DEMO_ACTION_JUMP), pressed);
+    }
+}
+
 static demo_status_t demo_cycle_filter(demo_t *demo)
 {
     assert(demo != NULL);
@@ -980,6 +1079,10 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         demo->bloom = (demo_bloom_t)((demo->bloom + 1) % DEMO_BLOOM_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_FILTER))
         DEMO_TRY(demo_cycle_filter(demo));
+    if (input_is_pressed(in, DEMO_ACTION_MATERIAL))
+        DEMO_TRY(demo_set_metal(demo, !demo->metal));
+    if (input_is_pressed(in, DEMO_ACTION_LIGHTS))
+        demo->lights = !demo->lights;
     if (input_is_pressed(in, DEMO_ACTION_DAYLIGHT)) {
         demo->daylight_active = !demo->daylight_active;
         demo->sky_hour = DEMO_NOON_H;
@@ -988,10 +1091,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         return demo_reset(demo);
     demo_apply_shadow_edges(demo, in);
     DEMO_TRY(demo_apply_pennant_edge(demo, in));
-    if (input_is_pressed(in, DEMO_ACTION_DEBUG))
-        demo->show_colliders = !demo->show_colliders;
-    if (input_is_pressed(in, DEMO_ACTION_QUEUE))
-        demo->show_queue = !demo->show_queue;
+    demo_apply_visibility_edges(demo, in);
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
         pennant_status_t flag = pennant_gust(&demo->pennant);
         if (flag != PENNANT_OK)
@@ -1003,19 +1103,15 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     return DEMO_OK;
 }
 
-static void demo_apply_shadow_edges(demo_t *demo, const input_t *in)
+static void demo_apply_visibility_edges(demo_t *demo, const input_t *in)
 {
     assert(demo && in);
-    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
-    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
-    if (filter)
-        demo->filtered_shadows = !demo->filtered_shadows;
-    if (cascades)
-        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
-    if (filter || cascades) {
-        demo->cascade_notice = cascades;
-        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
-    }
+    if (input_is_pressed(in, DEMO_ACTION_DEBUG))
+        demo->show_colliders = !demo->show_colliders;
+    if (input_is_pressed(in, DEMO_ACTION_GRASS))
+        demo->show_grass = !demo->show_grass;
+    if (input_is_pressed(in, DEMO_ACTION_QUEUE))
+        demo->show_queue = !demo->show_queue;
 }
 
 static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)
@@ -1032,6 +1128,21 @@ static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)
     if (flag != PENNANT_OK && flag != PENNANT_ERR_CAPACITY)
         return DEMO_ERR_SCENE;
     return DEMO_OK;
+}
+
+static void demo_apply_shadow_edges(demo_t *demo, const input_t *in)
+{
+    assert(demo && in);
+    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
+    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
+    if (filter)
+        demo->filtered_shadows = !demo->filtered_shadows;
+    if (cascades)
+        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
+    if (filter || cascades) {
+        demo->cascade_notice = cascades;
+        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
+    }
 }
 
 static demo_status_t demo_to_chase(demo_t *demo)
@@ -1065,25 +1176,14 @@ static demo_status_t demo_switch_cue(const demo_t *demo)
         return demo_playback_status(click);
 
     /* Sample the current view before the camera changes mode. */
-    const scene_t *scene = demo->host.scene;
-    mat4_t camera = mat_identity();
-    DEMO_TRY(demo_from_scene(scene_world(scene, &camera, demo->camera_node)));
-    vec3_t velocity = vec_zero();
-    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
-    vec3_t listener_mps = demo_listener_velocity(demo, camera, velocity);
-    audio_status_t listener = audio_set_listener(camera, listener_mps);
-    if (listener != AUDIO_OK)
-        return demo_playback_status(listener);
-
-    vec3_t position = vec_zero();
-    DEMO_TRY(demo_from_scene(scene_world_position(scene, &position, demo->player.node)));
+    mixer_source_t source = {0};
+    DEMO_TRY(demo_audio_source(demo, &source, demo->player.node));
     mixer_clip_t clip = audio_sound_clip(demo->switch_sound);
-    mixer_request_t layer = demo_switch_request(clip, position, velocity);
-    return demo_playback_status(audio_play(&layer));
+    mixer_request_t layer = demo_switch_request(clip, source);
+    return demo_playback_status(audio_play(NULL, &layer));
 }
 
-static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
-                                           vec3_t velocity_mps)
+static mixer_request_t demo_switch_request(mixer_clip_t clip, mixer_source_t source)
 {
     assert(clip.samples != NULL);
     assert(clip.frames > 0);
@@ -1097,13 +1197,28 @@ static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
     layer.pitch = DEMO_SWITCH_PITCH_MIN;
     layer.pitch_max = DEMO_SWITCH_PITCH_MAX;
     layer.positioned = true;
-    layer.source.reference_m = DEMO_CAMERA.chase.distance_m;
-    layer.source.maximum_m = DEMO_SWITCH_RANGE_M;
-    layer.source.rolloff = 1;
-    layer.source.doppler = 1;
-    layer.source.position_m = position_m;
-    layer.source.velocity_mps = velocity_mps;
+    layer.source = source;
     return layer;
+}
+
+static demo_status_t demo_audio_source(const demo_t *demo, mixer_source_t *source, size_t node)
+{
+    assert(demo && demo->host.scene);
+    assert(source != NULL);
+    const scene_t *scene = demo->host.scene;
+    mat4_t camera = mat_identity();
+    DEMO_TRY(demo_from_scene(scene_world(scene, &camera, demo->camera_node)));
+    vec3_t velocity = vec_zero();
+    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
+    vec3_t position = vec_zero();
+    DEMO_TRY(demo_from_scene(scene_world_position(scene, &position, node)));
+    *source = (mixer_source_t){
+        .position_m = position, .velocity_mps = velocity,
+        .reference_m = DEMO_CAMERA.chase.distance_m, .maximum_m = DEMO_AUDIO_RANGE_M,
+        .rolloff = 1, .doppler = 1
+    };
+    vec3_t listener = demo_listener_velocity(demo, camera, velocity);
+    return demo_playback_status(audio_set_listener(camera, listener));
 }
 
 static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps)
@@ -1119,7 +1234,7 @@ static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t v
     return vec_scale(direction, DEMO_CONTROL_TUNING.fly_mps);
 }
 
-static demo_status_t demo_wind_cue(const demo_t *demo)
+static demo_status_t demo_wind_cue(demo_t *demo)
 {
     assert(demo && demo->breeze && demo->gust);
     mixer_request_t bed = mixer_request(audio_sound_clip(demo->breeze));
@@ -1128,7 +1243,50 @@ static demo_status_t demo_wind_cue(const demo_t *demo)
     bed.event = DEMO_WIND_EVENT;
     bed.pitch = DEMO_WIND_PITCH_MIN;
     bed.pitch_max = DEMO_WIND_PITCH_MAX;
-    return demo_playback_status(audio_crossfade(&bed, DEMO_WIND_FADE_FRAMES));
+    audio_status_t status = audio_crossfade(&bed, DEMO_WIND_FADE_FRAMES);
+    if (status != AUDIO_OK || demo->flutter_voice)
+        return demo_playback_status(status);
+    return demo_follow_cloth(demo);
+}
+
+static demo_status_t demo_follow_cloth(demo_t *demo)
+{
+    assert(demo && demo->gust);
+    assert(demo->host.scene != NULL);
+    size_t node = NN_NONE;
+    nn_ref_t tail = demo->wind_nodes[WINDSOCK_BANDS - 1];
+    DEMO_TRY(demo_from_scene(scene_resolve_ref(demo->host.scene, &node, tail)));
+    mixer_source_t source = {0};
+    DEMO_TRY(demo_audio_source(demo, &source, node));
+    if (demo->flutter_voice) {
+        audio_status_t moved = audio_move(demo->flutter_voice, source.position_m,
+                                           source.velocity_mps);
+        if (moved == AUDIO_ERR_VOICE) {
+            demo->flutter_voice = 0;
+            return DEMO_OK;
+        }
+        return demo_playback_status(moved);
+    }
+    mixer_request_t flutter = mixer_request(audio_sound_clip(demo->gust));
+    flutter.event = DEMO_FLUTTER_EVENT;
+    flutter.gain = DEMO_FLUTTER_GAIN;
+    flutter.pitch = DEMO_FLUTTER_PITCH;
+    flutter.positioned = true;
+    flutter.loop = true;
+    flutter.source = source;
+    return demo_playback_status(audio_play(&demo->flutter_voice, &flutter));
+}
+
+static demo_status_t demo_stop_flutter(demo_t *demo)
+{
+    assert(demo != NULL);
+    if (!demo->flutter_voice)
+        return DEMO_OK;
+    audio_status_t stopped = audio_stop(demo->flutter_voice);
+    if (stopped != AUDIO_OK && stopped != AUDIO_ERR_VOICE)
+        return demo_playback_status(stopped);
+    demo->flutter_voice = 0;
+    return DEMO_OK;
 }
 
 static demo_status_t demo_wind_volume(demo_t *demo)

@@ -67,7 +67,24 @@
         ],
         "baseColorTexture": {
           "index": 0
+        },
+        "metallicFactor": 0.625,
+        "roughnessFactor": 0.375,
+        "metallicRoughnessTexture": {
+          "index": 0
         }
+      },
+      "normalTexture": {
+        "index": 0,
+        "scale": 0.5
+      },
+      "emissiveFactor": [
+        0.125,
+        0.25,
+        0.5
+      ],
+      "emissiveTexture": {
+        "index": 0
       }
     }
   ],

@@ -4,6 +4,32 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The local light test views the front face of the block as a white plane. It samples the
+point light's range, the inner and outer spot cone and the overlap of two colours before
+checking that a zero count restores the sunlit bytes even with a retained light list.
+The switch scene keeps its sunlight, fog and shadows within one code when an out-of-reach
+light selects the local program. A tinted receiver checks the predicted sum at full capacity.
+Two adjacent receivers each need one different emitter, which checks for stale uniforms
+when the count stays constant. The headless suite checks the distance window, cone
+interpolation and per-mesh selection separately.
+
+A second plane check compares overlapping GGX point and spot emitters with an independent
+half-angle prediction in floating point and forced RGBA8. The two channels isolate their
+responses. The blue channel checks that sky and emission contribute once per fragment.
+
+For GGX materials the GPU harness lights a white plane head-on. Half exposure avoids
+clipping the reference. The rough dielectric must be within four sRGB codes of Lambert
+at the centre and no pixel can exceed its Lambert counterpart. The polished metal must
+brighten at the mirror direction and darken away from it. A flat normal map must restore
+every byte, as must a zero normal scale. Separate X and Y tilts test which side of
+the quad brightens with ordinary UVs, mirrored U and a reflected model. An unclipped
+sample under a grazing light must agree with the CPU evaluation within two sRGB codes.
+Single-texel linear maps exercise
+green roughness and blue metallic independently in HDR and forced RGBA8. An additional
+check loads the authored [Toy Car maps](assets/ToyCar/README.md). Only base colour uses sRGB.
+The CPU tests exercise UV orientation, singular charts and generated frames on decoded
+geometry. Split mirrored seams before computing tangents on a custom mesh.
+
 The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
 display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
 intermediate colours while keeping the sky and the ground in front of the block within
@@ -44,6 +70,18 @@ Both passes submit the same cutout triangle. A second quad receives light throug
 its gap and a shadow under the solid board.
 See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
+
+The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
+motion, repeatable captures, shadow reception and fully culled batches. Compare the
+`Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
+the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
+in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
+An isolated quad checks wind displacement at the frustum edge, shrink distance, scale,
+yaw, face culling, alpha cutoff and lighting. The opaque version stays fixed in wind.
+An off-camera caster shadows that instance in the second cascade. The check also verifies
+the tile tint and that both effects disappear beyond the final split.
+The core tests pin the scatter hash and check that changing an exclusion leaves all
+other samples untouched.
 
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
@@ -99,7 +137,9 @@ runs `ctest --test-dir build -R nn3d_audio_device -V` using SDL's dummy output. 
 checks that a 16-bit stereo WAV retains separate left and right samples. It then
 generates an 8-bit, 24 kHz mono WAV. Before starting output, the test requires the device
 to reject a longer view, a false stereo flag and a variant backed by unrelated storage.
-It plays the valid sound twice, checks that two voices were active at once and waits until
+Silent loops exercise moving and stopping a voice before and after the callback, including
+an out-of-range request that the mixer rejects. The test then plays the valid sound twice,
+checks that two voices were active at once and waits until
 both finish and another output block passes.
 
 For a full Emscripten build serve the build directory over HTTP, visit `tests/audio/`
@@ -148,9 +188,14 @@ corpus. The single CI fuzz step runs each registered target for about 30 seconds
 ## glTF scene checks
 
 The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
-all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
+all three unsigned index widths, mirrored UVs, texture references and failed placement.
+The frame test clears every tangent in a copy of the Blender marker, regenerates the
+frames and compares handedness against each exported vertex. The GPU harness
 loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
 base-colour factor matches the original block tint in the existing llvmpipe golden.
+The switch tests keep that block on Lambert. The GGX check imports the embedded triangle,
+verifies that its four texture views share two GPU uploads, then samples both through
+emission with the lights off. The linear view must read brighter than the sRGB view.
 
 The headless [animation tests](test_animation.c) cover key sampling, loop boundaries,
 shortest-arc rotations, interruption and planar root motion. [Imported rig tests](test_rig.c)

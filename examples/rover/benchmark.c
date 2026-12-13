@@ -21,6 +21,8 @@ static const size_t BENCHMARK_IDS[BENCHMARK_ACTIONS] = {
 typedef struct {
     perf_t perf;
     uint64_t hashes[BENCHMARK_STEPS];
+    uint64_t swap_intervals_ns[PERF_FRAME_CAPACITY];
+    uint64_t previous_swap_ns;
     int32_t width_px;
     int32_t height_px;
 } benchmark_t;
@@ -34,6 +36,9 @@ static selftest_status_t benchmark_describe(const rover_t *rover, const benchmar
 /* Set absolute heading and chase pitch, advance one tick and time through swap.
  * Reject a resized window. Hashing occurs outside the timed interval. */
 static selftest_status_t benchmark_tick(rover_t *rover, benchmark_t *run, size_t index);
+
+/* Commit the timed tick and the interval from the previous completed swap. */
+static selftest_status_t benchmark_finish_frame(benchmark_t *run, const rover_t *rover);
 
 /* Emit the completed history only after the final capture passes. */
 static selftest_status_t benchmark_report(const benchmark_t *run);
@@ -115,9 +120,26 @@ static selftest_status_t benchmark_tick(rover_t *rover, benchmark_t *run, size_t
     if (rover_tick(rover) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
     window_swap(rover->window);
-    if (perf_frame_end(&run->perf, host_ticks_ns(), 1, rover->renderer.stats) != PERF_OK)
+    if (benchmark_finish_frame(run, rover) != SELFTEST_OK)
         return SELFTEST_ERR_RUN;
     if (replay_hash_nodes(&rover->physics, &run->hashes[index], NULL, 0) != REPLAY_OK)
+        return SELFTEST_ERR_RUN;
+    return SELFTEST_OK;
+}
+
+static selftest_status_t benchmark_finish_frame(benchmark_t *run, const rover_t *rover)
+{
+    assert(run && rover);
+    assert(run->perf.next < PERF_FRAME_CAPACITY);
+    uint64_t now_ns = host_ticks_ns();
+    uint64_t previous_ns = run->previous_swap_ns;
+    if (previous_ns != 0) {
+        if (now_ns <= previous_ns)
+            return SELFTEST_ERR_RUN;
+        run->swap_intervals_ns[run->perf.next] = now_ns - previous_ns;
+    }
+    run->previous_swap_ns = now_ns;
+    if (perf_frame_end(&run->perf, now_ns, 1, rover->renderer.stats) != PERF_OK)
         return SELFTEST_ERR_RUN;
     return SELFTEST_OK;
 }
@@ -132,9 +154,16 @@ static selftest_status_t benchmark_report(const benchmark_t *run)
     for (size_t i = 0; i < BENCHMARK_STEPS; i++)
         printf("hash\t%016" PRIx64 "\n", run->hashes[i]);
     uint64_t calls = 0;
-    for (size_t i = 0; i < run->perf.count; i++)
-        calls += run->perf.frames[i].render.draw_calls;
+    uint64_t triangles = 0;
+    for (size_t i = 0; i < run->perf.count; i++) {
+        size_t slot = (run->perf.next + i) % PERF_FRAME_CAPACITY;
+        const perf_render_t *draw = &run->perf.frames[slot].render;
+        calls += draw->draw_calls;
+        triangles += draw->triangles;
+        printf("swap_interval_ns\t%" PRIu64 "\n", run->swap_intervals_ns[slot]);
+    }
     printf("window_stats\t%zu %.1f %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
            run->perf.count, summary.median_ns, summary.p99_ns, summary.worst_ns, calls);
+    printf("triangles\t%" PRIu64 "\n", triangles);
     return ferror(stdout) ? SELFTEST_ERR_FILE : SELFTEST_OK;
 }

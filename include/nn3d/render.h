@@ -9,9 +9,11 @@
 #include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
+#include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/render_samples.h"
+#include "nn3d/scatter.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
@@ -69,7 +71,30 @@ typedef struct {
     render_tone_t tone;
     vec3_t line_color;
     shadow_cfg_t shadow;
+    vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
+    /* XZ direction, peak displacement in local metres for a one-metre blade, and
+     * caller-controlled phase time. A zero direction or strength disables wind. */
+    vec3_t wind_dir;
+    float wind_strength_m;
+    float wind_time_s;
 } render_env_t;
+
+/* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
+ * Supply a mesh_upload mesh, one opaque or cutout material and positive scales.
+ * Material and instance tints are linear RGB. Albedo textures use TEXTURE_SRGB.
+ * Instances receive shadows without casting. Grass enables wind, two-sided rendering
+ * and wrapped lighting. Zero distance disables shrinking and the distance gate. */
+typedef struct {
+    mesh_t mesh;
+    texture_t texture;
+    scene_material_t material;
+    const instance_t *instances;
+    size_t count;
+    const instance_cell_t *cells;
+    size_t cell_count;
+    float max_distance_m;
+    bool grass;
+} render_batch_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
 typedef struct {
@@ -141,16 +166,33 @@ typedef struct {
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
-    /* Borrowed. Replaces the clear sky or cubemap, sun, ambient and fog colour. Set
-     * env.sky_intensity to one for neutral sky and hemisphere lighting. */
+    /* Borrowed. Replaces the clear sky or cubemap, sun and fog colour. Its hemisphere
+     * replaces both env.ambient and env.sky_ambient. Set env.sky_intensity to one for
+     * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
+    /* Borrowed for render_draw. Zero count bypasses all local lighting.
+     * Instanced batches receive sun, sky and fog only. */
+    light_list_t local_lights;
+    const render_batch_t *batches;
+    size_t batch_count;
     /* Borrowed for this draw. Each node may appear at most once. Omit a palette
      * to draw the mesh in bind pose. */
     const render_skin_t *skins;
     size_t skin_count;
 } render_pass_t;
 
-typedef vec3_t render_vert_t;
+/* Private uniform locations for one program that samples the shadow atlas. */
+typedef struct {
+    int32_t clip;
+    int32_t map;
+    int32_t strength;
+    int32_t bias;
+    int32_t filtered;
+    int32_t splits;
+    int32_t layers;
+    int32_t transform;
+    int32_t debug;
+} render_receiver_t;
 
 /* Uniforms shared by the procedural sky and its horizon fog. */
 typedef struct {
@@ -158,6 +200,71 @@ typedef struct {
     int32_t zenith;
     int32_t horizon;
 } render_day_uniforms_t;
+
+/* Private surface lighting locations shared by mesh and instance receivers. */
+typedef struct {
+    render_day_uniforms_t sky;
+    int32_t day;
+    int32_t eye;
+    int32_t ground;
+    int32_t falloff;
+    int32_t light;
+    int32_t sun;
+    int32_t ambient;
+    int32_t fog_color;
+} render_lighting_t;
+
+/* The two mesh variants have separate uniform locations. */
+typedef struct {
+    shader_t shader;
+    int32_t mvp;
+    int32_t normal;
+    int32_t tint;
+    int32_t albedo;
+    int32_t fog_density;
+    int32_t model;
+    int32_t local;
+    int32_t local_count;
+    render_receiver_t shadow;
+    render_lighting_t lighting;
+    int32_t sky_ambient;
+    int32_t cutoff;
+    int32_t opacity;
+    int32_t ggx;
+    int32_t metallic;
+    int32_t roughness;
+    int32_t emissive;
+    int32_t emissive_map;
+    int32_t has_emissive;
+    int32_t normal_map;
+    int32_t has_normal;
+    int32_t normal_scale;
+    int32_t packed_map;
+    int32_t has_packed;
+    int32_t skinned;
+    int32_t skin;
+} render_mesh_program_t;
+
+/* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
+typedef struct {
+    shader_t shader;
+    uint32_t vao;
+    uint32_t vbo;
+    int32_t view_proj;
+    int32_t wind;
+    int32_t time;
+    int32_t distance;
+    int32_t grass;
+    int32_t albedo;
+    int32_t tint;
+    int32_t cutoff;
+    int32_t coverage;
+    int32_t fog_density;
+    render_receiver_t shadow;
+    render_lighting_t lighting;
+} render_instances_t;
+
+typedef vec3_t render_vert_t;
 
 /* Renderer-owned query state. A pending query is never read until GL reports it ready. */
 typedef struct {
@@ -189,6 +296,7 @@ typedef struct {
     render_msaa_t msaa;
     render_post_t fxaa;
     draw_queue_t queue;
+    render_instances_t instances;
     render_target_t scene_target;
     render_target_t post_target;
     render_post_t output;
@@ -196,7 +304,8 @@ typedef struct {
     int32_t output_tone;
     bool float_supported;
     bool fallback_logged;
-    shader_t mesh;
+    render_mesh_program_t mesh;
+    render_mesh_program_t lit_mesh;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
@@ -204,22 +313,13 @@ typedef struct {
     int32_t cutout_skin;
     int32_t cutout_albedo;
     int32_t cutout_threshold;
-    int32_t mesh_cutoff;
-    int32_t mesh_opacity;
     shader_t sky;
     shader_t day;
     render_day_uniforms_t day_sky;
-    render_day_uniforms_t day_mesh;
     int32_t day_sun;
     int32_t day_light;
-    int32_t mesh_day;
-    int32_t mesh_eye;
-    int32_t mesh_ground;
-    int32_t mesh_falloff;
     shader_t line;
     size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
-    int32_t mesh_skinned;
-    int32_t mesh_skin;
     int32_t line_skinned;
     int32_t line_skin;
     uint32_t shadow_depth;
@@ -228,25 +328,7 @@ typedef struct {
     shadow_fit_t shadow_fit;
     int32_t shadow_atlas_px;
     int32_t shadow_tile_px;
-    int32_t mesh_shadow_splits;
-    int32_t mesh_shadow_layers;
-    int32_t mesh_shadow_transform;
-    int32_t mesh_shadow_debug;
-    int32_t mesh_shadow_clip;
-    int32_t mesh_shadow_map;
-    int32_t mesh_shadow_strength;
-    int32_t mesh_shadow_bias;
-    int32_t mesh_shadow_filtered;
-    int32_t mesh_mvp;
-    int32_t mesh_normal;
-    int32_t mesh_light;
-    int32_t mesh_tint;
-    int32_t mesh_albedo;
-    int32_t mesh_ambient;
-    int32_t mesh_sun;
     int32_t sky_intensity;
-    int32_t mesh_fog_color;
-    int32_t mesh_fog_density;
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;
@@ -260,6 +342,7 @@ typedef struct {
 
 /* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
+ * Fails with RENDER_ERR_LIMIT if the local lights exceed the fragment uniform budget.
  * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
@@ -284,9 +367,10 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside
- * [0, 1], nonfinite time, an invalid stage list, an uninitialized game post effect or a
- * borrowed detail table whose level count or finest level is out of range.
+ * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside [0, 1],
+ * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
+ * detail table with an invalid level count or finest level, or a nonempty light list
+ * with a missing array or invalid entries.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.

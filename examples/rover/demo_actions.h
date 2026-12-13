@@ -16,11 +16,17 @@ typedef enum {
     DEMO_ACTION_GUST = 10,
     DEMO_ACTION_SHADOWS = 11,
     DEMO_ACTION_IMPACTS = 12,
+    DEMO_ACTION_RUMBLE = 13,
+    DEMO_ACTION_STOP_RUMBLE = 14,
+    DEMO_ACTION_SAMPLE = 15,
     DEMO_ACTION_CASCADES = 16,
     DEMO_ACTION_OUTPUT = 17,
     DEMO_ACTION_BLOOM = 18,
     DEMO_ACTION_FILTER = 19,
-    /* Keep this binding distinct from the other pending Rover previews. */
+    DEMO_ACTION_MATERIAL = 20,
+    DEMO_ACTION_LIGHTS = 21,
+    /* Keep these bindings distinct from the other pending Rover previews. */
+    DEMO_ACTION_GRASS = 22,
     DEMO_ACTION_QUEUE = 23,
     DEMO_ACTION_DAYLIGHT = 24,
     DEMO_ACTION_PENNANT = 26,

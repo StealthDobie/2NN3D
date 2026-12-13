@@ -58,6 +58,7 @@ add_library(nn3d_core STATIC
     src/core/render_samples.c
     src/core/daylight.c
     src/core/ease.c
+    src/core/light.c
     src/core/animation.c
     src/core/mat.c
     src/core/mixer.c
@@ -73,6 +74,7 @@ add_library(nn3d_core STATIC
     src/core/input.c
     src/core/scene.c
     src/core/draw_queue.c
+    src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
     src/core/gltf.c
@@ -83,6 +85,7 @@ add_library(nn3d_core STATIC
     src/core/gltf_clip.c
     src/core/gltf_frame.c
     src/core/gltf_image.c
+    src/core/mesh_tangent.c
     src/core/terrain.c
     src/core/physics_ray.c
     src/core/physics.c
@@ -144,6 +147,9 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/gfx/mesh_gpu.c
     src/gfx/gltf_gpu.c
+    src/gfx/grass.c
+    src/gfx/glsl_instances.c
+    src/gfx/render_instances.c
     src/gfx/texture.c
     src/gfx/shader.c
     src/gfx/glsl.c

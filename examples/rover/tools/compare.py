@@ -6,12 +6,16 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import re
+from statistics import median
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests/replay/push-jump.nnrp"
 TICKS = 300
+NANOSECONDS_PER_SECOND = 1_000_000_000
+GAMEPLAY_HASH = re.compile(r"[0-9a-f]{16}")
 NAMES = ("color", "grayscale")
 RUN_FIELDS = {
     "version", "variable", "grayscale", "checkout_revision", "binary_sha256", "build", "target",
@@ -67,7 +71,7 @@ def measure(binary, directory, name):
 
     width, height, vsync = map(int, field("window").split())
     hz, acceleration, speed, jump, fov = map(float, field("tuning").split())
-    count, median, p99, worst, draws = field("window_stats").split()
+    count, midpoint, p99, worst, draws = field("window_stats").split()
     run.update({
         "build": field("build") or "unspecified",
         "device": field("device"),
@@ -84,9 +88,11 @@ def measure(binary, directory, name):
         "run": run,
         "gameplay_hashes": rows["hash"],
         "capture_sha256": digest(capture),
-        "measurements": {"tick_through_swap_ns": {"median": float(median), "p99": int(p99),
+        "swap_intervals_ns": list(map(int, rows["swap_interval_ns"])),
+        "measurements": {"tick_through_swap_ns": {"median": float(midpoint), "p99": int(p99),
                                                   "worst": int(worst)},
-                         "scene_draw_calls": int(draws)},
+                         "scene_draw_calls": int(draws),
+                         "scene_triangles": int(field("triangles"))},
     }
     (directory / f"{name}.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
@@ -131,14 +137,68 @@ def check_runs(first, second):
         raise ValueError("missing timing history or course")
 
 
-def compare(directory):
-    color, gray = [json.loads((directory / f"{name}.json").read_text()) for name in NAMES]
-    check_runs(color["run"], gray["run"])
-    if len(color["gameplay_hashes"]) != TICKS or len(gray["gameplay_hashes"]) != TICKS:
+def swap_summary(samples, count, budgets):
+    if (not isinstance(samples, list) or len(samples) != count or
+            any(type(value) is not int or value <= 0 for value in samples)):
+        raise ValueError("invalid swap interval samples")
+    ordered = sorted(samples)
+
+    def percentile(rank):
+        return ordered[(rank * count + 99) // 100 - 1]
+
+    return {
+        "median": median(ordered), "p95": percentile(95), "p99": percentile(99),
+        "worst": ordered[-1],
+    }, {str(fps): {"budget_ns": NANOSECONDS_PER_SECOND / fps,
+                   "strictly_over": sum(ns * fps > NANOSECONDS_PER_SECOND for ns in samples)}
+        for fps in budgets}
+
+
+def report_measurements(evidence, budgets):
+    measurements = evidence["measurements"]
+    if not isinstance(measurements, dict):
+        raise ValueError("invalid rendering and timing measurements")
+    duration = measurements.get("tick_through_swap_ns")
+    calls = measurements.get("scene_draw_calls")
+    if not isinstance(duration, dict) or type(calls) is not int or calls <= 0:
+        raise ValueError("missing tick timings or scene draw calls")
+    midpoint, p99, worst = (duration.get(key) for key in ("median", "p99", "worst"))
+    if (type(midpoint) not in (float, int) or type(p99) is not int or type(worst) is not int
+            or not 0 < midpoint <= p99 <= worst):
+        raise ValueError("invalid tick timing distribution")
+    if "swap_intervals_ns" not in evidence:
+        if budgets:
+            raise ValueError("record this pair again to measure frame budgets")
+        return measurements
+    triangles = measurements.get("scene_triangles")
+    if type(triangles) is not int or triangles <= 0:
+        raise ValueError("missing scene triangle count")
+    cadence, over_budget = swap_summary(evidence["swap_intervals_ns"],
+                                        evidence["run"]["last_frames"], budgets)
+    measurements = dict(measurements, swap_cadence_ns=cadence)
+    if budgets:
+        measurements["frame_budgets"] = over_budget
+    return measurements
+
+
+def check_gameplay(first, second):
+    if any(not isinstance(hashes, list) or len(hashes) != TICKS for hashes in (first, second)):
         raise ValueError("incomplete replay")
-    for tick, (a, b) in enumerate(zip(color["gameplay_hashes"], gray["gameplay_hashes"]), 1):
+    for tick, (a, b) in enumerate(zip(first, second), 1):
+        if not all(isinstance(value, str) and GAMEPLAY_HASH.fullmatch(value) for value in (a, b)):
+            raise ValueError(f"invalid gameplay hash at tick {tick}")
         if a != b:
             raise ValueError(f"gameplay diverged at tick {tick}")
+
+
+def compare(directory, budgets=()):
+    color, gray = [json.loads((directory / f"{name}.json").read_text()) for name in NAMES]
+    check_runs(color["run"], gray["run"])
+    if ("swap_intervals_ns" in color) != ("swap_intervals_ns" in gray):
+        raise ValueError("unmatched swap interval evidence")
+    check_gameplay(color["gameplay_hashes"], gray["gameplay_hashes"])
+    color_measurements = report_measurements(color, budgets)
+    gray_measurements = report_measurements(gray, budgets)
     before = pixels(directory, "color", color)
     after = pixels(directory, "grayscale", gray)
     changed = sum(before[i:i + 3] != after[i:i + 3] for i in range(0, len(before), 3))
@@ -146,7 +206,14 @@ def compare(directory):
         raise ValueError("grayscale did not change the capture")
     return {"matched_ticks": TICKS, "changed_pixels": changed,
             "last_frames": color["run"]["last_frames"],
-            "color": color["measurements"], "grayscale": gray["measurements"]}
+            "color": color_measurements, "grayscale": gray_measurements}
+
+
+def positive_fps(value):
+    fps = int(value)
+    if not 0 < fps <= NANOSECONDS_PER_SECOND:
+        raise argparse.ArgumentTypeError("frame rate must be positive and at most 1,000,000,000")
+    return fps
 
 
 def main():
@@ -154,11 +221,13 @@ def main():
     parser.add_argument("directory", type=Path, help="evidence directory")
     parser.add_argument("--record", type=Path, metavar="ROVER",
                         help="create a new directory using this native Rover executable")
+    parser.add_argument("--budget-fps", type=positive_fps, action="append", default=[],
+                        metavar="FPS", help="report frames over this target budget (repeatable)")
     args = parser.parse_args()
     try:
         if args.record:
             record(args.record, args.directory)
-        print(json.dumps(compare(args.directory), indent=2))
+        print(json.dumps(compare(args.directory, budgets=args.budget_fps), indent=2))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"comparison rejected: {error}")
 

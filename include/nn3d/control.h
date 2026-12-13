@@ -29,6 +29,12 @@ typedef struct {
     size_t jump;
 } control_actions_t;
 
+/* Full stick rates for control_look_frame, in radians per second. Zero disables an axis. */
+typedef struct {
+    float yaw_rad_s;
+    float pitch_rad_s;
+} control_pad_look_t;
+
 /* How strongly input moves the node. Look rates are radians per pixel. */
 typedef struct {
     float accel_mps2;
@@ -79,6 +85,7 @@ typedef struct {
     input_t *input;
     control_actions_t actions;
     control_tuning_t tuning;
+    control_pad_look_t pad_look;
 } control_cfg_t;
 
 /* body.slot is NN_NONE in kinematic mode. Physics mode drives a root body.
@@ -127,6 +134,11 @@ control_status_t control_look(control_t *control);
  * caller's angles. Initialize them to the node's authored pose and update them on resets.
  * Pass NULL to omit capture, as control_look does. */
 control_status_t control_look_capture(control_t *control, vec3_t *inout_euler_rad);
+
+/* As control_look_capture, with the analog contribution integrated over frame_s.
+ * Call this instead of control_look for mixed devices. A zero duration still applies
+ * mouse pixels. Negative and non-finite durations fail with CONTROL_ERR_ARG. */
+control_status_t control_look_frame(control_t *control, float frame_s, vec3_t *inout_euler_rad);
 
 /* Latches this frame's jump press for the next simulation step, so a
  * frame that runs no step cannot lose it. Call once per frame.

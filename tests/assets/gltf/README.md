@@ -19,9 +19,11 @@ python3 examples/rover/tools/gen_assets.py
 [make_fixtures.py](make_fixtures.py) generates three scenes.
 
 - [pair.gltf](pair.gltf) loads `pair.bin` and [four texels.png](four%20texels.png) by relative
-  path. Its mirrored UVs produce a left-handed tangent frame on the first primitive. The
+  path. Its mirrored UVs produce a right-handed tangent frame on the first primitive. The
   second primitive supplies its own tangents.
-- [triangle.gltf](../../fuzz/corpus/gltf/triangle.gltf) embeds its data in URIs.
+- [triangle.gltf](../../fuzz/corpus/gltf/triangle.gltf) embeds its data in URIs. Both
+  triangle fixtures use one PNG as base colour, emission, normal and packed material
+  data to exercise the two texture encodings.
 - [block.glb](block.glb) packages the [GPU occluder](../../gpu/assets/block.obj) and the
   same four texels in one file.
 
@@ -34,3 +36,7 @@ Run `python3 tests/assets/gltf/make_rig.py` from the repository root. Its child-
 uses weights that deliberately sum to 0.5 to test import normalization. Four rotation
 clips encode quarter turns with normalized signed and unsigned bytes and shorts. This fixture is
 for the importer test only and is expected to fail glTF's unit-weight validation.
+
+The same command builds [mapped.gltf](mapped.gltf), a normal-mapped square with U along
++Y. Each vertex blends the first and last of 60 joints. The upper edge gives the last
+joint more weight. Turning that joint rotates the tangent toward the side light.

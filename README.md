@@ -123,11 +123,25 @@ keeps the original rigid boom.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+## Moving sounds
+
+Load a WAV with `audio_sound_create` and build a request with
+`mixer_request(audio_sound_clip(sound))`. Set `positioned` and supply the source position,
+velocity and distance limits. Set `loop` for a continuous sound. Update the listener with
+`audio_set_listener` using the camera's world matrix and velocity in metres per second.
+
+On the game thread, pass a `uint64_t` handle to `audio_play(&handle, &request)`. On success
+you can call `audio_move(handle, position, velocity)` or `audio_stop(handle)` immediately.
+The [audio API](include/nn3d/audio.h) returns `AUDIO_ERR_VOICE` if the mixer rejected the
+request or the voice has ended. Use `audio_play(NULL, &request)` for a one-shot you can
+leave playing. Release the sound with `audio_sound_destroy` when done.
+
 ## Loading a glTF scene
 
-[gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque base
-colours and optional PNG or JPEG textures. Use `gltf_asset_create` for a local `.gltf` or
-`.glb` and its relative files. Use `gltf_asset_create_memory` for self-contained bytes.
+[gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque
+metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
+for a local `.gltf` or `.glb` and its relative files. Use `gltf_asset_create_memory`
+for self-contained bytes.
 Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA pixels with
 `gltf_asset_image`. For rendering, include [gltf_gpu.h](include/nn3d/gltf_gpu.h).
 
@@ -145,7 +159,12 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
-generates missing ones from UVs. Shading uses the base colour only. Morph targets, sparse
+generates missing ones from UVs, accounting for the top-first image origin. Read
+the frame from each vertex's `tangent` field. Each `gltf_mesh_t.maps` entry records an
+image index and its colour space. Maps require untransformed `TEXCOORD_0`.
+Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
+(blue) use linear data. Each image uploads once per encoding, even when several materials
+share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
 accessors, compressed geometry and KTX2 are unsupported.
 
 ### Animating a skin
@@ -175,12 +194,31 @@ influences together. The scene graph holds the object. The skeleton holds its jo
    `render_skin_t` per primitive to the render pass. Both color and shadow passes use
    these matrices. Omitting the palette draws the original geometry.
 
-The renderer reserves 16 vertex uniform vectors for transforms, the normal matrix, flags
-and headroom. Each joint uses four more vectors. On a minimum OpenGL ES 3.0 budget of 256
+The renderer reserves 16 vertex uniform vectors for the model, MVP, shadow and normal
+matrices and the skin enable flag. Each joint uses four more vectors. On a minimum OpenGL ES 3.0 budget of 256
 vectors this leaves 60 joints. Check `renderer.max_skin_joints` at runtime. A ceiling of 128
 limits the shader's uniform array on higher-capacity hardware. Larger submissions return
 `RENDER_ERR_LIMIT`. The culling sphere expands by the current palette's largest stretch
 and displacement, accounting for nonuniform scale and shear.
+
+For a [custom material](src/gfx/README.md#ggx-materials), start with
+`scene_material_default()` for a rough non-metal.
+
+## Instanced ground cover
+
+Use [scatter_generate](include/nn3d/scatter.h) to fill caller-owned instance and cell arrays.
+Set a seed, target density, minimum gap and scale range. Restrict placement by terrain height,
+the Y component of its normal and optional exclusion circles. Each cell bounds a contiguous
+range of samples, so adjacent visible cells can share one draw.
+
+Supply those arrays, the uploaded mesh, texture and material in a `render_batch_t`. Set
+`pass.batches` and `pass.batch_count` for each draw. The renderer borrows the arrays, culls
+cells and shrinks instances near `max_distance_m`. Set the distance to zero to disable that limit.
+
+For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
+Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
+in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
+[Rover example](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
 
 ## Recording and replaying input
 
@@ -208,6 +246,39 @@ IDs. The recording and playback games must agree on the action order and initial
   flags. Passing `NULL, 0` hashes just those body fields.
 
 The [headless replay test](tests/README.md#fixed-step-replay) shows a complete playback loop.
+
+## Lighting a view
+
+Keep local lights alive until `render_draw` returns. For example, to add a warm point and
+a downward spot to an existing view, set `local_lights` on its `render_pass_t`.
+
+```c
+light_t lights[] = {
+    {.type = LIGHT_POINT, .position = {0, 2, 0}, .color = {1, 0.7f, 0.4f},
+     .intensity = 3, .range_m = 8},
+    {.type = LIGHT_SPOT, .position = {2, 3, 0}, .direction = {0, -1, 0},
+     .color = {1, 1, 1}, .intensity = 6, .range_m = 9, .inner_rad = 0.3f, .outer_rad = 0.6f}
+};
+pass.local_lights = (light_list_t){.lights = lights, .count = sizeof(lights) / sizeof(lights[0])};
+```
+
+Positions are in world metres. Use linear RGB and relative intensity at one metre. A light
+falls off with inverse square distance, capped at 1 cm, and fades smoothly to zero at its
+range. At the exact emitter position, the light strikes along the surface normal.
+Spot angles are measured from the axis in radians. Only sunlight casts shadows.
+Each individually drawn mesh receives up to `LIGHTS_PER_DRAW` nearby lights. The renderer
+selects the lights closest to the mesh origin whose ranges overlap the draw queue's
+bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
+Equal distances keep list order. If more lights overlap a mesh, its selection can change
+abruptly as it moves. Large terrain meshes use their origin for the whole surface.
+Instanced batches receive sun, sky and fog only.
+Consecutive meshes in one view with the same ordered selection share a single
+uniform upload. A zero count selects a program without a local loop and skips light
+selection.
+
+GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
+points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
+contribute once per surface.
 
 ## Time of day
 
@@ -256,8 +327,9 @@ timestamps in tests.
    Draw a background with `render_draw_hud_rect`, then submit the text with `render_draw_hud_batch`.
 
 The overlay reports frame time in milliseconds, FPS from the mean, fixed steps, CPU time excluding
-present, the most recent GPU time, draw calls and triangles. The [GPU harness](tests/gpu/profile.c)
-shows a working client. Measurements never feed back into the fixed-step simulation.
+present, the most recent GPU time, draw calls, triangles, submitted instances and visible cells.
+The [GPU harness](tests/gpu/profile.c) shows a working client. Measurements never feed back into
+the fixed-step simulation.
 
 ## Web build
 

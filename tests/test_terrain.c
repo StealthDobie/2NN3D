@@ -144,6 +144,16 @@ static void test_terrain_mesh(void)
         test_check(test_near(cpu.vertices[0].px, -TERRAIN_TEST_CELL_M), "first vertex at -half");
         test_check(test_near(cpu.vertices[TERRAIN_TEST_PIXELS - 1].u, 1.0f), "last vertex u is 1");
         test_check(test_near(cpu.vertices[0].ny, 1.0f), "flat mesh normal is up");
+        test_check(cpu.vertices[0].tangent.x == 1 && cpu.vertices[0].tangent.w == -1,
+                   "flat mesh follows increasing U and V");
+    }
+    mesh_cpu_deinit(&cpu);
+    terrain.height_m[TERRAIN_TEST_CENTER + 1] = TERRAIN_TEST_PEAK_M;
+    if (test_check(terrain_build_mesh(&terrain, &cpu) == TERRAIN_OK, "sloped mesh")) {
+        mesh_tangent_t tangent = cpu.vertices[TERRAIN_TEST_CENTER].tangent;
+        vec3_t direction = vec_make(tangent.x, tangent.y, tangent.z);
+        test_check(test_near_vec(direction, vec_normalize(vec_make(1, 1, 0))) && tangent.w == -1,
+                   "terrain tangent rises with U and bitangent follows positive Z");
     }
     mesh_cpu_deinit(&cpu);
     terrain_deinit(&terrain);

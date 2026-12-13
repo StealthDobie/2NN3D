@@ -11,7 +11,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | Input | Action |
 | --- | --- |
 | W A S D or arrows | Drive, or fly in free camera |
-| Mouse | Look |
+| Mouse or right stick | Turn and tilt the chase boom, or look in free flight |
+| Left stick | Drive or fly |
+| South button | Tap for a short jump or hold for a high jump |
+| West or 9, East or 0 | Request a half-strength pulse, or stop it with zero scale |
+| Enter | Print a frame of input to the console |
 | Space | Tap for a short jump, hold for a high jump, or rise in free camera |
 | Left Ctrl | Descend in free camera |
 | C | Switch between chase camera and free flight, with a short audio cue |
@@ -23,6 +27,9 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
+| M | Toggle a metallic finish on the rover |
+| L | Toggle a warm point light and a cool spotlight over the starting lane |
+| G | Toggle grass and stones |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
@@ -52,6 +59,51 @@ at the same exposure. The next two views return to neutral exposure with ACES an
 four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
 with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
 unavailable. The next press restores the original view.
+
+Press **M** to see the metal finish. Orbit the camera to catch highlights on the
+raised edges of the blue panels. A normal map shapes those edges. A packed map
+alternates polished and rough metal and keeps the yellow stripe painted. Three
+amber bars use an emissive map and stay lit in shadow. Press **M** again to
+restore the original finish.
+
+## Physical controller checks
+
+Run Rover as above. For Chrome, build from the repository root with Emscripten.
+
+```sh
+emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web --parallel
+python3 -m http.server 3000 --bind 127.0.0.1 --directory build-web/examples/rover
+```
+
+Open [Rover](http://127.0.0.1:3000/rover.html), focus the canvas and press a controller
+button to expose it. Use one pad. Record the commit, OS, browser version, controller
+model and connection type with the terminal or DevTools output for each run.
+
+1. Hold left stick forward and right stick right. Press Enter and check that frame time
+   and both inputs are positive while driving and turning. Tilt the boom vertically,
+   then press C to try free look. Stick rates use up to 0.25 seconds per frame.
+2. Return to chase. Hold South and both sticks. Check that only one jump press is
+   logged. Unplug while holding them. With mouse and keyboard still, press Enter
+   twice. All axes, jump and pressed should be zero. The rover can coast to a stop.
+3. Centre the controls and reconnect. In Chrome refocus and tap a non-jump button
+   if needed. Sample again, then drive, look and press South once for one new edge.
+4. Press West for a 250 ms pulse, then East for zero scale. Repeat using 9 and 0 on a
+   pad without rumble. Try 9 while disconnected. Record both the reported result
+   and any vibration. Zero means submitted, -2 disconnected, -3 unsupported and
+   -4 submission failed. Chrome can deny a submitted request asynchronously.
+
+A contributor reported passing the wired Xbox controller checklist on macOS
+desktop and Chrome using the Rover test build from `c2ebf71`.
+
+| Physical run | Drive and look | Unplug, reconnect and jump | Vibration pulse and stop |
+| --- | --- | --- | --- |
+| Desktop | Pass | Pass | Pass |
+| Chrome | Pass | Pass | Pass |
+
+The physical run used one USB controller. The unsupported-device return was
+checked with a virtual SDL joystick and a simulated browser controller without
+a vibration actuator.
 
 ## Movement practice
 
@@ -108,8 +160,10 @@ wraps to linear. A visible pennant also responds to **F2**.
 
 The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
 fills. Press **F2** again while moving to crossfade into the other wind loop over
-a quarter second. **R** silences the wind until the next preview. The ambience volume
-follows the cloth independently of the camera sound.
+a quarter second. A higher flutter follows the tip of the windsock. Press **C** for
+free flight and circle the rover to hear it move between the speakers. Fly beyond
+24 m and back to hear it fade out and return. **R** stops the flutter and silences
+the wind until the next preview.
 
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
@@ -190,15 +244,29 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | `player` | X, Z in metres, then rotation quaternion X Y Z W |
 | `rock`, `crate`, `push-crate` | X, Z, positive scale, dynamic flag (0 or 1), then quaternion |
 | `step` | X, Z, width and height in metres for a stationary square platform |
-| `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x` or `mouse-y` |
+| `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x`, `mouse-y` or a pad source |
 | `edge` | Action and physical key name, for example `edge jump space` |
 
 A course needs one player, at least one prop, one axis and one edge. Quaternions are
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
+For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
+The right stick uses `pad-right-x` and `pad-right-y`. Triggers use `pad-left-trigger`
+and `pad-right-trigger`. Buttons use names such as `pad-south` or `pad-left-shoulder`
+in both `keys` pairs and `edge` records.
+
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
+
+## Grass preview
+
+Press **G** to scatter grass and small stones over the course. The first press uploads
+one tuft and reuses the existing box mesh with the rock texture. Spawn and prop positions
+stay clear. Walk close to see the grass tips bend in the wind while the opaque stones stay
+still. In free flight (**C**), back away to see both shrink and disappear by 24 metres.
+Press **G** again to hide them. The HUD totals submitted instances and visible cells
+across both batches. The **Y** preview takes precedence while both previews are active.
 
 ## Daylight
 
@@ -207,7 +275,7 @@ toward sunset and disappear at night. The HUD shows the hour between gust and
 shadow notices. One day lasts 48 seconds of frame time, with sunset at 12 seconds,
 midnight at 24 and sunrise at 36. **F7** still changes the output curve.
 
-With the **Y** preview active, the hour appears after the draw counters.
+With **G** or **Y** active, the hour appears after the preview counters.
 Press **H** again to restore the cube map. The clock and lighting affect only the view.
 
 ## Draw queue and mesh detail

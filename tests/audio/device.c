@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #ifndef __EMSCRIPTEN__
@@ -35,6 +36,8 @@ static const char DEVICE_PATH[] = "nn3d-mixer-test.wav";
 static audio_sound_t *device_sound;
 static uint64_t device_expected;
 static uint64_t device_finished;
+static uint64_t device_loop;
+static uint64_t device_distant;
 
 /* The browser test reads int flags for start/repeat and a signed result for poll. */
 /* Start two voices after conversion checks. Return zero on failure. */
@@ -61,6 +64,12 @@ static bool device_load_tone(void);
 /* Reject borrowed buffers or altered dimensions before any callback can consume them. */
 static bool device_test_views(void);
 
+/* Exercise immediate edits before the first callback on the browser main thread. */
+static bool device_queue_controls(void);
+
+/* Finish the silent controls once admission has run. Fail on any stale handle mismatch. */
+static int32_t device_poll_controls(audio_stats_t stats);
+
 #ifndef __EMSCRIPTEN__
 /* Yield while the native callback drains. Propagate a failed system sleep. */
 static bool device_wait(void);
@@ -79,13 +88,12 @@ int device_start(void)
     bool views = device_test_views();
     if (!views)
         return 0;
-    device_expected = 0;
-    return device_repeat();
+    return device_queue_controls() ? 1 : 0;
 }
 
 int device_repeat(void)
 {
-    if (!device_sound)
+    if (!device_sound || device_loop)
         return 0;
     for (size_t i = 0; i < DEVICE_PLAYS; ++i) {
         audio_status_t status = audio_sound_play(device_sound);
@@ -100,11 +108,15 @@ int device_repeat(void)
 
 int device_poll(void)
 {
-    if (!device_sound || !device_expected)
+    if (!device_sound)
         return DEVICE_FAILED;
     audio_stats_t stats = {0};
     audio_status_t status = audio_get_stats(&stats);
-    if (status != AUDIO_OK || stats.rejected)
+    if (status != AUDIO_OK)
+        return DEVICE_FAILED;
+    if (device_loop)
+        return device_poll_controls(stats);
+    if (!device_expected || stats.rejected != 1)
         return DEVICE_FAILED;
     if (stats.pending || stats.active || stats.started < device_expected)
         return DEVICE_WAIT;
@@ -128,6 +140,8 @@ void device_end(void)
     device_sound = NULL;
     device_finished = 0;
     device_expected = 0;
+    device_loop = 0;
+    device_distant = 0;
     assert(!device_sound);
 }
 
@@ -237,7 +251,8 @@ static bool device_test_views(void)
     assert(clip.frames > 0);
     mixer_request_t request = mixer_request(clip);
     ++request.clips[0].frames;
-    audio_status_t longer = audio_play(&request);
+    uint64_t handle = 1;
+    audio_status_t longer = audio_play(&handle, &request);
     request.clips[0] = clip;
     request.clips[0].stereo = true;
     audio_status_t channels = audio_crossfade(&request, 0);
@@ -245,14 +260,77 @@ static bool device_test_views(void)
     request.clips[0] = clip;
     request.clips[1] = (mixer_clip_t){.samples = other, .frames = 1};
     request.count = 2;
-    audio_status_t borrowed = audio_play(&request);
+    audio_status_t borrowed = audio_play(NULL, &request);
     audio_stats_t stats = {0};
     audio_status_t status = audio_get_stats(&stats);
     bool rejected = longer == AUDIO_ERR_ARG && channels == AUDIO_ERR_ARG &&
                     borrowed == AUDIO_ERR_ARG && status == AUDIO_OK;
-    bool untouched = !stats.pending && !stats.started && !stats.rendered_frames;
+    bool untouched = handle == 1 && !stats.pending && !stats.started && !stats.rendered_frames;
     if (!rejected || !untouched)
         return false;
     puts("PASS invalid device views rejected before opening playback");
     return true;
+}
+
+static bool device_queue_controls(void)
+{
+    assert(device_sound && !device_loop);
+    vec3_t zero = vec_zero();
+    audio_status_t missing = audio_stop(0);
+    audio_status_t invalid = audio_move(0, zero, zero);
+    if (missing != AUDIO_ERR_ARG || invalid != AUDIO_ERR_ARG)
+        return false;
+    mixer_request_t request = mixer_request(audio_sound_clip(device_sound));
+    request.loop = true;
+    request.gain = 0;
+    uint64_t flat = 0;
+    audio_status_t queued = audio_play(&flat, &request);
+    if (queued != AUDIO_OK || !flat)
+        return false;
+    audio_status_t fixed = audio_move(flat, zero, zero);
+    audio_status_t stopped = audio_stop(flat);
+    if (fixed != AUDIO_ERR_ARG || stopped != AUDIO_OK)
+        return false;
+    request.positioned = true;
+    request.source = (mixer_source_t){.reference_m = 1, .maximum_m = 1};
+#ifdef __EMSCRIPTEN__
+    /* The browser callback cannot run until we return. Only the queued move
+     * brings this loop into range before admission. Native callbacks run concurrently. */
+    request.source.position_m.y = 2;
+#endif
+    queued = audio_play(&device_loop, &request);
+    if (queued != AUDIO_OK || !device_loop || device_loop == flat)
+        return false;
+    audio_status_t stale = audio_stop(flat);
+    audio_status_t moved = audio_move(device_loop, vec_up(), zero);
+    invalid = audio_move(device_loop, vec_make(NAN, 0, 0), zero);
+    if (stale != AUDIO_ERR_VOICE || moved != AUDIO_OK || invalid != AUDIO_ERR_ARG)
+        return false;
+    request.source.position_m.y = 2;
+    queued = audio_play(&device_distant, &request);
+    return queued == AUDIO_OK && device_distant && device_distant != device_loop;
+}
+
+static int32_t device_poll_controls(audio_stats_t stats)
+{
+    assert(device_loop && device_distant);
+    if (stats.pending)
+        return DEVICE_WAIT;
+    if (stats.active != 1 || stats.rejected != 1)
+        return DEVICE_FAILED;
+    audio_status_t rejected = audio_stop(device_distant);
+    audio_status_t moved = audio_move(device_loop, vec_zero(), vec_up());
+    audio_status_t stopped = audio_stop(device_loop);
+    if (rejected != AUDIO_ERR_VOICE || moved != AUDIO_OK || stopped != AUDIO_OK)
+        return DEVICE_FAILED;
+    audio_status_t stale = audio_move(device_loop, vec_zero(), vec_zero());
+    audio_status_t again = audio_stop(device_loop);
+    audio_status_t status = audio_get_stats(&stats);
+    if (stale != AUDIO_ERR_VOICE || again != AUDIO_ERR_VOICE || status != AUDIO_OK || stats.active)
+        return DEVICE_FAILED;
+    device_loop = 0;
+    device_expected = stats.started;
+    puts("PASS queued, live, rejected and retired voice handles");
+    int started = device_repeat();
+    return started ? DEVICE_WAIT : DEVICE_FAILED;
 }

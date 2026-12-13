@@ -11,9 +11,8 @@
 enum { TEST_MS = 1000000, TEST_WINDOW = 100, TEST_OVERLAY_VERTS = 8192 };
 
 enum {
-    TEST_PERF_BASE_ROWS = 4,
+    TEST_PERF_BASE_ROWS = 5,
     TEST_PERF_SAMPLE_ROWS = TEST_PERF_BASE_ROWS + 1,
-    TEST_PERF_PARTIAL_CELLS = 255,
     TEST_PERF_HOLD = 2,
     TEST_PERF_INTERVAL_S = 3
 };
@@ -50,12 +49,15 @@ static void test_perf_scopes(void);
 /* Checks actual glyph geometry, including the missing GPU measurement and capacity rollback. */
 static void test_perf_overlay(void);
 
-/* Compare all six rows when frame timings and prediction share the overlay. */
+/* Compare all seven rows when frame timings and prediction share the overlay. */
 static void test_perf_all_rows(const perf_summary_t *summary, const char *const *rows,
                                size_t count);
 
 /* A later short row cannot turn an earlier overflow into a successful partial overlay. */
 static void test_perf_partial_overlay(void);
+
+/* A requested stage row must preserve a failure in the last base row. */
+static void test_perf_stage_overflow(void);
 
 /* Checks the optional prediction row across successive client and server samples. */
 static void test_perf_prediction(void);
@@ -85,6 +87,7 @@ void test_perf_run(void)
     test_perf_scopes();
     test_perf_overlay();
     test_perf_partial_overlay();
+    test_perf_stage_overflow();
     test_perf_prediction();
 }
 
@@ -163,27 +166,27 @@ static void test_perf_overlay(void)
                                          .scope_ns = { [PERF_PRESENT] = 9 * TEST_MS } } };
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build overlay");
     const char *missing[] = { "MEAN 0.00 P99 0.00 WORST 0.00 MS", "FPS 0.0  STEPS 0",
-                              "CPU 3.00 MS  GPU N/A", "DRAWS 0  TRIS 0" };
-    test_perf_rows(&batch, missing, 4);
+                              "CPU 3.00 MS  GPU N/A", "DRAWS 0  TRIS 0",
+                              "INSTANCES 0  CELLS 0" };
+    test_perf_rows(&batch, missing, TEST_PERF_BASE_ROWS);
     stats.mean_ns = 8 * TEST_MS;
     stats.p99_ns = 12 * TEST_MS;
     stats.worst_ns = 12 * TEST_MS;
     stats.latest.fixed_steps = 1;
     stats.latest.render = (perf_render_t){ .gpu_available = true, .gpu_ns = TEST_MS / 2,
-                                           .draw_calls = 5, .triangles = 49 };
+                                           .draw_calls = 5, .triangles = 49,
+                                           .instances_drawn = 20736, .cells_visible = 36 };
     batch.count = 0;
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build timed overlay");
     const char *timed[] = { "MEAN 8.00 P99 12.00 WORST 12.00 MS", "FPS 125.0  STEPS 1",
-                            "CPU 3.00 MS  GPU 0.50 MS", "DRAWS 5  TRIS 49" };
-    test_perf_rows(&batch, timed, 4);
+                            "CPU 3.00 MS  GPU 0.50 MS", "DRAWS 5  TRIS 49",
+                            "INSTANCES 20736  CELLS 36" };
+    test_perf_rows(&batch, timed, TEST_PERF_BASE_ROWS);
     stats.latest.render.stages_requested = true;
-    stats.latest.render.stages[PERF_BLOOM] = (perf_stage_t){
-        .ns = TEST_MS, .available = true
-    };
-    stats.latest.render.stages[PERF_OUTPUT] = (perf_stage_t){
-        .ns = TEST_MS / 4, .available = true
-    };
-    const char *groups[] = {timed[0], timed[1], timed[2], timed[3],
+    perf_stage_t *stages = stats.latest.render.stages;
+    stages[PERF_BLOOM] = (perf_stage_t){.ns = TEST_MS, .available = true};
+    stages[PERF_OUTPUT] = (perf_stage_t){.ns = TEST_MS / 4, .available = true};
+    const char *groups[] = {timed[0], timed[1], timed[2], timed[3], timed[4],
                             "BLOOM 1.00 OUT 0.25 FX N/A MS"};
     batch.count = 0;
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build stage overlay");
@@ -227,8 +230,7 @@ static void test_perf_all_rows(const perf_summary_t *summary, const char *const 
 
 static void test_perf_partial_overlay(void)
 {
-    /* A long tail and a high frame rate overflow the first three rows. Their labels
-     * still leave room for the short draw counts if the loop keeps going. */
+    /* Size the batch for the short counts, including the final instance row. */
     perf_summary_t stats = {
         .mean_ns = 1, .p99_ns = TEST_PERF_LONG_FRAME_NS,
         .latest = {
@@ -236,13 +238,42 @@ static void test_perf_partial_overlay(void)
         }
     };
     hud_batch_t batch = {
-        .vertices = test_perf_vertices, .count = 1,
-        .capacity = 1 + TEST_PERF_PARTIAL_CELLS * HUD_RECT_VERTICES
+        .vertices = test_perf_vertices, .count = 1, .capacity = TEST_OVERLAY_VERTS
     };
     hud_text_style_t style = {.pixel_size = 1};
     perf_status_t status = perf_build_overlay(&batch, &stats, style);
+    if (!test_check(status == PERF_OK, "measure the complete overlay"))
+        return;
+    batch.capacity = batch.count;
+    batch.count = 1;
+    /* The long triangle count fails, but the following row would still fit if retried. */
+    stats.latest.render.triangles = UINT64_MAX;
+    status = perf_build_overlay(&batch, &stats, style);
     test_check(status == PERF_ERR_CAPACITY && batch.count == 1,
                "first failed overlay row stops shorter later rows");
+}
+
+static void test_perf_stage_overflow(void)
+{
+    /* Reserve the full stage row, then grow just the last number of the base overlay. */
+    perf_summary_t stats = {.latest.render.stages_requested = true};
+    hud_batch_t batch = {
+        .vertices = test_perf_vertices, .count = 1, .capacity = TEST_OVERLAY_VERTS
+    };
+    hud_text_style_t style = {.pixel_size = 1};
+    perf_status_t status = perf_build_overlay(&batch, &stats, style);
+    if (!test_check(status == PERF_OK, "measure overlay including stage row"))
+        return;
+    batch.capacity = batch.count;
+    batch.count = 1;
+    stats.latest.render.cells_visible = UINT64_MAX;
+    stats.latest.render.stages_requested = false;
+    status = perf_build_overlay(&batch, &stats, style);
+    test_check(status == PERF_ERR_CAPACITY && batch.count == 1, "long cell count alone overflows");
+    stats.latest.render.stages_requested = true;
+    status = perf_build_overlay(&batch, &stats, style);
+    test_check(status == PERF_ERR_CAPACITY && batch.count == 1,
+               "a stage row that fits cannot mask a failed base row");
 }
 
 static void test_perf_prediction(void)
@@ -262,7 +293,7 @@ static void test_perf_sample_rows(test_perf_prediction_t *fixture, const char *l
 {
     const char *rows[TEST_PERF_SAMPLE_ROWS] = {
         "MEAN 0.00 P99 0.00 WORST 0.00 MS", "FPS 0.0  STEPS 0",
-        "CPU 0.00 MS  GPU N/A", "DRAWS 0  TRIS 0", last
+        "CPU 0.00 MS  GPU N/A", "DRAWS 0  TRIS 0", "INSTANCES 0  CELLS 0", last
     };
     hud_batch_t *batch = &fixture->batch;
     const prediction_stats_t *sample = last ? &fixture->sample : NULL;
