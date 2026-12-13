@@ -134,6 +134,8 @@ typedef struct {
     texture_t crate_slats;
     texture_t rock_tex;
     texture_t terrain_tex;
+    texture_t terrain_normal;
+    texture_t terrain_packed;
     size_t terrain_node;
     pennant_t pennant;
     windsock_t windsock;

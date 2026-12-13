@@ -9,7 +9,9 @@ file(GLOB neon_assets CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon
 set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS ${neon_assets})
 set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/pennant.gltf"
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon/road.pack"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon/hero.glb")
 
 # The rover loads assets/ from the directory it runs in.
 option(NN3D_ROVER_TERRAIN_DETAIL "Use the detailed practice terrain in Rover" OFF)
@@ -29,13 +31,18 @@ if(EMSCRIPTEN)
     if(NN3D_ROVER_SPLIT_ASSETS)
         set(web_pack "${CMAKE_CURRENT_SOURCE_DIR}/web_asset_pack.js")
         set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_pack}")
-        target_link_options(rover PRIVATE "--pre-js=${web_pack}" "--exclude-file=*terrain.pack")
+        target_link_options(rover PRIVATE "--pre-js=${web_pack}"
+            "--exclude-file=*terrain.pack" "--exclude-file=*road.pack")
         add_custom_command(TARGET rover POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory
                 "$<TARGET_FILE_DIR:rover>/assets/textures"
+                "$<TARGET_FILE_DIR:rover>/assets/neon"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack"
                 "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon/road.pack"
+                "$<TARGET_FILE_DIR:rover>/assets/neon/road.pack"
             VERBATIM)
     endif()
     if(NOT NN3D_ROVER_TERRAIN_DETAIL)

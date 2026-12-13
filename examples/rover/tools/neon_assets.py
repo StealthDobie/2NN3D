@@ -1,21 +1,27 @@
-"""Build the original Neon Switchback route and vehicle assets."""
+"""Build the original Neon Switchback architecture and route assets."""
 
 import json
 import math
 from pathlib import Path
 import struct
 
-from gen_assets import add_face, write_bmp, write_obj
+from gen_assets import write_bmp
 
 OUT = Path(__file__).resolve().parents[1] / "assets" / "neon"
 
 # GLB material colors are linear. Base colors also carry the accents on simple renderers.
 PALETTE = {
-    "concrete": ((.09, .12, .17), 0, .92, None),
+    "concrete": ((.59, .66, .76), 0, .92, None),
     "steel": ((.14, .19, .25), .67, .39, None),
-    "black": ((.025, .038, .055), 0, .8, None),
+    "black": ((.016, .022, .036), .15, .72, None),
+    "glass": ((.035, .061, .084), .24, .19, None),
+    "stone": ((.91, .82, .72), 0, .93, None),
+    "brick": ((.78, .53, .38), 0, .95, None),
     "cyan": ((.12, .88, .95), 0, .32, (.12, .88, .95)),
-    "gold": ((.94, .59, .11), 0, .34, (.94, .59, .11)),
+    "gold": ((1, .50, .19), 0, .34, (.82, .34, .09)),
+    "inside": ((.66, .32, .13), 0, .86, (.075, .025, .009)),
+    "plaster": ((.88, .73, .56), 0, .86, None),
+    "white": ((.80, .73, .59), 0, .81, None),
     "rose": ((.94, .16, .45), 0, .32, (.94, .16, .45)),
 }
 
@@ -25,11 +31,13 @@ NORMALS = ((0, 0, -1), (0, 0, 1), (0, -1, 0),
            (0, 1, 0), (-1, 0, 0), (1, 0, 0))
 
 
-def corners(center, size):
+def corners(center, size, roll=0):
     """Return the box corners in the order expected by FACES."""
     x, y, z = center
     a, b, c = (v / 2 for v in size)
-    return [(x + i * a, y + j * b, z + k * c) for i, j, k in
+    cos_roll, sin_roll = math.cos(roll), math.sin(roll)
+    return [(x + i*a*cos_roll - j*b*sin_roll,
+             y + i*a*sin_roll + j*b*cos_roll, z + k*c) for i, j, k in
             [(-1,-1,-1), (1,-1,-1), (1,1,-1), (-1,1,-1),
              (-1,-1,1), (1,-1,1), (1,1,1), (-1,1,1)]]
 
@@ -59,23 +67,59 @@ def export(name, boxes):
         doc["accessors"].append(entry)
         return len(doc["accessors"]) - 1
 
+    def texture(uri):
+        images = doc.setdefault("images", [])
+        textures = doc.setdefault("textures", [])
+        for slot, image in enumerate(images):
+            if image["uri"] == uri:
+                return slot
+        index = len(images)
+        images.append({"uri": uri})
+        textures.append({"source": index})
+        return index
+
+    def plaster_maps(material):
+        maps = [(kind, OUT / (f"concrete-{kind}." + ("png" if kind == "arm" else "jpg"))) for kind in ("base", "normal", "arm")]
+        if not all(path.is_file() for _, path in maps):
+            return
+        base, normal, data = (texture(path.name) for _, path in maps)
+        pbr = material["pbrMetallicRoughness"]
+        pbr["baseColorTexture"] = {"index": base}
+        pbr["metallicRoughnessTexture"] = {"index": data}
+        pbr["roughnessFactor"] = 1
+        material["normalTexture"] = {"index": normal, "scale": .64}
+        material["occlusionTexture"] = {"index": data, "strength": .6}
+
+    def tiled_uv(vertex, axis):
+        u, v = (vertex[2], vertex[1]) if axis == 0 else (
+            (vertex[0], vertex[2]) if axis == 1 else (vertex[0], vertex[1]))
+        return (u / 2.1, -v / 2.1)
+
     for color in PALETTE:
-        group = [(p, s) for p, s, key in boxes if key == color]
+        group = [(p, s, r) for p, s, key, r in boxes if key == color]
         if not group:
             continue
-        positions, normals, triangles = [], [], []
-        for point, size in group:
-            vertices = corners(point, size)
+        positions, normals, triangles, uvs = [], [], [], []
+        for point, size, roll in group:
+            vertices = corners(point, size, roll)
             for face, normal in zip(FACES, NORMALS):
                 start = len(positions)
                 positions.extend(vertices[i] for i in face)
-                normals.extend([normal] * len(face))
+                nx, ny, nz = normal
+                cos_roll, sin_roll = math.cos(roll), math.sin(roll)
+                normals.extend([(nx*cos_roll - ny*sin_roll,
+                                 nx*sin_roll + ny*cos_roll, nz)] * len(face))
+                axis = next(i for i, value in enumerate(normal) if value)
+                uvs.extend(tiled_uv(vertices[i], axis) for i in face)
                 triangles.extend((start + i,) for i in (0, 1, 2, 0, 2, 3))
         attrs = {"POSITION": attribute(positions, "<3f", "VEC3", 5126),
                  "NORMAL": attribute(normals, "<3f", "VEC3", 5126)}
         base, metal, rough, emission = PALETTE[color]
         material = {"name": color, "pbrMetallicRoughness": {
             "baseColorFactor": [*base, 1], "metallicFactor": metal, "roughnessFactor": rough}}
+        if color in ("concrete", "stone", "brick", "plaster"):
+            attrs["TEXCOORD_0"] = attribute(uvs, "<2f", "VEC2", 5126)
+            plaster_maps(material)
         if emission:
             material["emissiveFactor"] = emission
         doc["meshes"][0]["primitives"].append({
@@ -92,134 +136,201 @@ def export(name, boxes):
     (OUT / f"{name}.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(content)) + content)
 
 
-def portal(box, z, width, height, depth, light):
-    for x in (-width / 2, width / 2):
-        box(x, 1 + height / 2, z, .32, height, depth, "steel")
-        box(x * .96, 1 + height / 2, z + depth / 2, .085, height * .83, .045, light)
-    box(0, 1 + height, z, width + .34, .32, depth, "steel")
-    box(0, 1 + height, z + depth / 2, width - .5, .066, .055, light)
+GLYPHS = {
+    "A": ("010","101","111","101","101"),
+    "E": ("111","100","110","100","111"),
+    "L": ("100","100","100","100","111"),
+    "O": ("111","101","101","101","111"),
+    "P": ("110","101","110","100","100"),
+    "R": ("110","101","110","101","101"),
+    "T": ("111","010","010","010","010"),
+    "U": ("101","101","101","101","111"),
+    "V": ("101","101","101","101","010"),
+    "Y": ("101","101","010","010","010"),
+}
+
+
+def letters(box, label, x, y, z, unit, color):
+    board_width = unit * (4 * len(label) + 1)
+    box(x, y, z, board_width, unit * 7, .19, "black")
+    for letter, glyph in enumerate(label):
+        for row, band in enumerate(GLYPHS[glyph]):
+            for col, bit in enumerate(band):
+                if bit == "1":
+                    offset = (4 * letter + col + 1.5) * unit - board_width / 2
+                    box(x + offset, y + (2-row)*unit, z+.111, unit*.87, unit*.87, .05, color)
+
+
+def building(box, side, z, depth, height, width, skin, bays, floors, hero=False):
+    # Wall is inset from the driving surface. The ground floor is set deeper
+    # than its piers and overhang for readable storefront recesses.
+    x = side * (6.55 + width/2)
+    edge = side * 6.38
+    base = 3.4 if hero else 1
+    box(x, (1 + height + base) / 2, z, width, 1 + height - base, depth, skin)
+    if hero:
+        box(x+side*.89, 2.16, z, width-1.68, 2.32, depth, "black")
+        box(edge+side*.71, 1.071, z, 2.09, .14, depth, "plaster")
+    box(x, 1 + height, z, width+.28, .22, depth+.38, "black")
+    box(x + side*.45, 2 + height, z-.7, width*.64, 1.8, depth*.62, "concrete")
+    step = depth/bays
+    for i in range(bays):
+        axis = z - depth/2 + (i+.5)*step
+        tone = "gold" if (i + floors + int(z)) % 4 != 0 else "glass"
+        if hero:
+            storefront(box, side, edge, axis, step, i, skin)
+        else:
+            box(edge, 2.18, axis, .16, 2.05, step*.81, "black")
+            box(edge-side*.101, 2.25, axis, .06, 1.48, step*.68, tone)
+        box(edge-side*.143, 2.25, axis, .045, 1.55, .065, "steel")
+        box(edge-side*.14, 2.84, axis, .08, .07, step*.78, "steel")
+        pier = axis-step*.5
+        box(edge, 2.25, pier, .45, 2.5, .29, skin)
+        for floor in range(floors):
+            y = 4.65 + floor*2.47
+            shade = "gold" if (floor + 3*i + int(z)) % 7 == 0 else "glass"
+            box(edge+side*.039, y, axis, .078, 1.63, step*.87, "black")
+            box(edge-side*.035, y, axis, .07, 1.42, step*.73, shade)
+            box(edge-side*.084, y, axis, .047, 1.45, .075, "steel")
+            box(edge-side*.09, y-.52, axis, .055, .075, step*.80, "steel")
+    box(edge-side*.51, 3.64, z, 1.29, .17, depth+.08, "steel")
+    if hero:
+        for i in range(bays):
+            axis = z-depth/2+(i+.5)*step
+            box(edge-side*.92, 3.53, axis, .48, .051, step*.44, "gold")
+            box(edge-side*.93, 3.74, axis, .53, .095, step*.83, skin)
+    else:
+        box(edge-side*1.13, 3.59, z, .12, .065, depth*.96, "inside")
+    for floor in range(floors):
+        y = 3.74+floor*2.47
+        box(edge+side*.13, y, z, .44, .11, depth, skin)
+
+
+def storefront(box, side, edge, axis, step, slot, skin):
+    # Real recessed bay walls, dark displays, and warm practical fixtures.
+    back = edge + side * 1.16
+    box(back, 2.23, axis, .08, 2.20, step*.91, "inside" if slot % 3 else "black")
+    for k in (-.47,.47):
+        box(edge+side*.48, 2.23, axis+step*k, 1.28, 2.2, .10, skin)
+    box(edge+side*.34, 3.22, axis, 1.45, .12, step*.90, "plaster")
+    if slot == 2:
+        box(edge+side*.45, 2.18, axis, .13, 2.07, step*.69, "glass")
+        box(edge+side*.36, 2.18, axis, .065, 2.11, .045, "steel")
+        for k in (-.12,.12):
+            box(edge+side*.30, 2.1, axis+k, .085, .23, .032, "white")
+        return
+    box(edge+side*.68, 2.33, axis, .092, 1.65, step*.62, "plaster")
+    for offset in (-.38, .18):
+        box(edge+side*.73, 2.3+offset, axis, .53, .048, step*.70, "black")
+    box(edge+side*.18, 1.8, axis, .35, .17, step*.55, "plaster")
+    for k in (-.25,.04,.28):
+        height = .34 + .13 * (1+math.cos(k*13+slot))
+        box(edge+side*.25, 1.87+height/2, axis+step*k, .21, height, .22, "black")
+    box(edge+side*.41, 3.1, axis, .34, .044, step*.85, "gold")
+
+
+def lamppost(box, side, z):
+    x = side*5.24
+    box(x, 1.13, z, .31, .23, .34, "stone")
+    box(x, 3.05, z, .125, 4.25, .12, "steel")
+    box(x-side*.65, 5.13, z, 1.44, .095, .11, "steel")
+    box(x-side*1.42, 5.02, z, .5, .13, .35, "black")
+    box(x-side*1.42, 4.94, z, .41, .04, .26, "gold")
 
 
 def arrival(box):
-    for z in (22, 19, 16):
-        portal(box, z, 9.6, 4.5 + (22 - z) * .08, .52, "cyan")
-    for side in (-1, 1):
-        x = side * 8.5
-        box(x, 3.4, 20, 4.5, 4.8, 10, "concrete")
-        box(x, 5.95, 20, 4.9, .32, 10.4, "steel")
-        inner = x - side * 2.26
-        box(inner, 2.25, 20, .11, 2.2, 9.3, "black")
-        box(inner - side * .43, 3.4, 20, .95, .18, 9.6, "steel")
-        box(inner - side * .9, 3.34, 20, .065, .056, 9.2, "cyan")
-        for z in (16, 18, 20, 22, 24):
-            box(inner - side * .075, 2.3, z, .070, 1.55, 1.44, "steel")
-            box(inner - side * .12, 2.3, z, .042, .22, 1.22, "cyan")
-            box(inner - side * .10, 4.75, z, .065, 1.08, .21, "black")
-        box(x, 6.86, 16 if side > 0 else 23, 3.25, 1.5, 3.1, "black")
+    building(box, -1, 21, 10.65, 10.3, 5.2, "brick", 5, 3, hero=True)
+    building(box, 1, 18.5, 12.4, 7.8, 5.7, "stone", 6, 2, hero=True)
+    for x,z in ((-5.41,23.4), (5.68,21), (5.53,15.8)):
+        box(x, 1.22, z, .75, .31, 1.12, "concrete")
+        box(x, 1.39, z, .79, .08, 1.15, "steel")
+        box(x, 1.464, z, .67, .065, 1.02, "black")
+    box(-5.19, 1.37, 19.65, .54, .46, 1.88, "stone")
+    box(-5.19, 1.62, 19.65, .57, .077, 1.91, "inside")
+    lamppost(box, -1, 20)
+    lamppost(box, 1, 14)
+    box(-5.4, 2.85, 17.7, .11, 3.7, .11, "steel")
+    letters(box, "VAULT", -5.4, 4.57, 17.7, .105, "gold")
+    box(5.45, 2.61, 13.3, .07, 3.2, .10, "steel")
+    letters(box, "LOVE", 5.45, 4.21, 13.3, .11, "cyan")
 
 
 def relay(box):
-    for side in (-1, 1):
-        for i in range(3):
-            x, z = side * (9 + i * 1.85), 5 - i * 6
-            h = 6 + i * 2.3 + (side + 1) * .45
-            box(x, 1 + h / 2, z, 4.6, h, 4, "concrete")
-            box(x, 1 + h + .12, z, 4.84, .25, 4.24, "black")
-            for stripe in range(3):
-                y = 2.7 + stripe * 1.35
-                box(x - side * 2.32, y, z, .075, .96, 3.8, "black")
-                box(x - side * 2.38, y + .19, z, .045, .13, 3.45, "gold")
-            box(x - side * 2.45, 1.1 + h / 2, z + 1.96, .16, h, .16, "steel")
-            for offset in (-.55,.55):
-                box(x + offset, 1.23 + h, z, .15, .42, 2.9, "steel")
-    portal(box, -1, 11.3, 7.1, .38, "gold")
+    building(box, -1, 9, 9.6, 12.8, 5.1, "concrete", 4, 4)
+    building(box, 1, 4, 14.2, 13.8, 7.8, "brick", 5, 4)
+    building(box, -1, -2.5, 11, 8.8, 6.2, "stone", 5, 2)
+    lamppost(box, 1, 6)
+    lamppost(box, -1, -3.5)
+    box(5.45, 2.83, -5.5, .1, 3.6, .105, "steel")
+    letters(box, "RELAY", 5.45, 4.54, -5.5, .108, "rose")
+    # Elevated pedestrian connection leaves the street open.
+    box(0, 7.45, -6, 14, .38, 2.16, "steel")
+    box(0, 8.96, -6, 14, .27, 2.3, "concrete")
+    for i in range(-5, 6):
+        box(i * 1.19, 8.12, -4.96, .065, 1.25, .11, "steel")
+    box(0, 8.14, -5.06, 13.95, 1.21, .065, "glass")
 
 
 def terminal(box):
-    for z in (-13, -18, -23):
-        portal(box, z, 10.4, 4.9, .68, "rose")
-    for x in (-8.4, 8.4):
-        box(x, 4.2, -23, 4.6, 6.4, 9.8, "steel")
-        box(x, 7.45, -23, 4.04, .16, 9, "rose")
-    box(0, 7.4, -25.5, 12.4, .52, .6, "steel")
-    box(0, 7.4, -25.1, 10.3, .075, .1, "rose")
-    for x in (-8.5, 8.5):
-        inward = x - math.copysign(2.37, x)
-        for z in (-26,-24,-22,-20):
-            box(inward, 5.12, z, .07, 2.6, .13, "rose")
-        box(inward * .82, 3.91, -24.5, 1.88, .21, 7.4, "steel")
+    building(box, -1, -17.7, 17, 9.5, 7, "brick", 7, 3)
+    building(box, 1, -17, 21.3, 10.5, 8, "concrete", 7, 3)
+    lamppost(box, 1, -13)
+    lamppost(box, -1, -23)
+    box(0, 4.1, -29, 24, 6.4, .75, "concrete")
+    box(0, 7.45, -29, 24.3, .25, 1.1, "steel")
+    box(0, 2.76, -28.61, 8, 3.4, .09, "black")
+    for x in (-3.7,-1.85,0,1.85,3.7):
+        box(x, 2.76, -28.54, .085, 3.36, .07, "steel")
+    letters(box, "PORT", 0, 5.34, -28.47, .22, "rose")
+    port_gantry(box)
+
+
+def port_gantry(box):
+    # Tall harbor crane behind the lower terminal roof. Legs taper toward a
+    # suspended machinery room, with gaps left clear against the night sky.
+    z = -36
+    for side in (-1, 1):
+        x = side * 6.8
+        box(x, 8.9, z, .76, 15.8, 1.1, "steel", side * .20)
+        box(x-2.35*side, 10.04, z, .30, 12.8, .95, "steel", -side * .32)
+        box(x, 10, z+.57, .38, .28, .035, "gold")
+    box(0, 16.7, z, 16.3, .88, 1.42, "steel")
+    box(-3.75, 17.44, z, 4.3, .70, 1.32, "black")
+    box(-3.75, 17.33, z+.70, 3.9, .13, .095, "rose")
+    box(0, 16.32, z+.75, 15.1, .083, .10, "gold")
+    box(2.6, 14.17, z, .08, 3.65, .07, "steel")
+    box(2.6, 12.31, z, 1.3, .58, 1.09, "black")
+    box(2.6, 12.34, z+.57, 1.08, .12, .105, "rose")
+    for row, span in enumerate((11.1, 8.7, 5.3)):
+        for side in (-1, 1):
+            x = side * (8 + row * .6)
+            box(x, 2.2 + row*2.08, -39+row, span, 2.04, 2.2,
+                "concrete" if row % 2 else "brick")
+
 
 
 def road(box):
     for side in (-1, 1):
-        box(side * 5.37, 1.01, 0, 1.55, .065, 56, "black")
-        x = side * 4.52
-        box(x, 1.035, 0, .095, .052, 56, "steel")
-        for z in range(-26, 28, 4):
-            tint = "rose" if z < -8 else ("cyan" if z > 10 else "gold")
-            box(x, 1.068, z, .12, .03, 1.05, tint)
-    for z in range(-26, 28, 4):
-        box(0, 1.026, z, .075, .03, 1.55, "steel")
-    for z in (-27, -11, 13):
-        for x in (-2.8,-1.4,0,1.4,2.8):
-            box(x, 1.016, z, .96, .01, .17, "steel")
-
-
-def terrain_color(x, y, width, height):
-    """Damp asphalt with fine aggregate, broad tire sheen and a dark shoulder."""
-    u = (x + .5) / width
-    v = (y + .5) / height
-    seed = ((x * 912931) ^ (y * 1597334677)) & 0xFFFFFFFF
-    grain = ((seed * 747796405 + 2891336453) >> 23) & 15
-    lane = max(0, 1 - abs(u - .5) * 8)
-    band = int(9 * lane + 4 * (1 - abs(v - .48)))
-    value = 22 + grain + band
-    return (value - 4, value, value + 7)
-
-
-
-CAR_PALETTE = ((24, 77, 104), (48, 121, 152), (13, 25, 38), (18, 23, 31),
-               (144, 226, 244), (239, 53, 105), (93, 112, 128))
-
-
-def car_mesh():
-    """An original tapered coupe. -Z is forward and the tires touch the hull floor."""
-    vertices, triangles = [], []
-
-    def face(points, color):
-        a = [b - c for b, c in zip(points[1], points[0])]
-        b = [b - c for b, c in zip(points[2], points[0])]
-        n = [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]]
-        mag = math.sqrt(sum(value * value for value in n))
-        uv = ((color + .5) / len(CAR_PALETTE), .5)
-        add_face(vertices, triangles, points, tuple(value / mag for value in n), [uv] * 4)
-
-    def body(width, y, z, taper, color):
-        rims = []
-        for w, level, end in zip(width, y, z):
-            rims.append([(-w, level, end[0]), (w, level, end[0]),
-                         (w * taper, level, end[1]), (-w * taper, level, end[1])])
-        lo, hi = rims
-        face(lo, color[0])
-        face(hi[::-1], color[1])
-        for i, j in ((0,1), (1,2), (2,3), (3,0)):
-            face([lo[j], lo[i], hi[i], hi[j]], color[2 + i])
-
-    def block(center, size, color):
-        verts = corners(center, size)
-        for quad in FACES:
-            face([verts[i] for i in quad], color)
-
-    body((.40,.46), (-.39,-.079), ((-.81,.68),(-.96,.75)), .94, (3,1,0,0,0,0))
-    body((.374,.255), (-.08,.235), ((-.59,.65),(-.20,.26)), .95, (3,0,2,2,2,2))
-    block((0,.256,.51), (.67,.045,.23), 0)
+        box(side*5.53, 1.04, 0, 1.94, .12, 58, "stone")
+        box(side*4.53, 1.041, 0, .13, .134, 58, "steel")
+        for z in range(-26, 28, 6):
+            box(side*5.63, 1.108, z, .52, .023, .21, "glass")
+        for z in range(-25, 28, 3):
+            box(side*4.37, 1.009, z, .064, .047, 1.15, "white")
+    for z in range(-26, 28, 5):
+        box(0, 1.009, z, .075, .044, 1.95, "white")
     for side in (-1, 1):
-        block((side*.30,-.145,-.932), (.22,.057,.051), 4)
-        block((side*.266,-.155,.755), (.24,.07,.043), 5)
-        for z in (-.55,.46):
-            block((side*.392,-.426,z), (.22,.24,.35), 3)
-            block((side*.508,-.426,z), (.024,.12,.18), 6)
-    return vertices, triangles
+        for z in (-21,-14,-2,9,19,24):
+            x = side*4.22
+            box(x, 1.009, z, .27, .043, .46, "black")
+            for i in range(4):
+                box(x, 1.035, z + (i - 1.5)*.093, .231, .014, .022, "steel")
+    for x,z in ((1.57, 21.2),(-2.45,10.2),(2.15,-7.1),(-.68,-19)):
+        box(x, 1.009, z, .44, .039, .44, "black")
+        box(x, 1.031, z, .31, .012, .31, "steel")
+    for z in (-24, -11, 12):
+        for x in (-3.55,-2.54,-1.53,-.52,.49,1.50,2.51,3.52):
+            box(x, 1.01, z, .68, .043, 1.31, "white")
 
 
 def main():
@@ -227,16 +338,13 @@ def main():
     objects = []
     for builder in (road, arrival, relay, terminal):
         boxes = []
-        builder(lambda x, y, z, a, b, c, key: boxes.append(((x,y,z), (a,b,c), key)))
+        builder(lambda x, y, z, a, b, c, key, roll=0:
+                boxes.append(((x,y,z), (a,b,c), key, roll)))
         export(builder.__name__, boxes)
         objects.append({"model": f"neon/{builder.__name__}.glb", "position": [0, 0, 0]})
     world = {"version": 1, "objects": objects}
     (OUT / "world.json").write_text(json.dumps(world, indent=2) + "\n", encoding="ascii")
     write_bmp(OUT / "height.bmp", 65, 65, lambda *_: (42, 42, 42))
-    write_bmp(OUT / "asphalt.bmp", 128, 128, terrain_color)
-    write_obj(OUT / "coupe.obj", *car_mesh())
-    write_bmp(OUT / "coupe.bmp", 16 * len(CAR_PALETTE), 16,
-              lambda x, *_: CAR_PALETTE[x // 16])
     course = (OUT.parent / "course.txt").read_text(encoding="ascii")
     bindings = [line for line in course.splitlines() if line.startswith(("axis ", "edge "))]
     lines = ["player 0 25 0 0 0 1", "crate 6 -5 1 1 0 0 0 1", "", *bindings]

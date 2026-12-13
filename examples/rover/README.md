@@ -356,18 +356,27 @@ checked frame, append a PPM path, for example `rover --rewind --self-test replay
 
 ## Neon Switchback
 
-Launch the optional solo night drive with `./build/examples/rover/rover --neon`
-or add `?neon=1` to the browser build's URL. Drive through the cyan Arrival
-gates, past the amber Relay towers and through the rose Terminal arches.
-Use **C** to scout in free flight and **R** to return to the start. **F8**
-cycles bloom and the rain overlay. The rain overlay works on the 8-bit path,
-where bloom depends on floating-point render target support.
+Launch the solo night drive with the desktop or browser build.
 
-The route uses four static meshes from [the world manifest](assets/neon/world.json)
-with geometry batched by material. The game still uses its existing vehicle
-controller and a flat collision surface. The architecture beyond the street edge
-is scenic geometry. The wet-looking asphalt art uses no reflection pass.
+```sh
+./build/examples/rover/rover --neon --quality=auto120
+```
 
-The route art and coupe are original procedural meshes. Rebuild them with
-`python3 -B examples/rover/tools/neon_assets.py`. The generator has no external
-dependencies and keeps the route separate from the default Rover course.
+For Chrome, open Rover with `?neon=1&quality=auto120`. W, A, S and D drive.
+C changes the camera, R resets, L toggles the street lamps, and F8 changes bloom
+and rain. Set `--quality=auto60` or `?quality=auto60` to select the 60 FPS budget.
+
+[The JSON manifest](assets/neon/world.json) places four architecture and road assets.
+The coupe uses the existing player physics on a flat collision surface. Street
+fixtures beyond the curbs are decorative.
+
+The wet road uses a repeating colour scan, a normal map, and a packed roughness and
+occlusion map. Local lamps light the road and the coupe. Material reflections use a
+rainy night cubemap. With `NN3D_ROVER_SPLIT_ASSETS=ON`, Chrome fetches the route's
+road pack separately from the main preload. The practice course requests its own
+terrain pack.
+
+[Vehicle and probe credits](assets/neon/hero-credits.md) and
+[surface credits](assets/neon/surface-credits.md) identify the CC0 sources.
+Run `python3 -B examples/rover/tools/neon_assets.py` to regenerate the original
+architecture, manifest and route bindings.

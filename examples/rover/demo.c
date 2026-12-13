@@ -70,6 +70,7 @@ static const float DEMO_DUST_SPEED_MIN = 0.6f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
 static const float DEMO_MAX_SPEED_MPS = 8.0f;
 static const float DEMO_TERRAIN_CELL_M = 1.0f;
+static const float DEMO_ASPHALT_TILE_M = 2.0f;
 static const float DEMO_HEIGHT_SCALE_M = 6.0f;
 static const float DEMO_FRICTION = 0.45f;
 static const float DEMO_PUSH_RESTITUTION = 0.05f;
@@ -234,6 +235,9 @@ static demo_status_t demo_validate_host(demo_host_t host);
 /* Initializes the borrowed camera and controller with the demo tuning. */
 static demo_status_t demo_init_rig(demo_t *demo);
 
+/* Apply the rainy route's lighting and rendering defaults. */
+static void demo_configure_neon(demo_t *demo);
+
 /* Loads every demo asset. Loaded assets stay in demo for demo_deinit. */
 static demo_status_t demo_load(demo_t *demo);
 
@@ -267,6 +271,14 @@ static demo_status_t demo_load_terrain(demo_t *demo);
 
 /* Load the generated terrain colour from its own asset shard. */
 static demo_status_t demo_load_terrain_color(const demo_t *demo, texture_t *texture);
+
+/* Load the JPEG colour and normal maps and packed roughness from the road shard. */
+static demo_status_t demo_load_neon_road(demo_t *demo);
+
+/* Decode one bounded asset and upload it in the requested colour space. */
+static demo_status_t demo_load_packed_texture(asset_pack_t *pack, texture_t *out,
+                                             const char *key, texture_space_t space);
+
 
 /* Loads the six sky faces. */
 static demo_status_t demo_load_sky(demo_t *demo);
@@ -402,14 +414,8 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
     demo->linear_env = demo_linear_env();
-    if (host.neon) {
-        demo->linear_env.clear_color = vec_make(.013f, .025f, .057f);
-        demo->linear_env.fog_color = demo->linear_env.clear_color;
-        demo->linear_env.sun_color = vec_make(.42f, .65f, 1);
-        demo->linear_env.sun_intensity = .45f;
-        demo->linear_env.ambient = .32f;
-        demo->bloom = DEMO_BLOOM_ON;
-    }
+    if (host.neon)
+        demo_configure_neon(demo);
 
     char path[PATH_BYTES] = {0};
     const char *course = host.neon ? "neon/course.txt" : "course.txt";
@@ -464,6 +470,8 @@ void demo_deinit(demo_t *demo)
     texture_deinit(&demo->crate_tex);
     texture_deinit(&demo->crate_slats);
     texture_deinit(&demo->rock_tex);
+    texture_deinit(&demo->terrain_packed);
+    texture_deinit(&demo->terrain_normal);
     texture_deinit(&demo->terrain_tex);
     skybox_deinit(&demo->sky);
     terrain_deinit(&demo->terrain);
@@ -635,12 +643,33 @@ static demo_status_t demo_init_rig(demo_t *demo)
     };
 
     camera_cfg_t camera = DEMO_CAMERA;
+    if (demo->host.neon) {
+        camera.lens.fov_y_rad = .88f;
+        camera.chase.distance_m = 2.95f;
+        camera.chase.height_m = .4f;
+        camera.chase.look_height_m = .33f;
+        camera.chase.boom_min_rad = .16f;
+    }
     if (demo->host.camera_motion) {
         camera.motion = DEMO_MOTION;
         camera.motion.full_speed_mps = control.tuning.max_speed_mps;
     }
     DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, camera)));
     return demo_from_control(control_init(demo->host.control, control));
+}
+
+static void demo_configure_neon(demo_t *demo)
+{
+    assert(demo && demo->host.neon);
+    demo->linear_env.clear_color = vec_make(.013f, .025f, .057f);
+    demo->linear_env.fog_color = demo->linear_env.clear_color;
+    demo->linear_env.sun_color = vec_make(.64f, .77f, 1);
+    demo->linear_env.sun_intensity = .45f;
+    demo->linear_env.ambient = .38f;
+    demo->bloom = DEMO_BLOOM_ON;
+    demo->filter = DEMO_FILTER_FXAA;
+    demo->filtered_shadows = true;
+    demo->lights = true;
 }
 
 static demo_status_t demo_load(demo_t *demo)
@@ -659,18 +688,15 @@ static demo_status_t demo_load(demo_t *demo)
     status = demo_from_audio(audio_set_volume(MIXER_AMBIENCE, 0));
     if (status != DEMO_OK)
         return status;
-    const char *vehicle = demo->host.neon ? "neon/coupe.obj" : "meshes/rover.obj";
-    DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, vehicle));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
-    const char *paint = demo->host.neon ? "neon/coupe.bmp" : "textures/rover.bmp";
-    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, paint, TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
-    DEMO_TRY(demo_load_finish(demo));
-    DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     if (demo->host.neon)
         return neon_init(&demo->neon, demo->host.asset_root) ? DEMO_OK : DEMO_ERR_IO;
+    DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
+    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_finish(demo));
     DEMO_TRY(demo_load_marker(demo));
     return demo_load_sky(demo);
 }
@@ -806,7 +832,7 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     const bool detail = false;
 #endif
     if (demo->host.neon)
-        DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "neon/asphalt.bmp", TEXTURE_SRGB));
+        DEMO_TRY(demo_load_neon_road(demo));
     else if (detail)
         DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_detail.png",
                                    TEXTURE_SRGB));
@@ -815,6 +841,12 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
 
+    if (demo->host.neon) {
+        for (size_t i = 0; i < cpu.vertex_count; i++) {
+            cpu.vertices[i].u = cpu.vertices[i].px / DEMO_ASPHALT_TILE_M;
+            cpu.vertices[i].v = cpu.vertices[i].pz / DEMO_ASPHALT_TILE_M;
+        }
+    }
     mesh_status_t uploaded = mesh_upload(&demo->terrain_mesh, &cpu);
     mesh_cpu_deinit(&cpu);
     if (uploaded != MESH_OK)
@@ -831,18 +863,48 @@ static demo_status_t demo_load_terrain_color(const demo_t *demo, texture_t *text
     asset_pack_t *pack = NULL;
     if (asset_pack_create(&pack, path) != ASSET_PACK_OK)
         return DEMO_ERR_IO;
-    const char *key = "terrain_color.png";
-    size_t size = 0;
-    asset_pack_status_t found = asset_pack_size(pack, &size, key);
-    uint8_t *bytes = found == ASSET_PACK_OK ? malloc(size) : NULL;
-    texture_status_t uploaded = TEXTURE_ERR_DECODE;
-    if (bytes != NULL && asset_pack_read(pack, bytes, size, key) == ASSET_PACK_OK)
-        uploaded = texture_load_2d_memory(texture, bytes, size, TEXTURE_SRGB);
-    free(bytes);
+    demo_status_t status = demo_load_packed_texture(pack, texture, "terrain_color.png",
+                                                      TEXTURE_SRGB);
     asset_pack_destroy(pack);
-    return uploaded == TEXTURE_OK ? DEMO_OK : DEMO_ERR_IO;
+    return status;
 }
 
+static demo_status_t demo_load_neon_road(demo_t *demo)
+{
+    assert(demo != NULL);
+    char path[PATH_BYTES] = {0};
+    DEMO_TRY(demo_path(demo, path, "neon/road.pack"));
+    asset_pack_t *pack = NULL;
+    if (asset_pack_create(&pack, path) != ASSET_PACK_OK)
+        return DEMO_ERR_IO;
+    demo_status_t status = demo_load_packed_texture(pack, &demo->terrain_tex,
+                                                      "asphalt-base.jpg", TEXTURE_SRGB);
+    if (status == DEMO_OK)
+        status = demo_load_packed_texture(pack, &demo->terrain_normal, "asphalt-normal.jpg",
+                                            TEXTURE_LINEAR);
+    if (status == DEMO_OK)
+        status = demo_load_packed_texture(pack, &demo->terrain_packed, "asphalt-arm.png",
+                                            TEXTURE_LINEAR);
+    asset_pack_destroy(pack);
+    return status;
+}
+
+static demo_status_t demo_load_packed_texture(asset_pack_t *pack, texture_t *out,
+                                             const char *key, texture_space_t space)
+{
+    assert(pack && out && key);
+    size_t size = 0;
+    if (asset_pack_size(pack, &size, key) != ASSET_PACK_OK)
+        return DEMO_ERR_IO;
+    uint8_t *bytes = malloc(size);
+    if (bytes == NULL)
+        return DEMO_ERR_IO;
+    texture_status_t uploaded = TEXTURE_ERR_DECODE;
+    if (asset_pack_read(pack, bytes, size, key) == ASSET_PACK_OK)
+        uploaded = texture_load_2d_memory(out, bytes, size, space);
+    free(bytes);
+    return uploaded == TEXTURE_OK ? DEMO_OK : DEMO_ERR_IO;
+}
 
 static demo_status_t demo_load_sky(demo_t *demo)
 {
@@ -889,7 +951,16 @@ static demo_status_t demo_add_terrain(demo_t *demo)
         .texture = demo->terrain_tex
     };
 
-    return demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look);
+    DEMO_TRY(demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look));
+    if (!demo->host.neon)
+        return DEMO_OK;
+    scene_material_t road = scene_material_default();
+    road.normal_map = demo->terrain_normal;
+    road.metallic_roughness = demo->terrain_packed;
+    road.occlusion_strength = 1;
+    road.metallic = 1;
+    road.fog_per_m = DEMO_OUTDOOR.fog_per_m;
+    return demo_from_scene(scene_set_material(demo->host.scene, demo->terrain_node, road));
 }
 
 static demo_status_t demo_add_marker(demo_t *demo)
@@ -944,9 +1015,15 @@ static demo_status_t demo_add_player(demo_t *demo)
         .texture = demo->rover_tex
     };
 
-    DEMO_TRY(demo_add_drawn(demo, &player->node, NN_NONE, look));
-    if (demo->metal)
-        DEMO_TRY(demo_set_metal(demo, true));
+    if (demo->host.neon) {
+        DEMO_TRY(demo_from_scene(scene_add(demo->host.scene, &player->node, NN_NONE)));
+        if (!neon_place_car(&demo->neon, demo->host.scene, player->node))
+            return DEMO_ERR_SCENE;
+    } else {
+        DEMO_TRY(demo_add_drawn(demo, &player->node, NN_NONE, look));
+        if (demo->metal)
+            DEMO_TRY(demo_set_metal(demo, true));
+    }
 
     physics_desc_t desc = {
         .node = player->node,
@@ -1091,7 +1168,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         demo->bloom = (demo_bloom_t)((demo->bloom + 1) % DEMO_BLOOM_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_FILTER))
         DEMO_TRY(demo_cycle_filter(demo));
-    if (input_is_pressed(in, DEMO_ACTION_MATERIAL))
+    if (!demo->host.neon && input_is_pressed(in, DEMO_ACTION_MATERIAL))
         DEMO_TRY(demo_set_metal(demo, !demo->metal));
     if (input_is_pressed(in, DEMO_ACTION_LIGHTS))
         demo->lights = !demo->lights;
@@ -1314,6 +1391,8 @@ static demo_status_t demo_from_control(control_status_t status)
 static demo_status_t demo_init_dust(demo_t *demo)
 {
     assert(demo != NULL);
+    if (demo->host.neon)
+        return DEMO_OK;
     demo_look_t look = { .scale = vec_make(DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M, DEMO_DUST_SIZE_M),
                          .mesh = demo->crate_mesh, .texture = demo->rock_tex };
     for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
@@ -1326,6 +1405,9 @@ static demo_status_t demo_init_dust(demo_t *demo)
 
 static demo_status_t demo_emit_dust(demo_t *demo, vec3_t velocity, float dt_s)
 {
+    /* The dry practice track throws dust. The wet city keeps the air clear. */
+    if (demo && demo->host.neon)
+        return DEMO_OK;
     assert(demo != NULL);
     demo->dust_delay_s -= dt_s;
     if (demo->dust_delay_s > 0)
@@ -1346,6 +1428,8 @@ static demo_status_t demo_emit_dust(demo_t *demo, vec3_t velocity, float dt_s)
 static demo_status_t demo_sync_dust(demo_t *demo)
 {
     assert(demo != NULL);
+    if (demo->host.neon)
+        return DEMO_OK;
     scene_t *scene = demo->host.scene;
     for (size_t idx = 0; idx < PARTICLE_CAPACITY; idx++) {
         particle_t particle = demo->dust.slots[idx];

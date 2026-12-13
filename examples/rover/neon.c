@@ -13,6 +13,9 @@
 static const float NEON_ARRIVAL_END_M = 10;
 static const float NEON_TERMINAL_START_M = -11;
 
+/* Read the reflection cube in OpenGL face order. */
+static bool neon_load_reflection(neon_t *route);
+
 /* Start a model upload in an empty game-owned slot. */
 static bool neon_load_model(neon_model_t *model, const char *root, const char *name);
 
@@ -41,7 +44,12 @@ bool neon_init(neon_t *route, const char *asset_root)
     }
     route->asset_root = asset_root;
     route->world = world;
-    return true;
+    if (neon_load_model(&route->car, asset_root, "neon/hero.glb") &&
+        neon_load_reflection(route))
+        return true;
+    fprintf(stderr, "neon: unable to load the hero model or reflection probe\n");
+    neon_deinit(route);
+    return false;
 }
 
 bool neon_place(neon_t *route, scene_t *scene)
@@ -57,6 +65,15 @@ bool neon_place(neon_t *route, scene_t *scene)
     return false;
 }
 
+bool neon_place_car(neon_t *route, scene_t *scene, size_t parent)
+{
+    if (!route || !route->car.asset || !route->car.gpu || !scene)
+        return false;
+    size_t needed = 0;
+    gltf_placement_t placement = {.parent = parent, .gpu = route->car.gpu};
+    return gltf_scene_add(scene, &needed, route->car.asset, placement) == GLTF_OK;
+}
+
 void neon_deinit(neon_t *route)
 {
     if (!route)
@@ -65,6 +82,9 @@ void neon_deinit(neon_t *route)
         gltf_gpu_destroy(route->models[i].gpu);
         gltf_asset_destroy(route->models[i].asset);
     }
+    skybox_deinit(&route->reflection);
+    gltf_gpu_destroy(route->car.gpu);
+    gltf_asset_destroy(route->car.asset);
     free(route->world);
     *route = (neon_t){0};
 }
@@ -76,6 +96,23 @@ const char *neon_sector(float z_m)
     if (z_m > NEON_TERMINAL_START_M)
         return "RELAY";
     return "TERMINAL";
+}
+
+static bool neon_load_reflection(neon_t *route)
+{
+    static const char *const tails[TEXTURE_CUBE_FACES] = {
+        "neon/reflection-px.jpg", "neon/reflection-nx.jpg",
+        "neon/reflection-py.jpg", "neon/reflection-ny.jpg",
+        "neon/reflection-pz.jpg", "neon/reflection-nz.jpg"
+    };
+    char storage[TEXTURE_CUBE_FACES][PATH_BYTES];
+    const char *paths[TEXTURE_CUBE_FACES];
+    for (size_t i = 0; i < TEXTURE_CUBE_FACES; ++i) {
+        if (path_join(storage[i], sizeof(storage[i]), route->asset_root, tails[i]) != PATH_OK)
+            return false;
+        paths[i] = storage[i];
+    }
+    return skybox_load(&route->reflection, paths) == SKYBOX_OK;
 }
 
 static bool neon_load_model(neon_model_t *model, const char *root, const char *name)

@@ -93,6 +93,29 @@ static const light_t ROVER_LIGHTS[] = {
 };
 
 static const uint32_t ROVER_BALANCED_SHADOW_TILE_PX = SHADOW_DEFAULT_SIZE / 2;
+static const float ROVER_NEON_REFLECTION = 0.85f;
+
+/* Streetlight centres follow the authored lamp heads. */
+static const light_t ROVER_NEON_LIGHTS[] = {
+    {.type = LIGHT_SPOT, .position = {-3.82f, 4.94f, 20},
+     .direction = {0.35f, -1, 0}, .color = {1, 0.58f, 0.27f},
+     .inner_rad = 0.46f, .outer_rad = 0.9f, .intensity = 62, .range_m = 13},
+    {.type = LIGHT_SPOT, .position = {3.82f, 4.94f, 14},
+     .direction = {-0.3f, -1, 0}, .color = {0.29f, 0.62f, 1},
+     .inner_rad = 0.36f, .outer_rad = 0.86f, .intensity = 49, .range_m = 12},
+    {.type = LIGHT_SPOT, .position = {3.82f, 4.94f, 6},
+     .direction = {-0.36f, -1, 0}, .color = {1, 0.63f, 0.35f},
+     .inner_rad = 0.42f, .outer_rad = 0.86f, .intensity = 55, .range_m = 12},
+    {.type = LIGHT_SPOT, .position = {-3.82f, 4.94f, -3.5f},
+     .direction = {0.4f, -1, 0}, .color = {0.44f, 0.5f, 1},
+     .inner_rad = 0.36f, .outer_rad = 0.87f, .intensity = 51, .range_m = 12},
+    {.type = LIGHT_SPOT, .position = {3.82f, 4.94f, -13},
+     .direction = {-0.32f, -1, 0}, .color = {1, 0.55f, 0.3f},
+     .inner_rad = 0.44f, .outer_rad = 0.85f, .intensity = 53, .range_m = 12},
+    {.type = LIGHT_SPOT, .position = {-3.82f, 4.94f, -23},
+     .direction = {0.32f, -1, 0}, .color = {0.99f, 0.27f, 0.55f},
+     .inner_rad = 0.4f, .outer_rad = 0.87f, .intensity = 49, .range_m = 12},
+};
 static const float ROVER_BLOOM_STRENGTH = 0.18f;
 static const hud_rect_t ROVER_EFFECT_PANEL = {
     .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
@@ -154,6 +177,12 @@ typedef struct {
     char gate[ROVER_PROBE_BYTES];
     char ahead[ROVER_PROBE_BYTES];
 } rover_readout_t;
+
+/* Select one borrowed light list for the requested view. */
+static light_list_t rover_view_lights(const demo_t *demo);
+
+/* Select the city probe or the optional practice-scene material preview probe. */
+static const skybox_t *rover_reflection_probe(const demo_t *demo);
 
 /* Interpolate the presentation scene before checking chase camera clearance. */
 static rover_status_t rover_prepare_view(rover_t *rover);
@@ -403,16 +432,13 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     ROVER_TRY(rover_prepare_view(rover));
     demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
     render_pass_t pass = {
-        .local_lights = {
-            .lights = ROVER_LIGHTS,
-            .count = rover->demo.lights ? sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0]) : 0
-        },
+        .local_lights = rover_view_lights(&rover->demo),
         .samples = filter.samples,
         .fxaa = filter.fxaa,
         .scene = &rover->presentation,
         .camera = &rover->camera,
         .sky = rover->demo.host.neon ? NULL : &rover->demo.sky,
-        .reflection_probe = rover->demo.metal ? &rover->demo.sky : NULL,
+        .reflection_probe = rover_reflection_probe(&rover->demo),
         .physics = &rover->physics,
         .env = demo_env(&rover->demo),
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
@@ -423,7 +449,8 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     if (flag != PENNANT_OK)
         return rover_report(ROVER_ERR_DRAW, "pennant pose", (int)flag);
     if (pass.reflection_probe != NULL)
-        pass.env.reflection_strength = ROVER_FINISH_REFLECTION;
+        pass.env.reflection_strength = rover->demo.host.neon ? ROVER_NEON_REFLECTION :
+                                      ROVER_FINISH_REFLECTION;
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
     daylight_t day = {0};
     ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));
@@ -448,6 +475,26 @@ float rover_elapsed_s(rover_t *rover)
 
     rover->prev_ns = now_ns;
     return elapsed_s;
+}
+
+static light_list_t rover_view_lights(const demo_t *demo)
+{
+    assert(demo);
+    if (!demo->lights)
+        return (light_list_t){0};
+    if (demo->host.neon)
+        return (light_list_t){.lights = ROVER_NEON_LIGHTS,
+                              .count = sizeof(ROVER_NEON_LIGHTS) / sizeof(ROVER_NEON_LIGHTS[0])};
+    return (light_list_t){.lights = ROVER_LIGHTS,
+                          .count = sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0])};
+}
+
+static const skybox_t *rover_reflection_probe(const demo_t *demo)
+{
+    assert(demo);
+    if (demo->host.neon)
+        return &demo->neon.reflection;
+    return demo->metal ? &demo->sky : NULL;
 }
 
 static rover_status_t rover_prepare_view(rover_t *rover)

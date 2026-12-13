@@ -27,12 +27,15 @@ async function roverStageAssetPack(url, path, maxBytes) {
 }
 
 Module['preRun'] = [...(Module['preRun'] || []), function () {
-    const path = 'assets/textures/terrain.pack';
+    const neon = typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('neon') === '1';
+    const path = neon ? 'assets/neon/road.pack' : 'assets/textures/terrain.pack';
+    const budget = (neon ? 256 : 64) * 1024;
     const dependency = 'rover-terrain-pack';
     addRunDependency(dependency);
     roverStageAssetPack(Module['locateFile'] ? Module['locateFile'](path, scriptDirectory)
                                             : scriptDirectory + path,
-                        '/' + path, 64 * 1024)
+                        '/' + path, budget)
         .then(() => removeRunDependency(dependency))
         .catch(error => abort('Cannot open ' + path + '. ' + error.message));
 }];
