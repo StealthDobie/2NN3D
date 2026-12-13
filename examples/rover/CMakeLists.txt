@@ -31,11 +31,14 @@ endif()
 # ctest -LE gpu skips it on a headless machine.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
+    add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
+    add_test(NAME rover_adaptive_quality_test
+        COMMAND rover --quality=auto60 --quality-check --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
-    set_tests_properties(rover_self_test rover_grayscale_test rover_multiplayer_test
-                         rover_rewind_test
+    set_tests_properties(rover_self_test rover_low_quality_test rover_grayscale_test
+                         rover_adaptive_quality_test rover_multiplayer_test rover_rewind_test
                          PROPERTIES LABELS gpu)
 endif()
 
