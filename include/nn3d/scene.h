@@ -41,11 +41,45 @@ typedef struct {
     bool valid;
 } scene_history_t;
 
-/* Linear RGB tint and exponential fog density per metre. Zero density disables fog. */
+typedef enum {
+    SCENE_OPAQUE = 0,
+    SCENE_CUTOUT,
+    SCENE_BLENDED
+} scene_blend_t;
+
+/* Opaque ignores texture alpha. Cutouts discard alpha below cutoff in both passes.
+ * Blended surfaces multiply straight texture alpha by opacity, receive shadows but never
+ * cast them. The shader premultiplies the final colour for ONE, ONE_MINUS_SRC_ALPHA.
+ * Zero fog density disables fog. Set opacity explicitly for a blended surface. */
 typedef struct {
     vec3_t tint;
     float fog_per_m;
+    scene_blend_t blend;
+    float cutoff;
+    float opacity;
+    bool no_shadow;
 } scene_material_t;
+
+enum { SCENE_MAX_LODS = 4 };
+
+/* The ordinary mesh is level zero. Each following mesh has a strictly smaller positive
+ * switch radius in drawable pixels. Supply all bounds about the same local origin. */
+typedef struct {
+    mesh_t mesh;
+    float below_px;
+} scene_lod_t;
+
+/* Zero disables each cull. Distance is measured to the node origin. The radius threshold
+ * uses the largest sphere across all levels. count is the number of additional meshes.
+ * finest is the highest quality allowed, from 0 (base) through count (coarsest).
+ * The same descriptor serves any target. Keep all supplied meshes live while borrowed. */
+typedef struct {
+    float max_distance_m;
+    float min_radius_px;
+    size_t count;
+    scene_lod_t levels[SCENE_MAX_LODS - 1];
+    size_t finest;
+} scene_detail_t;
 
 /* parent is NN_NONE for a root. A non-root parent index is less than this
  * node's index, so one forward pass builds world matrices. pose selects
@@ -62,6 +96,7 @@ typedef struct {
     mesh_t mesh;
     texture_t texture;
     scene_material_t material;
+    const scene_detail_t *detail;
 
     uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
@@ -133,8 +168,13 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
 
-/* Stores a material. Fails with SCENE_ERR_ARG for a negative or nonfinite fog density. */
+/* Rejects negative or nonfinite fog density, unknown blend modes, or opacity and cutoff
+ * outside the closed unit interval. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
+
+/* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.
+ * Every level must name a live mesh. Returns SCENE_ERR_ARG for invalid distances or levels. */
+scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail);
 
 /* Shows or hides a node. A hidden node is not drawn. */
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);

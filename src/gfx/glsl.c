@@ -33,6 +33,8 @@ const char GLSL_MESH_FRAG[] =
     "uniform float u_shadow_bias;\n"
     "uniform bool u_shadow_filtered;\n"
     "uniform sampler2D u_albedo;\n"
+    "uniform float u_cutoff;\n"
+    "uniform float u_opacity;\n"
     "uniform vec3 u_light_dir;\n"
     "uniform vec3 u_fog_color;\n"
     "uniform float u_fog_density;\n"
@@ -99,7 +101,9 @@ const char GLSL_MESH_FRAG[] =
     "        }\n"
     "    }\n"
     "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
-    "    vec3 albedo = texture(u_albedo, v_uv).rgb * u_tint;\n"
+    "    vec4 texel = texture(u_albedo, v_uv);\n"
+    "    if (texel.a < u_cutoff) discard;\n"
+    "    vec3 albedo = texel.rgb * u_tint;\n"
     "    if (u_shadow_debug && layer < u_shadow_layers && u_shadow_strength > 0.0) {\n"
     "        vec3 tint = layer == 0 ? vec3(1,0,0) : layer == 1 ? vec3(0,1,0)\n"
     "                  : layer == 2 ? vec3(0,0,1) : vec3(1,1,0);\n"
@@ -107,6 +111,29 @@ const char GLSL_MESH_FRAG[] =
     "    }\n"
     "    float visibility = exp(-u_fog_density / gl_FragCoord.w);\n"
     "    f_color = vec4(mix(u_fog_color, albedo * light, visibility), 1.0);\n"
+    "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
+    "}\n";
+
+const char GLSL_CUTOUT_VERT[] =
+    "in vec3 a_position;\n"
+    "in vec2 a_uv;\n"
+    "uniform mat4 u_mvp;\n"
+    "uniform bool u_clamp_near;\n"
+    "out vec2 v_uv;\n"
+    "void main()\n"
+    "{\n"
+    "    v_uv = a_uv;\n"
+    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+    "}\n";
+
+const char GLSL_CUTOUT_FRAG[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_albedo;\n"
+    "uniform float u_cutoff;\n"
+    "void main()\n"
+    "{\n"
+    "    if (texture(u_albedo, v_uv).a < u_cutoff) discard;\n"
     "}\n";
 
 const char GLSL_SKY_VERT[] =
