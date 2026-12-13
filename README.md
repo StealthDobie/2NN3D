@@ -191,6 +191,22 @@ and displacement, accounting for nonuniform scale and shear.
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.
 
+## Instanced ground cover
+
+Use [scatter_generate](include/nn3d/scatter.h) to fill caller-owned instance and cell arrays.
+Set a seed, target density, minimum gap and scale range. Restrict placement by terrain height,
+the Y component of its normal and optional exclusion circles. Each cell bounds a contiguous
+range of samples, so adjacent visible cells can share one draw.
+
+Supply those arrays, the uploaded mesh, texture and material in a `render_batch_t`. Set
+`pass.batches` and `pass.batch_count` for each draw. The renderer borrows the arrays, culls
+cells and shrinks instances near `max_distance_m`. Set the distance to zero to disable that limit.
+
+For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
+Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
+in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
+[Rover example](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
+
 ## Recording and replaying input
 
 Use [replay.h](include/nn3d/replay.h) to record the input consumed by fixed simulation steps. Call
@@ -296,8 +312,9 @@ timestamps in tests.
    Draw a background with `render_draw_hud_rect`, then submit the text with `render_draw_hud_batch`.
 
 The overlay reports frame time in milliseconds, FPS from the mean, fixed steps, CPU time excluding
-present, the most recent GPU time, draw calls and triangles. The [GPU harness](tests/gpu/profile.c)
-shows a working client. Measurements never feed back into the fixed-step simulation.
+present, the most recent GPU time, draw calls, triangles, submitted instances and visible cells.
+The [GPU harness](tests/gpu/profile.c) shows a working client. Measurements never feed back into
+the fixed-step simulation.
 
 ## Web build
 

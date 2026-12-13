@@ -11,6 +11,7 @@
 #include "nn3d/render.h"
 #include "nn3d/timestep.h"
 #include "nn3d/window.h"
+#include "turf.h"
 
 enum {
     ROVER_SIM_HZ = 60,
@@ -88,6 +89,7 @@ typedef struct {
     camera_t camera;
     control_t control;
     renderer_t renderer;
+    turf_t *turf; /* Lazy grass preview. */
     render_post_t vignette;
     render_post_t grayscale; /* Built on demand by the game. */
     timestep_t timestep;

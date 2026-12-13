@@ -13,6 +13,7 @@
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/render_samples.h"
+#include "nn3d/scatter.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
@@ -71,7 +72,29 @@ typedef struct {
     vec3_t line_color;
     shadow_cfg_t shadow;
     vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
+    /* XZ direction, peak displacement in local metres for a one-metre blade, and
+     * caller-controlled phase time. A zero direction or strength disables wind. */
+    vec3_t wind_dir;
+    float wind_strength_m;
+    float wind_time_s;
 } render_env_t;
+
+/* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
+ * Supply a mesh_upload mesh, one opaque or cutout material and positive scales.
+ * Material and instance tints are linear RGB. Albedo textures use TEXTURE_SRGB.
+ * Instances receive shadows without casting. Grass enables wind, two-sided rendering
+ * and wrapped lighting. Zero distance disables shrinking and the distance gate. */
+typedef struct {
+    mesh_t mesh;
+    texture_t texture;
+    scene_material_t material;
+    const instance_t *instances;
+    size_t count;
+    const instance_cell_t *cells;
+    size_t cell_count;
+    float max_distance_m;
+    bool grass;
+} render_batch_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
 typedef struct {
@@ -149,13 +172,26 @@ typedef struct {
     const daylight_t *daylight;
     /* Borrowed for render_draw. Zero count bypasses all local lighting. */
     light_list_t local_lights;
+    const render_batch_t *batches;
+    size_t batch_count;
     /* Borrowed for this draw. Each node may appear at most once. Omit a palette
      * to draw the mesh in bind pose. */
     const render_skin_t *skins;
     size_t skin_count;
 } render_pass_t;
 
-typedef vec3_t render_vert_t;
+/* Private uniform locations for one program that samples the shadow atlas. */
+typedef struct {
+    int32_t clip;
+    int32_t map;
+    int32_t strength;
+    int32_t bias;
+    int32_t filtered;
+    int32_t splits;
+    int32_t layers;
+    int32_t transform;
+    int32_t debug;
+} render_receiver_t;
 
 /* Uniforms shared by the procedural sky and its horizon fog. */
 typedef struct {
@@ -164,35 +200,32 @@ typedef struct {
     int32_t horizon;
 } render_day_uniforms_t;
 
+/* Private surface lighting locations shared by mesh and instance receivers. */
+typedef struct {
+    render_day_uniforms_t sky;
+    int32_t day;
+    int32_t eye;
+    int32_t ground;
+    int32_t falloff;
+    int32_t light;
+    int32_t sun;
+    int32_t ambient;
+    int32_t fog_color;
+} render_lighting_t;
+
 /* The two mesh variants have separate uniform locations. */
 typedef struct {
     shader_t shader;
-    int32_t shadow_clip;
-    int32_t shadow_map;
-    int32_t shadow_strength;
-    int32_t shadow_splits;
-    int32_t shadow_layers;
-    int32_t shadow_transform;
-    int32_t shadow_debug;
-    int32_t shadow_bias;
-    int32_t shadow_filtered;
     int32_t mvp;
     int32_t normal;
-    int32_t light;
     int32_t tint;
     int32_t albedo;
-    int32_t ambient;
-    int32_t sun;
-    int32_t fog_color;
     int32_t fog_density;
     int32_t model;
     int32_t local;
     int32_t local_count;
-    int32_t eye;
-    render_day_uniforms_t day_sky;
-    int32_t day;
-    int32_t ground;
-    int32_t falloff;
+    render_receiver_t shadow;
+    render_lighting_t lighting;
     int32_t sky_ambient;
     int32_t cutoff;
     int32_t opacity;
@@ -210,6 +243,27 @@ typedef struct {
     int32_t skinned;
     int32_t skin;
 } render_mesh_program_t;
+
+/* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
+typedef struct {
+    shader_t shader;
+    uint32_t vao;
+    uint32_t vbo;
+    int32_t view_proj;
+    int32_t wind;
+    int32_t time;
+    int32_t distance;
+    int32_t grass;
+    int32_t albedo;
+    int32_t tint;
+    int32_t cutoff;
+    int32_t coverage;
+    int32_t fog_density;
+    render_receiver_t shadow;
+    render_lighting_t lighting;
+} render_instances_t;
+
+typedef vec3_t render_vert_t;
 
 /* Renderer-owned query state. A pending query is never read until GL reports it ready. */
 typedef struct {
@@ -241,6 +295,7 @@ typedef struct {
     render_msaa_t msaa;
     render_post_t fxaa;
     draw_queue_t queue;
+    render_instances_t instances;
     render_target_t scene_target;
     render_target_t post_target;
     render_post_t output;

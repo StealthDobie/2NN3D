@@ -511,6 +511,8 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     camera_obstacles_t obstacles = { .world = demo->host.physics, .terrain = &demo->terrain };
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
+    if (demo->show_grass)
+        demo->grass_time_s += elapsed_s;
     demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
     if (demo->daylight_active)
         demo->sky_hour = fmodf(demo->sky_hour + elapsed_s * DEMO_HOURS_PER_S, DEMO_DAY_H);
@@ -1042,6 +1044,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     DEMO_TRY(demo_apply_pennant_edge(demo, in));
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
+    if (input_is_pressed(in, DEMO_ACTION_GRASS))
+        demo->show_grass = !demo->show_grass;
     if (input_is_pressed(in, DEMO_ACTION_QUEUE))
         demo->show_queue = !demo->show_queue;
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
