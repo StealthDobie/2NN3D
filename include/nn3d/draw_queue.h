@@ -72,6 +72,7 @@ size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px
 
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
  * unchanged through submission. Off-camera casters stay in the list when shadows are on.
+ * A node omitted from the queue starts at its nominal detail level on return.
  * No allocation. An invalid view, missing storage, malformed level range, stale or duplicate
  * skin reference, or a palette that does not match its mesh returns
  * DRAW_ERR_ARG. On failure an existing queue is empty. Its history belongs to that viewport. */

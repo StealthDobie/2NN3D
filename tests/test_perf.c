@@ -56,6 +56,9 @@ static void test_perf_all_rows(const perf_summary_t *summary, const char *const 
 /* A later short row cannot turn an earlier overflow into a successful partial overlay. */
 static void test_perf_partial_overlay(void);
 
+/* A requested stage row must preserve a failure in the last base row. */
+static void test_perf_stage_overflow(void);
+
 /* Checks the optional prediction row across successive client and server samples. */
 static void test_perf_prediction(void);
 
@@ -84,6 +87,7 @@ void test_perf_run(void)
     test_perf_scopes();
     test_perf_overlay();
     test_perf_partial_overlay();
+    test_perf_stage_overflow();
     test_perf_prediction();
 }
 
@@ -247,6 +251,29 @@ static void test_perf_partial_overlay(void)
     status = perf_build_overlay(&batch, &stats, style);
     test_check(status == PERF_ERR_CAPACITY && batch.count == 1,
                "first failed overlay row stops shorter later rows");
+}
+
+static void test_perf_stage_overflow(void)
+{
+    /* Reserve the full stage row, then grow just the last number of the base overlay. */
+    perf_summary_t stats = {.latest.render.stages_requested = true};
+    hud_batch_t batch = {
+        .vertices = test_perf_vertices, .count = 1, .capacity = TEST_OVERLAY_VERTS
+    };
+    hud_text_style_t style = {.pixel_size = 1};
+    perf_status_t status = perf_build_overlay(&batch, &stats, style);
+    if (!test_check(status == PERF_OK, "measure overlay including stage row"))
+        return;
+    batch.capacity = batch.count;
+    batch.count = 1;
+    stats.latest.render.cells_visible = UINT64_MAX;
+    stats.latest.render.stages_requested = false;
+    status = perf_build_overlay(&batch, &stats, style);
+    test_check(status == PERF_ERR_CAPACITY && batch.count == 1, "long cell count alone overflows");
+    stats.latest.render.stages_requested = true;
+    status = perf_build_overlay(&batch, &stats, style);
+    test_check(status == PERF_ERR_CAPACITY && batch.count == 1,
+               "a stage row that fits cannot mask a failed base row");
 }
 
 static void test_perf_prediction(void)
