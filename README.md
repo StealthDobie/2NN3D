@@ -151,7 +151,8 @@ the frame from each vertex's `tangent` field. Each `gltf_mesh_t.maps` entry reco
 image index and its colour space. Maps require untransformed `TEXCOORD_0`.
 Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
 (blue) use linear data. Each image uploads once per encoding, even when several materials
-share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse accessors, compressed geometry and KTX2 are unsupported.
+share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
+accessors, compressed geometry and KTX2 are unsupported.
 
 ### Animating a skin
 
@@ -232,6 +233,39 @@ IDs. The recording and playback games must agree on the action order and initial
   flags. Passing `NULL, 0` hashes just those body fields.
 
 The [headless replay test](tests/README.md#fixed-step-replay) shows a complete playback loop.
+
+## Lighting a view
+
+Keep local lights alive until `render_draw` returns. For example, to add a warm point and
+a downward spot to an existing view, set `local_lights` on its `render_pass_t`.
+
+```c
+light_t lights[] = {
+    {.type = LIGHT_POINT, .position = {0, 2, 0}, .color = {1, 0.7f, 0.4f},
+     .intensity = 3, .range_m = 8},
+    {.type = LIGHT_SPOT, .position = {2, 3, 0}, .direction = {0, -1, 0},
+     .color = {1, 1, 1}, .intensity = 6, .range_m = 9, .inner_rad = 0.3f, .outer_rad = 0.6f}
+};
+pass.local_lights = (light_list_t){.lights = lights, .count = sizeof(lights) / sizeof(lights[0])};
+```
+
+Positions are in world metres. Use linear RGB and relative intensity at one metre. A light
+falls off with inverse square distance, capped at 1 cm, and fades smoothly to zero at its
+range. At the exact emitter position, the light strikes along the surface normal.
+Spot angles are measured from the axis in radians. Only sunlight casts shadows.
+Each individually drawn mesh receives up to `LIGHTS_PER_DRAW` nearby lights. The renderer
+selects the lights closest to the mesh origin whose ranges overlap the draw queue's
+bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
+Equal distances keep list order. If more lights overlap a mesh, its selection can change
+abruptly as it moves. Large terrain meshes use their origin for the whole surface.
+Instanced batches receive sun, sky and fog only.
+Consecutive meshes in one view with the same ordered selection share a single
+uniform upload. A zero count selects a program without a local loop and skips light
+selection.
+
+GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
+points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
+contribute once per surface.
 
 ## Time of day
 

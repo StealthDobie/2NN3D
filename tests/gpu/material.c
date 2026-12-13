@@ -109,6 +109,9 @@ static bool material_check_indirect(material_test_t *test, game_t *game);
 /* Check packed occlusion and cube reflections without altering the light fixtures. */
 static bool material_check_environment(material_test_t *test, game_t *game);
 
+/* Repeat the indirect effects on the program selected by a populated light list. */
+static bool material_check_lit_environment(material_test_t *test, game_t *game);
+
 /* Check that the packed red channel darkens ambient only. */
 static bool material_check_occlusion(material_test_t *test, game_t *game);
 
@@ -156,15 +159,24 @@ static gpu_status_t material_check_paths(material_test_t *test, game_t *game)
         return GPU_ERR_ASSET;
     if (!material_load_maps(test))
         return GPU_ERR_ASSET;
-    if (!material_check_direct(test, game))
+    if (!material_check_direct(test, game) || !material_check_reference(test, game))
         return GPU_ERR_PICTURE;
     test->pass.force_rgba8 = true;
-    if (!material_check_direct(test, game))
+    if (!material_check_direct(test, game) || !material_check_reference(test, game))
         return GPU_ERR_PICTURE;
     test->pass.force_rgba8 = false;
     if (!material_check_directions(test, game))
         return GPU_ERR_PICTURE;
-    if (!material_check_environment(test, game))
+    /* A unit point one metre in front gives nearly the same centre irradiance.
+     * Exercise both data maps in this shader variant too. */
+    light_t point = {.position = {0, 0, -2}, .color = {1, 1, 1}, .intensity = 1, .range_m = 4};
+    test->pass.env.sun_intensity = 0;
+    test->pass.local_lights = (light_list_t){.lights = &point, .count = 1};
+    bool matches = material_check_direct(test, game);
+    test->pass.local_lights = (light_list_t){0};
+    if (!matches)
+        return GPU_ERR_PICTURE;
+    if (!material_check_environment(test, game) || !material_check_lit_environment(test, game))
         return GPU_ERR_PICTURE;
     if (!material_check_indirect(test, game))
         return GPU_ERR_PICTURE;
@@ -326,9 +338,7 @@ static bool material_check_direct(material_test_t *test, game_t *game)
     if (memcmp(baseline, candidate, sizeof(*baseline)) != 0)
         return false;
     puts("PASS flat normal and zero scale byte-identical");
-    if (!material_check_packed(test, game, rough))
-        return false;
-    return material_check_reference(test, game);
+    return material_check_packed(test, game, rough);
 }
 
 static bool material_check_directions(material_test_t *test, game_t *game)
@@ -481,6 +491,19 @@ static bool material_check_environment(material_test_t *test, game_t *game)
     return valid;
 }
 
+static bool material_check_lit_environment(material_test_t *test, game_t *game)
+{
+    assert(test && game && test->pass.local_lights.count == 0);
+    /* Keep the lamp outside the receiver's range so it only selects the local-light program. */
+    static const light_t point = {
+        .position = {0, 0, 100}, .color = {1, 1, 1}, .intensity = 1, .range_m = 1
+    };
+    test->pass.local_lights = (light_list_t){.lights = &point, .count = 1};
+    bool valid = material_check_environment(test, game);
+    test->pass.local_lights = (light_list_t){0};
+    return valid;
+}
+
 static bool material_check_occlusion(material_test_t *test, game_t *game)
 {
     assert(test && game);
@@ -606,7 +629,16 @@ static gpu_status_t material_check_import(material_test_t *test, game_t *game)
     if (scene_set_visible(scene, slot, false) != SCENE_OK)
         return GPU_ERR_SCENE;
     scene_update(scene);
-    return material_check_encoding(test, game, material) ? GPU_OK : GPU_ERR_PICTURE;
+    if (!material_check_encoding(test, game, material))
+        return GPU_ERR_PICTURE;
+    /* A red point exercises the local program without adding to the sampled green. */
+    static const light_t red = {
+        .position = {0, 0, -2}, .color = {1, 0, 0}, .intensity = 1, .range_m = 4
+    };
+    test->pass.local_lights = (light_list_t){.lights = &red, .count = 1};
+    bool matches = material_check_encoding(test, game, material);
+    test->pass.local_lights = (light_list_t){0};
+    return matches ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool material_check_encoding(material_test_t *test, game_t *game, scene_material_t material)

@@ -4,6 +4,19 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The local light test views the front face of the block as a white plane. It samples the
+point light's range, the inner and outer spot cone and the overlap of two colours before
+checking that a zero count restores the sunlit bytes even with a retained light list.
+The switch scene keeps its sunlight, fog and shadows within one code when an out-of-reach
+light selects the local program. A tinted receiver checks the predicted sum at full capacity.
+Two adjacent receivers each need one different emitter, which checks for stale uniforms
+when the count stays constant. The headless suite checks the distance window, cone
+interpolation and per-mesh selection separately.
+
+A second plane check compares overlapping GGX point and spot emitters with an independent
+half-angle prediction in floating point and forced RGBA8. The two channels isolate their
+responses. The blue channel checks that sky and emission contribute once per fragment.
+
 For GGX materials the GPU harness lights a white plane head-on. Half exposure avoids
 clipping the reference. The rough dielectric must be within four sRGB codes of Lambert
 at the centre and no pixel can exceed its Lambert counterpart. The polished metal must
