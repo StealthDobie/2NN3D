@@ -9,6 +9,7 @@
 
 #include "gl.h"
 #include "glsl.h"
+#include "render_aa.h"
 #include "render_metrics.h"
 #include "render_post.h"
 #include "render_units.h"
@@ -144,6 +145,10 @@ static bool render_begin_group(renderer_t *renderer, perf_post_group_t group);
 /* Reconstruct the linear scene from the five levels into the last bloom target. */
 static GLuint render_draw_bloom(renderer_t *renderer, float strength);
 
+/* Submit the display transform with FXAA before any game stage. */
+static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
+                                GLuint scene, GLuint destination);
+
 /* Submit game effects in order, starting after the active bloom targets. */
 static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
                                GLuint destination, size_t next);
@@ -167,6 +172,7 @@ render_status_t render_output_init(renderer_t *renderer)
     render_status_t status = render_post_init(output, RENDER_OUTPUT_FRAGMENT);
     if (status != RENDER_OK)
         return status;
+    glGetIntegerv(GL_MAX_SAMPLES, &renderer->max_samples);
     renderer->output_exposure = shader_uniform(output->shader, "u_exposure");
     renderer->output_tone = shader_uniform(output->shader, "u_tone");
 #ifdef __EMSCRIPTEN__
@@ -209,13 +215,16 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
     render_status_t status = render_post_prepare_scene(renderer, pass);
+    if (status == RENDER_OK && pass->fxaa)
+        status = render_fxaa_prepare(renderer);
     if (status == RENDER_OK)
         status = render_prepare_targets(renderer, pass);
+    if (status == RENDER_OK)
+        status = render_aa_begin(renderer, pass);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)*out_destination);
         return status;
     }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->scene_target.framebuffer);
     return RENDER_OK;
 }
 
@@ -223,6 +232,7 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
                          int32_t destination)
 {
     assert(renderer != NULL && pass != NULL && renderer->scene_target.color != 0);
+    render_aa_resolve(renderer);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     /* Every fullscreen draw uses gl_VertexID. A core context still needs one live VAO. */
@@ -239,12 +249,15 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
 
     size_t count = render_count_stages(pass);
     bool timing = render_begin_group(renderer, PERF_OUTPUT);
-    GLuint target = count ? renderer->post_target.framebuffer : (GLuint)destination;
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
-    render_bind_program(renderer, renderer->output.shader);
-    glUniform1f(renderer->output_exposure, pass->env.exposure);
-    glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
-    render_post_draw_triangle(renderer, &renderer->output, scene);
+    render_draw_display(renderer, pass, scene, (GLuint)destination);
+    if (pass->fxaa) {
+        render_link_t filter = {
+            .program = &renderer->fxaa,
+            .source = renderer->post_target.color,
+            .target = count ? &renderer->pool[next] : NULL
+        };
+        render_draw_link(renderer, pass, filter, (GLuint)destination);
+    }
     if (timing)
         render_timer_end(&renderer->stage_timers[PERF_OUTPUT]);
 
@@ -263,6 +276,7 @@ void render_output_deinit(renderer_t *renderer)
         render_timer_deinit(&renderer->stage_timers[i]);
     for (size_t i = 0; i < RENDER_POOL_TARGETS; i++)
         render_target_deinit(renderer, &renderer->pool[i]);
+    render_aa_deinit(renderer);
     render_target_deinit(renderer, &renderer->post_target);
     render_target_deinit(renderer, &renderer->scene_target);
     render_post_deinit(&renderer->downsample);
@@ -345,11 +359,14 @@ static render_status_t render_prepare_targets(renderer_t *renderer, const render
         count = RENDER_BLOOM_STAGES;
         render_collect_bloom(requests, count, pass);
     }
-    if (pass->post != NULL || pass->stage_count != 0) {
+    bool game = render_count_stages(pass) != 0;
+    if (game || pass->fxaa) {
         status = render_post_fit(renderer, &renderer->post_target, pass, false);
         if (status != RENDER_OK)
             return status;
     }
+    if (game && pass->fxaa)
+        requests[count++] = render_plan_target(pass, 1, false);
     const render_stage_t *stages = pass->stages;
     for (size_t i = 0; i < pass->stage_count; i++) {
         if (i + 1 < pass->stage_count || pass->post != NULL)
@@ -544,6 +561,19 @@ static void render_draw_link(renderer_t *renderer, const render_pass_t *pass,
     render_post_draw_triangle(renderer, link.program, link.source);
 }
 
+static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
+                                GLuint scene, GLuint destination)
+{
+    assert(renderer != NULL && pass != NULL && scene != 0);
+    bool intermediate = pass->fxaa || render_count_stages(pass) != 0;
+    GLuint target = intermediate ? renderer->post_target.framebuffer : destination;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
+    render_bind_program(renderer, renderer->output.shader);
+    glUniform1f(renderer->output_exposure, pass->env.exposure);
+    glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
+    render_post_draw_triangle(renderer, &renderer->output, scene);
+}
+
 static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
                                GLuint destination, size_t next)
 {
@@ -551,6 +581,11 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
     bool timing = render_begin_group(renderer, PERF_EFFECTS);
     size_t count = render_count_stages(pass);
     GLuint display = renderer->post_target.color;
+    if (pass->fxaa) {
+        assert(next < renderer->pool_used);
+        display = renderer->pool[next].color;
+        next++;
+    }
     GLuint previous = display;
     for (size_t i = 0; i < count; i++) {
         render_stage_t stage = render_choose_stage(pass, i);

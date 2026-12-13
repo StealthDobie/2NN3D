@@ -457,6 +457,9 @@ static render_status_t render_validate(const render_pass_t *pass)
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
         !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
+    if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
+        pass->samples != RENDER_MSAA_4X)
+        return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
     if (pass->width_px <= 0 || pass->height_px <= 0)
