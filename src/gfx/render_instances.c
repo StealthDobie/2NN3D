@@ -8,6 +8,7 @@
 #include "mesh_layout.h"
 #include "render_instances.h"
 #include "render_metrics.h"
+#include "render_shadow.h"
 #include "render_units.h"
 
 enum {
@@ -155,11 +156,7 @@ static void render_cache_instances(render_instances_t *state)
     state->coverage = shader_uniform(state->shader, "u_coverage");
     state->fog_color = shader_uniform(state->shader, "u_fog_color");
     state->fog_density = shader_uniform(state->shader, "u_fog_density");
-    state->shadow_clip = shader_uniform(state->shader, "u_shadow_clip");
-    state->shadow_map = shader_uniform(state->shader, "u_shadow_map");
-    state->shadow_strength = shader_uniform(state->shader, "u_shadow_strength");
-    state->shadow_bias = shader_uniform(state->shader, "u_shadow_bias");
-    state->shadow_filtered = shader_uniform(state->shader, "u_shadow_filtered");
+    render_shadow_cache(&state->shadow, state->shader);
 }
 
 static bool render_is_finite(vec3_t v)
@@ -226,17 +223,9 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field)
     glUniform3f(state->light, env->light_dir.x, env->light_dir.y, env->light_dir.z);
     glUniform3f(state->fog_color, env->fog_color.x, env->fog_color.y, env->fog_color.z);
     glUniform1f(state->ambient, env->ambient);
-    glUniform1f(state->shadow_strength, env->shadow.strength);
-    glUniform1f(state->shadow_bias, env->shadow.bias);
-    glUniform1i(state->shadow_filtered, env->shadow.filtered);
-    if (env->shadow.strength > 0) {
-        glUniformMatrix4fv(state->shadow_clip, 1, GL_FALSE, renderer->shadow_clip.m);
-        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
-        render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
-        glUniform1i(state->shadow_map, RENDER_UNIT_SHADOW);
-    } else {
-        glUniform1i(state->shadow_map, RENDER_UNIT_ALBEDO);
-    }
+    render_shadow_bind(renderer, &state->shadow, env->shadow);
+    if (env->shadow.strength > 0)
+        glUniformMatrix4fv(state->shadow.clip, 1, GL_FALSE, renderer->shadow_clip.m);
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
     glUniform1i(state->albedo, RENDER_UNIT_ALBEDO);
 }

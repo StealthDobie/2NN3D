@@ -309,15 +309,12 @@ static render_status_t render_load(renderer_t *renderer)
 static void render_cache(renderer_t *renderer)
 {
     renderer->cutout_mvp = shader_uniform(renderer->cutout_shadow, "u_mvp");
+    renderer->cutout_clamp_near = shader_uniform(renderer->cutout_shadow, "u_clamp_near");
     renderer->cutout_albedo = shader_uniform(renderer->cutout_shadow, "u_albedo");
     renderer->cutout_threshold = shader_uniform(renderer->cutout_shadow, "u_cutoff");
     renderer->mesh_cutoff = shader_uniform(renderer->mesh, "u_cutoff");
     renderer->mesh_opacity = shader_uniform(renderer->mesh, "u_opacity");
-    renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
-    renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
-    renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
-    renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
-    renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
+    render_shadow_cache(&renderer->mesh_shadow, renderer->mesh);
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
     renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
@@ -329,6 +326,7 @@ static void render_cache(renderer_t *renderer)
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
+    renderer->line_clamp_near = shader_uniform(renderer->line, "u_clamp_near");
     renderer->line_color = shader_uniform(renderer->line, "u_color");
 }
 
@@ -422,7 +420,7 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
 
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     render_bind_program(renderer, renderer->mesh);
-    render_shadow_bind(renderer, pass->env.shadow);
+    render_shadow_bind(renderer, &renderer->mesh_shadow, pass->env.shadow);
     render_vec3(renderer->mesh_light, pass->env.light_dir);
     render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
     render_sampler(renderer->mesh_albedo, RENDER_UNIT_ALBEDO);
@@ -550,7 +548,7 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     render_fill_normal(normal, node->world);
     render_mat4(renderer->mesh_mvp, mvp);
     if (receives_shadow)
-        render_mat4(renderer->mesh_shadow_clip, mat_mul(renderer->shadow_clip, node->world));
+        render_mat4(renderer->mesh_shadow.clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(renderer->mesh_normal, normal);
     render_vec3(renderer->mesh_tint, node->material.tint);
     render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);

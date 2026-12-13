@@ -55,6 +55,9 @@ static gpu_status_t gpu_instance_light(gpu_instance_t *test, game_t *game);
 /* Bend a previously invisible tuft through the right frustum plane. */
 static gpu_status_t gpu_instance_edge(gpu_instance_t *test, game_t *game);
 
+/* Project an off-camera caster onto a single instance in the second shadow tile. */
+static gpu_status_t gpu_instance_cascades(gpu_instance_t *test, game_t *game);
+
 /* Read the whole frame. Return GPU_ERR_PICTURE when the measured range misses the target. */
 static gpu_status_t gpu_instance_expect(const gpu_instance_t *test, game_t *game,
                                         gpu_picture_t target, const char *label);
@@ -77,6 +80,8 @@ gpu_status_t gpu_check_instances(game_t *game)
         status = gpu_instance_light(test, game);
     if (status == GPU_OK)
         status = gpu_instance_edge(test, game);
+    if (status == GPU_OK)
+        status = gpu_instance_cascades(test, game);
     texture_deinit(&test->batch.texture);
     mesh_deinit(&test->batch.mesh);
     free(test);
@@ -225,6 +230,44 @@ static gpu_status_t gpu_instance_edge(gpu_instance_t *test, game_t *game)
     test->pass.env.wind_strength_m = GPU_INSTANCE_BEND_M;
     const gpu_picture_t tip = {.least = 1, .most = GPU_PIXELS, .low = 254, .high = 255};
     return gpu_instance_expect(test, game, tip, "wind bends tip into view");
+}
+
+static gpu_status_t gpu_instance_cascades(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    scene_t *scene = &test->scene;
+    size_t caster = NN_NONE;
+    scene_status_t setup = scene_add(scene, &caster, NN_NONE);
+    if (setup == SCENE_OK)
+        setup = scene_set_drawable(scene, caster, test->batch.mesh, test->batch.texture);
+    if (setup == SCENE_OK)
+        setup = scene_set_position(scene, caster, vec_make(0, -GPU_INSTANCE_HALF, 1));
+    if (setup == SCENE_OK)
+        setup = scene_set_scale(scene, caster, vec_make(2, 2, 1));
+    if (setup != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    test->item.position.x = 0;
+    test->cell.centre = test->item.position;
+    test->batch.grass = false;
+    test->pass.env = (render_env_t){
+        .light_dir = {.z = -1}, .ambient = GPU_INSTANCE_HALF,
+        .shadow = {.cascades = 2, .distance_m = 8, .size_px = SHADOW_DEFAULT_SIZE / 2,
+                   .strength = 1, .filtered = true}
+    };
+    /* At 5 m the entire quad receives only ambient light. The second tile tints it green. */
+    const gpu_picture_t dark = {.least = 630, .most = 666, .low = 126, .high = 129};
+    gpu_status_t status = gpu_instance_expect(test, game, dark, "instance fitted shadow");
+    if (status != GPU_OK)
+        return status;
+    test->pass.env.shadow.debug_cascades = true;
+    const gpu_picture_t green = {.least = 630, .most = 666, .low = 75, .high = 78};
+    status = gpu_instance_expect(test, game, green, "instance second cascade tint");
+    if (status != GPU_OK)
+        return status;
+    test->pass.env.shadow.distance_m = 4;
+    const gpu_picture_t full = {.least = 630, .most = 666, .low = 254, .high = 255};
+    return gpu_instance_expect(test, game, full, "instance beyond final split");
 }
 
 static gpu_status_t gpu_instance_expect(const gpu_instance_t *test, game_t *game,

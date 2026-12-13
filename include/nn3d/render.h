@@ -104,6 +104,19 @@ typedef struct {
     size_t batch_count;
 } render_pass_t;
 
+/* Private uniform locations for one program that samples the shadow atlas. */
+typedef struct {
+    int32_t clip;
+    int32_t map;
+    int32_t strength;
+    int32_t bias;
+    int32_t filtered;
+    int32_t splits;
+    int32_t layers;
+    int32_t transform;
+    int32_t debug;
+} render_receiver_t;
+
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
     shader_t shader;
@@ -123,11 +136,7 @@ typedef struct {
     int32_t coverage;
     int32_t fog_color;
     int32_t fog_density;
-    int32_t shadow_clip;
-    int32_t shadow_map;
-    int32_t shadow_strength;
-    int32_t shadow_bias;
-    int32_t shadow_filtered;
+    render_receiver_t shadow;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;
@@ -154,6 +163,7 @@ typedef struct {
     shader_t mesh;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
+    int32_t cutout_clamp_near;
     int32_t cutout_albedo;
     int32_t cutout_threshold;
     int32_t mesh_cutoff;
@@ -163,11 +173,10 @@ typedef struct {
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
-    int32_t mesh_shadow_clip;
-    int32_t mesh_shadow_map;
-    int32_t mesh_shadow_strength;
-    int32_t mesh_shadow_bias;
-    int32_t mesh_shadow_filtered;
+    shadow_fit_t shadow_fit;
+    int32_t shadow_atlas_px;
+    int32_t shadow_tile_px;
+    render_receiver_t mesh_shadow;
     int32_t mesh_mvp;
     int32_t mesh_normal;
     int32_t mesh_light;
@@ -179,6 +188,7 @@ typedef struct {
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;
+    int32_t line_clamp_near;
     int32_t line_color;
     uint32_t line_vao;
     uint32_t line_vbo;

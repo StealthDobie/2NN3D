@@ -1,4 +1,4 @@
-/* glsl.c: owns the source text of the renderer's three built-in programs. */
+/* glsl.c: owns the source text of the renderer's built-in programs. */
 
 #include "glsl.h"
 #include "glsl_shadow.h"
@@ -25,10 +25,6 @@ const char GLSL_MESH_FRAG[] =
     "in vec3 v_normal;\n"
     "in vec2 v_uv;\n"
     "in vec3 v_shadow;\n"
-    "uniform highp sampler2D u_shadow_map;\n"
-    "uniform float u_shadow_strength;\n"
-    "uniform float u_shadow_bias;\n"
-    "uniform bool u_shadow_filtered;\n"
     "uniform sampler2D u_albedo;\n"
     "uniform float u_cutoff;\n"
     "uniform float u_opacity;\n"
@@ -38,7 +34,6 @@ const char GLSL_MESH_FRAG[] =
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
     "out vec4 f_color;\n"
-    /* Compute derivatives before the per-fragment bounds check. */
     GLSL_SHADOW_TEST
     "void main()\n"
     "{\n"
@@ -48,9 +43,10 @@ const char GLSL_MESH_FRAG[] =
     "    vec2 gradient = shadow_gradient();\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    if (texel.a < u_cutoff) discard;\n"
-    "    ndotl *= shadow_attenuation(gradient);\n"
+    "    int layer = 0;\n"
+    "    ndotl *= shadow_attenuation(gradient, layer);\n"
     "    float light = u_ambient + (1.0 - u_ambient) * ndotl;\n"
-    "    vec3 albedo = texel.rgb * u_tint;\n"
+    "    vec3 albedo = shadow_tint(texel.rgb * u_tint, layer);\n"
     "    f_color = vec4(fog_color(albedo * light), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
@@ -59,11 +55,13 @@ const char GLSL_CUTOUT_VERT[] =
     "in vec3 a_position;\n"
     "in vec2 a_uv;\n"
     "uniform mat4 u_mvp;\n"
+    "uniform bool u_clamp_near;\n"
     "out vec2 v_uv;\n"
     "void main()\n"
     "{\n"
     "    v_uv = a_uv;\n"
     "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
     "}\n";
 
 const char GLSL_CUTOUT_FRAG[] =
@@ -98,9 +96,11 @@ const char GLSL_SKY_FRAG[] =
 const char GLSL_LINE_VERT[] =
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp;\n"
+    "uniform bool u_clamp_near;\n"
     "void main()\n"
     "{\n"
     "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
     "}\n";
 
 const char GLSL_LINE_FRAG[] =
