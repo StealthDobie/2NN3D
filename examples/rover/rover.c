@@ -520,6 +520,22 @@ static rover_status_t rover_prepare_view(rover_t *rover)
     return ROVER_OK;
 }
 
+static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
+{
+    assert(rover && pass && rover->demo.show_grass);
+    const demo_t *demo = &rover->demo;
+    if (rover->turf == NULL) {
+        turf_status_t status = turf_create(&rover->turf, demo);
+        if (status != TURF_OK)
+            return rover_report(ROVER_ERR_DRAW, "grass preview", (int)status);
+    }
+    assert(demo->terrain_node < rover->presentation.count);
+    const scene_node_t *ground = &rover->presentation.nodes[demo->terrain_node];
+    float fog = demo->daylight_active ? ground->material.fog_per_m : 0;
+    turf_apply(rover->turf, pass, demo->grass_time_s, fog);
+    return ROVER_OK;
+}
+
 static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
 {
     assert(rover && pass);
@@ -533,14 +549,27 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
     if (measure) {
-        uint64_t elapsed = host_ticks_ns() - start;
         perf_render_t stats = rover->renderer.stats;
-        if (stats.gpu_available && stats.gpu_ns > elapsed)
-            elapsed = stats.gpu_ns;
-        quality_level_t next = quality_sample(&rover->quality, elapsed);
+        quality_frame_t frame = {
+            .cadence_ns = rover->quality_prev_ns ? start - rover->quality_prev_ns : 0,
+            .cpu_ns = host_ticks_ns() - start,
+            .gpu_ns = stats.gpu_ns,
+            .gpu_supported = stats.gpu_supported,
+            .gpu_fresh = stats.gpu_fresh
+        };
+        rover->quality_prev_ns = start;
+        uint64_t budget = rover->quality.budget_ns;
+        quality_level_t next = quality_sample_frame(&rover->quality, frame);
+        if (rover->quality.budget_ns != budget) {
+            window_set_frame_budget(rover->window, rover->quality.budget_ns);
+            fprintf(stderr, "rover: adaptive target 60 Hz\n");
+        }
         if (next != level)
             fprintf(stderr, "rover: adaptive quality %s\n", next == QUALITY_HIGH ? "high" :
                     next == QUALITY_BALANCED ? "balanced" : "low");
+    } else if (rover->quality_prev_ns) {
+        rover->quality_prev_ns = 0;
+        quality_interrupt(&rover->quality);
     }
     return ROVER_OK;
 }
@@ -563,22 +592,6 @@ static void rover_limit_quality(render_pass_t *pass, quality_level_t level)
     } else if (shadow->strength > 0 && shadow_tile_size(*shadow) > ROVER_BALANCED_SHADOW_TILE_PX) {
         shadow->size_px = ROVER_BALANCED_SHADOW_TILE_PX;
     }
-}
-
-static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
-{
-    assert(rover && pass && rover->demo.show_grass);
-    const demo_t *demo = &rover->demo;
-    if (rover->turf == NULL) {
-        turf_status_t status = turf_create(&rover->turf, demo);
-        if (status != TURF_OK)
-            return rover_report(ROVER_ERR_DRAW, "grass preview", (int)status);
-    }
-    assert(demo->terrain_node < rover->presentation.count);
-    const scene_node_t *ground = &rover->presentation.nodes[demo->terrain_node];
-    float fog = demo->daylight_active ? ground->material.fog_per_m : 0;
-    turf_apply(rover->turf, pass, demo->grass_time_s, fog);
-    return ROVER_OK;
 }
 
 static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,

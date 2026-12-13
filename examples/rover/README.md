@@ -167,19 +167,32 @@ For a browser build use `?quality=auto120` or `?quality=auto60`. The defaults
 and `--quality=high` honor the preview controls without adaptive limits.
 Choose `--quality=low` to hold the lowest tier manually.
 
-Both automatic modes start high. Sustained scene rendering above the chosen
-budget first halves the maximum shadow tile size to 512 pixels, limits fitted
-shadows to two cascades and substitutes FXAA when MSAA was requested. A
-second reduction skips shadow rendering and bloom.
-Restoring each tier requires sustained headroom. The game keeps its fixed
-simulation step and draws the HUD at full resolution.
+Both automatic modes start at high quality. Sustained scene rendering above the
+current budget first caps shadow tiles at 512 pixels, limits fitted shadows to
+two cascades and substitutes FXAA when MSAA was requested. A second reduction
+skips shadow rendering and bloom. Each tier requires sustained headroom to
+recover. Simulation keeps its fixed 60 Hz step and the HUD stays at full
+resolution.
 
-The policy uses the larger of CPU scene submission time and the latest
-asynchronous GPU sample when available. It excludes window swaps and uses
-CPU samples alone on devices without GPU timers. It pauses sampling in the
-pause menu and during explicit stage profiling. The 8.33 ms and 16.67 ms
-budgets guide quality decisions. Device, browser, and display limits still
-determine the actual presentation rate.
+`auto60` always uses a 16.67 ms workload budget. `auto120` starts with an
+8.33 ms budget and first observes frame cadence. If at least three quarters
+of a 48-frame window exceed the cadence threshold (9.38 ms), it checks the
+scene workload. Sustained overload tries the next lower tier and rechecks
+cadence after settling. If cadence misses continue at the lowest tier or
+without evidence of an overloaded scene, the game adopts the 16.67 ms budget
+for the rest of the run. The same check continues after a successful start at
+120 Hz. This lets a compositor running near 60 Hz select
+the appropriate budget without reducing quality based on time spent waiting
+for presentation. The native software pacing period also follows the active
+budget when vsync is unavailable. With vsync, the display and compositor
+pace rendering. Browser builds follow requestAnimationFrame, so the active
+budget can differ from the actual presentation rate.
+
+Quality decisions use CPU scene submission time and newly completed
+asynchronous GPU timing queries. Pending queries contribute no GPU work
+or headroom, and no-timer devices use CPU samples. Workload timing excludes
+window swaps. The policy suspends sampling in the pause menu and during
+explicit stage profiling.
 
 ## Browser
 
@@ -377,8 +390,8 @@ C changes the camera, R resets, L toggles the street lamps, and F8 changes bloom
 and rain. Set `--quality=auto60` or `?quality=auto60` to select the 60 FPS budget.
 
 [The JSON manifest](assets/neon/world.json) places four architecture and road assets.
-The coupe uses the existing player physics on a flat collision surface. Street
-fixtures beyond the curbs are decorative.
+The coupe uses the existing player physics. The amber gate marks the terminal
+turnaround, and static barriers contain the lane.
 
 The wet road uses a repeating colour scan, a normal map, and a packed roughness and
 occlusion map. Local lamps light the road and the coupe. Material reflections use a
@@ -386,8 +399,9 @@ rainy night cubemap. With `NN3D_ROVER_SPLIT_ASSETS=ON`, serve the generated
 `assets/` folder beside the HTML, JavaScript, WebAssembly, and preload files.
 The build keeps Neon assets outside the main preload. `?neon=1` fetches the
 route's manifest, course, height, models, maps, reflections, and road pack.
-The practice course fetches its terrain pack and skips all Neon files. The
-loader checks each file against its build-time byte count before starting.
+Practice fetches either its terrain pack or, with detailed terrain enabled, its
+colour and roughness maps. The loader checks each requested file against its
+build-time byte count and displays a reload instruction if it cannot start.
 
 [Vehicle and probe credits](assets/neon/hero-credits.md) and
 [surface credits](assets/neon/surface-credits.md) identify the CC0 sources.
