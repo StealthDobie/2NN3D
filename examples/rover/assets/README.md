@@ -1,1 +1,1 @@
-This directory contains the rover's meshes, textures, course, and camera-switch sound. To change them, edit [gen_assets.py](../tools/gen_assets.py) and run `python3 examples/rover/tools/gen_assets.py` from the repository root.
+This directory contains the rover's meshes, textures, course, camera-switch sound and two wind loops. To change them, edit [gen_assets.py](../tools/gen_assets.py) and run `python3 examples/rover/tools/gen_assets.py` from the repository root.
