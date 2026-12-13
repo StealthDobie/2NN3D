@@ -4,10 +4,13 @@
 /* glsl.h: the renderer's built-in program sources. Internal to gfx.
  * Sources carry no #version line; shader_build prepends the dialect. */
 
-/* Lit, textured mesh. Uniforms: u_mvp, u_normal, u_albedo, u_light_dir,
- * u_tint, u_ambient, u_sun. */
+/* The default shader skips a prefix that enables per-draw local lighting. */
+#define GLSL_VECTORS_PER_LIGHT 3
+/* Stringified in the fragment program, outside the legal range of inner spot cosines. */
+#define GLSL_POINT_MARKER (-1.0)
 extern const char GLSL_MESH_VERT[];
-extern const char GLSL_MESH_FRAG[];
+extern const char GLSL_LOCAL_FRAG[];
+extern const char *const GLSL_MESH_FRAG;
 
 /* Opaque or alpha-tested instanced surfaces with optional wind. */
 extern const char GLSL_INSTANCE_VERT[];

@@ -333,6 +333,7 @@ edge output f7
 edge bloom f8
 edge filter f9
 edge material m
+edge lights l
 edge daylight h
 edge pennant b
 edge quit escape

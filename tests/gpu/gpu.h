@@ -27,6 +27,7 @@ enum {
     GPU_MSAA = 64,
     GPU_FXAA = 128,
     GPU_ANISOTROPY = 256,
+    GPU_REMOTE_LIGHT = 512,
     GPU_CASCADES = 1u << 10,
     GPU_CASCADE_TINT = 1u << 11,
     GPU_DEFAULT_TILE = 1u << 12,
@@ -58,6 +59,7 @@ typedef enum {
     GPU_DAY_AMBIENT,
     GPU_DAY_DIM,
     GPU_DAY_DIM_METAL,
+    GPU_DAY_LAMP,
     GPU_DAY_OFF /* Use the original shadowed scene for the reference capture. */
 } gpu_day_case_t;
 
@@ -152,6 +154,9 @@ gpu_status_t gpu_check_material(game_t *game);
 
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
+
+/* Verify local lighting on a planar receiver and the empty-list path. */
+gpu_status_t gpu_check_lights(game_t *game);
 
 /* Capture a level view into borrowed storage. Reject a missing fixture or unknown case. */
 gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t which);

@@ -219,6 +219,12 @@ static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count);
 /* True when the borrowed RGB pixels differ by at most one dithered code per channel. */
 static bool gpu_is_same_color(const uint8_t *pixel, const uint8_t *reference);
 
+/* Check the local light fixture and distant-light bypass in each shadow and material mode. */
+static gpu_status_t gpu_check_local_lighting(game_t *game);
+
+/* Compare both mesh programs on the borrowed fogged fixture with the selected shadow mode. */
+static gpu_status_t gpu_check_remote_light(game_t *game, unsigned mode);
+
 float gpu_measure_luma(const uint8_t pixel[GPU_RGBA])
 {
     assert(pixel != NULL);
@@ -244,6 +250,9 @@ gpu_status_t gpu_check_switches(game_t *game)
     gpu_status_t day = gpu_check_day(game);
     if (day != GPU_OK)
         return day;
+    gpu_status_t lighting = gpu_check_local_lighting(game);
+    if (lighting != GPU_OK)
+        return lighting;
     bool chain = gpu_check_msaa_chain(game);
     if (!chain)
         return GPU_ERR_PICTURE;
@@ -257,6 +266,42 @@ gpu_status_t gpu_check_switches(game_t *game)
     if (full != GPU_OK || half != GPU_OK)
         return full != GPU_OK ? full : half;
     return gpu_check_cascades(game);
+}
+
+static gpu_status_t gpu_check_local_lighting(game_t *game)
+{
+    assert(game != NULL);
+    gpu_status_t lights = gpu_check_lights(game);
+    if (lights != GPU_OK)
+        return lights;
+    const unsigned tint = GPU_CASCADES | GPU_FILTER | GPU_CASCADE_TINT;
+    const unsigned modes[] = {GPU_OFF, tint, GPU_GGX_GROUND, tint | GPU_GGX_GROUND};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        gpu_status_t remote = gpu_check_remote_light(game, modes[i]);
+        if (remote != GPU_OK)
+            return remote;
+    }
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_check_remote_light(game_t *game, unsigned mode)
+{
+    assert(game != NULL);
+    unsigned effects = GPU_SHADOW | GPU_FOG | mode;
+    gpu_status_t status = gpu_capture(game, &game->baseline, effects, 1);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_capture(game, &game->candidate, effects | GPU_REMOTE_LIGHT, 1);
+    if (status != GPU_OK)
+        return status;
+    for (size_t i = 0; i < GPU_PIXELS; i++) {
+        if (!gpu_is_same_color(game->candidate.pixels[i], game->baseline.pixels[i]))
+            return GPU_ERR_PICTURE;
+    }
+    printf("PASS %s %s shadows and fog within one code with a distant light\n",
+           (mode & GPU_GGX_GROUND) ? "GGX" : "Lambert",
+           (mode & GPU_CASCADES) ? "tinted cascaded" : "fixed");
+    return GPU_OK;
 }
 
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)

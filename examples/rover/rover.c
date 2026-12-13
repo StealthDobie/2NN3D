@@ -83,6 +83,15 @@ static const char ROVER_ASSET_DIR[] = "assets";
 static const char ROVER_CHASE[] = "chase";
 static const char ROVER_FREE[] = "free";
 
+/* A pair of fixed lamps above the starting lane. Only sunlight casts shadows. */
+static const light_t ROVER_LIGHTS[] = {
+    {.type = LIGHT_POINT, .position = {-1.5f, 2.8f, 15}, .color = {1, 0.28f, 0.08f},
+     .intensity = 8, .range_m = 6},
+    {.type = LIGHT_SPOT, .position = {1.75f, 4.5f, 12}, .color = {0.1f, 0.45f, 1},
+     .direction = {0, -1, 0}, .inner_rad = 0.25f, .outer_rad = 0.55f,
+     .intensity = 28, .range_m = 7}
+};
+
 static const float ROVER_BLOOM_STRENGTH = 0.18f;
 static const hud_rect_t ROVER_EFFECT_PANEL = {
     .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
@@ -377,6 +386,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     ROVER_TRY(rover_prepare_view(rover));
     demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
     render_pass_t pass = {
+        .local_lights = {
+            .lights = ROVER_LIGHTS,
+            .count = rover->demo.lights ? sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0]) : 0
+        },
         .samples = filter.samples,
         .fxaa = filter.fxaa,
         .scene = &rover->presentation,
@@ -698,7 +711,8 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
     const demo_t *demo = &rover->demo;
     const char *effects[] = {
         demo_preset(demo->output).label, rover_select_bloom_label(rover),
-        rover_select_filter_label(rover), demo->metal ? "METAL" : NULL
+        rover_select_filter_label(rover), demo->metal ? "METAL" : NULL,
+        demo->lights ? "LIGHTS" : NULL
     };
     size_t count = sizeof(effects) / sizeof(effects[0]);
     size_t lines = 0;

@@ -18,6 +18,9 @@ enum {
     BAR_HZ = 60
 };
 
+static const light_t BAR_LAMP = {
+    .position = {0, 1, 1}, .color = {1, 0, 0}, .intensity = 1, .range_m = 3
+};
 static const float BAR_BEND_RAD = 1.570796327f;
 static const float BAR_OFFSCREEN_M = 64.0f;
 static const float BAR_SHADOW_DISTANCE_M = 12.0f;
@@ -65,6 +68,9 @@ static bool bar_check_limits(renderer_t *renderer, render_pass_t pass, render_sk
 
 /* Move an offscreen object's vertices back into view, then drop its palette. */
 static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, mat4_t *palette);
+
+/* Verify a lamp outside the bind bound can illuminate the posed bar. */
+static bool bar_check_local(game_t *game, render_pass_t pass);
 
 /* Only the posed bar overlaps the fitted slices. Its shadow must reach the receiver. */
 static bool bar_check_fitted_shadow(game_t *game, render_pass_t pass);
@@ -259,7 +265,7 @@ static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, m
     scene_update(scene);
     for (size_t i = 0; i < BAR_JOINTS; i++)
         palette[i] = mat_translate(vec_make(-BAR_OFFSCREEN_M, 0, 0));
-    if (!bar_check_fitted_shadow(game, pass))
+    if (!bar_check_local(game, pass) || !bar_check_fitted_shadow(game, pass))
         return false;
     if (scene_set_material(scene, node, BAR_CUTOUT) != SCENE_OK)
         return false;
@@ -277,6 +283,27 @@ static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, m
         return false;
     printf("PASS opaque and cutout skinned shadows and rigid culling without a palette\n");
     return true;
+}
+
+static bool bar_check_local(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.skin_count == 1);
+    pass.env.shadow.strength = 0;
+    if (!bar_capture(game, &pass, &game->baseline))
+        return false;
+    pass.local_lights = (light_list_t){.lights = &BAR_LAMP, .count = 1};
+    if (!bar_capture(game, &pass, &game->candidate))
+        return false;
+    size_t brightened = 0;
+    for (size_t i = 0; i < GPU_PIXELS; ++i) {
+        const uint8_t *old = game->baseline.pixels[i];
+        const uint8_t *lit = game->candidate.pixels[i];
+        if (old[0] > BAR_THRESHOLD && old[1] <= 1 && old[2] <= 1 &&
+            lit[0] > old[0] + BAR_THRESHOLD)
+            brightened++;
+    }
+    printf("Posed bar local-light pixels %zu\n", brightened);
+    return brightened > BAR_MIN_PIXELS;
 }
 
 static bool bar_check_fitted_shadow(game_t *game, render_pass_t pass)

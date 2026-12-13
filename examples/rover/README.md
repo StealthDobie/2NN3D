@@ -24,6 +24,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
 | M | Toggle a metallic finish on the rover |
+| L | Toggle a warm point light and a cool spotlight over the starting lane |
 | G | Toggle grass and stones |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |

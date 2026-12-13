@@ -316,6 +316,9 @@ static void demo_apply_shadow_edges(demo_t *demo, const input_t *in);
 /* Toggle the trail flag on demand. Ignore a full scene but propagate path, IO or scene errors. */
 static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in);
 
+/* Toggle visibility flags after the pennant action succeeds. */
+static void demo_apply_visibility_edges(demo_t *demo, const input_t *in);
+
 /* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
 static demo_status_t demo_switch_cue(const demo_t *demo);
 
@@ -1032,6 +1035,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         DEMO_TRY(demo_cycle_filter(demo));
     if (input_is_pressed(in, DEMO_ACTION_MATERIAL))
         DEMO_TRY(demo_set_metal(demo, !demo->metal));
+    if (input_is_pressed(in, DEMO_ACTION_LIGHTS))
+        demo->lights = !demo->lights;
     if (input_is_pressed(in, DEMO_ACTION_DAYLIGHT)) {
         demo->daylight_active = !demo->daylight_active;
         demo->sky_hour = DEMO_NOON_H;
@@ -1040,12 +1045,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         return demo_reset(demo);
     demo_apply_shadow_edges(demo, in);
     DEMO_TRY(demo_apply_pennant_edge(demo, in));
-    if (input_is_pressed(in, DEMO_ACTION_DEBUG))
-        demo->show_colliders = !demo->show_colliders;
-    if (input_is_pressed(in, DEMO_ACTION_GRASS))
-        demo->show_grass = !demo->show_grass;
-    if (input_is_pressed(in, DEMO_ACTION_QUEUE))
-        demo->show_queue = !demo->show_queue;
+    demo_apply_visibility_edges(demo, in);
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
         pennant_status_t flag = pennant_gust(&demo->pennant);
         if (flag != PENNANT_OK)
@@ -1057,19 +1057,15 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     return DEMO_OK;
 }
 
-static void demo_apply_shadow_edges(demo_t *demo, const input_t *in)
+static void demo_apply_visibility_edges(demo_t *demo, const input_t *in)
 {
     assert(demo && in);
-    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
-    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
-    if (filter)
-        demo->filtered_shadows = !demo->filtered_shadows;
-    if (cascades)
-        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
-    if (filter || cascades) {
-        demo->cascade_notice = cascades;
-        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
-    }
+    if (input_is_pressed(in, DEMO_ACTION_DEBUG))
+        demo->show_colliders = !demo->show_colliders;
+    if (input_is_pressed(in, DEMO_ACTION_GRASS))
+        demo->show_grass = !demo->show_grass;
+    if (input_is_pressed(in, DEMO_ACTION_QUEUE))
+        demo->show_queue = !demo->show_queue;
 }
 
 static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)
@@ -1086,6 +1082,21 @@ static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)
     if (flag != PENNANT_OK && flag != PENNANT_ERR_CAPACITY)
         return DEMO_ERR_SCENE;
     return DEMO_OK;
+}
+
+static void demo_apply_shadow_edges(demo_t *demo, const input_t *in)
+{
+    assert(demo && in);
+    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
+    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
+    if (filter)
+        demo->filtered_shadows = !demo->filtered_shadows;
+    if (cascades)
+        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
+    if (filter || cascades) {
+        demo->cascade_notice = cascades;
+        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
+    }
 }
 
 static demo_status_t demo_to_chase(demo_t *demo)
