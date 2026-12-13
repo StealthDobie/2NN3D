@@ -31,6 +31,7 @@ result to nearby players.
 ## Requirements
 
 - CMake 3.16 or newer and a C11 compiler
+- Python 3.7 or newer for native tests, including the headless run comparison checks
 - SDL3 for native clients (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
 
 The source tree includes [stb_image and cgltf](third_party/README.md).
@@ -244,6 +245,8 @@ IDs. The recording and playback games must agree on the action order and initial
   use `replay_hash_nodes` with references to the nodes whose local transforms affect gameplay.
   Include their gameplay ancestors. All live bodies still contribute pose, velocity, and ground
   flags. Passing `NULL, 0` hashes just those body fields.
+
+For measured native runs, [compare two replays](docs/run-comparison.md) using a JSON spec.
 
 The [headless replay test](tests/README.md#fixed-step-replay) shows a complete playback loop.
 

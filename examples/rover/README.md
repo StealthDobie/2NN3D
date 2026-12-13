@@ -6,6 +6,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 ./build/examples/rover/rover
 ```
 
+Run `ctest --test-dir build -R rover_compare_test -V` with a display to compare color and grayscale.
+The [run spec](compare.json) maps the shared push-jump fixture to forward, strafe and jump
+(actions 0, 1 and 5). [Save the captures and measurements](../../docs/run-comparison.md)
+to recheck all 300 ticks without a display.
+
 ## Controls
 
 | Input | Action |

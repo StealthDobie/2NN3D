@@ -55,15 +55,40 @@ replay_status_t replay_record(replay_t *replay, const input_t *input, replay_loo
 replay_status_t replay_apply(const replay_t *replay, input_t *input, replay_look_t *out_look,
                              size_t index)
 {
-    if (!replay_is_ready(replay) || input == NULL || out_look == NULL || index >= replay->count)
+    if (!replay_is_ready(replay))
+        return REPLAY_ERR_ARG;
+    uint32_t identity[INPUT_MAX_ACTIONS];
+    for (uint32_t i = 0; i < replay->config.actions; i++)
+        identity[i] = i;
+    return replay_apply_mapped(replay, input, out_look, index, identity, replay->config.actions);
+}
+
+replay_status_t replay_apply_mapped(const replay_t *replay, input_t *input,
+                                    replay_look_t *out_look, size_t index,
+                                    const uint32_t *actions, size_t count)
+{
+    if (!replay_is_ready(replay) || input == NULL || out_look == NULL || index >= replay->count ||
+        actions == NULL || count != replay->config.actions)
         return REPLAY_ERR_ARG;
     const replay_step_t *step = &replay->steps[index];
     if (!replay_is_valid_step(step, replay->config.actions))
         return REPLAY_ERR_ARG;
+    bool seen[INPUT_MAX_ACTIONS] = {false};
+    for (size_t i = 0; i < count; i++) {
+        if (actions[i] >= INPUT_MAX_ACTIONS || seen[actions[i]])
+            return REPLAY_ERR_ARG;
+        seen[actions[i]] = true;
+    }
     input_script_enable(input, true);
-    for (uint32_t i = 0; i < INPUT_MAX_ACTIONS; i++) {
-        input_script_axis(input, i, i < replay->config.actions ? step->axes[i] : 0);
-        input_script_press(input, i, (step->pressed & (UINT32_C(1) << i)) != 0);
+    for (size_t i = 0; i < INPUT_MAX_ACTIONS; i++) {
+        if (!seen[i]) {
+            input_script_axis(input, i, 0);
+            input_script_press(input, i, false);
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        input_script_axis(input, actions[i], step->axes[i]);
+        input_script_press(input, actions[i], (step->pressed & (UINT32_C(1) << i)) != 0);
     }
     *out_look = step->look;
     return REPLAY_OK;

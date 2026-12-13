@@ -84,6 +84,20 @@ static void test_replay_input(const char *path)
                input_axis(&playback, 0) == 1 && signbit(input_axis(&playback, 1)) &&
                input_is_pressed(&playback, 1) && !input_is_pressed(&playback, INPUT_MAX_ACTIONS - 1)
                && look.yaw_rad == 0.25f && look.pitch_rad == -0.5f, "recorded input and look");
+    const uint32_t mapping[] = {5, INPUT_MAX_ACTIONS - 1};
+    const uint32_t duplicate[] = {5, 5};
+    const uint32_t invalid[] = {5, INPUT_MAX_ACTIONS};
+    look = (replay_look_t){0};
+    test_check(replay_apply_mapped(&replay, &playback, &look, 0, duplicate, 2) == REPLAY_ERR_ARG &&
+               replay_apply_mapped(&replay, &playback, &look, 0, invalid, 2) == REPLAY_ERR_ARG &&
+               replay_apply_mapped(&replay, &playback, &look, 0, mapping, 1) == REPLAY_ERR_ARG &&
+               look.yaw_rad == 0 && input_axis(&playback, 0) == 1 && input_is_pressed(&playback, 1),
+               "bad maps preserve both outputs");
+    test_check(replay_apply_mapped(&replay, &playback, &look, 0, mapping, 2) == REPLAY_OK &&
+               input_axis(&playback, 5) == 1 && input_is_pressed(&playback, INPUT_MAX_ACTIONS - 1)
+               && input_axis(&playback, 0) == 0 && !input_is_pressed(&playback, 1) &&
+               look.yaw_rad == 0.25f && look.pitch_rad == -0.5f,
+               "mapped axes and presses replace stale actions and preserve look");
     test_check(replay_record(&replay, &source, look) == REPLAY_OK &&
                replay_apply(&replay, &playback, &look, 1) == REPLAY_OK &&
                !input_is_pressed(&playback, 1), "second step consumes no second edge");
@@ -193,6 +207,8 @@ static void test_replay_hash(void)
     test_check(scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK &&
                replay_hash(&world, &base) == REPLAY_OK && base == UINT64_C(14695981039346656037),
                "empty FNV offset");
+    test_check(replay_hash_float(base, 1.0f) == UINT64_C(5436486313599315864),
+               "game fields extend the scene hash in little-endian order");
     test_check(test_add_root(&scene, &hole, vec_zero()) && test_add_root(&scene, &root, vec_zero())
                && scene_remove(&scene, hole) == SCENE_OK &&
                physics_add(&world, &body, (physics_desc_t){ .node = root }) == PHYSICS_OK &&

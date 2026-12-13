@@ -24,7 +24,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git cmake gcc make libc6-dev libsdl3-dev libgl-dev \
+            ca-certificates git cmake gcc make python3 libc6-dev libsdl3-dev libgl-dev \
             libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 xvfb xauth
       - uses: actions/checkout@v7
         with:

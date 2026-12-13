@@ -8,6 +8,21 @@ target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/pennant.gltf")
 
+# Hash the files packaged with this build. The scene itself leads the list in game.c.
+file(GLOB_RECURSE replay_assets RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS
+    "assets/*.bmp" "assets/*.glb" "assets/*.gltf" "assets/*.json" "assets/*.obj"
+    "assets/*.pack" "assets/*.png" "assets/*.wav")
+set(replay_paths "")
+foreach(asset IN LISTS replay_assets)
+    if(NOT asset MATCHES "^assets/[A-Za-z0-9_./-]+$")
+        message(FATAL_ERROR "Unsupported replay asset name: ${asset}")
+    endif()
+    string(APPEND replay_paths "    \"${asset}\",\n")
+    set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${asset}")
+endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rover_replay_assets.inc" CONTENT "${replay_paths}")
+target_include_directories(rover PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
     option(NN3D_ROVER_THIN "Omit the finest crate from Rover's web preload" OFF)
@@ -30,6 +45,10 @@ endif()
 # Needs a display and a GL context, so it carries the gpu label:
 # ctest -LE gpu skips it on a headless machine.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
+    add_test(NAME rover_compare_test
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/compare_runs.py"
+            run --spec "${CMAKE_CURRENT_SOURCE_DIR}/compare.json" --binary "$<TARGET_FILE:rover>")
+    set_tests_properties(rover_compare_test PROPERTIES LABELS gpu TIMEOUT 360)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
