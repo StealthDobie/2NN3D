@@ -17,7 +17,9 @@ enum {
     GAME_LINK_STEPS = 600,
     GAME_SWITCH = GAME_LINK_STEPS / 2,
     GAME_DECIMAL = 10,
-    GAME_FRAME_DIGITS = 3
+    GAME_FRAME_DIGITS = 3,
+    GAME_BUDGET_120_NS = 8333333,
+    GAME_BUDGET_60_NS = 16666667
 };
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
@@ -29,6 +31,15 @@ static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
 static const char GAME_RUN_FLAG[] = "--lod-run";
 static const char GAME_HOLD_FLAG[] = "--lod-frame=";
+static const char GAME_QUALITY_FLAG[] = "--quality=";
+
+typedef enum {
+    GAME_QUALITY_HIGH = 0,
+    GAME_QUALITY_LOW,
+    GAME_QUALITY_AUTO120,
+    GAME_QUALITY_AUTO60,
+    GAME_QUALITY_INVALID
+} game_quality_t;
 
 /* The command line: play, or run the scripted check and exit.
  * frame_path is the optional picture the check writes, or NULL. */
@@ -43,6 +54,7 @@ typedef struct {
     bool rewind;
     bool motion;
     const char *frame_path;
+    game_quality_t quality;
 } game_args_t;
 
 struct game {
@@ -57,6 +69,9 @@ static game_args_t game_parse_args(int argc, char **argv);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
+
+/* Read a non-null quality value, returning INVALID outside the supported modes. */
+static game_quality_t game_parse_quality(const char *value);
 
 /* Parse a decimal sample index. Return PERF_FRAME_CAPACITY if absent or out of range. */
 static size_t game_parse_hold(const char *value);
@@ -101,6 +116,11 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         free(game);
         return GAME_ERR;
     }
+    uint64_t budget = args.quality == GAME_QUALITY_AUTO120 ? GAME_BUDGET_120_NS : 0;
+    if (args.quality == GAME_QUALITY_AUTO60)
+        budget = GAME_BUDGET_60_NS;
+    quality_init(&game->rover.quality, budget);
+    game->rover.quality_limited = args.quality == GAME_QUALITY_LOW;
     game_status_t status = game_start(game);
     if (status != GAME_OK) {
         game_destroy(game);
@@ -180,6 +200,11 @@ static void game_parse_flag(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
+    const size_t quality_prefix = sizeof(GAME_QUALITY_FLAG) - 1;
+    if (strncmp(arg, GAME_QUALITY_FLAG, quality_prefix) == 0) {
+        args->quality = game_parse_quality(arg + quality_prefix);
+        return;
+    }
     if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0) {
         args->self_test = true;
     } else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0) {
@@ -203,6 +228,20 @@ static void game_parse_flag(game_args_t *args, const char *arg)
     }
 }
 
+static game_quality_t game_parse_quality(const char *value)
+{
+    assert(value);
+    if (strcmp(value, "high") == 0)
+        return GAME_QUALITY_HIGH;
+    if (strcmp(value, "low") == 0)
+        return GAME_QUALITY_LOW;
+    if (strcmp(value, "auto120") == 0)
+        return GAME_QUALITY_AUTO120;
+    if (strcmp(value, "auto60") == 0)
+        return GAME_QUALITY_AUTO60;
+    return GAME_QUALITY_INVALID;
+}
+
 static size_t game_parse_hold(const char *value)
 {
     assert(value);
@@ -221,6 +260,14 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.quality == GAME_QUALITY_INVALID) {
+        fprintf(stderr, "rover: quality must be auto120, auto60, low or high\n");
+        return GAME_ERR;
+    }
+    if (args.quality != GAME_QUALITY_HIGH && (args.self_test || args.run || args.rewind)) {
+        fprintf(stderr, "rover: quality applies to normal play\n");
+        return GAME_ERR;
+    }
     if (args.hold != NN_NONE && args.hold >= PERF_FRAME_CAPACITY) {
         fprintf(stderr, "rover: invalid LOD frame index\n");
         return GAME_ERR;
