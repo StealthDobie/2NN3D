@@ -835,10 +835,12 @@ static demo_status_t demo_load_terrain(demo_t *demo)
 #endif
     if (demo->host.neon)
         DEMO_TRY(demo_load_neon_road(demo));
-    else if (detail)
+    else if (detail) {
         DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_detail.png",
                                    TEXTURE_SRGB));
-    else
+        DEMO_TRY(demo_load_texture(demo, &demo->terrain_packed, "textures/terrain_packed.png",
+                                   TEXTURE_LINEAR));
+    } else
         DEMO_TRY(demo_load_terrain_color(demo, &demo->terrain_tex));
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
@@ -954,15 +956,17 @@ static demo_status_t demo_add_terrain(demo_t *demo)
     };
 
     DEMO_TRY(demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look));
-    if (!demo->host.neon)
+    if (!texture_is_live(demo->terrain_packed))
         return DEMO_OK;
-    scene_material_t road = scene_material_default();
-    road.normal_map = demo->terrain_normal;
-    road.metallic_roughness = demo->terrain_packed;
-    road.occlusion_strength = 1;
-    road.metallic = 1;
-    road.fog_per_m = DEMO_OUTDOOR.fog_per_m;
-    return demo_from_scene(scene_set_material(demo->host.scene, demo->terrain_node, road));
+    scene_material_t material = scene_material_default();
+    material.metallic_roughness = demo->terrain_packed;
+    material.fog_per_m = DEMO_OUTDOOR.fog_per_m;
+    if (demo->host.neon) {
+        material.normal_map = demo->terrain_normal;
+        material.occlusion_strength = 1;
+        material.metallic = 1;
+    }
+    return demo_from_scene(scene_set_material(demo->host.scene, demo->terrain_node, material));
 }
 
 static demo_status_t demo_add_marker(demo_t *demo)
@@ -984,15 +988,20 @@ static demo_status_t demo_add_marker(demo_t *demo)
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)
 {
     vec3_t half = vec_scale(prop.size_m, DEMO_HALF);
-    demo_look_t look = {
-        .scale = prop.size_m,
-        .mesh = demo->crate_mesh,
-        .texture = course_skin_texture(demo, prop.skin)
-    };
+    bool wall = prop.skin == COURSE_SKIN_WALL;
 
     assert(slot != NULL);
     assert(half.x > 0 && half.y > 0 && half.z > 0);
-    DEMO_TRY(demo_add_drawn(demo, &slot->node, NN_NONE, look));
+    if (wall) {
+        DEMO_TRY(demo_from_scene(scene_add(demo->host.scene, &slot->node, NN_NONE)));
+    } else {
+        demo_look_t look = {
+            .scale = prop.size_m,
+            .mesh = demo->crate_mesh,
+            .texture = course_skin_texture(demo, prop.skin)
+        };
+        DEMO_TRY(demo_add_drawn(demo, &slot->node, NN_NONE, look));
+    }
 
     physics_desc_t desc = {
         .node = slot->node,
@@ -1000,11 +1009,12 @@ static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_
         .half_m = half,
         .inverse_mass = prop.dynamic ? DEMO_UNIT_MASS : 0.0f,
         .restitution = prop.dynamic ? DEMO_PUSH_RESTITUTION : 0.0f,
-        .friction = DEMO_FRICTION
+        .friction = wall ? 0 : DEMO_FRICTION
     };
     DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &slot->body, desc)));
     slot->rotation = prop.rotation;
-    slot->spawn = demo_rest(demo, prop.x_m, prop.z_m, half.y);
+    slot->spawn = wall ? vec_make(prop.x_m, prop.wall_y_m, prop.z_m) :
+                        demo_rest(demo, prop.x_m, prop.z_m, half.y);
     return demo_from_scene(scene_set_position(demo->host.scene, slot->node, slot->spawn));
 }
 

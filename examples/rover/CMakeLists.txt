@@ -18,7 +18,8 @@ option(NN3D_ROVER_TERRAIN_DETAIL "Use the detailed practice terrain in Rover" OF
 if(NN3D_ROVER_TERRAIN_DETAIL)
     target_compile_definitions(rover PRIVATE NN3D_ROVER_TERRAIN_DETAIL=1)
     set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain_detail.png")
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain_detail.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain_packed.png")
 endif()
 
 if(EMSCRIPTEN)
@@ -29,7 +30,14 @@ if(EMSCRIPTEN)
     endif()
     option(NN3D_ROVER_SPLIT_ASSETS "Serve scene-specific assets beside the Rover preload" OFF)
     if(NN3D_ROVER_SPLIT_ASSETS)
-        set(terrain_pack "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
+        set(textures_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures")
+        if(NN3D_ROVER_TERRAIN_DETAIL)
+            set(practice_runtime terrain_detail.png terrain_packed.png)
+            set(practice_asset_budget 2097152)
+        else()
+            set(practice_runtime terrain.pack)
+            set(practice_asset_budget 65536)
+        endif()
         set(neon_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon")
         set(neon_runtime
             course.txt height.bmp world.json road.pack hero.glb road.glb
@@ -37,14 +45,19 @@ if(EMSCRIPTEN)
             concrete-arm.png reflection-px.jpg reflection-nx.jpg reflection-py.jpg
             reflection-ny.jpg reflection-pz.jpg reflection-nz.jpg)
         set(practice_manifest "")
+        set(practice_sources "")
         set(neon_manifest "")
         set(neon_sources "")
         set(neon_total 0)
-        file(SIZE "${terrain_pack}" terrain_bytes)
-        if(terrain_bytes LESS 1 OR terrain_bytes GREATER 65536)
-            message(FATAL_ERROR "Rover practice terrain pack exceeds its byte budget")
-        endif()
-        string(APPEND practice_manifest "['assets/textures/terrain.pack', ${terrain_bytes}]")
+        foreach(name IN LISTS practice_runtime)
+            set(asset "${textures_dir}/${name}")
+            file(SIZE "${asset}" asset_bytes)
+            if(asset_bytes LESS 1 OR asset_bytes GREATER practice_asset_budget)
+                message(FATAL_ERROR "Rover practice asset exceeds its byte budget: ${name}")
+            endif()
+            list(APPEND practice_sources "${asset}")
+            string(APPEND practice_manifest "['assets/textures/${name}', ${asset_bytes}],")
+        endforeach()
         foreach(name IN LISTS neon_runtime)
             set(asset "${neon_dir}/${name}")
             file(SIZE "${asset}" asset_bytes)
@@ -57,7 +70,7 @@ if(EMSCRIPTEN)
         endforeach()
         # Recalculate exact limits when a source changes, even when only its contents change.
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-            "${terrain_pack}" ${neon_sources})
+            ${practice_sources} ${neon_sources})
         set(web_manifest "${CMAKE_CURRENT_BINARY_DIR}/web_asset_manifest.js")
         file(WRITE "${web_manifest}"
             "const roverPracticeAssets = [${practice_manifest}];\n"
@@ -71,13 +84,14 @@ if(EMSCRIPTEN)
                 "$<TARGET_FILE_DIR:rover>/assets/textures"
                 "$<TARGET_FILE_DIR:rover>/assets/neon"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${terrain_pack}" "$<TARGET_FILE_DIR:rover>/assets/textures/"
+                ${practice_sources} "$<TARGET_FILE_DIR:rover>/assets/textures/"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 ${neon_sources} "$<TARGET_FILE_DIR:rover>/assets/neon/"
             VERBATIM)
     endif()
-    if(NOT NN3D_ROVER_TERRAIN_DETAIL)
-        target_link_options(rover PRIVATE "--exclude-file=*terrain_detail.png")
+    if(NN3D_ROVER_SPLIT_ASSETS OR NOT NN3D_ROVER_TERRAIN_DETAIL)
+        target_link_options(rover PRIVATE
+            "--exclude-file=*terrain_detail.png" "--exclude-file=*terrain_packed.png")
     endif()
     set_target_properties(rover PROPERTIES SUFFIX ".html")
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")

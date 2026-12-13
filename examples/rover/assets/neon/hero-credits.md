@@ -3,8 +3,10 @@
 Spectral GT RS by JaronKBragg7337 is dedicated to the public domain under CC0 1.0.
 [Original model and licence](https://github.com/JaronKBragg7337/spectral-gt-rs)
 
-The derivative bundles eight materials, removes internal geometry and animation,
-simplifies geometry, and scales and rotates the car to the existing player origin.
+The derivative bundles eight materials, omits animation and internal geometry
+including suspension hardware and cabin trim, simplifies geometry, and scales and
+rotates the car to the existing player origin. The export retains the body shell,
+headlight and taillight lenses, tires, rims, spokes, and visible brake discs and calipers.
 To regenerate it, download the original `spectral_gt_rs_game_ready.glb` from
 the source repository as `source.glb` in a scratch directory. The source SHA-256 is
 `e7b7f0d9de0c3bc3897c8134b1ceae5631b1da2690d336df18c3ea82e7238c73`.

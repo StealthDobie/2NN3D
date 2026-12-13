@@ -120,6 +120,9 @@ static course_status_t course_set_player(course_t *out, const course_words_t *wo
 /* Append a stationary square step with an independent height and no rotation. */
 static course_status_t course_add_step(course_t *out, const course_words_t *words);
 
+/* Append a stationary box whose visible geometry is provided by the world. */
+static course_status_t course_add_wall(course_t *out, const course_words_t *words);
+
 /* Appends an axis binding for a key pair or a mouse axis. */
 static course_status_t course_add_axis(course_t *out, const course_words_t *words);
 
@@ -151,6 +154,7 @@ static const course_record_t COURSE_RECORDS[] = {
     { .name = "push-crate", .apply = course_add_prop, .skin = COURSE_SKIN_CRATE,
       .push_target = true },
     { .name = "step", .apply = course_add_step },
+    { .name = "wall", .apply = course_add_wall },
     { .name = "axis", .apply = course_add_axis },
     { .name = "edge", .apply = course_add_edge }
 };
@@ -386,6 +390,26 @@ static course_status_t course_add_step(course_t *out, const course_words_t *word
     out->props[out->prop_count++] = (course_prop_t){
         .skin = COURSE_SKIN_CRATE, .x_m = dims[COURSE_STEP_X], .z_m = dims[COURSE_STEP_Z],
         .size_m = vec_make(width, height, width), .rotation = quat_identity()
+    };
+    return COURSE_OK;
+}
+
+static course_status_t course_add_wall(course_t *out, const course_words_t *words)
+{
+    enum { WALL_X, WALL_Y, WALL_Z, WALL_WIDTH, WALL_HEIGHT, WALL_DEPTH, WALL_FIELDS };
+    assert(out && words && out->prop_count <= COURSE_MAX_PROPS);
+    if (out->prop_count == COURSE_MAX_PROPS)
+        return COURSE_ERR_LIMIT;
+    float dims[WALL_FIELDS] = {0};
+    if (words->count != WALL_FIELDS + 1 ||
+        !course_read_numbers(dims, words->items + 1, WALL_FIELDS))
+        return COURSE_ERR_FIELDS;
+    vec3_t size = vec_make(dims[WALL_WIDTH], dims[WALL_HEIGHT], dims[WALL_DEPTH]);
+    if (size.x <= 0 || size.y <= 0 || size.z <= 0)
+        return COURSE_ERR_FIELDS;
+    out->props[out->prop_count++] = (course_prop_t){
+        .skin = COURSE_SKIN_WALL, .x_m = dims[WALL_X], .wall_y_m = dims[WALL_Y],
+        .z_m = dims[WALL_Z], .size_m = size, .rotation = quat_identity()
     };
     return COURSE_OK;
 }

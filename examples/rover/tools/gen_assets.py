@@ -194,6 +194,11 @@ def terrain_detail_color(x, y, width, height):
     return rgb
 
 
+def terrain_packed_color(x, y, width, height):
+    _, roughness = material_at(x, y, width, height, TERRAIN_HALF_M, terrain_height_m, practice_lane)
+    return 255, round(255.0 * roughness), 0
+
+
 def crate_color(x, y, width, height):
     border = x < 4 or y < 4 or x >= width - 4 or y >= height - 4
     plank = (y // 8) % 2 == 0
@@ -396,6 +401,7 @@ def main():
     write_pack(TEXTURES / "terrain.pack", {"terrain_color.png": terrain_color})
     detail = TERRAIN_DETAIL_PX
     write_png(TEXTURES / "terrain_detail.png", detail, detail, terrain_detail_color)
+    write_png(TEXTURES / "terrain_packed.png", detail, detail, terrain_packed_color)
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)
     write_bmp(TEXTURES / "rover.bmp", 64, 64, rover_color)
     write_bmp(TEXTURES / "rover_normal.bmp", 64, 64, rover_normal)

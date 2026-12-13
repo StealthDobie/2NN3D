@@ -21,14 +21,16 @@ typedef enum {
 
 typedef enum {
     COURSE_SKIN_ROCK = 0,
-    COURSE_SKIN_CRATE = 1
+    COURSE_SKIN_CRATE = 1,
+    COURSE_SKIN_WALL
 } course_skin_t;
 
-/* One crate-mesh prop: where it rests, how large, and whether it moves. */
+/* One prop with full dimensions, either terrain-rested or backed by authored world art. */
 typedef struct {
     course_skin_t skin;
     float x_m;
     float z_m;
+    float wall_y_m; /* Center Y for an authored wall. Terrain-rested props ignore it. */
     vec3_t size_m; /* Full dimensions shared by the rendering and physics shapes. */
     quat_t rotation;
     bool dynamic;

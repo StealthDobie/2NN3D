@@ -1,8 +1,8 @@
 // Stage only the selected scene's files before C opens them through stdio.
 async function roverStageAsset(path, expectedBytes) {
-    const url = Module['locateFile'] ? Module['locateFile'](path, scriptDirectory)
-                                     : scriptDirectory + path;
     try {
+        const url = Module['locateFile'] ? Module['locateFile'](path, scriptDirectory)
+                                         : scriptDirectory + path;
         const request = await fetch(url, {signal: AbortSignal.timeout(15000)});
         if (!request.ok || !request.body) {
             throw new Error('Asset request failed: ' + request.status);
@@ -15,7 +15,7 @@ async function roverStageAsset(path, expectedBytes) {
                 const {done, value} = await reader.read();
                 if (done) break;
                 if (value.length > expectedBytes - used) {
-                    await reader.cancel();
+                    reader.cancel().catch(() => {});
                     throw new Error('Asset exceeds its expected length');
                 }
                 bytes.set(value, used);
@@ -32,6 +32,26 @@ async function roverStageAsset(path, expectedBytes) {
     }
 }
 
+function roverReportAssetFailure(error) {
+    const message = error.message + ' Reload the page to try again.';
+    if (typeof document !== 'undefined') {
+        // Keep this separate from Emscripten's transient download status.
+        const alert = document.createElement('div');
+        alert.setAttribute('role', 'alert');
+        alert.textContent = message;
+        Object.assign(alert.style, {
+            position: 'fixed',
+            inset: '0 0 auto',
+            zIndex: '1',
+            padding: '1em',
+            color: '#fff',
+            background: '#630e0e',
+        });
+        document.body.appendChild(alert);
+    }
+    abort(message);
+}
+
 Module['preRun'] = [...(Module['preRun'] || []), function () {
     const neon = typeof window !== 'undefined' &&
         new URLSearchParams(window.location.search).get('neon') === '1';
@@ -40,5 +60,5 @@ Module['preRun'] = [...(Module['preRun'] || []), function () {
     addRunDependency(dependency);
     Promise.all(scene.map(([path, expectedBytes]) => roverStageAsset(path, expectedBytes)))
         .then(() => removeRunDependency(dependency))
-        .catch(error => abort(error.message));
+        .catch(roverReportAssetFailure);
 }];

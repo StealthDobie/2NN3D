@@ -1,6 +1,12 @@
 player 0 25 0 0 0 1
 crate 6 -5 1 1 0 0 0 1
 
+# Static wall centers and dimensions shared with the generated models.
+wall 0 4.1 -29 24 6.4 0.75
+wall 0 2.27 30.8 24 2.8 0.72
+wall -11.7 2.27 0.9 0.6 2.8 60.3
+wall 11.7 2.27 0.9 0.6 2.8 60.3
+
 axis forward keys w s
 axis forward keys up down
 axis strafe keys d a

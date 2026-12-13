@@ -15,7 +15,15 @@ def transform(node):
  x,y,z,w=node.get('rotation',[0,0,0,1]);m=np.eye(4)
  m[:3,:3]=np.array([[1-2*(y*y+z*z),2*(x*y-z*w),2*(x*z+y*w)],[2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w)],[2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y)]])*node.get('scale',[1,1,1])
  m[:3,3]=node.get('translation',[0,0,0]);return m
-pieces=[[] for _ in material]; skip=('engine','cockpit','seat','dashboard','steering','suspension','coolant','tread','hinge','badge','interior','pedal')
+pieces=[[] for _ in material]
+# Skip cabin trim and mechanical parts behind the shell, grille and wheel faces.
+skip=(
+ 'engine', 'cockpit', 'seat', 'dashboard', 'steering', 'suspension', 'coolant',
+ 'tread', 'hinge', 'badge', 'interior', 'pedal', 'lower_control_arm',
+ 'upper_control_arm', 'toe_link', 'damper', 'coil_spring', 'front_subframe',
+ 'rear_subframe', 'radiator', 'center_tunnel', 'door_panel', 'rear_view_mirror',
+ 'shift_selector', 'brake_hat', 'brake_line',
+)
 def visit(i,world,hidden=False):
  n=src['nodes'][i]; world=world@transform(n);hidden=hidden or any(t in n.get('name','').lower() for t in skip)
  if 'mesh' in n and not hidden:

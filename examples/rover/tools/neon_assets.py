@@ -25,6 +25,12 @@ PALETTE = {
     "rose": ((.94, .16, .45), 0, .32, (.94, .16, .45)),
 }
 
+# Center XYZ and full dimensions in metres. Export the same boxes to art and physics.
+TERMINAL_WALL = (0, 4.1, -29, 24, 6.4, .75)
+ARRIVAL_WALL = (0, 2.27, 30.80, 24, 2.8, .72)
+SIDE_WALLS = tuple((side * 11.7, 2.27, .9, .6, 2.8, 60.3) for side in (-1, 1))
+
+
 FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
          (3, 7, 6, 2), (0, 4, 7, 3), (1, 2, 6, 5))
 NORMALS = ((0, 0, -1), (0, 0, 1), (0, -1, 0),
@@ -276,12 +282,18 @@ def terminal(box):
     building(box, 1, -17, 21.3, 10.5, 8, "concrete", 7, 3)
     lamppost(box, 1, -13)
     lamppost(box, -1, -23)
-    box(0, 4.1, -29, 24, 6.4, .75, "concrete")
+    box(*TERMINAL_WALL, "concrete")
     box(0, 7.45, -29, 24.3, .25, 1.1, "steel")
     box(0, 2.76, -28.61, 8, 3.4, .09, "black")
     for x in (-3.7,-1.85,0,1.85,3.7):
         box(x, 2.76, -28.54, .085, 3.36, .07, "steel")
     letters(box, "PORT", 0, 5.34, -28.47, .22, "rose")
+    # Amber markers and a stop bar announce the closed gate ahead of its face.
+    for x in (-4.15, 4.15):
+        box(x, 2.02, -28.59, .19, 1.57, .09, "gold")
+    for x in (-3.23, -2.33, -1.38, -.46, .46, 1.38, 2.33, 3.23):
+        box(x, 2.35, -28.552, .69, .105, .026, "gold")
+    box(0, 1.015, -26.3, 8.3, .046, .27, "white")
     port_gantry(box)
 
 
@@ -310,6 +322,14 @@ def port_gantry(box):
 
 
 def road(box):
+    box(*ARRIVAL_WALL, "steel")
+    for x in range(-10, 11, 2):
+        box(x, 2.49, 30.43, .64, .12, .025, "gold")
+    for x, y, z, width, height, depth in SIDE_WALLS:
+        box(x, y, z, width, height, depth, "steel")
+        face = math.copysign(abs(x) - width / 2, x)
+        for marker_z in range(-26, 30, 5):
+            box(face, 2.49, marker_z, .035, .12, .64, "gold")
     for side in (-1, 1):
         box(side*5.53, 1.04, 0, 1.94, .12, 58, "stone")
         box(side*4.53, 1.041, 0, .13, .134, 58, "steel")
@@ -348,7 +368,11 @@ def main():
     course = (OUT.parent / "course.txt").read_text(encoding="ascii")
     bindings = [line for line in course.splitlines()
                 if line.startswith(("axis ", "edge ")) and line != "edge grass g"]
-    lines = ["player 0 25 0 0 0 1", "crate 6 -5 1 1 0 0 0 1", "", *bindings]
+    walls = ["wall " + " ".join(f"{value:g}" for value in wall)
+             for wall in (TERMINAL_WALL, ARRIVAL_WALL, *SIDE_WALLS)]
+    lines = ["player 0 25 0 0 0 1", "crate 6 -5 1 1 0 0 0 1", "",
+             "# Static wall centers and dimensions shared with the generated models.",
+             *walls, "", *bindings]
     (OUT / "course.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
 
 
