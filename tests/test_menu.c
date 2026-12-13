@@ -116,6 +116,11 @@ static void test_menu_navigation(void)
     status = menu_step(&menu, &event, down, collapsed);
     test_check(status == MENU_ERR_ARG && menu.current.focus == 0,
                "a zero-width menu cannot take input or move focus");
+    collapsed = MENU_TEST_LAYOUT;
+    collapsed.bounds.height = 0;
+    status = menu_step(&menu, &event, down, collapsed);
+    test_check(status == MENU_ERR_ARG && menu.current.focus == 0,
+               "a zero-height menu cannot take input or move focus");
     test_menu_repeat(&menu, &root, &child);
     test_menu_slider(&menu, items);
 }
