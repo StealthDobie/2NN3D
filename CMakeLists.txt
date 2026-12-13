@@ -55,6 +55,7 @@ add_library(nn3d_core STATIC
     src/core/quat.c
     src/core/vec.c
     src/core/color.c
+    src/core/render_samples.c
     src/core/daylight.c
     src/core/ease.c
     src/core/mat.c
@@ -151,6 +152,7 @@ add_library(nn3d STATIC
     src/gfx/render_metrics.c
     src/gfx/render.c
     src/gfx/render_post.c
+    src/gfx/render_aa.c
     src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )

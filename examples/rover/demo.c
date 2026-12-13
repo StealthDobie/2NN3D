@@ -36,6 +36,17 @@ static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
+static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
+    [DEMO_FILTER_OFF] = {0},
+    [DEMO_FILTER_MSAA] = {
+        .samples = RENDER_MSAA_4X, .label = "MSAA", .unavailable = "MSAA - N/A"
+    },
+    [DEMO_FILTER_FXAA] = {.fxaa = true, .label = "FXAA"},
+    [DEMO_FILTER_TERRAIN] = {
+        .anisotropy = 8, .label = "ANISO", .unavailable = "ANISO - N/A"
+    }
+};
+
 static const float DEMO_NOON_H = 12;
 static const float DEMO_DAY_H = 24;
 static const float DEMO_HOURS_PER_S = 0.5f;
@@ -284,6 +295,13 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
 /* Consumes the live demo's frame edges. Propagates audio, camera or reset failures. */
 static demo_status_t demo_apply_edges(demo_t *demo);
 
+/* On F9 update the terrain sampler only when entering or leaving its preview.
+ * The loaded terrain must be live. An invalid texture leaves the preset unchanged. */
+static demo_status_t demo_cycle_filter(demo_t *demo);
+
+/* Update shadow previews from this frame's input. A cascade notice takes precedence. */
+static void demo_apply_shadow_edges(demo_t *demo, const input_t *in);
+
 /* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
 static demo_status_t demo_switch_cue(const demo_t *demo);
 
@@ -348,6 +366,13 @@ render_env_t demo_env(const demo_t *demo)
         env.shadow.debug_cascades = demo->shadow_mode == DEMO_SHADOW_TINT;
     }
     return demo_apply_preset(env, demo->output);
+}
+
+demo_filter_preset_t demo_select_filter(demo_filter_t mode)
+{
+    if ((size_t)mode >= DEMO_FILTER_COUNT)
+        return DEMO_FILTERS[DEMO_FILTER_OFF];
+    return DEMO_FILTERS[mode];
 }
 
 demo_status_t demo_init(demo_t *demo, demo_host_t host)
@@ -919,6 +944,21 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m)
     return vec_make(x_m, ground_m + lift_m, z_m);
 }
 
+static demo_status_t demo_cycle_filter(demo_t *demo)
+{
+    assert(demo != NULL);
+    demo_filter_t next = (demo_filter_t)((demo->filter + 1) % DEMO_FILTER_COUNT);
+    float amount = DEMO_FILTERS[next].anisotropy;
+    if (amount != DEMO_FILTERS[demo->filter].anisotropy) {
+        texture_status_t status = texture_set_anisotropy(demo->terrain_tex, amount);
+        if (status != TEXTURE_OK)
+            return DEMO_ERR_ARG;
+        demo->anisotropic = texture_anisotropy(demo->terrain_tex) > 1;
+    }
+    demo->filter = next;
+    return DEMO_OK;
+}
+
 static demo_status_t demo_apply_edges(demo_t *demo)
 {
     assert(demo != NULL && demo->host.input != NULL);
@@ -933,22 +973,15 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         demo->output = (demo_output_t)((demo->output + 1) % DEMO_OUTPUT_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_BLOOM))
         demo->bloom = (demo_bloom_t)((demo->bloom + 1) % DEMO_BLOOM_COUNT);
+    if (input_is_pressed(in, DEMO_ACTION_FILTER))
+        DEMO_TRY(demo_cycle_filter(demo));
     if (input_is_pressed(in, DEMO_ACTION_DAYLIGHT)) {
         demo->daylight_active = !demo->daylight_active;
         demo->sky_hour = DEMO_NOON_H;
     }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
-    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
-    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
-    if (filter)
-        demo->filtered_shadows = !demo->filtered_shadows;
-    if (cascades)
-        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
-    if (filter || cascades) {
-        demo->cascade_notice = cascades;
-        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
-    }
+    demo_apply_shadow_edges(demo, in);
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
     if (input_is_pressed(in, DEMO_ACTION_GRASS))
@@ -961,6 +994,21 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         return demo_wind_cue(demo);
     }
     return DEMO_OK;
+}
+
+static void demo_apply_shadow_edges(demo_t *demo, const input_t *in)
+{
+    assert(demo && in);
+    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
+    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
+    if (filter)
+        demo->filtered_shadows = !demo->filtered_shadows;
+    if (cascades)
+        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
+    if (filter || cascades) {
+        demo->cascade_notice = cascades;
+        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
+    }
 }
 
 static demo_status_t demo_to_chase(demo_t *demo)
