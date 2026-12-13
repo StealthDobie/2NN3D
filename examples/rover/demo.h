@@ -82,6 +82,9 @@ typedef struct {
 typedef struct {
     demo_host_t host;
     audio_sound_t *switch_sound;
+    audio_sound_t *breeze;
+    audio_sound_t *gust;
+    float wind_gain;
     course_t course;
     terrain_t terrain;
     skybox_t sky;

@@ -9,6 +9,7 @@ endif()
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c
+    test_mixer.c
     test_replay.c
     test_perf.c
     test_hud.c
