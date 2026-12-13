@@ -4,6 +4,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "nn3d/control.h"
 #include "nn3d/server_main.h"
@@ -14,6 +15,9 @@ enum {
     POLLS = 128,
     /* A local peer can send REQUEST, RESPONSE and its first input in one drain. */
     SERVER_REFERENCE_PEER_BUDGET = 3,
+    /* Admit the entire test burst including the stale frame and duplicate. */
+    ROOM_PEER_BUDGET = 8,
+    ROOM_MESSAGES = 4,
     SERVER_REFERENCE_HZ = 60,
     SERVER_REFERENCE_GRID = 64
 };
@@ -32,6 +36,10 @@ typedef struct {
     terrain_t terrain;
     input_t input[PLAYERS];
     control_t control[PLAYERS];
+    bool room;
+    bool driven[PLAYERS];
+    bool ready[PLAYERS];
+    nn_ref_t owners[PLAYERS];
     size_t joins;
     size_t leaves;
     size_t moved;
@@ -47,21 +55,32 @@ static server_status_t server_reference_listen(server_app_t *app);
 static void server_reference_event(void *context, const server_event_t *event);
 /* Handle a one-byte input or kick request from a live player. */
 static void server_reference_message(server_reference_t *state, const server_event_t *event);
+/* Require exactly one accepted drive before each player's commit. */
+static void server_reference_drive(server_reference_t *state, size_t slot, uint8_t command);
 /* Advance both physics bodies, remembering which ones moved. */
 static void server_reference_tick(server_reference_t *state);
+/* Publish the authoritative positions, node identities and current owners to both peers. */
+static void server_reference_publish(server_reference_t *state);
+/* Append one player's node, owner and signed displacement. Return the bytes written. */
+static size_t server_reference_encode(const server_reference_t *state, char *out,
+                                      size_t space, size_t i);
 
 server_status_t server_app_init(server_app_t *app, int argc, char **argv)
 {
     static const server_hooks_t hooks = {.event = server_reference_event};
-    if (!app || !argv || argc != 1)
+    if (!app || !argv || (argc != 1 && (argc != 2 || strcmp(argv[1], "--room") != 0)))
         return SERVER_ERR_ARG;
     server_reference_t *state = calloc(1, sizeof(*state));
     if (!state)
         return SERVER_ERR_SETUP;
+    state->room = argc == 2;
+    size_t messages = state->room ? ROOM_MESSAGES : 1;
     *app = (server_app_t){
         .sessions = &state->sessions, .full = {.bytes = &FULL, .size = sizeof(FULL)},
-        .peer_budget = SERVER_REFERENCE_PEER_BUDGET, .poll_budget = POLLS,
-        .cfg = {.capacity = PLAYERS, .messages_per_client = 1, .messages_per_tick = PLAYERS,
+        .peer_budget = state->room ? ROOM_PEER_BUDGET : SERVER_REFERENCE_PEER_BUDGET,
+        .poll_budget = POLLS,
+        .cfg = {.capacity = PLAYERS, .messages_per_client = messages,
+                .messages_per_tick = PLAYERS * messages,
                 .hooks = &hooks, .context = state, .admission = server_test_admission(),
                 .timestep = {.step_s = STEP, .max_frame_s = 1, .max_steps = 2}}
     };
@@ -143,13 +162,24 @@ static void server_reference_event(void *context, const server_event_t *event)
     server_reference_t *state = context;
     assert(state && event);
     switch (event->kind) {
-    case SERVER_JOIN:
+    case SERVER_JOIN: {
+        nn_ref_t ref = event->client.ref;
+        nn_ref_t previous = state->owners[ref.slot];
+        server_client_t client = {0};
+        if (previous.generation)
+            CHECK(server_resolve(&state->sessions, &client, previous) == SERVER_ERR_PEER);
+        state->owners[ref.slot] = ref;
         state->joins++;
         break;
-    case SERVER_LEAVE:
+    }
+    case SERVER_LEAVE: {
+        size_t slot = event->client.ref.slot;
         state->leaves++;
-        input_script_axis(&state->input[event->client.ref.slot], 0, 0);
+        state->driven[slot] = false;
+        state->ready[slot] = false;
+        input_script_axis(&state->input[slot], 0, 0);
         break;
+    }
     case SERVER_MESSAGE:
         server_reference_message(state, event);
         break;
@@ -168,6 +198,10 @@ static void server_reference_message(server_reference_t *state, const server_eve
     if (event->size != 1)
         return;
     nn_ref_t ref = event->client.ref;
+    if (state->room) {
+        server_reference_drive(state, ref.slot, event->bytes[0]);
+        return;
+    }
     if (event->bytes[0] == KICK)
         state->kick = ref;
     if (event->bytes[0] <= 1) {
@@ -177,9 +211,24 @@ static void server_reference_message(server_reference_t *state, const server_eve
     }
 }
 
+static void server_reference_drive(server_reference_t *state, size_t slot, uint8_t command)
+{
+    CHECK(state && slot < PLAYERS && !state->ready[slot]);
+    if (command == ROOM_COMMIT) {
+        CHECK(state->driven[slot]);
+        state->ready[slot] = true;
+        return;
+    }
+    CHECK(!state->driven[slot] && (command == ROOM_FORWARD || command == ROOM_REVERSE));
+    input_script_axis(&state->input[slot], 0, command == ROOM_FORWARD ? 1.0f : -1.0f);
+    state->driven[slot] = true;
+}
+
 static void server_reference_tick(server_reference_t *state)
 {
     assert(state);
+    if (state->room && !(state->ready[0] && state->ready[1]))
+        return;
     if (state->kick.generation) {
         server_payload_t reason = {.bytes = &KICK, .size = sizeof(KICK)};
         CHECK(server_kick(&state->sessions, state->kick, reason) == SERVER_OK);
@@ -193,4 +242,39 @@ static void server_reference_tick(server_reference_t *state)
         if (state->world.bodies[i].velocity_mps.z < 0)
             state->moved |= (size_t)1 << i;
     }
+    if (state->room)
+        server_reference_publish(state);
+}
+
+static void server_reference_publish(server_reference_t *state)
+{
+    CHECK(state && state->room);
+    char data[PACKET_PAYLOAD];
+    int length = snprintf(data, sizeof(data), "%" PRIu64, state->sessions.tick);
+    CHECK(length > 0 && (size_t)length < sizeof(data));
+    size_t used = (size_t)length;
+    for (size_t i = 0; i < PLAYERS; i++) {
+        used += server_reference_encode(state, data + used, sizeof(data) - used, i);
+        state->driven[i] = false;
+        state->ready[i] = false;
+    }
+    size_t sent = 0;
+    server_payload_t payload = {.bytes = (const uint8_t *)data, .size = used};
+    CHECK(server_broadcast(&state->sessions, &sent, 0, payload) == SERVER_OK);
+    CHECK(sent == PLAYERS);
+}
+
+static size_t server_reference_encode(const server_reference_t *state, char *out,
+                                      size_t space, size_t i)
+{
+    CHECK(state && out && space && i < PLAYERS);
+    nn_ref_t node = state->control[i].node;
+    size_t slot = NN_NONE;
+    vec3_t pos = {0};
+    CHECK(scene_resolve_ref(&state->scene, &slot, node) == SCENE_OK);
+    CHECK(scene_position(&state->scene, &pos, slot) == SCENE_OK);
+    int length = snprintf(out, space, " %zu %" PRIu64 " %" PRIu64 " %.9g",
+                          slot, node.generation, state->owners[i].generation, pos.z);
+    CHECK(length > 0 && (size_t)length < space);
+    return (size_t)length;
 }

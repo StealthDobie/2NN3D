@@ -234,6 +234,40 @@ trailer. [The fixture generator](replay/make_fixture.py) writes these bytes inde
 C codec. Run it with Python 3 to reproduce the input. The checkpoint values in
 [the driver](replay/driver.c) change separately and should be reviewed for simulation changes.
 
+## Native and browser clients in one room
+
+Run this optional check on macOS or Linux with Emscripten, Python 3 and Playwright
+with Chromium. The regular CTest suites do not require Playwright. From the repository
+root with the Emscripten environment active, run
+
+```sh
+python3 -m pip install playwright
+python3 -m playwright install chromium
+cmake -S . -B build-room -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-room --target nn3d_server_reference nn3d_room_client
+emcmake cmake -S . -B build-room-web -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-room-web --target nn3d_room_client
+python3 tests/net/room.py build-room build-room-web
+```
+
+Pass `--chromium /path/to/chromium` to use an existing executable. The runner supplies
+the HTML, JS and Wasm from local files and grants loopback access to `http://localhost`
+in a temporary browser context. Both clients use real sockets on ephemeral loopback ports.
+Each client wait times out after five seconds. The runner closes the browser and stops
+the child processes on success or failure.
+
+The native player drives forward over UDP. The browser player reverses over WebSocket.
+Both repeat their input before committing it. The server takes one 60 Hz physics step
+per pair of commits and fails on a second accepted drive. The browser then reconnects
+and sends its old session's next input before the second round. Only its owner changes.
+
+Each `STATE` line lists the latest acknowledged sequence and authoritative tick, followed
+by node slot, node generation, owner generation and Z position for each player. The two
+state payloads must match exactly. At 1 m/s² from rest the expected distances are
+1/3600 m and 3/3600 m, with 0.0000001 m tolerance. The clients consume snapshots directly.
+For prediction, reconciliation error and seeded packet loss, run
+[Rover's two-driver practice](../examples/rover/README.md#two-driver-practice).
+
 ## Run without the examples
 
 ```sh
