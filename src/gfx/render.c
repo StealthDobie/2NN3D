@@ -115,6 +115,9 @@ static render_status_t render_load(renderer_t *renderer);
 /* Resolves the common analytic sky uniforms in either program. */
 static render_day_uniforms_t render_day_cache(shader_t shader);
 
+/* Set up the borrowed cubemap on a distinct unit. An absent probe disables sampling. */
+static void render_bind_reflection(renderer_t *renderer, const render_pass_t *pass);
+
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
 
@@ -443,6 +446,9 @@ static void render_cache_material(renderer_t *renderer)
     renderer->mesh_opacity = shader_uniform(renderer->mesh, "u_opacity");
     renderer->mesh_model = shader_uniform(renderer->mesh, "u_model");
     renderer->mesh_sky_ambient = shader_uniform(renderer->mesh, "u_sky_ambient");
+    renderer->mesh_reflection_probe = shader_uniform(renderer->mesh, "u_reflection_probe");
+    renderer->mesh_reflection_strength = shader_uniform(renderer->mesh, "u_reflection_strength");
+    renderer->mesh_occlusion_strength = shader_uniform(renderer->mesh, "u_occlusion_strength");
     renderer->mesh_ggx = shader_uniform(renderer->mesh, "u_ggx");
     renderer->mesh_metallic = shader_uniform(renderer->mesh, "u_metallic");
     renderer->mesh_roughness = shader_uniform(renderer->mesh, "u_roughness");
@@ -492,7 +498,9 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
-        !render_is_light_color(env->sky_ambient) || !render_is_chain_valid(pass))
+        !render_is_light_color(env->sky_ambient) ||
+        !(env->reflection_strength >= 0 && env->reflection_strength <= 1) ||
+        !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
@@ -680,6 +688,21 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     glDepthMask(GL_TRUE);
 }
 
+static void render_bind_reflection(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && pass);
+    const skybox_t *probe = pass->reflection_probe;
+    float strength = probe && texture_is_live(probe->texture) ? pass->env.reflection_strength : 0;
+    render_sampler(renderer->mesh_reflection_probe, RENDER_UNIT_REFLECTION);
+    render_scalar(renderer->mesh_reflection_strength, strength);
+    if (strength == 0)
+        return;
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_REFLECTION);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, (GLuint)probe->texture.id);
+    glActiveTexture(GL_TEXTURE0);
+    renderer->stats.texture_binds++;
+}
+
 static void render_bind_lighting(renderer_t *renderer, const render_pass_t *pass,
                                  const render_day_view_t *day)
 {
@@ -687,6 +710,7 @@ static void render_bind_lighting(renderer_t *renderer, const render_pass_t *pass
     render_shadow_bind(renderer, pass->env.shadow);
     render_vec3(renderer->mesh_eye, day->eye);
     render_vec3(renderer->mesh_sky_ambient, pass->env.sky_ambient);
+    render_bind_reflection(renderer, pass);
     glUniform1i(renderer->mesh_day, pass->daylight != NULL);
     if (pass->daylight != NULL) {
         const daylight_t *sample = pass->daylight;
@@ -856,6 +880,7 @@ static void render_apply_material(renderer_t *renderer, const scene_material_t *
         return;
     render_scalar(renderer->mesh_metallic, material->metallic);
     render_scalar(renderer->mesh_roughness, material->roughness);
+    render_scalar(renderer->mesh_occlusion_strength, material->occlusion_strength);
     render_scalar(renderer->mesh_normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
     render_vec3(renderer->mesh_emissive, emission);

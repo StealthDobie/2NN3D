@@ -195,11 +195,13 @@ def rover_normal(x, y, width, height):
 
 
 def rover_packed(x, y, width, height):
-    # Green is roughness. Blue distinguishes metal from the painted stripe.
+    # Red darkens the panel seams, green is roughness and blue is metalness.
+    seam = (x % 16) < 2 or (y % 16) < 2
+    occlusion = 150 if seam else 255
     if x < width // 5:
-        return 0, 215, 0
+        return occlusion, 215, 0
     polished = (x // 16 + y // 16) % 2 == 0
-    return 0, 82 if polished else 175, 255
+    return occlusion, 82 if polished else 175, 255
 
 
 def rover_lamps(x, y, width, height):
