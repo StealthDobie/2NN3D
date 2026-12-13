@@ -1,5 +1,5 @@
 player 0 25 0 0 0 1
-crate 2.4 -5 1 1 0 0 0 1
+crate 6 -5 1 1 0 0 0 1
 
 # Wall contacts derived from the generated models with hero body clearance.
 wall 0 4.1 -28.68 24 6.4 1.39

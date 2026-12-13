@@ -389,7 +389,7 @@ def main():
     contacts = (wall_contact(TERMINAL_WALL, 0, 1), wall_contact(ARRIVAL_WALL, 0, -1),
                 wall_contact(SIDE_WALLS[0], 1, 0), wall_contact(SIDE_WALLS[1], -1, 0))
     walls = ["wall " + " ".join(f"{value:g}" for value in wall) for wall in contacts]
-    lines = ["player 0 25 0 0 0 1", "crate 2.4 -5 1 1 0 0 0 1", "",
+    lines = ["player 0 25 0 0 0 1", "crate 6 -5 1 1 0 0 0 1", "",
              "# Wall contacts derived from the generated models with hero body clearance.",
              *walls, "", *bindings]
     (OUT / "course.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
