@@ -333,6 +333,9 @@ static void demo_apply_shadow_edges(demo_t *demo, const input_t *in);
 /* Toggle the trail flag on demand. Ignore a full scene but propagate path, IO or scene errors. */
 static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in);
 
+/* Toggle visibility flags after the pennant action succeeds. */
+static void demo_apply_visibility_edges(demo_t *demo, const input_t *in);
+
 /* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
 static demo_status_t demo_switch_cue(const demo_t *demo);
 
@@ -1192,12 +1195,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         return demo_reset(demo);
     demo_apply_shadow_edges(demo, in);
     DEMO_TRY(demo_apply_pennant_edge(demo, in));
-    if (input_is_pressed(in, DEMO_ACTION_DEBUG))
-        demo->show_colliders = !demo->show_colliders;
-    if (input_is_pressed(in, DEMO_ACTION_GRASS))
-        demo->show_grass = !demo->show_grass;
-    if (input_is_pressed(in, DEMO_ACTION_QUEUE))
-        demo->show_queue = !demo->show_queue;
+    demo_apply_visibility_edges(demo, in);
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
         pennant_status_t flag = pennant_gust(&demo->pennant);
         if (flag != PENNANT_OK)
@@ -1207,6 +1205,17 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         return demo_wind_cue(demo);
     }
     return DEMO_OK;
+}
+
+static void demo_apply_visibility_edges(demo_t *demo, const input_t *in)
+{
+    assert(demo && in);
+    if (input_is_pressed(in, DEMO_ACTION_DEBUG))
+        demo->show_colliders = !demo->show_colliders;
+    if (input_is_pressed(in, DEMO_ACTION_GRASS))
+        demo->show_grass = !demo->show_grass;
+    if (input_is_pressed(in, DEMO_ACTION_QUEUE))
+        demo->show_queue = !demo->show_queue;
 }
 
 static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)

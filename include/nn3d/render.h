@@ -172,7 +172,8 @@ typedef struct {
      * replaces both env.ambient and env.sky_ambient. Set env.sky_intensity to one for
      * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
-    /* Borrowed for render_draw. Zero count bypasses all local lighting. */
+    /* Borrowed for render_draw. Zero count bypasses all local lighting.
+     * Instanced batches receive sun, sky and fog only. */
     light_list_t local_lights;
     const render_batch_t *batches;
     size_t batch_count;
