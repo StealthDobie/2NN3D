@@ -117,5 +117,6 @@ def block():
     (HERE / "block.glb").write_bytes(struct.pack("<4sII", b"glTF", 2, len(body) + 12) + body)
 
 
-triangles()
-block()
+if __name__ == "__main__":
+    triangles()
+    block()

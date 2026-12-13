@@ -17,6 +17,12 @@ static const float GPU_INSTANCE_FADE_M = 5.5f;
 static const float GPU_INSTANCE_EDGE_M = 12;
 static const float GPU_INSTANCE_BEND_M = 6;
 static const float GPU_INSTANCE_TIME_S = 0.5f;
+enum {
+    GPU_INSTANCE_DARK = 2,
+    GPU_INSTANCE_BRIGHT = 253,
+    GPU_INSTANCE_ROW = (GPU_HEIGHT / 2 + 9) * GPU_WIDTH + GPU_WIDTH / 2,
+    GPU_INSTANCE_SPAN = 6
+};
 static const vec3_t GPU_INSTANCE_WHITE = {.x = 1, .y = 1, .z = 1};
 
 /* Keep the scene off the WebAssembly stack. The batch borrows the embedded cell and item. */
@@ -26,6 +32,7 @@ typedef struct {
     instance_t item;
     instance_cell_t cell;
     render_batch_t batch;
+    texture_t edge;
     render_pass_t pass;
 } gpu_instance_t;
 
@@ -45,6 +52,12 @@ static gpu_status_t gpu_instance_quad(gpu_instance_t *test);
 
 /* Compare opaque and two-sided geometry. The fixture owns both scratch frames. */
 static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game);
+
+/* Compare the interior alpha edge of a grass quad with MSAA off versus on. */
+static gpu_status_t gpu_instance_msaa(gpu_instance_t *test, game_t *game);
+
+/* Verify a black-to-white transition with partial coverage only when requested. */
+static bool gpu_instance_has_edge(const gpu_frame_t *frame, bool multisampled);
 
 /* Check projected size at fixed distance for two scales and the fade interval. */
 static gpu_status_t gpu_instance_size(gpu_instance_t *test, game_t *game);
@@ -81,6 +94,8 @@ gpu_status_t gpu_check_instances(game_t *game)
     if (status == GPU_OK)
         status = gpu_instance_faces(test, game);
     if (status == GPU_OK)
+        status = gpu_instance_msaa(test, game);
+    if (status == GPU_OK)
         status = gpu_instance_size(test, game);
     if (status == GPU_OK)
         status = gpu_instance_light(test, game);
@@ -90,6 +105,7 @@ gpu_status_t gpu_check_instances(game_t *game)
         status = gpu_instance_cascades(test, game);
     if (status == GPU_OK)
         status = gpu_instance_day(test, game);
+    texture_deinit(&test->edge);
     texture_deinit(&test->batch.texture);
     mesh_deinit(&test->batch.mesh);
     free(test);
@@ -138,8 +154,8 @@ static gpu_status_t gpu_instance_quad(gpu_instance_t *test)
         .material = {.tint = GPU_INSTANCE_WHITE, .blend = SCENE_OPAQUE, .cutoff = GRASS_CUTOFF}
     };
     mesh_vertex_t vertices[] = {
-        {.px = -1, .nz = 1}, {.px = 1, .nz = 1},
-        {.px = 1, .py = 1, .nz = 1}, {.px = -1, .py = 1, .nz = 1}
+        {.px = -1, .nz = 1}, {.px = 1, .nz = 1, .u = 1},
+        {.px = 1, .py = 1, .nz = 1, .u = 1}, {.px = -1, .py = 1, .nz = 1}
     };
     uint32_t indices[] = {0, 1, 2, 0, 2, 3};
     mesh_cpu_t cpu = {
@@ -187,6 +203,61 @@ static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game)
         return status;
     test->batch.material.blend = SCENE_CUTOUT;
     return gpu_instance_expect(test, game, empty, "cutout rejects low alpha");
+}
+
+static gpu_status_t gpu_instance_msaa(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    /* Linear filtering makes a nine-pixel alpha ramp inside the 36-pixel quad. */
+    const uint8_t pixels[][GPU_RGBA] = {
+        {255, 255, 255, 0}, {255, 255, 255, 0}, {255, 255, 255, 255}, {255, 255, 255, 255}
+    };
+    texture_rgba8_t image = {
+        .pixels = pixels[0], .bytes = sizeof(pixels),
+        .width_px = sizeof(pixels) / sizeof(pixels[0]), .height_px = 1
+    };
+    if (texture_upload_rgba(&test->edge, image, TEXTURE_SRGB) != TEXTURE_OK)
+        return GPU_ERR_ASSET;
+    instance_t item = test->item;
+    item.yaw_rad = 0;
+    render_batch_t batch = test->batch;
+    batch.instances = &item;
+    batch.texture = test->edge;
+    batch.grass = true;
+    batch.material.blend = SCENE_CUTOUT;
+    render_pass_t pass = test->pass;
+    pass.batches = &batch;
+    pass.force_rgba8 = true;
+    gpu_status_t status = gpu_read_pass(&game->renderer, &game->baseline, &pass);
+    if (status != GPU_OK)
+        return status;
+    pass.samples = RENDER_MSAA_4X;
+    status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    bool active = game->renderer.scene_samples >= RENDER_MSAA_2X;
+    if (!active && game->renderer.max_samples >= RENDER_MSAA_2X)
+        return GPU_ERR_PICTURE;
+    bool sharp = gpu_instance_has_edge(&game->baseline, false);
+    bool resolved = gpu_instance_has_edge(&game->candidate, active);
+    return sharp && resolved ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_instance_has_edge(const gpu_frame_t *frame, bool multisampled)
+{
+    assert(frame);
+    const size_t left = GPU_INSTANCE_ROW - GPU_INSTANCE_SPAN;
+    const size_t right = GPU_INSTANCE_ROW + GPU_INSTANCE_SPAN;
+    size_t count = 0;
+    for (size_t i = left; i <= right; ++i) {
+        uint8_t red = frame->pixels[i][0];
+        if (red > GPU_INSTANCE_DARK && red < GPU_INSTANCE_BRIGHT)
+            ++count;
+    }
+    printf("Grass alpha edge, MSAA %s, %zu intermediate pixels\n", multisampled ? "on" : "off",
+           count);
+    return frame->pixels[left][0] <= GPU_INSTANCE_DARK &&
+           frame->pixels[right][0] >= GPU_INSTANCE_BRIGHT && (count > 0) == multisampled;
 }
 
 static gpu_status_t gpu_instance_size(gpu_instance_t *test, game_t *game)

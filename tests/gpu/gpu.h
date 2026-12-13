@@ -152,6 +152,9 @@ gpu_status_t gpu_check_bloom(game_t *game);
 /* Compare Lambert and GGX, exercise generated maps and an authored texture set. */
 gpu_status_t gpu_check_material(game_t *game);
 
+/* Check normal mapping on skinned, opaque or blended GGX surfaces sharing one albedo. */
+gpu_status_t gpu_check_mapped(game_t *game);
+
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
 

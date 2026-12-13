@@ -10,6 +10,7 @@
 
 enum {
     RIG_JOINTS = ANIM_TEST_JOINTS,
+    RIG_MAPPED_JOINTS = 60,
     RIG_CORNERS = 24,
     RIG_KEYS = 12,
     RIG_HZ = 60,
@@ -24,6 +25,10 @@ static const float RIG_EPS = 1e-5f;
 
 static const char RIG_STRIP[] = NN3D_TEST_ROOT "/assets/SimpleSkin/SimpleSkin.gltf";
 static const char RIG_REVERSED[] = NN3D_TEST_ROOT "/assets/gltf/rig.gltf";
+static const char RIG_MAPPED[] = NN3D_TEST_ROOT "/assets/gltf/mapped.gltf";
+
+/* Match each indexed vertex's tangent frame to its joint influences. */
+static void test_rig_mapped(void);
 
 /* The hierarchy, inverse binds and key target must all agree on the palette order. */
 static void test_rig_bind(const anim_clip_t *clip);
@@ -62,6 +67,7 @@ void test_rig_run(void)
 {
     test_rig_document();
     test_rig_reversed();
+    test_rig_mapped();
     gltf_asset_t *asset = NULL;
     gltf_status_t status = gltf_asset_create(&asset, RIG_STRIP);
     if (!test_check(status == GLTF_OK, "import SimpleSkin"))
@@ -78,6 +84,34 @@ void test_rig_run(void)
     }
     test_rig_strip(asset);
     test_rig_scene(asset);
+    gltf_asset_destroy(asset);
+}
+
+static void test_rig_mapped(void)
+{
+    gltf_asset_t *asset = NULL;
+    gltf_status_t status = gltf_asset_create(&asset, RIG_MAPPED);
+    if (!test_check(status == GLTF_OK, "import normal-mapped skin"))
+        return;
+    const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
+    test_check(gltf_asset_skeleton(asset).count == RIG_MAPPED_JOINTS, "full ES palette");
+    if (test_check(mesh && mesh->weights && mesh->cpu.vertex_count == 4 &&
+                   mesh->cpu.index_count == 6, "mapped skin retains indexed vertices")) {
+        gltf_map_t normal = mesh->maps[GLTF_MAP_NORMAL];
+        test_check(normal.image == 0 && normal.space == TEXTURE_LINEAR, "linear skin normal map");
+        for (size_t i = 0; i < mesh->cpu.vertex_count; ++i) {
+            mesh_vertex_t v = mesh->cpu.vertices[i];
+            mesh_tangent_t t = v.tangent;
+            const anim_weights_t *w = &mesh->weights[i];
+            float root = v.py > 0 ? 0.25f : 0.5f;
+            test_check(v.nz == 1 && v.u == (v.py + 1) / 2 && v.v == (v.px + 1) / 2 &&
+                       t.x == 0 && t.y == 1 && t.z == 0 && t.w == 1,
+                       "skin tangent follows U along positive Y");
+            test_check(w->joints[0] == 0 && w->joints[1] == RIG_MAPPED_JOINTS - 1 &&
+                       w->weights[0] == root && w->weights[1] == 1 - root,
+                       "skin weights follow the correct edge");
+        }
+    }
     gltf_asset_destroy(asset);
 }
 
