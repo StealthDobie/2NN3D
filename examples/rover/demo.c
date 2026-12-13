@@ -733,7 +733,11 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     if (terrain_init_image(&demo->terrain, path, DEMO_TERRAIN_CELL_M, DEMO_HEIGHT_SCALE_M)
         != TERRAIN_OK)
         return DEMO_ERR_IO;
+#ifdef NN3D_ROVER_TERRAIN_DETAIL
+    DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_detail.png"));
+#else
     DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_color.bmp"));
+#endif
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
 

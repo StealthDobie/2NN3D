@@ -5,15 +5,18 @@ import math
 import shutil
 import struct
 import wave
+import zlib
 from pathlib import Path
 
 from pennant import write_pennant
+from terrain_art import material_at
 
 ROOT = Path(__file__).resolve().parents[1]
 MESHES = ROOT / "assets" / "meshes"
 TEXTURES = ROOT / "assets" / "textures"
 
 GRID = 65
+TERRAIN_DETAIL_PX = 256
 HEIGHT_SCALE_M = 6.0
 TERRAIN_HALF_M = 32.0
 CELL_M = 1.0
@@ -34,6 +37,26 @@ def write_bmp(path, width, height, color_at):
     file_size = 14 + len(info) + len(pixels)
     header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 14 + len(info))
     path.write_bytes(header + info + pixels)
+
+
+def png_chunk(tag, data):
+    return (struct.pack(">I", len(data)) + tag + data
+            + struct.pack(">I", zlib.crc32(tag + data)))
+
+
+def write_png(path, width, height, color_at):
+    """Write RGB with a horizontal delta filter and lossless PNG compression."""
+    pixels = bytearray()
+    for y in range(height):
+        previous = (0, 0, 0)
+        pixels.append(1)
+        for x in range(width):
+            color = color_at(x, y, width, height)
+            pixels.extend((value - left) % 256 for value, left in zip(color, previous))
+            previous = color
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header)
+                     + png_chunk(b"IDAT", zlib.compress(pixels, 9)) + png_chunk(b"IEND", b""))
 
 
 def add_face(vertices, indices, corners, normal, uvs):
@@ -163,6 +186,11 @@ def albedo_color(x, y, width, height):
         return 176, 168, 92
     shade = int(max(0.0, min(1.0, meters / HEIGHT_SCALE_M)) * 80.0)
     return 48 + shade // 3, 120 + shade, 46
+
+
+def terrain_detail_color(x, y, width, height):
+    rgb, _ = material_at(x, y, width, height, TERRAIN_HALF_M, terrain_height_m, practice_lane)
+    return rgb
 
 
 def crate_color(x, y, width, height):
@@ -333,6 +361,8 @@ def main():
     shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)
     write_bmp(TEXTURES / "terrain_color.bmp", GRID, GRID, albedo_color)
+    detail = TERRAIN_DETAIL_PX
+    write_png(TEXTURES / "terrain_detail.png", detail, detail, terrain_detail_color)
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)
     write_bmp(TEXTURES / "rover.bmp", 64, 64, rover_color)
     write_bmp(TEXTURES / "rock.bmp", 64, 64, rock_color)
