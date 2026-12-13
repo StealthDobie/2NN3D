@@ -23,8 +23,30 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
-A game can compile its own fullscreen fragment shader with `render_post_init`. Declare
-`in vec2 v_uv` and `uniform sampler2D u_scene` to sample display-space sRGB at normalized
-coordinates, with the origin at bottom left. Set `render_pass_t.post` to the initialized
-effect. A NULL effect skips the second target and fullscreen draw. Draw the HUD afterwards.
-Call `render_post_deinit` before releasing the GL context.
+## Bloom and game effects
+
+The order is scene, optional linear bloom, exposure and display mapping, game stages,
+then HUD. Set `env.bloom_strength` between zero and one. Try 0.05 for a subtle glow.
+Zero skips bloom completely. A scene in RGBA8 also skips it. The first float-capable
+request builds two programs. Five 13-tap downsample levels use Karis weights at the
+first level only. Five tent-filter upsample draws average the levels and mix the result
+into the full-resolution scene. There is no brightness cutoff.
+
+Build each game fragment shader with render_post_init. The inputs are sampler2D u_scene
+in display-referred sRGB, vec2 u_resolution in output pixels and float u_time in seconds
+from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. Use
+textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
+program with render_post_deinit before destroying the context.
+
+Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
+pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
+RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the unmodified
+display image. Viewport dimensions divide by the divisor, rounding up. The optional
+pass.post runs last at full size and samples the preceding result. Without it the last
+array entry must have divisor one. The renderer reuses intermediate targets by size
+and format. It owns their GL names until replacement or render_deinit.
+
+Set pass.measure_stages to query elapsed GPU time for bloom, output and the game effects
+together as three independent groups. This takes precedence over measure_gpu because
+elapsed queries cannot nest. The fifth profiler row shows the last completed results
+in milliseconds and N/A when unavailable. Leave both flags off during external queries.

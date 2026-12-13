@@ -23,6 +23,7 @@ enum {
     GPU_POST = 4,
     GPU_TIMER = 8,
     GPU_FILTER = 16,
+    GPU_STAGE_TIMES = 32,
     GPU_CASCADES = 1u << 10,
     GPU_CASCADE_TINT = 1u << 11,
     GPU_DEFAULT_TILE = 1u << 12,
@@ -95,6 +96,9 @@ gpu_status_t gpu_profile_frame(game_t *game);
 
 /* Compare rigid and skinned two-joint bars and measure shadow movement. */
 gpu_status_t gpu_check_bar(game_t *game);
+
+/* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
+gpu_status_t gpu_check_bloom(game_t *game);
 
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);

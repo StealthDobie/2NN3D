@@ -88,6 +88,7 @@ typedef struct {
     camera_t camera;
     control_t control;
     renderer_t renderer;
+    render_post_t vignette;
     render_post_t grayscale; /* Built on demand by the game. */
     timestep_t timestep;
     demo_t demo;
