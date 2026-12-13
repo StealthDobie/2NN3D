@@ -17,6 +17,7 @@ add_executable(nn3d_core_test
     test_shadow.c
     test_render_samples.c
     test_color.c
+    test_daylight.c
     test_light.c
     test_frame.c
     test_interpolation.c

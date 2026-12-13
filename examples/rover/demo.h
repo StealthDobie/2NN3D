@@ -151,6 +151,8 @@ typedef struct {
     bool anisotropic;
     bool metal;
     bool lights;
+    bool daylight_active;
+    float sky_hour;
 } demo_t;
 
 /* Look up one F7 mode. Unknown selectors use the neutral preset. */

@@ -58,6 +58,9 @@ static gpu_status_t gpu_build_scene(game_t *game);
 /* Adds the receiver and records its slot for material changes. */
 static gpu_status_t gpu_add_ground(game_t *game);
 
+/* Choose the receiver shading and fog for the requested switch combination. */
+static scene_material_t gpu_ground_material(unsigned effects);
+
 /* Places a free camera looking at the block from above the near end of the slope. */
 static gpu_status_t gpu_place_camera(game_t *game);
 
@@ -164,6 +167,11 @@ void gpu_fixture_deinit(game_t *game)
     game->window = NULL;
 }
 
+shadow_cfg_t gpu_copy_shadow(void)
+{
+    return GPU_ENV.shadow;
+}
+
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor)
 {
     if (out == NULL)
@@ -201,15 +209,7 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
 {
     if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
         return GPU_ERR_ARG;
-    scene_material_t ground = {
-        .tint = color_linear_rgb(GPU_GROUND_TINT),
-        .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
-    };
-    if (effects & GPU_GGX_GROUND) {
-        ground.ggx = true;
-        ground.metallic = GPU_GROUND_METALLIC;
-        ground.roughness = GPU_GROUND_ROUGHNESS;
-    }
+    scene_material_t ground = gpu_ground_material(effects);
     size_t ground_node = NN_NONE;
     if (scene_resolve_ref(&game->scene, &ground_node, game->ground) != SCENE_OK)
         return GPU_ERR_SCENE;
@@ -317,15 +317,15 @@ static gpu_status_t gpu_build_scene(game_t *game)
     gltf_placement_t place = { .parent = NN_NONE, .gpu = game->block_gpu };
     if (gltf_scene_add(&game->scene, &needed, game->block, place) != GLTF_OK)
         return GPU_ERR_SCENE;
+    /* Keep the switch tests on their original Lambert reference. GGX has its own fixture. */
     if (needed != 1 || game->scene.count != block + 1)
         return GPU_ERR_SCENE;
-    game->block_mesh = game->scene.nodes[block].mesh;
-    if (!mesh_is_live(game->block_mesh))
-        return GPU_ERR_SCENE;
-    /* Keep the switch tests on their original Lambert reference. GGX has its own fixture. */
     scene_material_t material = game->scene.nodes[block].material;
     material.ggx = false;
     if (scene_set_material(&game->scene, block, material) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    game->block_mesh = game->scene.nodes[block].mesh;
+    if (!mesh_is_live(game->block_mesh))
         return GPU_ERR_SCENE;
     status = gpu_place_camera(game);
     if (status != GPU_OK)
@@ -342,12 +342,26 @@ static gpu_status_t gpu_add_ground(game_t *game)
         return GPU_ERR_SCENE;
     if (scene_set_drawable(&game->scene, ground, game->ridge, game->white) != SCENE_OK)
         return GPU_ERR_SCENE;
-    scene_material_t material = { .tint = color_linear_rgb(GPU_GROUND_TINT) };
+    scene_material_t material = gpu_ground_material(GPU_OFF);
     if (scene_set_material(&game->scene, ground, material) != SCENE_OK)
         return GPU_ERR_SCENE;
     if (scene_capture_ref(&game->scene, &game->ground, ground) != SCENE_OK)
         return GPU_ERR_SCENE;
     return GPU_OK;
+}
+
+static scene_material_t gpu_ground_material(unsigned effects)
+{
+    scene_material_t ground = {
+        .tint = color_linear_rgb(GPU_GROUND_TINT),
+        .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
+    };
+    if (effects & GPU_GGX_GROUND) {
+        ground.ggx = true;
+        ground.metallic = GPU_GROUND_METALLIC;
+        ground.roughness = GPU_GROUND_ROUGHNESS;
+    }
+    return ground;
 }
 
 static gpu_status_t gpu_place_camera(game_t *game)

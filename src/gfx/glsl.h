@@ -20,6 +20,10 @@ extern const char GLSL_CUTOUT_FRAG[];
 extern const char GLSL_SKY_VERT[];
 extern const char GLSL_SKY_FRAG[];
 
+/* Fullscreen analytic sky. Its gradient and sun are shared with the mesh fog. */
+extern const char GLSL_DAY_VERT[];
+extern const char GLSL_DAY_FRAG[];
+
 /* Threshold-free downsample and tent reconstruction for the linear scene. */
 extern const char GLSL_BLOOM_DOWN[];
 extern const char GLSL_BLOOM_UP[];

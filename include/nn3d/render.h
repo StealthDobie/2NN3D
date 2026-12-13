@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/light.h"
@@ -69,7 +70,7 @@ typedef struct {
     render_tone_t tone;
     vec3_t line_color;
     shadow_cfg_t shadow;
-    vec3_t sky_ambient; /* Flat linear specular radiance for GGX. Black disables it. */
+    vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
 } render_env_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -139,11 +140,22 @@ typedef struct {
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
+    /* Borrowed. Replaces the clear sky or cubemap, sun and fog colour. Its hemisphere
+     * replaces both env.ambient and env.sky_ambient. Set env.sky_intensity to one for
+     * neutral sky and hemisphere lighting. */
+    const daylight_t *daylight;
     /* Borrowed for render_draw. Zero count bypasses all local lighting. */
     light_list_t local_lights;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
+
+/* Uniforms shared by the procedural sky and its horizon fog. */
+typedef struct {
+    int32_t rays;
+    int32_t zenith;
+    int32_t horizon;
+} render_day_uniforms_t;
 
 /* The two mesh variants have separate uniform locations. */
 typedef struct {
@@ -170,6 +182,10 @@ typedef struct {
     int32_t local;
     int32_t local_count;
     int32_t eye;
+    render_day_uniforms_t day_sky;
+    int32_t day;
+    int32_t ground;
+    int32_t falloff;
     int32_t sky_ambient;
     int32_t cutoff;
     int32_t opacity;
@@ -231,6 +247,10 @@ typedef struct {
     int32_t cutout_albedo;
     int32_t cutout_threshold;
     shader_t sky;
+    shader_t day;
+    render_day_uniforms_t day_sky;
+    int32_t day_sun;
+    int32_t day_light;
     shader_t line;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
@@ -276,10 +296,11 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * an invalid light or exposure, an unknown tone curve, bloom strength outside [0, 1],
+ * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries.
+ * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

@@ -47,6 +47,9 @@ static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
     }
 };
 
+static const float DEMO_NOON_H = 12;
+static const float DEMO_DAY_H = 24;
+static const float DEMO_HOURS_PER_S = 0.5f;
 static const float DEMO_SWITCH_GAIN = 0.25f;
 static const float DEMO_SWITCH_GAIN_MAX = 0.4f;
 static const float DEMO_SWITCH_PITCH_MIN = 1.2f;
@@ -305,6 +308,9 @@ static demo_status_t demo_apply_edges(demo_t *demo);
  * The loaded terrain must be live. An invalid texture leaves the preset unchanged. */
 static demo_status_t demo_cycle_filter(demo_t *demo);
 
+/* Update shadow previews from this frame's input. A cascade notice takes precedence. */
+static void demo_apply_shadow_edges(demo_t *demo, const input_t *in);
+
 /* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
 static demo_status_t demo_switch_cue(const demo_t *demo);
 
@@ -500,6 +506,8 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
     demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
+    if (demo->daylight_active)
+        demo->sky_hour = fmodf(demo->sky_hour + elapsed_s * DEMO_HOURS_PER_S, DEMO_DAY_H);
     scene_update(demo->host.scene);
     return demo_wind_volume(demo);
 }
@@ -1017,18 +1025,13 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         DEMO_TRY(demo_set_metal(demo, !demo->metal));
     if (input_is_pressed(in, DEMO_ACTION_LIGHTS))
         demo->lights = !demo->lights;
+    if (input_is_pressed(in, DEMO_ACTION_DAYLIGHT)) {
+        demo->daylight_active = !demo->daylight_active;
+        demo->sky_hour = DEMO_NOON_H;
+    }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
-    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
-    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
-    if (filter)
-        demo->filtered_shadows = !demo->filtered_shadows;
-    if (cascades)
-        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
-    if (filter || cascades) {
-        demo->cascade_notice = cascades;
-        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
-    }
+    demo_apply_shadow_edges(demo, in);
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
     if (input_is_pressed(in, DEMO_ACTION_QUEUE))
@@ -1039,6 +1042,21 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         return demo_wind_cue(demo);
     }
     return DEMO_OK;
+}
+
+static void demo_apply_shadow_edges(demo_t *demo, const input_t *in)
+{
+    assert(demo && in);
+    bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
+    bool cascades = input_is_pressed(in, DEMO_ACTION_CASCADES);
+    if (filter)
+        demo->filtered_shadows = !demo->filtered_shadows;
+    if (cascades)
+        demo->shadow_mode = (demo_shadow_mode_t)((demo->shadow_mode + 1) % DEMO_SHADOW_COUNT);
+    if (filter || cascades) {
+        demo->cascade_notice = cascades;
+        demo->shadow_notice_s = DEMO_SHADOW_NOTICE_S;
+    }
 }
 
 static demo_status_t demo_to_chase(demo_t *demo)
