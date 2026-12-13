@@ -36,6 +36,9 @@ static void test_light_selection(void);
 /* Check scaled parent transforms and the precision of touching sphere tests. */
 static void test_light_bounds(void);
 
+/* A light on the stretched surface must survive an asymmetric shear along any axis. */
+static void test_light_shear(void);
+
 /* Stable ties at capacity must still yield immediately to a closer light. */
 static void test_light_ties(void);
 
@@ -50,6 +53,7 @@ void test_light_run(void)
     test_light_spot();
     test_light_selection();
     test_light_bounds();
+    test_light_shear();
     test_light_ties();
 }
 
@@ -93,6 +97,8 @@ static void test_light_list(void)
     test_check(light_list_is_valid(list), "no local lights");
     list.count = 1;
     test_check(!light_list_is_valid(list), "missing array");
+    size_t out[LIGHTS_PER_DRAW] = {0};
+    test_check(light_select(out, list, mat_identity(), 1) == 0, "no storage for selection");
     light_t entries[] = {{.range_m = 1}, {.range_m = 1}};
     list.lights = entries;
     list.count = SIZE_MAX / sizeof(entries[0]) + 1;
@@ -235,6 +241,29 @@ static void test_light_bounds(void)
     lights[0].position.x = 1;
     world = mat_scale(vec_make(1e-24f, 1e-24f, 1e-24f));
     test_check(light_select(out, list, world, 1e24f) == 1, "small finite scale");
+}
+
+static void test_light_shear(void)
+{
+    static const vec3_t axes[] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const size_t count = sizeof(axes) / sizeof(axes[0]);
+    size_t out[LIGHTS_PER_DRAW] = {0};
+    light_t light = {.range_m = 0.1f};
+    light_list_t list = {.lights = &light, .count = 1};
+    /* The unit diagonal maps to (3, -1) / sqrt(2) in the chosen plane.
+     * Its length sqrt(5) exceeds the longest column (2) by more than the range. */
+    for (size_t i = 0; i < count; i++) {
+        for (size_t j = 0; j < count; j++) {
+            if (i == j)
+                continue;
+            mat4_t world = mat_identity();
+            world.m[i * MAT_ORDER + i] = 2;
+            world.m[j * MAT_ORDER + i] = -1;
+            vec3_t diagonal = vec_normalize(vec_sub(axes[i], axes[j]));
+            light.position = mat_mul_dir(world, diagonal);
+            test_check(light_select(out, list, world, 1) == 1, "asymmetric shear reaches light");
+        }
+    }
 }
 
 static void test_light_ties(void)
