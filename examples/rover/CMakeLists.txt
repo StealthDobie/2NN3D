@@ -26,6 +26,8 @@ else()
                 ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:rover>/assets
         COMMENT "Copying rover assets beside the executable")
 endif()
+set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/marker-world.json")
 
 # Needs a display and a GL context, so it carries the gpu label:
 # ctest -LE gpu skips it on a headless machine.

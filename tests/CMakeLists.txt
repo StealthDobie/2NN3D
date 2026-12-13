@@ -37,6 +37,7 @@ add_executable(nn3d_core_test
     test_terrain.c
     test_particle.c
     test_mesh.c
+    test_world.c
     test_gltf.c
 )
 target_compile_definitions(nn3d_core_test PRIVATE NN3D_TEST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")

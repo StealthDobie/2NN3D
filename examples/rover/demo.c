@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "demo.h"
@@ -12,6 +13,7 @@
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
+#include "nn3d/world.h"
 
 enum { DEMO_PULSE_MS = 250, DEMO_STRIPE_COLORS = 2 };
 enum { DEMO_PANEL_PX = 16, DEMO_PLANK_PX = 4, DEMO_ALPHA = 3, DEMO_RGBA = DEMO_ALPHA + 1 };
@@ -41,8 +43,7 @@ static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_PENNANT_X_M = 2.4f;
 static const float DEMO_PENNANT_Z_M = 13.5f;
-static const float DEMO_MARKER_X_M = -3.9f;
-static const float DEMO_MARKER_Z_M = 14.3f;
+static const char DEMO_MARKER_MODEL[] = "meshes/marker.glb";
 static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
     [DEMO_FILTER_OFF] = {0},
     [DEMO_FILTER_MSAA] = {
@@ -279,8 +280,16 @@ static demo_status_t demo_build(demo_t *demo);
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
 
-/* Anchors the marker just beyond the practice step. */
+/* Appends the static trail marker from the game-authored world manifest. */
 static demo_status_t demo_add_marker(demo_t *demo);
+/* Reads a bounded manifest for the static trail marker. */
+static demo_status_t demo_read_marker_world(world_t *world, const char *path);
+/* Print a world parse error at its one-based source location. */
+static void demo_report_world_error(const char *path, const char *json, world_error_t error);
+/* Append the marker manifest with the game-owned model. */
+static demo_status_t demo_place_marker(demo_t *demo, const world_t *world, const char *path);
+/* Borrows the marker assets for world placement. */
+static world_model_t demo_resolve_marker(void *user, const char *relative_path);
 
 /* Spawns one crate-mesh body from the prop table. */
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
@@ -792,7 +801,7 @@ static demo_status_t demo_load_marker(demo_t *demo)
 {
     assert(demo && !demo->marker && !demo->marker_gpu);
     char path[PATH_BYTES] = {0};
-    DEMO_TRY(demo_path(demo, path, "meshes/marker.glb"));
+    DEMO_TRY(demo_path(demo, path, DEMO_MARKER_MODEL));
     gltf_status_t status = gltf_asset_create(&demo->marker, path);
     if (status == GLTF_OK)
         status = gltf_gpu_create(&demo->marker_gpu, demo->marker);
@@ -868,17 +877,87 @@ static demo_status_t demo_add_terrain(demo_t *demo)
 static demo_status_t demo_add_marker(demo_t *demo)
 {
     assert(demo && demo->marker_gpu);
-    scene_t *scene = demo->host.scene;
-    size_t anchor = NN_NONE;
-    DEMO_TRY(demo_from_scene(scene_add(scene, &anchor, NN_NONE)));
-    vec3_t base = demo_rest(demo, DEMO_MARKER_X_M, DEMO_MARKER_Z_M, 0);
-    DEMO_TRY(demo_from_scene(scene_set_position(scene, anchor, base)));
-    gltf_placement_t place = { .parent = anchor, .gpu = demo->marker_gpu };
-    size_t needed = 0;
-    gltf_status_t status = gltf_scene_add(scene, &needed, demo->marker, place);
-    if (status == GLTF_ERR_CAPACITY)
-        return DEMO_ERR_LIMIT;
-    return status == GLTF_OK ? DEMO_OK : DEMO_ERR_SCENE;
+    char path[PATH_BYTES] = {0};
+    demo_status_t status = demo_path(demo, path, "marker-world.json");
+    if (status != DEMO_OK)
+        return status;
+    world_t *world = malloc(sizeof(*world));
+    if (world == NULL)
+        return DEMO_ERR_IO;
+    status = demo_read_marker_world(world, path);
+    if (status == DEMO_OK)
+        status = demo_place_marker(demo, world, path);
+    free(world);
+    return status;
+}
+
+static demo_status_t demo_read_marker_world(world_t *world, const char *path)
+{
+    assert(world && path);
+    const size_t capacity = WORLD_JSON_BYTES + 1;
+    char *json = malloc(capacity);
+    if (json == NULL)
+        return DEMO_ERR_IO;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "%s: could not open the world manifest\n", path);
+        free(json);
+        return DEMO_ERR_IO;
+    }
+    size_t size = fread(json, 1, capacity, file);
+    bool failed = ferror(file) != 0;
+    int closed = fclose(file);
+    world_status_t status = WORLD_ERR_ARG;
+    if (failed || closed != 0) {
+        fprintf(stderr, "%s: could not read the world manifest\n", path);
+    } else {
+        world_error_t error = {0};
+        status = world_read(world, &error, json, size);
+        if (status != WORLD_OK)
+            demo_report_world_error(path, json, error);
+    }
+    free(json);
+    return status == WORLD_OK ? DEMO_OK : DEMO_ERR_IO;
+}
+
+static void demo_report_world_error(const char *path, const char *json, world_error_t error)
+{
+    assert(path && json && error.message);
+    size_t line = 1;
+    size_t column = 1;
+    for (size_t i = 0; i < error.offset; i++) {
+        if (json[i] == '\n') {
+            line++;
+            column = 1;
+        } else {
+            column++;
+        }
+    }
+    fprintf(stderr, "%s:%zu:%zu: %s\n", path, line, column, error.message);
+}
+
+static demo_status_t demo_place_marker(demo_t *demo, const world_t *world, const char *path)
+{
+    assert(demo && world && path);
+    world_error_t error = {0};
+    world_assets_t assets = {.resolve = demo_resolve_marker, .user = demo};
+    world_status_t status = world_place(demo->host.scene, &error, world, assets);
+    if (status == WORLD_OK)
+        return DEMO_OK;
+    if (error.object == NN_NONE)
+        fprintf(stderr, "%s: %s\n", path, error.message);
+    else
+        fprintf(stderr, "%s object %zu: %s\n", path, error.object, error.message);
+    return status == WORLD_ERR_CAPACITY ? DEMO_ERR_LIMIT : DEMO_ERR_SCENE;
+}
+
+static world_model_t demo_resolve_marker(void *user, const char *relative_path)
+{
+    const demo_t *demo = user;
+    assert(demo && relative_path);
+    if (strcmp(relative_path, DEMO_MARKER_MODEL) != 0)
+        return (world_model_t){0};
+    return (world_model_t){.asset = demo->marker, .gpu = demo->marker_gpu};
 }
 
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)
