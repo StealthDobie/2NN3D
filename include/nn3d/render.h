@@ -9,6 +9,7 @@
 #include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
+#include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/render_samples.h"
@@ -169,6 +170,9 @@ typedef struct {
      * replaces both env.ambient and env.sky_ambient. Set env.sky_intensity to one for
      * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
+    /* Borrowed for render_draw. Zero count bypasses all local lighting.
+     * Instanced batches receive sun, sky and fog only. */
+    light_list_t local_lights;
     const render_batch_t *batches;
     size_t batch_count;
     /* Borrowed for this draw. Each node may appear at most once. Omit a palette
@@ -209,6 +213,37 @@ typedef struct {
     int32_t ambient;
     int32_t fog_color;
 } render_lighting_t;
+
+/* The two mesh variants have separate uniform locations. */
+typedef struct {
+    shader_t shader;
+    int32_t mvp;
+    int32_t normal;
+    int32_t tint;
+    int32_t albedo;
+    int32_t fog_density;
+    int32_t model;
+    int32_t local;
+    int32_t local_count;
+    render_receiver_t shadow;
+    render_lighting_t lighting;
+    int32_t sky_ambient;
+    int32_t cutoff;
+    int32_t opacity;
+    int32_t ggx;
+    int32_t metallic;
+    int32_t roughness;
+    int32_t emissive;
+    int32_t emissive_map;
+    int32_t has_emissive;
+    int32_t normal_map;
+    int32_t has_normal;
+    int32_t normal_scale;
+    int32_t packed_map;
+    int32_t has_packed;
+    int32_t skinned;
+    int32_t skin;
+} render_mesh_program_t;
 
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
@@ -270,7 +305,8 @@ typedef struct {
     int32_t output_tone;
     bool float_supported;
     bool fallback_logged;
-    shader_t mesh;
+    render_mesh_program_t mesh;
+    render_mesh_program_t lit_mesh;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
@@ -278,18 +314,13 @@ typedef struct {
     int32_t cutout_skin;
     int32_t cutout_albedo;
     int32_t cutout_threshold;
-    int32_t mesh_cutoff;
-    int32_t mesh_opacity;
     shader_t sky;
     shader_t day;
     render_day_uniforms_t day_sky;
-    render_lighting_t mesh_lighting;
     int32_t day_sun;
     int32_t day_light;
     shader_t line;
     size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
-    int32_t mesh_skinned;
-    int32_t mesh_skin;
     int32_t line_skinned;
     int32_t line_skin;
     uint32_t shadow_depth;
@@ -298,26 +329,7 @@ typedef struct {
     shadow_fit_t shadow_fit;
     int32_t shadow_atlas_px;
     int32_t shadow_tile_px;
-    render_receiver_t mesh_shadow;
-    int32_t mesh_mvp;
-    int32_t mesh_model;
-    int32_t mesh_sky_ambient;
-    int32_t mesh_ggx;
-    int32_t mesh_metallic;
-    int32_t mesh_roughness;
-    int32_t mesh_emissive;
-    int32_t mesh_emissive_map;
-    int32_t mesh_has_emissive;
-    int32_t mesh_normal_map;
-    int32_t mesh_has_normal;
-    int32_t mesh_normal_scale;
-    int32_t mesh_packed_map;
-    int32_t mesh_has_packed;
-    int32_t mesh_normal;
-    int32_t mesh_tint;
-    int32_t mesh_albedo;
     int32_t sky_intensity;
-    int32_t mesh_fog_density;
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;
@@ -331,6 +343,7 @@ typedef struct {
 
 /* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
+ * Fails with RENDER_ERR_LIMIT if the local lights exceed the fragment uniform budget.
  * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
@@ -355,9 +368,10 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside
- * [0, 1], nonfinite time, an invalid stage list, an uninitialized game post effect or a
- * borrowed detail table whose level count or finest level is out of range.
+ * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside [0, 1],
+ * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
+ * detail table with an invalid level count or finest level, or a nonempty light list
+ * with a missing array or invalid entries.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.

@@ -154,6 +154,7 @@ typedef struct {
     demo_filter_t filter;
     bool anisotropic;
     bool metal;
+    bool lights;
     bool daylight_active;
     float sky_hour;
 } demo_t;
