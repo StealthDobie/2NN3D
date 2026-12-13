@@ -71,6 +71,7 @@ add_library(nn3d_core STATIC
     src/core/replay_hash.c
     src/core/input.c
     src/core/scene.c
+    src/core/draw_queue.c
     src/core/shadow.c
     src/core/mesh.c
     src/core/gltf.c

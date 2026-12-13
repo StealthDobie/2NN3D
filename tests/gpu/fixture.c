@@ -22,6 +22,8 @@ static const camera_cfg_t GPU_CAMERA = {
 static const vec3_t GPU_EYE = { 0, 3.8f, 8 };
 static const vec3_t GPU_LOOK = { 0, -3.4f, -8 };
 static const vec3_t GPU_GROUND_TINT = { 0.43f, 0.72f, 0.29f };
+static const float GPU_GROUND_METALLIC = 0.5f;
+static const float GPU_GROUND_ROUGHNESS = 0.65f;
 static const float GPU_FOG_PER_M = 0.08f;
 /* Force the local program while the light misses both receiver bounds. */
 static const light_t GPU_DISTANT_POINT = {
@@ -203,6 +205,11 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
         .tint = color_linear_rgb(GPU_GROUND_TINT),
         .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
     };
+    if (effects & GPU_GGX_GROUND) {
+        ground.ggx = true;
+        ground.metallic = GPU_GROUND_METALLIC;
+        ground.roughness = GPU_GROUND_ROUGHNESS;
+    }
     size_t ground_node = NN_NONE;
     if (scene_resolve_ref(&game->scene, &ground_node, game->ground) != SCENE_OK)
         return GPU_ERR_SCENE;

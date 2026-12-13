@@ -25,6 +25,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
 | M | Toggle a metallic finish on the rover |
 | L | Toggle a warm point light and a cool spotlight over the starting lane |
+| Y | Toggle the draw queue preview |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
@@ -192,6 +193,59 @@ The optional `push-crate` designates one dynamic crate for the scripted push tes
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
+
+## Draw queue and mesh detail
+
+Press **Y** to see through the push crate. It still collides, receives shadows and no
+longer casts one. Look for gaps between the boards of the fixed crates and the step.
+The same alpha cutoff removes those gaps from the shadow map. Their meshes change
+as you drive or fly in **C** mode.
+Press **Y** again for ordinary rendering. The simulation always uses the same boxes.
+The HUD lists draw calls and texture binds across all passes, including presentation.
+It counts visible crates in the order fine / trim / box. Gust, shadow and impact notices
+take priority.
+
+| Start in preview | Browser query | Closest mesh | Switch to trim | Switch to box |
+| --- | --- | --- | --- | --- |
+| `rover --lod=full` | `?lod=full` | Fine, 204 triangles | 100 px | 32 px |
+| `rover --lod=lean` | `?lod=lean` | Trim, 60 triangles | Already trim | 60 px |
+
+The plain box has 12 triangles. Radii use the height of the drawable in pixels.
+A five percent band on either side of each threshold prevents flicker. Preview crates
+leave both passes below three pixels or beyond 38 metres. Full is the default preview
+in a complete package. Lean skips the fine mesh upload and drops trim sooner.
+
+Use either preset in local play or with `--multiplayer`. For example,
+`rover --multiplayer --lod=lean` or `?multiplayer=1&lod=lean` keeps the convoy
+rows below the mesh counts. Tab still switches seats. The scripted camera tour
+is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
+
+### Compare the two presets
+
+```sh
+./build/examples/rover/rover --lod=full --lod-run
+./build/examples/rover/rover --lod=lean --lod-run
+```
+
+In a browser use `rover.html?lod=full&lod-run=1` and `rover.html?lod=lean&lod-run=1`.
+The camera backs away from the first fixed crate to the edge of the course without
+moving the simulation or opening user settings. Keep the tab in front. Each run
+warms up at the first pose for 12 callbacks and measures 120 poses, one per frame.
+A resize invalidates the run. Compare runs with the same reported `size`. The terminal
+or browser console reports total triangles including shadows and presentation, median and
+nearest-rank p95 frame intervals in nanoseconds, and frames at each level for that crate.
+Intervals include presentation and the wait for the next callback.
+
+For a capture replace `--lod-run` with `--lod-frame=N`, or use `?lod=full&lod-frame=N`.
+This retraces the same history and holds pose N, numbered 0 to 119. If trim and box
+both appeared, compare the poses on either side of `fine + trim`, the first box frame.
+
+Both presets normally download every packaged mesh. To omit the finest mesh, build
+in a separate directory with `emcmake cmake -S . -B build-thin -DCMAKE_BUILD_TYPE=Release
+-DNN3D_ROVER_THIN=ON` and `cmake --build build-thin --target rover`. This web package
+defaults to lean. Full still uses its own trim threshold but starts at trim (`cap=1`).
+Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
+then check actual transfer bytes with the same server compression and cache disabled.
 
 ## Grayscale rendering
 

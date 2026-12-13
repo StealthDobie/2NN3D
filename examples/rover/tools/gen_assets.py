@@ -77,6 +77,35 @@ def box_mesh(min_xyz, max_xyz):
     return vertices, indices
 
 
+def inset_crate(box, rings):
+    """Keep the cube bounds and UVs while adding bevels and a recessed panel."""
+    vertices = []
+    indices = []
+    for start in range(0, len(box), 4):
+        face = box[start:start + 4]
+        outer = face
+        for inset, depth in rings:
+            inner = []
+            for p, n, uv in face:
+                # Move along the plane towards its centre and then into the wood.
+                point = tuple(a + inset * (b - 2 * a) - depth * b for a, b in zip(p, n))
+                inner.append((point, n, tuple(abs(t - inset) for t in uv)))
+            for i in range(4):
+                strip = (outer[i - 1], outer[i], inner[i], inner[i - 1])
+                corners, _, uvs = zip(*strip)
+                a, b, c, _ = corners
+                u = [x - y for x, y in zip(b, a)]
+                v = [x - y for x, y in zip(c, a)]
+                cross = [u[j - 2] * v[j - 1] - u[j - 1] * v[j - 2] for j in range(3)]
+                normal = tuple(axis / math.hypot(*cross) for axis in cross)
+                add_face(vertices, indices, corners, normal, uvs)
+            outer = inner
+        corners, normals, uvs = zip(*outer)
+        add_face(vertices, indices, corners, normals[0], uvs)
+    assert_outward(vertices, indices)
+    return vertices, indices
+
+
 def rover_mesh():
     """Box hull. The -Z face is the nose. The bottom sits on y = -0.55, the sphere radius."""
     return box_mesh((-0.40, -0.55, -0.85), (0.40, 0.25, 0.55))
@@ -290,6 +319,7 @@ axis look-y mouse-y
 edge jump space
 edge toggle c
 edge reset r
+edge queue y
 edge debug f1
 edge gust f2
 edge shadows f3
@@ -316,8 +346,12 @@ def main():
     crate = box_mesh((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))
     rover = rover_mesh()
     assert_outward(*crate)
+    trim = inset_crate(crate[0], [(0.12, 0.045)])
+    fine = inset_crate(crate[0], [(0.06, 0), (0.12, 0.045), (0.16, 0.045), (0.19, 0.025)])
     assert_outward(*rover)
     write_obj(MESHES / "crate.obj", *crate)
+    write_obj(MESHES / "crate-trim.obj", *trim)
+    write_obj(MESHES / "crate-fine.obj", *fine)
     write_obj(MESHES / "rover.obj", *rover)
     shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)

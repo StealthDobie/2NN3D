@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/light.h"
 #include "nn3d/perf.h"
@@ -170,6 +171,8 @@ typedef struct {
     int32_t local_count;
     int32_t eye;
     int32_t sky_ambient;
+    int32_t cutoff;
+    int32_t opacity;
     int32_t ggx;
     int32_t metallic;
     int32_t roughness;
@@ -212,6 +215,7 @@ typedef struct {
     int32_t scene_samples; /* Active draw sample count. Zero when bypassed. */
     render_msaa_t msaa;
     render_post_t fxaa;
+    draw_queue_t queue;
     render_target_t scene_target;
     render_target_t post_target;
     render_post_t output;
@@ -221,6 +225,11 @@ typedef struct {
     bool fallback_logged;
     render_mesh_program_t mesh;
     render_mesh_program_t lit_mesh;
+    shader_t cutout_shadow;
+    int32_t cutout_mvp;
+    int32_t cutout_clamp_near;
+    int32_t cutout_albedo;
+    int32_t cutout_threshold;
     shader_t sky;
     shader_t line;
     uint32_t shadow_depth;
@@ -263,12 +272,14 @@ bool render_post_is_live(const render_post_t *post);
 /* Deletes the effect's program. Safe on NULL or a zeroed effect, with its GL context current. */
 void render_post_deinit(render_post_t *post);
 
-/* Draws the sky when the pass has one, then visible scene meshes, then
- * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
+/* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
+ * then optional collider lines. Blending depth-tests without writing depth. The pass
+ * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
  * an invalid light or exposure, an unknown tone curve, bloom strength outside [0, 1],
- * nonfinite time, an invalid stage list, an uninitialized game post effect
- * or a nonempty light list with a missing array or invalid entries.
+ * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
+ * detail table with an invalid level count or finest level, or a nonempty light list
+ * with a missing array or invalid entries.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

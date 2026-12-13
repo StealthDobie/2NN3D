@@ -69,6 +69,8 @@ const char GLSL_LOCAL_FRAG[] =
     "uniform float u_shadow_bias;\n"
     "uniform bool u_shadow_filtered;\n"
     "uniform sampler2D u_albedo;\n"
+    "uniform float u_cutoff;\n"
+    "uniform float u_opacity;\n"
     "uniform vec3 u_light_dir;\n"
     "uniform vec3 u_fog_color;\n"
     "uniform float u_fog_density;\n"
@@ -206,7 +208,8 @@ const char GLSL_LOCAL_FRAG[] =
     "            shadow -= u_shadow_strength * coverage;\n"
     "        }\n"
     "    }\n"
-    "    vec3 base = texture(u_albedo, v_uv).rgb * u_tint;\n"
+    "    vec4 texel = texture(u_albedo, v_uv);\n"
+    "    vec3 base = texel.rgb * u_tint;\n"
     "    if (u_shadow_debug && layer < u_shadow_layers && u_shadow_strength > 0.0) {\n"
     "        vec3 tint = layer == 0 ? vec3(1,0,0) : layer == 1 ? vec3(0,1,0)\n"
     "                  : layer == 2 ? vec3(0,0,1) : vec3(1,1,0);\n"
@@ -246,6 +249,31 @@ const char GLSL_LOCAL_FRAG[] =
     "        f_color = vec4(mix(u_fog_color, base * light, visibility), 1.0);\n"
     "#endif\n"
     "    }\n"
+    /* Sample all maps before a cutout discards neighbours needed for mip derivatives. */
+    "    if (texel.a < u_cutoff) discard;\n"
+    "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
+    "}\n";
+
+const char GLSL_CUTOUT_VERT[] =
+    "in vec3 a_position;\n"
+    "in vec2 a_uv;\n"
+    "uniform mat4 u_mvp;\n"
+    "uniform bool u_clamp_near;\n"
+    "out vec2 v_uv;\n"
+    "void main()\n"
+    "{\n"
+    "    v_uv = a_uv;\n"
+    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+    "}\n";
+
+const char GLSL_CUTOUT_FRAG[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_albedo;\n"
+    "uniform float u_cutoff;\n"
+    "void main()\n"
+    "{\n"
+    "    if (texture(u_albedo, v_uv).a < u_cutoff) discard;\n"
     "}\n";
 
 /* Skip the definition of LOCAL_LIGHTS to compile out the entire loop for empty views. */

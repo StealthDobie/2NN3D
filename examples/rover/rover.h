@@ -29,6 +29,8 @@ enum {
     ROVER_MARKER_ROWS
 };
 
+enum { ROVER_LOD_FINE = 0, ROVER_LOD_TRIM, ROVER_LOD_BOX };
+
 typedef enum {
     ROVER_OK = 0,
     ROVER_ERR_ARG = -1,
@@ -72,6 +74,8 @@ typedef struct {
     input_t input;
     scene_t scene;
     scene_t presentation;
+    scene_detail_t crate_detail; /* Borrowed by presentation only. */
+    bool lean_lod;
     float render_alpha;
     bool show_impacts;
     nn_ref_t gate_node; /* The preview owns this root and its trigger while enabled. */

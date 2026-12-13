@@ -19,9 +19,10 @@ enum {
     RENDER_VECTOR_FLOATS = 4,
     RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
     /* The 24 material, sun, fog and fixed shadow uniforms each reserve a vec4.
+     * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 3 + SHADOW_MAX_CASCADES,
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES,
     RENDER_SPARE_VECTORS = 15,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
     RENDER_POSITION_FLOATS = 3,
@@ -52,10 +53,13 @@ typedef enum {
 } render_axis_t;
 
 /* One validated view. uploaded == SIZE_MAX means no selection has been sent.
- * Otherwise indices[0, uploaded) match u_local in order for this view only. */
+ * Otherwise indices[0, uploaded) match u_local in order for this view only.
+ * Blended entries form the queue's final run. Its first visible entry enables blending. */
 typedef struct {
     const render_pass_t *pass;
     const render_mesh_program_t *mesh;
+    render_bindings_t bindings;
+    bool blending;
     size_t uploaded;
     size_t indices[LIGHTS_PER_DRAW];
 } render_batch_t;
@@ -121,6 +125,9 @@ static render_status_t render_from_camera(camera_status_t status);
 /* Builds the scene programs. Releases a partial set on failure.
  * Fails with RENDER_ERR_SHADER. */
 static render_status_t render_load(renderer_t *renderer);
+
+/* Release all scene programs, including a partial set on a failed load. */
+static void render_release_programs(renderer_t *renderer);
 
 /* Queries the fragment uniform budget once at startup. */
 static bool render_has_local_capacity(void);
@@ -189,19 +196,22 @@ static void render_pack_light(float *out_data, const light_t *light);
 /* Normalize a validated, nonzero spot direction without overflowing float products. */
 static vec3_t render_spot_axis(vec3_t direction);
 
-/* Update the active light array only when the borrowed node needs a new selection. */
-static void render_upload_lights(render_batch_t *batch, const scene_node_t *node);
+/* Pick lights using the radius of the mesh that the queue selected for this draw. */
+static void render_upload_lights(render_batch_t *batch, mat4_t world, float radius_m);
 
-/* Draws one visible textured node. */
+/* Submit the borrowed visible entry at its selected level of detail. */
 static void render_node(renderer_t *renderer, render_batch_t *batch, mat4_t view_proj,
-                        const scene_node_t *node);
+                        const draw_entry_t *entry);
 
 /* Recover the camera origin from a validated rigid view matrix. */
 static vec3_t render_eye(mat4_t view);
 
 /* Draws every visible node under the pass's light. */
-static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
+static void render_scene(renderer_t *renderer, render_batch_t *batch, mat4_t view_proj,
                          vec3_t eye);
+
+/* Keep depth tests, but leave opaque depths intact for every blended surface. */
+static void render_begin_blend(void);
 
 /* Draws the sky cube at the far plane. */
 static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t view,
@@ -311,10 +321,7 @@ void render_deinit(renderer_t *renderer)
     render_timer_deinit(&renderer->timer);
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
-    shader_deinit(&renderer->mesh.shader);
-    shader_deinit(&renderer->lit_mesh.shader);
-    shader_deinit(&renderer->sky);
-    shader_deinit(&renderer->line);
+    render_release_programs(renderer);
     render_delete_buffer(&renderer->line_vbo);
     render_delete_array(&renderer->line_vao);
     renderer->line_count = 0;
@@ -327,6 +334,15 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
+    bool local = pass->local_lights.count != 0;
+    const render_mesh_program_t *mesh = local ? &renderer->lit_mesh : &renderer->mesh;
+    draw_view_t gather = {
+        .view = view, .projection = projection, .height_px = pass->height_px,
+        .program = mesh->shader.program, .shadows = pass->env.shadow.strength > 0
+    };
+    draw_status_t status_queue = draw_collect(&renderer->queue, pass->scene, gather);
+    if (status_queue != DRAW_OK)
+        return RENDER_ERR_ARG;
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
     int32_t destination = 0;
@@ -336,7 +352,8 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     if (pass->sky != NULL)
         render_sky(renderer, pass, view, projection);
     mat4_t view_proj = mat_mul(projection, view);
-    render_scene(renderer, pass, view_proj, render_eye(view));
+    render_batch_t batch = {.pass = pass, .mesh = mesh, .uploaded = SIZE_MAX};
+    render_scene(renderer, &batch, view_proj, render_eye(view));
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
         render_flush_lines(renderer, view_proj, pass->env.line_color);
@@ -365,12 +382,21 @@ static render_status_t render_load(renderer_t *renderer)
     if (status == SHADER_OK)
         status = shader_build(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG);
     if (status == SHADER_OK)
+        status = shader_build(&renderer->cutout_shadow, GLSL_CUTOUT_VERT, GLSL_CUTOUT_FRAG);
+    if (status == SHADER_OK)
         return RENDER_OK;
-    shader_deinit(basic);
-    shader_deinit(local);
+    render_release_programs(renderer);
+    return RENDER_ERR_SHADER;
+}
+
+static void render_release_programs(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    shader_deinit(&renderer->cutout_shadow);
+    shader_deinit(&renderer->mesh.shader);
+    shader_deinit(&renderer->lit_mesh.shader);
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->line);
-    return RENDER_ERR_SHADER;
 }
 
 static void render_cache_mesh(render_mesh_program_t *mesh)
@@ -407,6 +433,10 @@ static void render_cache(renderer_t *renderer)
     render_cache_mesh(local);
     local->local = shader_uniform(local->shader, "u_local[0]");
     local->local_count = shader_uniform(local->shader, "u_local_count");
+    renderer->cutout_mvp = shader_uniform(renderer->cutout_shadow, "u_mvp");
+    renderer->cutout_clamp_near = shader_uniform(renderer->cutout_shadow, "u_clamp_near");
+    renderer->cutout_albedo = shader_uniform(renderer->cutout_shadow, "u_albedo");
+    renderer->cutout_threshold = shader_uniform(renderer->cutout_shadow, "u_cutoff");
     renderer->sky_intensity = shader_uniform(renderer->sky, "u_sky_intensity");
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
@@ -418,6 +448,8 @@ static void render_cache(renderer_t *renderer)
 static void render_cache_material(render_mesh_program_t *mesh)
 {
     assert(mesh && mesh->shader.program);
+    mesh->cutoff = shader_uniform(mesh->shader, "u_cutoff");
+    mesh->opacity = shader_uniform(mesh->shader, "u_opacity");
     mesh->model = shader_uniform(mesh->shader, "u_model");
     mesh->eye = shader_uniform(mesh->shader, "u_eye");
     mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
@@ -541,6 +573,8 @@ static void render_viewport(int32_t width_px, int32_t height_px)
 
 static void render_mesh_state(void)
 {
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_CULL_FACE);
@@ -582,15 +616,13 @@ static vec3_t render_eye(mat4_t view)
                     vec_dot(mat_forward(view), offset));
 }
 
-static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
+static void render_scene(renderer_t *renderer, render_batch_t *batch, mat4_t view_proj,
                          vec3_t eye)
 {
-    const scene_t *scene = pass->scene;
-
-    assert(scene->count <= (size_t)SCENE_MAX_NODES);
-    bool local = pass->local_lights.count != 0;
-    const render_mesh_program_t *mesh = local ? &renderer->lit_mesh : &renderer->mesh;
-    render_batch_t batch = {.pass = pass, .mesh = mesh, .uploaded = SIZE_MAX};
+    assert(renderer && batch && batch->pass && batch->mesh);
+    assert(renderer->queue.count <= (size_t)SCENE_MAX_NODES);
+    const render_pass_t *pass = batch->pass;
+    const render_mesh_program_t *mesh = batch->mesh;
     render_bind_program(renderer, mesh->shader);
     render_shadow_bind(renderer, mesh, pass->env.shadow);
     render_vec3(mesh->eye, eye);
@@ -605,10 +637,23 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_sampler(mesh->emissive_map, RENDER_UNIT_ALBEDO);
     render_scalar(mesh->ambient, pass->env.ambient);
     render_vec3(mesh->sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
-    for (size_t idx = 0; idx < scene->count; idx++) {
-        if (scene->nodes[idx].occupied)
-            render_node(renderer, &batch, view_proj, &scene->nodes[idx]);
+    for (size_t i = 0; i < renderer->queue.count; i++) {
+        const draw_entry_t *entry = &renderer->queue.entries[i];
+        if (entry->visible)
+            render_node(renderer, batch, view_proj, entry);
     }
+    if (batch->blending) {
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+}
+
+static void render_begin_blend(void)
+{
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
 }
 
 static void render_colliders(renderer_t *renderer, const render_pass_t *pass)
@@ -716,6 +761,10 @@ static void render_apply_material(renderer_t *renderer, const render_mesh_progra
     assert(renderer != NULL && mesh != NULL && material != NULL);
     render_vec3(mesh->tint, material->tint);
     render_scalar(mesh->fog_density, material->fog_per_m);
+    float cutoff = material->blend == SCENE_CUTOUT ? material->cutoff : 0;
+    float opacity = material->blend == SCENE_BLENDED ? material->opacity : -1;
+    render_scalar(mesh->cutoff, cutoff);
+    render_scalar(mesh->opacity, opacity);
     glUniform1i(mesh->ggx, material->ggx);
     if (!material->ggx)
         return;
@@ -759,14 +808,14 @@ static vec3_t render_spot_axis(vec3_t direction)
     return vec_make((float)(x / length), (float)(y / length), (float)(z / length));
 }
 
-static void render_upload_lights(render_batch_t *batch, const scene_node_t *node)
+static void render_upload_lights(render_batch_t *batch, mat4_t world, float radius_m)
 {
-    assert(batch != NULL && batch->mesh != NULL && node != NULL);
+    assert(batch && batch->mesh && batch->pass);
     const render_pass_t *pass = batch->pass;
     light_list_t list = pass->local_lights;
     assert(list.count != 0 && list.lights != NULL);
     size_t indices[LIGHTS_PER_DRAW] = {0};
-    size_t count = light_select(indices, list, node->world, node->mesh.radius_m);
+    size_t count = light_select(indices, list, world, radius_m);
     size_t bytes = count * sizeof(indices[0]);
     const render_mesh_program_t *mesh = batch->mesh;
     if (count == batch->uploaded && memcmp(indices, batch->indices, bytes) == 0)
@@ -786,30 +835,30 @@ static void render_upload_lights(render_batch_t *batch, const scene_node_t *node
 }
 
 static void render_node(renderer_t *renderer, render_batch_t *batch, mat4_t view_proj,
-                        const scene_node_t *node)
+                        const draw_entry_t *entry)
 {
-    assert(renderer && batch && node);
-    if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
-        return;
+    assert(renderer && batch && entry && entry->visible);
+    const render_pass_t *pass = batch->pass;
+    const scene_t *scene = pass->scene;
+    assert(entry->node < scene->count);
+    const scene_node_t *node = &scene->nodes[entry->node];
+    if (!batch->blending && node->material.blend == SCENE_BLENDED) {
+        batch->blending = true;
+        render_begin_blend();
+    }
     mat4_t mvp = mat_mul(view_proj, node->world);
-    if (!mat_is_sphere_visible(mvp, node->mesh.radius_m))
-        return;
-    float normal[MAT_NORMAL_FLOATS];
+    float normal[MAT_NORMAL_FLOATS] = {0};
     render_fill_normal(normal, node->world);
     const render_mesh_program_t *mesh = batch->mesh;
-    const render_pass_t *pass = batch->pass;
     render_mat4(mesh->model, node->world);
     render_mat4(mesh->mvp, mvp);
     if (pass->local_lights.count != 0)
-        render_upload_lights(batch, node);
+        render_upload_lights(batch, node->world, entry->mesh.radius_m);
     if (pass->env.shadow.strength > 0)
         render_mat4(mesh->shadow_clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(mesh->normal, normal);
     render_apply_material(renderer, mesh, &node->material);
-    texture_bind(node->texture, (uint32_t)RENDER_UNIT_ALBEDO);
-    renderer->stats.texture_binds++;
-    mesh_draw(node->mesh);
-    render_count_mesh(renderer, node->mesh);
+    render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
 }
 
 static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)
