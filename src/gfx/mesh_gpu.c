@@ -5,12 +5,15 @@
 #include <stdlib.h>
 
 #include "gl.h"
+#include "mesh_layout.h"
 #include "nn3d/mesh_gpu.h"
 
 enum {
     MESH_ATTRIB_POSITION = 0,
     MESH_ATTRIB_NORMAL = 1,
     MESH_ATTRIB_UV = 2,
+    MESH_ATTRIB_TANGENT = 3,
+    MESH_TANGENT_FLOATS = 4,
     MESH_ATTRIB_JOINTS = 4,
     MESH_ATTRIB_WEIGHTS = 5,
     MESH_POSITION_FLOATS = 3,
@@ -19,9 +22,6 @@ enum {
 
 /* Builds the GPU buffers. Deletes them on failure. */
 static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu);
-
-/* Binds the three vertex attributes. The array buffer is already bound. */
-static void mesh_bind_attribs(void);
 
 /* Attaches the validated influence stream to a live mesh. */
 static mesh_status_t mesh_bind_skin(mesh_t *mesh, const anim_weights_t *weights, size_t count);
@@ -93,6 +93,24 @@ void mesh_deinit(mesh_t *mesh)
     *mesh = mesh_empty();
 }
 
+void mesh_bind_attribs(void)
+{
+    GLsizei stride = (GLsizei)sizeof(mesh_vertex_t);
+
+    glEnableVertexAttribArray(MESH_ATTRIB_POSITION);
+    glVertexAttribPointer(MESH_ATTRIB_POSITION, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, px));
+    glEnableVertexAttribArray(MESH_ATTRIB_NORMAL);
+    glVertexAttribPointer(MESH_ATTRIB_NORMAL, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, nx));
+    glEnableVertexAttribArray(MESH_ATTRIB_UV);
+    glVertexAttribPointer(MESH_ATTRIB_UV, MESH_UV_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, u));
+    glEnableVertexAttribArray(MESH_ATTRIB_TANGENT);
+    glVertexAttribPointer(MESH_ATTRIB_TANGENT, MESH_TANGENT_FLOATS, GL_FLOAT, GL_FALSE, stride,
+                          (void *)offsetof(mesh_vertex_t, tangent));
+}
+
 static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
 {
     GLuint vao = 0;
@@ -146,21 +164,6 @@ static mesh_status_t mesh_bind_skin(mesh_t *mesh, const anim_weights_t *weights,
                           stride, (void *)offsetof(anim_weights_t, weights));
     glBindVertexArray(0);
     return MESH_OK;
-}
-
-static void mesh_bind_attribs(void)
-{
-    GLsizei stride = (GLsizei)sizeof(mesh_vertex_t);
-
-    glEnableVertexAttribArray(MESH_ATTRIB_POSITION);
-    glVertexAttribPointer(MESH_ATTRIB_POSITION, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, px));
-    glEnableVertexAttribArray(MESH_ATTRIB_NORMAL);
-    glVertexAttribPointer(MESH_ATTRIB_NORMAL, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, nx));
-    glEnableVertexAttribArray(MESH_ATTRIB_UV);
-    glVertexAttribPointer(MESH_ATTRIB_UV, MESH_UV_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, u));
 }
 
 static void mesh_delete_names(uint32_t vao, uint32_t vbo, uint32_t ebo)

@@ -30,17 +30,24 @@ typedef struct {
     size_t clips;
 } gltf_info_t;
 
-typedef struct {
-    vec3_t direction;
-    float sign;
-} gltf_tangent_t;
+typedef enum {
+    GLTF_MAP_BASE_COLOR,
+    GLTF_MAP_METALLIC_ROUGHNESS,
+    GLTF_MAP_NORMAL,
+    GLTF_MAP_EMISSIVE,
+    GLTF_MAP_COUNT
+} gltf_map_kind_t;
 
 typedef struct {
-    mesh_cpu_t cpu;
-    gltf_tangent_t *tangents; /* One tangent per vertex when supplied or generated from UVs. */
-    anim_weights_t *weights; /* One record per emitted vertex for a skinned mesh. */
+    size_t image; /* Asset image index, or NN_NONE when absent. */
+    texture_space_t space; /* sRGB for colour, linear for packed data or normals. */
+} gltf_map_t;
+
+typedef struct {
+    mesh_cpu_t cpu; /* Each vertex holds its authored or generated tangent frame. */
     scene_material_t material;
-    size_t image; /* NN_NONE for an untextured base colour. */
+    gltf_map_t maps[GLTF_MAP_COUNT];
+    anim_weights_t *weights; /* One record per emitted vertex for a skinned mesh. */
     bool per_corner; /* Vertex i follows source index i in the triangle stream. */
 } gltf_mesh_t;
 

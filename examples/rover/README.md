@@ -23,6 +23,8 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
+| M | Toggle a metallic finish on the rover |
+| G | Toggle grass and stones |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
@@ -52,6 +54,12 @@ at the same exposure. The next two views return to neutral exposure with ACES an
 four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
 with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
 unavailable. The next press restores the original view.
+
+Press **M** to see the metal finish. Orbit the camera to catch highlights on the
+raised edges of the blue panels. A normal map shapes those edges. A packed map
+alternates polished and rough metal and keeps the yellow stripe painted. Three
+amber bars use an emissive map and stay lit in shadow. Press **M** again to
+restore the original finish.
 
 ## Movement practice
 
@@ -221,6 +229,15 @@ Pair `edge jump space` with `axis jump keys space none` to distinguish a tap fro
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
 
+## Grass preview
+
+Press **G** to scatter grass and small stones over the course. The first press uploads
+one tuft and reuses the existing box mesh with the rock texture. Spawn and prop positions
+stay clear. Walk close to see the grass tips bend in the wind while the opaque stones stay
+still. In free flight (**C**), back away to see both shrink and disappear by 24 metres.
+Press **G** again to hide them. The HUD totals submitted instances and visible cells
+across both batches. The **Y** preview takes precedence while both previews are active.
+
 ## Daylight
 
 Press **H** while parked beside a crate to start at noon. Watch the shadow stretch
@@ -228,7 +245,7 @@ toward sunset and disappear at night. The HUD shows the hour between gust and
 shadow notices. One day lasts 48 seconds of frame time, with sunset at 12 seconds,
 midnight at 24 and sunrise at 36. **F7** still changes the output curve.
 
-With the **Y** preview active, the hour appears after the draw counters.
+With **G** or **Y** active, the hour appears after the preview counters.
 Press **H** again to restore the cube map. The clock and lighting affect only the view.
 
 ## Draw queue and mesh detail

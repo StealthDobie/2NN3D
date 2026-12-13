@@ -23,6 +23,7 @@ add_executable(nn3d_core_test
     test_interpolation.c
     test_scene.c
     test_queue.c
+    test_scatter.c
     test_timestep.c
     test_input.c
     test_quat.c

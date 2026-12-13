@@ -30,6 +30,7 @@ enum {
     GPU_CASCADES = 1u << 10,
     GPU_CASCADE_TINT = 1u << 11,
     GPU_DEFAULT_TILE = 1u << 12,
+    GPU_GGX_GROUND = 1u << 13,
     GPU_PROFILE_FRAMES = 4,
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
@@ -56,12 +57,32 @@ typedef enum {
     GPU_DAY_NO_SHADOW,
     GPU_DAY_AMBIENT,
     GPU_DAY_DIM,
+    GPU_DAY_DIM_METAL,
     GPU_DAY_OFF /* Use the original shadowed scene for the reference capture. */
 } gpu_day_case_t;
 
 typedef struct {
     uint8_t pixels[GPU_PIXELS][GPU_RGBA]; /* Bottom row first, as read from GL. */
 } gpu_frame_t;
+
+typedef struct {
+    scene_t scene;
+    camera_t camera;
+    size_t surface;
+    mesh_t mesh;
+} gpu_quad_t;
+
+/* Start a caller-owned scene with the borrowed game's camera at the origin.
+ * Supply live pointers. A scene setup failure returns GPU_ERR_SCENE. */
+gpu_status_t gpu_scene_init(scene_t *scene, camera_t *camera, const game_t *game);
+
+/* Build a white quad at z with half extents (x, y), using the borrowed game's lens.
+ * Release quad->mesh with mesh_deinit even after partial initialization. */
+gpu_status_t gpu_quad_init(gpu_quad_t *quad, const game_t *game, vec3_t shape);
+
+/* Upload a quad with optional mirrored U or reversed winding for an X reflection.
+ * The caller owns the resulting mesh. Invalid dimensions return GPU_ERR_ARG. */
+gpu_status_t gpu_quad_upload(mesh_t *out, vec3_t shape, bool mirror_u, bool reverse);
 
 struct game {
     window_t *window;
@@ -126,6 +147,9 @@ gpu_status_t gpu_check_bar(game_t *game);
 /* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
 gpu_status_t gpu_check_bloom(game_t *game);
 
+/* Compare Lambert and GGX, exercise generated maps and an authored texture set. */
+gpu_status_t gpu_check_material(game_t *game);
+
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
 
@@ -143,6 +167,12 @@ gpu_status_t gpu_check_switches(game_t *game);
 
 /* Verifies albedo binding counts, compositing, depth rejection and shared caster LOD. */
 gpu_status_t gpu_check_queue(game_t *game);
+
+/* Measures instanced grass and checks placement, wind, culling and shadow reception. */
+gpu_status_t gpu_check_field(game_t *game);
+
+/* Check a single quad in opaque and grass batches using the fixture's scratch frames. */
+gpu_status_t gpu_check_instances(game_t *game);
 
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */

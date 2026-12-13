@@ -80,7 +80,6 @@ void gltf_asset_destroy(gltf_asset_t *asset)
         return;
     for (size_t i = 0; i < asset->info.meshes; i++) {
         mesh_cpu_deinit(&asset->meshes[i].cpu);
-        free(asset->meshes[i].tangents);
         free(asset->meshes[i].weights);
     }
     for (size_t i = 0; i < asset->info.images; i++)

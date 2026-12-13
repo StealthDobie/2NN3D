@@ -19,6 +19,7 @@ axis look-y mouse-y
 edge jump space
 edge toggle c
 edge reset r
+edge grass g
 edge queue y
 edge debug f1
 edge gust f2
@@ -29,6 +30,7 @@ edge cascades v
 edge output f7
 edge bloom f8
 edge filter f9
+edge material m
 edge daylight h
 edge pennant b
 edge quit escape

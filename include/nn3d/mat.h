@@ -98,6 +98,9 @@ bool mat_is_sphere_visible(mat4_t clip, float radius);
  * The four sides and the far plane still reject a sphere entirely outside them. */
 bool mat_is_sphere_visible_near_clamped(mat4_t clip, float radius);
 
+/* Test a sphere in the input space of clip. Reuse one view-projection for many centres. */
+bool mat_is_sphere_visible_at(mat4_t clip, vec3_t centre, float radius);
+
 /* Inverse-transpose of the upper 3x3, column-major, MAT_NORMAL_FLOATS floats.
  * Fails with MAT_ERR_ARG on a NULL or short buffer. Fails with
  * MAT_ERR_DEGENERATE when the linear part is not invertible. */

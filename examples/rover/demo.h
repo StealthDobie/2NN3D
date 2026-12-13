@@ -125,6 +125,7 @@ typedef struct {
     mesh_t crate_fine;
     mesh_t terrain_mesh;
     texture_t rover_tex;
+    scene_material_t metal_finish; /* Owns the three optional rover maps. */
     texture_t crate_tex;
     texture_t crate_slats;
     texture_t rock_tex;
@@ -142,6 +143,8 @@ typedef struct {
     bool chase;
     bool show_colliders;
     bool show_queue;
+    bool show_grass;
+    float grass_time_s;
     bool filtered_shadows;
     demo_shadow_mode_t shadow_mode;
     bool cascade_notice;
@@ -150,6 +153,7 @@ typedef struct {
     demo_bloom_t bloom;
     demo_filter_t filter;
     bool anisotropic;
+    bool metal;
     bool daylight_active;
     float sky_hour;
 } demo_t;

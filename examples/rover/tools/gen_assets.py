@@ -185,6 +185,32 @@ def rover_color(x, y, width, height):
     return 24, 54, 110
 
 
+def rover_normal(x, y, width, height):
+    # Raised panels. Green points up the image, opposite to the row index.
+    def bevel(pixel):
+        return (-0.65, -0.35, -0.12, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0.12, 0.35, 0.65)[pixel % 16]
+
+    nx, ny = bevel(x), -bevel(y)
+    nz = math.sqrt(1 - nx * nx - ny * ny)
+    return round(128 + 127 * nx), round(128 + 127 * ny), round(127.5 * (1 + nz))
+
+
+def rover_packed(x, y, width, height):
+    # Green is roughness. Blue distinguishes metal from the painted stripe.
+    if x < width // 5:
+        return 0, 215, 0
+    polished = (x // 16 + y // 16) % 2 == 0
+    return 0, 82 if polished else 175, 255
+
+
+def rover_lamps(x, y, width, height):
+    # The shared UVs repeat this segmented running light on each face.
+    if 18 <= x < 60 and 44 <= y < 49 and (x - 18) % 15 < 12:
+        return 255, 108, 16
+    return 0, 0, 0
+
+
 def rock_color(x, y, width, height):
     noise = (x * 13 + y * 7) % 29
     base = 110 + noise
@@ -295,6 +321,7 @@ axis look-y mouse-y
 edge jump space
 edge toggle c
 edge reset r
+edge grass g
 edge queue y
 edge debug f1
 edge gust f2
@@ -305,6 +332,7 @@ edge cascades v
 edge output f7
 edge bloom f8
 edge filter f9
+edge material m
 edge daylight h
 edge pennant b
 edge quit escape
@@ -335,6 +363,9 @@ def main():
     write_bmp(TEXTURES / "terrain_color.bmp", GRID, GRID, albedo_color)
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)
     write_bmp(TEXTURES / "rover.bmp", 64, 64, rover_color)
+    write_bmp(TEXTURES / "rover_normal.bmp", 64, 64, rover_normal)
+    write_bmp(TEXTURES / "rover_packed.bmp", 64, 64, rover_packed)
+    write_bmp(TEXTURES / "rover_lamps.bmp", 64, 64, rover_lamps)
     write_bmp(TEXTURES / "rock.bmp", 64, 64, rock_color)
     for face in ("pos_x", "neg_x", "pos_y", "neg_y", "pos_z", "neg_z"):
         write_bmp(TEXTURES / ("sky_" + face + ".bmp"), 128, 128, sky_color(face))

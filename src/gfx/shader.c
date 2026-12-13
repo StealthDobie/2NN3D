@@ -13,7 +13,8 @@ enum {
     SHADER_PARTS = 2,
     SHADER_ATTRIB_POSITION = 0,
     SHADER_ATTRIB_NORMAL = 1,
-    SHADER_ATTRIB_UV = 2
+    SHADER_ATTRIB_UV = 2,
+    SHADER_ATTRIB_TANGENT = 3
 };
 
 /* The GLSL dialect line every stage starts with. Sources carry no #version
@@ -155,6 +156,7 @@ static shader_status_t shader_link(shader_t *out_shader, uint32_t vert, uint32_t
     glBindAttribLocation(program, SHADER_ATTRIB_POSITION, "a_position");
     glBindAttribLocation(program, SHADER_ATTRIB_NORMAL, "a_normal");
     glBindAttribLocation(program, SHADER_ATTRIB_UV, "a_uv");
+    glBindAttribLocation(program, SHADER_ATTRIB_TANGENT, "a_tangent");
     glLinkProgram(program);
     glDeleteShader((GLuint)vert);
     glDeleteShader((GLuint)frag);
