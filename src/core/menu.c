@@ -15,11 +15,17 @@ enum {
 
 static const float MENU_HALF = 0.5f;
 
-static const input_key_t MENU_DIRECTIONS[] = {
-    [MENU_UP] = INPUT_KEY_UP,
-    [MENU_DOWN] = INPUT_KEY_DOWN,
-    [MENU_LEFT] = INPUT_KEY_LEFT,
-    [MENU_RIGHT] = INPUT_KEY_RIGHT
+/* Both sources feed a single repeat timer for each direction. */
+typedef struct {
+    input_key_t key;
+    input_key_t pad;
+} menu_keys_t;
+
+static const menu_keys_t MENU_DIRECTIONS[] = {
+    [MENU_UP] = {.key = INPUT_KEY_UP, .pad = INPUT_PAD_UP},
+    [MENU_DOWN] = {.key = INPUT_KEY_DOWN, .pad = INPUT_PAD_DOWN},
+    [MENU_LEFT] = {.key = INPUT_KEY_LEFT, .pad = INPUT_PAD_LEFT},
+    [MENU_RIGHT] = {.key = INPUT_KEY_RIGHT, .pad = INPUT_PAD_RIGHT}
 };
 
 /* The scratch buffer outlives the label returned for numeric values. */
@@ -123,8 +129,8 @@ menu_frame_t menu_read_input(const input_t *in)
     if (in == NULL)
         return (menu_frame_t){0};
     menu_frame_t frame = {
-        .accept = in->pressed[INPUT_KEY_ENTER],
-        .back = in->pressed[INPUT_KEY_ESCAPE],
+        .accept = in->pressed[INPUT_KEY_ENTER] || in->pressed[INPUT_PAD_SOUTH],
+        .back = in->pressed[INPUT_KEY_ESCAPE] || in->pressed[INPUT_PAD_EAST],
         .key = menu_capture_key(in),
         .moved = in->delta_x != 0 || in->delta_y != 0,
         .clicked = in->mouse_pressed[0],
@@ -181,7 +187,7 @@ menu_status_t menu_draw(const menu_t *menu, menu_layers_t *layers, menu_layout_t
 
 static bool menu_is_configured(menu_cfg_t cfg)
 {
-    if (!cfg.strings || cfg.binding_count > INPUT_KEY_COUNT ||
+    if (!cfg.strings || cfg.binding_count > INPUT_DIGITAL_COUNT ||
         (cfg.binding_count && !cfg.bindings) ||
         !isfinite(cfg.delay_s) || cfg.delay_s <= 0 || !isfinite(cfg.repeat_s) || cfg.repeat_s <= 0)
         return false;
@@ -189,7 +195,7 @@ static bool menu_is_configured(menu_cfg_t cfg)
         if (!cfg.strings[i] || strlen(cfg.strings[i]) > HUD_MAX_CHARS)
             return false;
     }
-    bool assigned[INPUT_KEY_COUNT] = {false};
+    bool assigned[INPUT_DIGITAL_COUNT] = {false};
     for (size_t i = 0; i < cfg.binding_count; ++i) {
         if (!cfg.bindings[i])
             return false;
@@ -246,7 +252,7 @@ static bool menu_is_item(const menu_item_t *item, menu_cfg_t cfg)
 static input_key_t menu_capture_key(const input_t *in)
 {
     assert(in != NULL);
-    for (size_t i = 1; i < INPUT_KEY_COUNT; ++i) {
+    for (size_t i = 1; i < INPUT_DIGITAL_COUNT; ++i) {
         if (in->pressed[i] && hud_key_name((input_key_t)i))
             return (input_key_t)i;
     }
@@ -258,10 +264,11 @@ static void menu_read_direction(menu_frame_t *frame, const input_t *in)
     assert(frame != NULL);
     assert(in != NULL);
     for (size_t i = MENU_UP; i <= MENU_RIGHT; ++i) {
-        input_key_t key = MENU_DIRECTIONS[i];
-        if (in->pressed[key] || in->held[key]) {
+        menu_keys_t keys = MENU_DIRECTIONS[i];
+        bool pressed = in->pressed[keys.key] || in->pressed[keys.pad];
+        if (pressed || in->held[keys.key] || in->held[keys.pad]) {
             frame->direction = (menu_direction_t)i;
-            frame->direction_pressed = in->pressed[key];
+            frame->direction_pressed = pressed;
             return;
         }
     }

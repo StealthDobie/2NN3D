@@ -134,7 +134,7 @@ hud_status_t hud_project(hud_marker_t *out, const hud_layout_t *layout, hud_mark
  * horizontal direction or nonfinite XZ component returns zero. */
 float hud_bearing(vec3_t eye, vec3_t forward, vec3_t target);
 
-/* Static label of a named physical key. Codes outside the input array return NULL. */
+/* Static label of a named key or pad button. Codes outside the input array return NULL. */
 const char *hud_key_name(input_key_t key);
 
 /* Borrow the live map. Return a static edge label first, then a positive or negative

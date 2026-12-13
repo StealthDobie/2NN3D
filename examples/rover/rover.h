@@ -17,8 +17,10 @@ enum {
     ROVER_SIM_HZ = 60,
     ROVER_PAUSE_KEYS = 2,
     ROVER_PAUSE_COMMANDS = 2, /* Resume and marker settings. */
-    ROVER_PAUSE_ROWS = ROVER_PAUSE_KEYS + ROVER_PAUSE_COMMANDS,
-    ROVER_PAUSE_GLYPHS = 9, /* CAMERA plus A-Z during capture. */
+    ROVER_PAUSE_PADS = 2,
+    ROVER_PAUSE_BINDINGS = ROVER_PAUSE_KEYS + ROVER_PAUSE_PADS,
+    ROVER_PAUSE_ROWS = ROVER_PAUSE_BINDINGS + ROVER_PAUSE_COMMANDS,
+    ROVER_PAUSE_GLYPHS = 15, /* CAMERA PAD with NORTH. */
     ROVER_PAUSE_VERTICES = ROVER_PAUSE_GLYPHS * HUD_GLYPH_VERTICES + HUD_RECT_VERTICES
 };
 
@@ -57,7 +59,7 @@ typedef struct {
     menu_item_t rows[ROVER_PAUSE_ROWS];
     menu_page_t marker;
     menu_item_t options[ROVER_MARKER_ROWS];
-    input_key_t *bindings[ROVER_PAUSE_KEYS];
+    input_key_t *bindings[ROVER_PAUSE_BINDINGS];
     vec3_t vertices[ROVER_PAUSE_ROWS * ROVER_PAUSE_VERTICES];
     float pointer_x;
     float pointer_y;

@@ -31,6 +31,12 @@ static bool test_menu_frame(menu_t *menu, menu_frame_t frame, float elapsed_s, m
 /* Checks capture precedence, duplicate binding resolution, cancellation and keyboard mapping. */
 static void test_menu_capture(void);
 
+/* Use real input edges to navigate, swap actions and dismiss the menu. */
+static void test_menu_pad(void);
+
+/* Check every D-pad direction on press, hold and disconnect. */
+static void test_menu_pad_directions(void);
+
 /* Duplicate or unrecognised bindings must fail before the first capture. */
 static void test_menu_bindings(void);
 
@@ -71,6 +77,8 @@ void test_menu_run(void)
 {
     test_menu_navigation();
     test_menu_capture();
+    test_menu_pad();
+    test_menu_pad_directions();
     test_menu_bindings();
     test_menu_chord();
     test_menu_draw();
@@ -207,7 +215,7 @@ static void test_menu_capture(void)
     input_end_frame(&input);
     test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_NONE) &&
                menu.capturing, "held accept is not a fresh key");
-    menu_frame_t invalid = {.key = (input_key_t)INPUT_KEY_COUNT};
+    menu_frame_t invalid = {.key = (input_key_t)INPUT_DIGITAL_COUNT};
     test_check(test_menu_frame(&menu, invalid, 0, MENU_NONE) && menu.capturing &&
                edges[0].key == INPUT_KEY_A && !input_is_pressed(&input, 0),
                "a scripted out-of-range button cannot corrupt the live map");
@@ -220,6 +228,62 @@ static void test_menu_capture(void)
                test_menu_frame(&menu, (menu_frame_t){.back = true}, 0, MENU_NONE) &&
                !menu.capturing && edges[0].key == INPUT_KEY_B, "back cancels capture");
     test_menu_direction(&menu, &input);
+}
+
+static void test_menu_pad(void)
+{
+    input_edge_bind_t edges[] = {{.key = INPUT_KEY_A}, {.action = 1, .key = INPUT_PAD_RIGHT}};
+    input_key_t *bindings[] = {&edges[0].key, &edges[1].key};
+    input_map_t map = {.edges = edges, .edge_count = 2};
+    menu_item_t rows[] = {{.kind = MENU_ACTION}, {.kind = MENU_BINDING, .label = 9}};
+    menu_page_t page = {.items = rows, .count = 2};
+    menu_cfg_t cfg = MENU_TEST_CONFIG;
+    cfg.bindings = bindings;
+    cfg.binding_count = 2;
+    menu_t menu = {0};
+    input_t input = {0};
+    if (!test_check(input_init(&input, map) == INPUT_OK && menu_init(&menu, cfg, &page) == MENU_OK,
+                    "configure a live pad binding"))
+        return;
+    input_feed_pad_button(&input, INPUT_PAD_DOWN, true);
+    test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_NONE) &&
+               menu.current.focus == 1, "D-pad selects binding");
+    input_end_frame(&input);
+    input_feed_pad_button(&input, INPUT_PAD_DOWN, false);
+    input_feed_pad_button(&input, INPUT_PAD_SOUTH, true);
+    test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_NONE) &&
+               menu.capturing && edges[0].key == INPUT_KEY_A, "South starts capture");
+    input_end_frame(&input);
+    input_feed_pad_button(&input, INPUT_PAD_RIGHT, true);
+    test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_CHANGED) &&
+               !menu.capturing && input_is_pressed(&input, 0) && !input_is_pressed(&input, 1) &&
+               edges[1].key == INPUT_KEY_A, "pad capture swaps live actions");
+    input_clear_pad(&input);
+    input_feed_pad_button(&input, INPUT_PAD_EAST, true);
+    test_check(test_menu_frame(&menu, menu_read_input(&input), 0, MENU_CLOSE) &&
+               !input_is_pressed(&input, 0), "East closes after a controller handoff");
+}
+
+static void test_menu_pad_directions(void)
+{
+    static const input_key_t buttons[] = {
+        [MENU_UP] = INPUT_PAD_UP, [MENU_DOWN] = INPUT_PAD_DOWN,
+        [MENU_LEFT] = INPUT_PAD_LEFT, [MENU_RIGHT] = INPUT_PAD_RIGHT
+    };
+    input_t input = {0};
+    if (!test_check(input_init(&input, (input_map_t){0}) == INPUT_OK, "D-pad setup"))
+        return;
+    for (size_t i = MENU_UP; i <= MENU_RIGHT; ++i) {
+        input_feed_pad_button(&input, buttons[i], true);
+        menu_frame_t edge = menu_read_input(&input);
+        input_end_frame(&input);
+        menu_frame_t held = menu_read_input(&input);
+        input_clear_pad(&input);
+        menu_frame_t gone = menu_read_input(&input);
+        test_check(edge.direction == (menu_direction_t)i && edge.direction_pressed &&
+                   held.direction == edge.direction && !held.direction_pressed &&
+                   gone.direction == MENU_STILL, "D-pad edge, hold and disconnect");
+    }
 }
 
 static void test_menu_bindings(void)
@@ -238,9 +302,9 @@ static void test_menu_bindings(void)
     second = (input_key_t)-1;
     status = menu_init(&menu, cfg, &page);
     test_check(status == MENU_ERR_ARG, "reject an out-of-range key");
-    second = (input_key_t)INPUT_KEY_COUNT;
+    second = (input_key_t)INPUT_DIGITAL_COUNT;
     status = menu_init(&menu, cfg, &page);
-    test_check(status == MENU_ERR_ARG, "reject a button beyond the live keyboard array");
+    test_check(status == MENU_ERR_ARG, "reject a button beyond the live digital array");
     second = INPUT_KEY_B;
     status = menu_init(&menu, cfg, &page);
     menu_frame_t start = {.accept = true};

@@ -125,7 +125,7 @@ typedef struct {
  * nonpositive repeat intervals fail with MENU_ERR_ARG. No resources to release. */
 menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root);
 
-/* Optional physical input adapter. Arrows move, Enter accepts, Escape goes back.
+/* Arrows or the D-pad move focus. Enter or South accepts. Escape or East goes back.
  * Cursor coordinates initially use input units. Scale x and y by
  * window_hud_units_per_point when using window_display_scale for the HUD. Pass a custom
  * frame to remap navigation or supply scripted input. A NULL input gives an empty

@@ -18,7 +18,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | Enter | Print a frame of input to the console |
 | Space | Tap for a short jump, hold for a high jump, or rise in free camera |
 | Left Ctrl | Descend in free camera |
-| C | Switch between chase camera and free flight, with a short audio cue |
+| C or North (Y) | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
@@ -33,11 +33,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
-| Tab | Pause or resume in solo play, switch seats in multiplayer |
-| R | Reset |
+| Tab or Start | Pause or resume in solo play. Tab switches seats in multiplayer |
+| R or RB | Reset |
 | Esc | Quit |
 
-In solo play the lower HUD shows the current **Camera** and **Reset** keys.
+In solo play the lower HUD shows the current **Camera** and **Reset** bindings.
 Rebind either in the pause menu and the prompt updates when you resume.
 
 The **Crate** readout shows how many degrees to turn left or right from the
@@ -194,12 +194,15 @@ samples to soften the edge.
 
 ## Pause menu
 
-In solo play, press **Tab** to pause. Move the mouse to point at a row and click it,
-or use **Up** and **Down** to move the gold focus bar and **Enter** to select.
-Press **Escape** to cancel a key change, return to the previous page or resume play.
+In solo play, press **Tab** or **Start** to pause. Use the arrows or D-pad to move
+the gold focus bar and **Enter** or **South** to select. You can also click a row.
+Press **Escape** or **East** to cancel a change, go back a page or resume play.
 
-- **Camera** and **Reset** accept an unused letter. Choosing the other action's letter
-  swaps the bindings. Movement keys stay reserved.
+- **Camera** and **Reset** accept an unused letter. Movement keys stay reserved.
+- **Camera Pad** and **Reset Pad** accept North (Y), LB or RB. Selecting the
+  other action's button swaps the two. Controller changes last for this session
+  and leave keyboard bindings alone. The D-pad, South and East remain available
+  for navigation. Choose the other action's letter to swap the keyboard bindings.
 - **Marker** points out the push crate, including when it leaves the screen.
   Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
   or gold. Click either half of the size row to decrease or increase it.
