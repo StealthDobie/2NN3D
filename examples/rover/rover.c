@@ -82,6 +82,7 @@ static const char ROVER_ASSET_DIR[] = "assets";
 static const char ROVER_CHASE[] = "chase";
 static const char ROVER_FREE[] = "free";
 
+static const uint32_t ROVER_BALANCED_SHADOW_TILE_PX = SHADOW_DEFAULT_SIZE / 2;
 static const float ROVER_BLOOM_STRENGTH = 0.18f;
 static const hud_rect_t ROVER_EFFECT_PANEL = {
     .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
@@ -466,8 +467,10 @@ static void rover_limit_quality(render_pass_t *pass, quality_level_t level)
     if (shadow->cascades > SHADOW_MIN_CASCADES)
         shadow->cascades = SHADOW_MIN_CASCADES;
     if (level == QUALITY_LOW) {
-        shadow->filtered = false;
+        shadow->strength = 0;
         pass->env.bloom_strength = 0;
+    } else if (shadow->strength > 0 && shadow_tile_size(*shadow) > ROVER_BALANCED_SHADOW_TILE_PX) {
+        shadow->size_px = ROVER_BALANCED_SHADOW_TILE_PX;
     }
 }
 
