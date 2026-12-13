@@ -22,6 +22,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
+| H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
@@ -192,6 +193,16 @@ The optional `push-crate` designates one dynamic crate for the scripted push tes
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
+
+## Daylight
+
+Press **H** while parked beside a crate to start at noon. Watch the shadow stretch
+toward sunset and disappear at night. The HUD shows the hour between gust and
+shadow notices. One day lasts 48 seconds of frame time, with sunset at 12 seconds,
+midnight at 24 and sunrise at 36. **F7** still changes the output curve.
+
+With the **Y** preview active, the hour appears after the draw counters.
+Press **H** again to restore the cube map. The clock and lighting affect only the view.
 
 ## Draw queue and mesh detail
 

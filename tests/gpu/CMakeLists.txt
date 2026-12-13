@@ -1,5 +1,5 @@
-add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c
-               bloom.c queue.c bar.c)
+add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c bloom.c
+    queue.c day.c bar.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 
@@ -7,6 +7,7 @@ set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.p
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
 set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
 configure_file("${block}" assets/block.glb COPYONLY)
+list(APPEND fixtures assets/noon.ppm assets/midnight.ppm)
 if(EMSCRIPTEN)
     set(strip_files SimpleSkin.gltf SimpleSkin_geometry.bin SimpleSkin_skinningData.bin
                     SimpleSkin_inverseBindMatrices.bin SimpleSkin_animation.bin)

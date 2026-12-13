@@ -38,6 +38,9 @@ static const float DEMO_PENNANT_X_M = 2.4f;
 static const float DEMO_PENNANT_Z_M = 13.5f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
+static const float DEMO_NOON_H = 12;
+static const float DEMO_DAY_H = 24;
+static const float DEMO_HOURS_PER_S = 0.5f;
 static const float DEMO_SWITCH_GAIN = 0.25f;
 static const float DEMO_SWITCH_GAIN_MAX = 0.4f;
 static const float DEMO_SWITCH_PITCH_MIN = 1.2f;
@@ -469,6 +472,8 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
     demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
+    if (demo->daylight_active)
+        demo->sky_hour = fmodf(demo->sky_hour + elapsed_s * DEMO_HOURS_PER_S, DEMO_DAY_H);
     scene_update(demo->host.scene);
     return demo_wind_volume(demo);
 }
@@ -930,6 +935,10 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         demo->output = (demo_output_t)((demo->output + 1) % DEMO_OUTPUT_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_BLOOM))
         demo->bloom = (demo_bloom_t)((demo->bloom + 1) % DEMO_BLOOM_COUNT);
+    if (input_is_pressed(in, DEMO_ACTION_DAYLIGHT)) {
+        demo->daylight_active = !demo->daylight_active;
+        demo->sky_hour = DEMO_NOON_H;
+    }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
     bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);

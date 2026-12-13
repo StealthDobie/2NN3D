@@ -44,6 +44,16 @@ typedef enum {
     GPU_ERR_RUN
 } gpu_status_t;
 
+typedef enum {
+    GPU_DAY_NOON,
+    GPU_DAY_MIDNIGHT,
+    GPU_DAY_DRY,
+    GPU_DAY_NO_SHADOW,
+    GPU_DAY_AMBIENT,
+    GPU_DAY_DIM,
+    GPU_DAY_OFF /* Use the original shadowed scene for the reference capture. */
+} gpu_day_case_t;
+
 typedef struct {
     uint8_t pixels[GPU_PIXELS][GPU_RGBA]; /* Bottom row first, as read from GL. */
 } gpu_frame_t;
@@ -57,6 +67,7 @@ struct game {
     mesh_t ridge;
     gltf_asset_t *block;
     gltf_gpu_t *block_gpu;
+    mesh_t block_mesh; /* Borrowed from block_gpu for white-texture tests. */
     texture_t white;
     nn_ref_t ground;
     uint32_t cascade_count;
@@ -80,6 +91,9 @@ gpu_status_t gpu_asset_path(char *out, size_t capacity, const char *asset);
 /* Releases the fixture's resources. Accepts NULL or partially initialized storage. */
 void gpu_fixture_deinit(game_t *game);
 
+/* Copy the fixture's shadow settings so other scenes can adjust the coverage radius. */
+shadow_cfg_t gpu_copy_shadow(void);
+
 /* Captures the selected effects into caller storage. divisor 1 is the full reference size,
  * 2 exercises a smaller post target. Pixels are tightly packed at the selected resolution. */
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor);
@@ -102,6 +116,15 @@ gpu_status_t gpu_check_bloom(game_t *game);
 
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);
+
+/* Capture a level view into borrowed storage. Reject a missing fixture or unknown case. */
+gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t which);
+
+/* Checks a fogged horizon, a shadowless night and hemisphere lighting. */
+gpu_status_t gpu_check_day(game_t *game);
+
+/* Measure the Rec. 709 luma of a borrowed RGBA pixel in display code values. */
+float gpu_measure_luma(const uint8_t pixel[GPU_RGBA]);
 
 /* Runs A/B, shadow receiver, post bypass and repeatability checks. Both frames are scratch. */
 gpu_status_t gpu_check_switches(game_t *game);
