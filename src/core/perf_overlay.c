@@ -8,7 +8,7 @@
 #include "nn3d/perf.h"
 
 enum {
-    PERF_OVERLAY_ROWS = 4,
+    PERF_OVERLAY_ROWS = 5,
     PERF_ROW_PARTS = 7,
     PERF_LINE_HEIGHT = HUD_ROWS + 2,
     PERF_DECIMAL_BASE = 10,
@@ -27,6 +27,11 @@ static const double PERF_ERROR_SCALE = 1.0e6;
 typedef struct {
     char text[PERF_DECIMAL_BYTES];
 } perf_decimal_t;
+
+/* Add complete rows to the caller's batch or roll back the starting count. */
+static perf_status_t perf_append_rows(hud_batch_t *batch,
+                                      const char *rows[][PERF_ROW_PARTS],
+                                      const perf_render_t *draw, hud_text_style_t style);
 
 /* Format the three optional post times at the next row. Rollback belongs to the caller. */
 static perf_status_t perf_append_stages(hud_batch_t *batch, const perf_render_t *draw,
@@ -84,24 +89,17 @@ perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summa
     perf_decimal_t gpu = perf_milliseconds((double)draw->gpu_ns);
     perf_decimal_t calls = perf_decimal(draw->draw_calls, 0);
     perf_decimal_t triangles = perf_decimal(draw->triangles, 0);
+    perf_decimal_t instances = perf_decimal(draw->instances_drawn, 0);
+    perf_decimal_t cells = perf_decimal(draw->cells_visible, 0);
     const char *rows[PERF_OVERLAY_ROWS][PERF_ROW_PARTS] = {
         { "MEAN ", mean.text, " P99 ", p99.text, " WORST ", worst.text, " MS" },
         { "FPS ", fps.text, "  STEPS ", steps.text },
         { "CPU ", cpu.text, " MS  GPU ", draw->gpu_available ? gpu.text : PERF_UNAVAILABLE,
           draw->gpu_available ? " MS" : NULL },
-        { "DRAWS ", calls.text, "  TRIS ", triangles.text }
+        { "DRAWS ", calls.text, "  TRIS ", triangles.text },
+        { "INSTANCES ", instances.text, "  CELLS ", cells.text }
     };
-    size_t start = batch->count;
-    perf_status_t status = PERF_OK;
-    for (size_t i = 0; i < PERF_OVERLAY_ROWS && status == PERF_OK; i++) {
-        status = perf_append_row(batch, rows[i], style);
-        style.y += (float)PERF_LINE_HEIGHT * style.pixel_size;
-    }
-    if (status == PERF_OK && draw->stages_requested)
-        status = perf_append_stages(batch, draw, style);
-    if (status != PERF_OK)
-        batch->count = start;
-    return status;
+    return perf_append_rows(batch, rows, draw, style);
 }
 
 perf_status_t perf_build_prediction_overlay(hud_batch_t *batch, const perf_summary_t *summary,
@@ -133,6 +131,24 @@ perf_status_t perf_build_prediction_overlay(hud_batch_t *batch, const perf_summa
         rows++;
     style.y += (float)(rows * PERF_LINE_HEIGHT) * style.pixel_size;
     status = perf_append_row(batch, row, style);
+    if (status != PERF_OK)
+        batch->count = start;
+    return status;
+}
+
+static perf_status_t perf_append_rows(hud_batch_t *batch,
+                                      const char *rows[][PERF_ROW_PARTS],
+                                      const perf_render_t *draw, hud_text_style_t style)
+{
+    assert(batch && rows && draw);
+    size_t start = batch->count;
+    perf_status_t status = PERF_OK;
+    for (size_t i = 0; i < PERF_OVERLAY_ROWS && status == PERF_OK; i++) {
+        status = perf_append_row(batch, rows[i], style);
+        style.y += (float)PERF_LINE_HEIGHT * style.pixel_size;
+    }
+    if (status == PERF_OK && draw->stages_requested)
+        status = perf_append_stages(batch, draw, style);
     if (status != PERF_OK)
         batch->count = start;
     return status;

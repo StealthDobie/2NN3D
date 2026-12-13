@@ -48,6 +48,8 @@ typedef struct {
     bool bloom_active; /* This draw completed the HDR pyramid, regardless of timing support. */
     bool stages_requested;
     perf_stage_t stages[PERF_POST_GROUPS];
+    uint64_t instances_drawn;
+    uint64_t cells_visible;
 } perf_render_t;
 
 typedef struct {
@@ -109,7 +111,7 @@ perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out);
  * Invalid arguments return PERF_ERR_ARG. Failure leaves out unchanged. */
 perf_status_t perf_format_stages(char *out, size_t capacity, const perf_render_t *draw);
 
-/* Appends four rows, plus a fifth when stage timing was requested.
+/* Appends five rows, plus a sixth when stage timing was requested.
  * style sets the origin and cell size.
  * The renderer supplies the colour at submission. Failure leaves batch->count unchanged. */
 perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summary,

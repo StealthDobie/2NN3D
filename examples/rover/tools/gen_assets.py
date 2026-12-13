@@ -323,6 +323,7 @@ axis look-y mouse-y
 edge jump space
 edge toggle c
 edge reset r
+edge grass g
 edge queue y
 edge debug f1
 edge gust f2

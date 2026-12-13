@@ -143,6 +143,8 @@ typedef struct {
     bool chase;
     bool show_colliders;
     bool show_queue;
+    bool show_grass;
+    float grass_time_s;
     bool filtered_shadows;
     demo_shadow_mode_t shadow_mode;
     bool cascade_notice;
