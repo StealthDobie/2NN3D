@@ -35,6 +35,15 @@ typedef enum {
     DEMO_OUTPUT_COUNT
 } demo_output_t;
 
+/* F8 isolates the engine effect, then adds a game stage after tone mapping. */
+typedef enum {
+    DEMO_BLOOM_OFF = 0,
+    DEMO_BLOOM_ON,
+    DEMO_BLOOM_VIGNETTE,
+    DEMO_BLOOM_PROFILE,
+    DEMO_BLOOM_COUNT
+} demo_bloom_t;
+
 /* A NULL label hides the readout in the neutral view. Other labels have static storage. */
 typedef struct {
     const char *label;
@@ -118,6 +127,7 @@ typedef struct {
     bool cascade_notice;
     float shadow_notice_s;
     demo_output_t output;
+    demo_bloom_t bloom;
     bool daylight_active;
     float sky_hour;
 } demo_t;

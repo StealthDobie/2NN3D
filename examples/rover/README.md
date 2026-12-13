@@ -21,6 +21,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F4 | Toggle the impact pause, trigger gate and physics readout |
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
+| F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
@@ -32,6 +33,12 @@ Rebind either in the pause menu and the prompt updates when you resume.
 
 The **Crate** readout shows how many degrees to turn left or right from the
 camera's heading to face the push crate. **Ahead** means it is straight ahead.
+
+To see the glow, use F7 to select AUTO LIGHT 4X and press F8 once. Look along the
+ridge against the sky or the sunlit edges of the crates. Press F8 again
+to darken the corners with a vignette. This still works on an 8-bit target. The timing view
+reports the most recent GPU times for bloom, display output and game effects in milliseconds.
+N/A means no measurement is available for that group.
 
 F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
 at the same exposure. The next two views return to neutral exposure with ACES and
