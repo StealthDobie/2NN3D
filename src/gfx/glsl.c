@@ -227,7 +227,9 @@ const char GLSL_LOCAL_FRAG[] =
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 
-/* Both shadow programs clamp only after skinning and projection. */
+/* Both shadow programs clamp after skinning and projection. Clamping each vertex
+ * changes the interpolated depth of a triangle crossing the slice's near plane.
+ * Part of its shadow can disappear unless the triangle is split at the plane. */
 #define GLSL_SHADOW_POSITION                                                       \
     "    vec4 position = vec4(a_position, 1.0);\n"                                \
     "    if (u_skinned) position = skin_matrix() * position;\n"                   \
