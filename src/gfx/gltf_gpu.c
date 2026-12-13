@@ -67,8 +67,13 @@ static gltf_status_t gltf_upload_images(gltf_gpu_t *gpu)
         return GLTF_ERR_ALLOC;
     for (size_t i = 0; i < count; i++) {
         const gltf_image_t *image = gltf_asset_image(gpu->asset, i);
-        texture_status_t status = texture_upload_rgba(&gpu->images[i], image->pixels,
-                                                      image->width_px, image->height_px);
+        texture_rgba8_t pixels = {
+            .pixels = image->pixels,
+            .bytes = (size_t)image->width_px * (size_t)image->height_px * sizeof(GLTF_WHITE),
+            .width_px = image->width_px,
+            .height_px = image->height_px
+        };
+        texture_status_t status = texture_upload_rgba(&gpu->images[i], pixels, TEXTURE_SRGB);
         if (status != TEXTURE_OK)
             return GLTF_ERR_UPLOAD;
     }
@@ -94,6 +99,9 @@ static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu)
     }
     if (!needs_white)
         return GLTF_OK;
-    texture_status_t status = texture_upload_rgba(&gpu->white, GLTF_WHITE, 1, 1);
+    texture_rgba8_t pixel = {
+        .pixels = GLTF_WHITE, .bytes = sizeof(GLTF_WHITE), .width_px = 1, .height_px = 1
+    };
+    texture_status_t status = texture_upload_rgba(&gpu->white, pixel, TEXTURE_SRGB);
     return status == TEXTURE_OK ? GLTF_OK : GLTF_ERR_UPLOAD;
 }

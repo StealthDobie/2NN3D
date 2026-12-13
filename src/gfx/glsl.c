@@ -1,4 +1,4 @@
-/* glsl.c: owns the source text of the renderer's built-in programs. */
+/* glsl.c: owns the source text of the scene programs. */
 
 #include "glsl.h"
 #include "glsl_shadow.h"
@@ -33,19 +33,20 @@ const char GLSL_MESH_FRAG[] =
     "uniform float u_fog_density;\n"
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
+    "uniform vec3 u_sun;\n"
     "out vec4 f_color;\n"
     GLSL_SHADOW_TEST
     "void main()\n"
     "{\n"
     "    vec3 normal = normalize(v_normal);\n"
-    "    vec3 travel = normalize(u_light_dir);\n"
+    "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
     "    float ndotl = max(dot(normal, -travel), 0.0);\n"
     "    vec2 gradient = shadow_gradient();\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    if (texel.a < u_cutoff) discard;\n"
     "    int layer = 0;\n"
     "    ndotl *= shadow_attenuation(gradient, layer);\n"
-    "    float light = u_ambient + (1.0 - u_ambient) * ndotl;\n"
+    "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
     "    vec3 albedo = shadow_tint(texel.rgb * u_tint, layer);\n"
     "    f_color = vec4(fog_color(albedo * light), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
@@ -87,10 +88,11 @@ const char GLSL_SKY_VERT[] =
 const char GLSL_SKY_FRAG[] =
     "in vec3 v_dir;\n"
     "uniform samplerCube u_sky;\n"
+    "uniform float u_sky_intensity;\n"
     "out vec4 f_color;\n"
     "void main()\n"
     "{\n"
-    "    f_color = texture(u_sky, normalize(v_dir));\n"
+    "    f_color = vec4(texture(u_sky, normalize(v_dir)).rgb * u_sky_intensity, 1.0);\n"
     "}\n";
 
 const char GLSL_LINE_VERT[] =

@@ -148,7 +148,8 @@ static void render_cache_instances(render_instances_t *state)
     state->time = shader_uniform(state->shader, "u_time");
     state->distance = shader_uniform(state->shader, "u_distance");
     state->grass = shader_uniform(state->shader, "u_grass");
-    state->light = shader_uniform(state->shader, "u_light");
+    state->light = shader_uniform(state->shader, "u_light_dir");
+    state->sun = shader_uniform(state->shader, "u_sun");
     state->ambient = shader_uniform(state->shader, "u_ambient");
     state->albedo = shader_uniform(state->shader, "u_albedo");
     state->tint = shader_uniform(state->shader, "u_tint");
@@ -214,6 +215,7 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field)
     const render_pass_t *pass = field->pass;
     const render_env_t *env = &pass->env;
     vec3_t wind = field->wind;
+    vec3_t sun = vec_scale(env->sun_color, env->sun_intensity);
     mat4_t clip = field->view.view_proj;
     vec3_t eye = field->view.eye;
     glUniform3f(state->wind, wind.x, 0, wind.z);
@@ -221,6 +223,7 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field)
     glUniformMatrix4fv(state->view_proj, 1, GL_FALSE, clip.m);
     glUniform3f(state->eye, eye.x, eye.y, eye.z);
     glUniform3f(state->light, env->light_dir.x, env->light_dir.y, env->light_dir.z);
+    glUniform3f(state->sun, sun.x, sun.y, sun.z);
     glUniform3f(state->fog_color, env->fog_color.x, env->fog_color.y, env->fog_color.z);
     glUniform1f(state->ambient, env->ambient);
     render_shadow_bind(renderer, &state->shadow, env->shadow);

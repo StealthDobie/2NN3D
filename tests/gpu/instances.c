@@ -112,7 +112,8 @@ static gpu_status_t gpu_instance_scene(gpu_instance_t *test)
     test->pass = (render_pass_t){
         .scene = &test->scene, .camera = &test->camera, .batches = &test->batch, .batch_count = 1,
         .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
-        .env = {.light_dir = {.z = -1}, .ambient = 1}
+        .env = {.light_dir = {.z = -1}, .ambient = 1, .sun_color = GPU_INSTANCE_WHITE,
+                .exposure = 1, .tone = RENDER_TONE_NONE}
     };
     return GPU_OK;
 }
@@ -142,7 +143,10 @@ static gpu_status_t gpu_instance_quad(gpu_instance_t *test)
     if (uploaded != MESH_OK)
         return GPU_ERR_ASSET;
     const uint8_t pixel[GPU_RGBA] = {255, 255, 255, 96};
-    texture_status_t texture = texture_upload_rgba(&test->batch.texture, pixel, 1, 1);
+    texture_rgba8_t image = {
+        .pixels = pixel, .bytes = sizeof(pixel), .width_px = 1, .height_px = 1
+    };
+    texture_status_t texture = texture_upload_rgba(&test->batch.texture, image, TEXTURE_SRGB);
     return texture == TEXTURE_OK ? GPU_OK : GPU_ERR_ASSET;
 }
 
@@ -202,21 +206,29 @@ static gpu_status_t gpu_instance_light(gpu_instance_t *test, game_t *game)
     assert(test && game);
     test->batch.max_distance_m = 0;
     test->pass.env.ambient = 0;
+    test->pass.env.sun_intensity = 1;
     test->pass.env.light_dir = vec_make(1, 0, 0);
-    /* A side light is perpendicular to both the original and up-biased normals. */
-    const gpu_picture_t side = {.least = 630, .most = 666, .low = 80, .high = 90};
+    /* The side light gives 1/3 linear brightness, about 156 after sRGB encoding. */
+    const gpu_picture_t side = {.least = 630, .most = 666, .low = 152, .high = 160};
     gpu_status_t status = gpu_instance_expect(test, game, side, "wrapped side light");
     if (status != GPU_OK)
         return status;
     test->pass.env.light_dir = vec_make(0, -1, 0);
-    const gpu_picture_t top = {.least = 630, .most = 666, .low = 235, .high = 250};
-    return gpu_instance_expect(test, game, top, "up-biased grass normal");
+    const gpu_picture_t top = {.least = 630, .most = 666, .low = 246, .high = 253};
+    status = gpu_instance_expect(test, game, top, "up-biased grass normal");
+    if (status != GPU_OK)
+        return status;
+    test->pass.env.sun_color.x = GPU_INSTANCE_HALF;
+    test->pass.env.sun_intensity = GPU_INSTANCE_HALF;
+    const gpu_picture_t dim = {.least = 630, .most = 666, .low = 132, .high = 137};
+    return gpu_instance_expect(test, game, dim, "grass sun colour and intensity");
 }
 
 static gpu_status_t gpu_instance_edge(gpu_instance_t *test, game_t *game)
 {
     assert(test && game);
     test->pass.env.ambient = 1;
+    test->pass.env.sun_intensity = 0;
     test->item.position.x = GPU_INSTANCE_EDGE_M;
     test->cell.centre = test->item.position;
     /* At this depth the right edge is x = 8.89. Only the bent tip can enter. */
@@ -252,16 +264,18 @@ static gpu_status_t gpu_instance_cascades(gpu_instance_t *test, game_t *game)
     test->batch.grass = false;
     test->pass.env = (render_env_t){
         .light_dir = {.z = -1}, .ambient = GPU_INSTANCE_HALF,
+        .sun_color = GPU_INSTANCE_WHITE, .sun_intensity = GPU_INSTANCE_HALF,
+        .exposure = 1, .tone = RENDER_TONE_NONE,
         .shadow = {.cascades = 2, .distance_m = 8, .size_px = SHADOW_DEFAULT_SIZE / 2,
                    .strength = 1, .filtered = true}
     };
-    /* At 5 m the entire quad receives only ambient light. The second tile tints it green. */
-    const gpu_picture_t dark = {.least = 630, .most = 666, .low = 126, .high = 129};
+    /* At 5 m the second tile's green tint reduces linear red from 0.5 to 0.3. */
+    const gpu_picture_t dark = {.least = 630, .most = 666, .low = 186, .high = 190};
     gpu_status_t status = gpu_instance_expect(test, game, dark, "instance fitted shadow");
     if (status != GPU_OK)
         return status;
     test->pass.env.shadow.debug_cascades = true;
-    const gpu_picture_t green = {.least = 630, .most = 666, .low = 75, .high = 78};
+    const gpu_picture_t green = {.least = 630, .most = 666, .low = 147, .high = 151};
     status = gpu_instance_expect(test, game, green, "instance second cascade tint");
     if (status != GPU_OK)
         return status;

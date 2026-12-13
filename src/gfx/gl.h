@@ -2,7 +2,7 @@
 #define NN_GFX_GL_H
 
 /* Platform OpenGL headers for desktop GL 3.3 core and WebGL 2. Rendering uses
- * their shared API. Optional GPU timing enables the WebGL extension before use. */
+ * their shared API. HDR and GPU timing check WebGL extensions before use. */
 
 #if defined(__EMSCRIPTEN__)
 #define GL_GLEXT_PROTOTYPES 1

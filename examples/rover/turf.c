@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "nn3d/color.h"
 #include "nn3d/grass.h"
 #include "turf.h"
 
@@ -116,6 +117,7 @@ static turf_status_t turf_fill(turf_t *turf, const demo_t *demo)
     };
     for (size_t i = 0; i < TURF_KINDS; ++i) {
         scatter_kind_t kind = TURF_KIND[i];
+        kind.tint = color_linear_rgb(kind.tint);
         kind.density_m2 = turf_density(&demo->terrain, kind);
         kind.exclusions = avoid;
         kind.exclusion_count = demo->course.prop_count + 1;

@@ -83,7 +83,11 @@ static bool grass_texture(texture_t *out)
         for (size_t x = 0; x < GRASS_SIDE; x++)
             rgba[y][x][GRASS_ALPHA] = mask[y][x];
     }
-    texture_status_t status = texture_upload_rgba(out, &rgba[0][0][0], GRASS_SIDE, GRASS_SIDE);
+    texture_rgba8_t image = {
+        .pixels = &rgba[0][0][0], .bytes = sizeof(rgba),
+        .width_px = GRASS_SIDE, .height_px = GRASS_SIDE
+    };
+    texture_status_t status = texture_upload_rgba(out, image, TEXTURE_SRGB);
     if (status != TEXTURE_OK)
         return false;
     glBindTexture(GL_TEXTURE_2D, (GLuint)out->id);

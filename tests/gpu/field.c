@@ -22,7 +22,8 @@ enum {
     FIELD_BLOCK_TRIANGLES = 12,
     FIELD_SURFACE_TRIANGLES = 2 * (FIELD_GRID - 1) * (FIELD_GRID - 1),
     FIELD_EXPECTED_TRIANGLES =
-        FIELD_COUNT * FIELD_TUFT_TRIANGLES + FIELD_SURFACE_TRIANGLES + FIELD_BLOCK_TRIANGLES,
+        FIELD_COUNT * FIELD_TUFT_TRIANGLES + FIELD_SURFACE_TRIANGLES + FIELD_BLOCK_TRIANGLES +
+        GPU_OUTPUT_TRIANGLES,
     FIELD_DRAW_LIMIT = 64
 };
 
@@ -156,6 +157,7 @@ static gpu_status_t gpu_field_run(game_t *game, gpu_field_t *field)
         .camera = &game->camera, .scene = scene, .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
         .env = {
             .light_dir = {.x = 1, .y = -1, .z = -0.4f}, .ambient = 0.23f,
+            .sun_color = {1, 1, 1}, .sun_intensity = 0.77f, .exposure = 1, .tone = RENDER_TONE_NONE,
             .wind_dir = {.x = 1, .z = 0.4f}, .wind_strength_m = 0.65f, .wind_time_s = 0.25f
         },
         .batches = &field->batch, .batch_count = 1
@@ -229,7 +231,7 @@ static bool gpu_field_spans(game_t *game, render_pass_t pass)
     /* The ground and block take one draw each. Each cell needs a separate draw. */
     return drawn == RENDER_OK && stats->cells_visible == split.cell_count &&
            stats->instances_drawn == split.cell_count * FIELD_CELL * FIELD_CELL &&
-           stats->draw_calls == 2 + split.cell_count;
+           stats->draw_calls == 2 + split.cell_count + GPU_OUTPUT_DRAWS;
 }
 
 static bool gpu_field_empty(game_t *game, render_pass_t pass)
@@ -323,7 +325,7 @@ static bool gpu_field_shadow(game_t *game, render_pass_t pass)
     if (!captured)
         return false;
     /* Only the block enters the shadow map. Colour draws are the block and the grass. */
-    return game->renderer.stats.draw_calls == 3 &&
+    return game->renderer.stats.draw_calls == 3 + GPU_OUTPUT_DRAWS &&
            memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0;
 }
 
