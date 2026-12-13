@@ -125,9 +125,10 @@ The engine includes built-in shaders. Use `shader_build` or `shader_build_files`
 
 ## Loading a glTF scene
 
-[gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque base
-colours and optional PNG or JPEG textures. Use `gltf_asset_create` for a local `.gltf` or
-`.glb` and its relative files. Use `gltf_asset_create_memory` for self-contained bytes.
+[gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque
+metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
+for a local `.gltf` or `.glb` and its relative files. Use `gltf_asset_create_memory`
+for self-contained bytes.
 Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA pixels with
 `gltf_asset_image`. For rendering, include [gltf_gpu.h](include/nn3d/gltf_gpu.h).
 
@@ -145,8 +146,12 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
-generates missing ones from UVs. Shading uses the base colour only. Morph targets, sparse
-accessors, compressed geometry and KTX2 are unsupported.
+generates missing ones from UVs, accounting for the top-first image origin. Read
+the frame from each vertex's `tangent` field. Each `gltf_mesh_t.maps` entry records an
+image index and its colour space. Maps require untransformed `TEXCOORD_0`.
+Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
+(blue) use linear data. Each image uploads once per encoding, even when several materials
+share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse accessors, compressed geometry and KTX2 are unsupported.
 
 ### Animating a skin
 
@@ -175,12 +180,15 @@ influences together. The scene graph holds the object. The skeleton holds its jo
    `render_skin_t` per primitive to the render pass. Both color and shadow passes use
    these matrices. Omitting the palette draws the original geometry.
 
-The renderer reserves 16 vertex uniform vectors for transforms, the normal matrix, flags
-and headroom. Each joint uses four more vectors. On a minimum OpenGL ES 3.0 budget of 256
+The renderer reserves 16 vertex uniform vectors for the model, MVP, shadow and normal
+matrices and the skin enable flag. Each joint uses four more vectors. On a minimum OpenGL ES 3.0 budget of 256
 vectors this leaves 60 joints. Check `renderer.max_skin_joints` at runtime. A ceiling of 128
 limits the shader's uniform array on higher-capacity hardware. Larger submissions return
 `RENDER_ERR_LIMIT`. The culling sphere expands by the current palette's largest stretch
 and displacement, accounting for nonuniform scale and shear.
+
+For a [custom material](src/gfx/README.md#ggx-materials), start with
+`scene_material_default()` for a rough non-metal.
 
 ## Instanced ground cover
 

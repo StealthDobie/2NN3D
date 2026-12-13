@@ -698,7 +698,7 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
     const demo_t *demo = &rover->demo;
     const char *effects[] = {
         demo_preset(demo->output).label, rover_select_bloom_label(rover),
-        rover_select_filter_label(rover)
+        rover_select_filter_label(rover), demo->metal ? "METAL" : NULL
     };
     size_t count = sizeof(effects) / sizeof(effects[0]);
     size_t lines = 0;

@@ -107,6 +107,7 @@ void skybox_deinit(skybox_t *sky)
 
 static mesh_status_t sky_build_cpu(mesh_cpu_t *out_cpu)
 {
+    assert(out_cpu != NULL);
     out_cpu->vertices = calloc((size_t)SKY_CORNERS, sizeof(mesh_vertex_t));
     out_cpu->indices = calloc((size_t)SKY_INDEX_COUNT, sizeof(uint32_t));
     if (out_cpu->vertices == NULL || out_cpu->indices == NULL)
@@ -115,6 +116,7 @@ static mesh_status_t sky_build_cpu(mesh_cpu_t *out_cpu)
     out_cpu->index_count = (size_t)SKY_INDEX_COUNT;
     memcpy(out_cpu->vertices, SKY_VERTICES, sizeof(SKY_VERTICES));
     memcpy(out_cpu->indices, SKY_INDICES, sizeof(SKY_INDICES));
+    /* Direction-only sky vertices have no 2D surface or tangent attribute in the shader. */
     return MESH_OK;
 }
 

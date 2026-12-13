@@ -108,6 +108,9 @@ static size_t render_query_joint_limit(void);
 /* True for a finite nonnegative light component or gain. */
 static bool render_is_light_value(float value);
 
+/* True for a finite nonnegative light colour. */
+static bool render_is_light_color(vec3_t color);
+
 /* Require finite radiance after combining the sun colour and intensity. */
 static bool render_is_sun_valid(const render_env_t *env);
 
@@ -127,6 +130,8 @@ static render_day_uniforms_t render_day_cache(shader_t shader);
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
 
+/* Cache uniform locations for the borrowed renderer's mesh material program. */
+static void render_cache_material(renderer_t *renderer);
 /* Cache the palette and cutout locations for all three joint-aware programs. */
 static void render_cache_skin(renderer_t *renderer);
 
@@ -172,9 +177,18 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 /* Writes the 3x3 identity into out_normal. */
 static void render_identity_normal(float *out_normal);
 
+/* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
+static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
+
+/* Send one node's material factors and optional maps to the mesh program. */
+static void render_apply_material(renderer_t *renderer, const scene_material_t *material);
+
 /* Sets the current node's uniforms. Its selected mesh is submitted by render_scene. */
 static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
                         size_t slot);
+
+/* Recover the camera origin from a validated rigid view matrix. */
+static vec3_t render_eye(mat4_t view);
 
 /* True if each nonnegative channel fits in a float after scaling. */
 static bool render_is_scalable(vec3_t color, double intensity);
@@ -356,6 +370,8 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     render_day_view_t day = {0};
     if (pass->daylight != NULL || pass->batch_count)
         RENDER_TRY(render_day_view(&day, pass, projection));
+    else
+        day.eye = render_eye(view);
     draw_view_t gather = {
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = renderer->mesh.program, .shadows = pass->env.shadow.strength > 0,
@@ -409,7 +425,7 @@ static size_t render_query_joint_limit(void)
     glGetIntegerv(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &vectors);
     vectors /= MAT_ORDER;
 #endif
-    /* Reserve the MVP, shadow clip, normal matrix and enable flag before allocating
+    /* Reserve the model, MVP, shadow clip, normal matrix and enable flag before allocating
      * one four-vector slot per joint. Bound the shader size on high-limit devices. */
     if (vectors <= RENDER_RESERVED_VECTORS)
         return 0;
@@ -489,6 +505,7 @@ static void render_cache(renderer_t *renderer)
     assert(renderer && renderer->mesh.program && renderer->sky.program);
     assert(renderer->line.program && renderer->cutout_shadow.program);
     render_cache_skin(renderer);
+    render_cache_material(renderer);
     renderer->mesh_cutoff = shader_uniform(renderer->mesh, "u_cutoff");
     renderer->mesh_opacity = shader_uniform(renderer->mesh, "u_opacity");
     render_shadow_cache(&renderer->mesh_shadow, renderer->mesh);
@@ -507,6 +524,26 @@ static void render_cache(renderer_t *renderer)
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
     renderer->line_clamp_near = shader_uniform(renderer->line, "u_clamp_near");
     renderer->line_color = shader_uniform(renderer->line, "u_color");
+}
+
+static void render_cache_material(renderer_t *renderer)
+{
+    assert(renderer);
+    renderer->mesh_cutoff = shader_uniform(renderer->mesh, "u_cutoff");
+    renderer->mesh_opacity = shader_uniform(renderer->mesh, "u_opacity");
+    renderer->mesh_model = shader_uniform(renderer->mesh, "u_model");
+    renderer->mesh_sky_ambient = shader_uniform(renderer->mesh, "u_sky_ambient");
+    renderer->mesh_ggx = shader_uniform(renderer->mesh, "u_ggx");
+    renderer->mesh_metallic = shader_uniform(renderer->mesh, "u_metallic");
+    renderer->mesh_roughness = shader_uniform(renderer->mesh, "u_roughness");
+    renderer->mesh_emissive = shader_uniform(renderer->mesh, "u_emissive");
+    renderer->mesh_emissive_map = shader_uniform(renderer->mesh, "u_emissive_map");
+    renderer->mesh_has_emissive = shader_uniform(renderer->mesh, "u_has_emissive");
+    renderer->mesh_normal_map = shader_uniform(renderer->mesh, "u_normal_map");
+    renderer->mesh_has_normal = shader_uniform(renderer->mesh, "u_has_normal");
+    renderer->mesh_normal_scale = shader_uniform(renderer->mesh, "u_normal_scale");
+    renderer->mesh_packed_map = shader_uniform(renderer->mesh, "u_packed_map");
+    renderer->mesh_has_packed = shader_uniform(renderer->mesh, "u_has_packed");
 }
 
 static void render_cache_skin(renderer_t *renderer)
@@ -561,7 +598,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
-        !render_is_chain_valid(pass))
+        !render_is_light_color(env->sky_ambient) || !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
@@ -600,12 +637,17 @@ static bool render_is_light_value(float value)
     return isfinite(value) && value >= 0;
 }
 
+static bool render_is_light_color(vec3_t color)
+{
+    return render_is_light_value(color.x) && render_is_light_value(color.y) &&
+           render_is_light_value(color.z);
+}
+
 static bool render_is_sun_valid(const render_env_t *env)
 {
     assert(env != NULL);
     vec3_t color = env->sun_color;
-    if (!render_is_light_value(env->sun_intensity) || !render_is_light_value(color.x) ||
-        !render_is_light_value(color.y) || !render_is_light_value(color.z))
+    if (!render_is_light_value(env->sun_intensity) || !render_is_light_color(color))
         return false;
     return render_is_scalable(color, env->sun_intensity);
 }
@@ -665,6 +707,14 @@ static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t v
     render_count_mesh(renderer, sky->mesh);
     glDepthMask(GL_TRUE);
     glEnable(GL_CULL_FACE);
+}
+
+static vec3_t render_eye(mat4_t view)
+{
+    /* The view translation is -R * eye. Forward is the negative Z column. */
+    vec3_t offset = mat_translation(view);
+    return vec_make(-vec_dot(mat_right(view), offset), -vec_dot(mat_up_axis(view), offset),
+                    vec_dot(mat_forward(view), offset));
 }
 
 static render_status_t render_day_environment(render_pass_t *pass)
@@ -745,8 +795,7 @@ void render_bind_lighting(const render_lighting_t *light, const render_pass_t *p
 {
     assert(light && pass && day);
     glUniform1i(light->day, pass->daylight != NULL);
-    if (pass->daylight || pass->batch_count)
-        render_vec3(light->eye, day->eye);
+    render_vec3(light->eye, day->eye);
     if (pass->daylight != NULL) {
         const daylight_t *sample = pass->daylight;
         const daylight_colors_t *colors = &sample->colors;
@@ -769,7 +818,13 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_bind_program(renderer, renderer->mesh);
     render_shadow_bind(renderer, &renderer->mesh_shadow, pass->env.shadow);
     render_bind_lighting(&renderer->mesh_lighting, pass, day);
+    render_vec3(renderer->mesh_sky_ambient, pass->env.sky_ambient);
     render_sampler(renderer->mesh_albedo, RENDER_UNIT_ALBEDO);
+    /* WebGL checks every sampler. Start on a live unit once per pass. Each map
+     * bound below stays live across subsequent draws, even when unused. */
+    render_sampler(renderer->mesh_normal_map, RENDER_UNIT_ALBEDO);
+    render_sampler(renderer->mesh_packed_map, RENDER_UNIT_ALBEDO);
+    render_sampler(renderer->mesh_emissive_map, RENDER_UNIT_ALBEDO);
     render_bindings_t bindings = {0};
     bool blending = false;
     for (size_t i = 0; i < renderer->queue.count; i++) {
@@ -885,6 +940,46 @@ static void render_scalar(int32_t location, float value)
         glUniform1f((GLint)location, value);
 }
 
+static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled)
+{
+    assert(unit > RENDER_UNIT_ALBEDO);
+    bool present = texture_is_live(map);
+    glUniform1i(enabled, present);
+    if (!present)
+        return 0;
+    render_sampler(sampler, unit);
+    texture_bind(map, (uint32_t)unit);
+    return 1;
+}
+
+static void render_apply_material(renderer_t *renderer, const scene_material_t *material)
+{
+    assert(renderer != NULL && material != NULL);
+    render_vec3(renderer->mesh_tint, material->tint);
+    render_scalar(renderer->mesh_fog_density, material->fog_per_m);
+    float cutoff = material->blend == SCENE_CUTOUT ? material->cutoff : 0;
+    float opacity = material->blend == SCENE_BLENDED ? material->opacity : -1;
+    render_scalar(renderer->mesh_cutoff, cutoff);
+    render_scalar(renderer->mesh_opacity, opacity);
+    glUniform1i(renderer->mesh_ggx, material->ggx);
+    if (!material->ggx)
+        return;
+    render_scalar(renderer->mesh_metallic, material->metallic);
+    render_scalar(renderer->mesh_roughness, material->roughness);
+    render_scalar(renderer->mesh_normal_scale, material->normal_scale);
+    vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
+    render_vec3(renderer->mesh_emissive, emission);
+    renderer->stats.texture_binds += render_bind_map(
+        material->emissive_map, RENDER_UNIT_EMISSIVE,
+        renderer->mesh_emissive_map, renderer->mesh_has_emissive);
+    renderer->stats.texture_binds += render_bind_map(
+        material->normal_map, RENDER_UNIT_NORMAL,
+        renderer->mesh_normal_map, renderer->mesh_has_normal);
+    renderer->stats.texture_binds += render_bind_map(
+        material->metallic_roughness, RENDER_UNIT_PACKED,
+        renderer->mesh_packed_map, renderer->mesh_has_packed);
+}
+
 static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
                         size_t slot)
 {
@@ -896,16 +991,13 @@ static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t 
     mat4_t mvp = mat_mul(view_proj, node->world);
     float normal[MAT_NORMAL_FLOATS] = {0};
     render_fill_normal(normal, node->world);
+    render_mat4(renderer->mesh_model, node->world);
     render_bind_skin(renderer->mesh_skinned, renderer->mesh_skin, skin);
     render_mat4(renderer->mesh_mvp, mvp);
     if (pass->env.shadow.strength > 0)
         render_mat4(renderer->mesh_shadow.clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(renderer->mesh_normal, normal);
-    render_vec3(renderer->mesh_tint, node->material.tint);
-    render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);
-    scene_material_t material = node->material;
-    render_scalar(renderer->mesh_cutoff, material.blend == SCENE_CUTOUT ? material.cutoff : 0);
-    render_scalar(renderer->mesh_opacity, material.blend == SCENE_BLENDED ? material.opacity : -1);
+    render_apply_material(renderer, &node->material);
 }
 
 static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)

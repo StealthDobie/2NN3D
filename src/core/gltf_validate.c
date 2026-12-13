@@ -16,7 +16,7 @@ static gltf_status_t gltf_check_view(const cgltf_buffer_view *view);
 /* Proves every element fits, including the final one in a strided view. */
 static gltf_status_t gltf_check_accessor(const cgltf_accessor *accessor);
 
-/* Checks the resource formats supported by the base-colour renderer. */
+/* Checks the resource formats supported by the material renderer. */
 static gltf_status_t gltf_check_textures(const cgltf_data *data);
 
 gltf_status_t gltf_validate(cgltf_data *data)
