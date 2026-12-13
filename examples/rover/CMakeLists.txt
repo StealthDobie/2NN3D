@@ -6,7 +6,8 @@ add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c paus
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/pennant.gltf")
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/pennant.gltf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
 
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
@@ -14,6 +15,29 @@ if(EMSCRIPTEN)
     if(NN3D_ROVER_THIN)
         target_compile_definitions(rover PRIVATE NN3D_ROVER_THIN)
         target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj")
+    endif()
+    option(NN3D_ROVER_SPLIT_ASSETS "Serve the terrain shard beside the Rover web preload" OFF)
+    if(NN3D_ROVER_SPLIT_ASSETS)
+        set(terrain_pack "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
+        file(SIZE "${terrain_pack}" terrain_bytes)
+        if(terrain_bytes LESS 1)
+            message(FATAL_ERROR "Rover practice terrain pack is empty")
+        elseif(terrain_bytes GREATER 65536)
+            message(FATAL_ERROR "Rover practice terrain pack exceeds its byte budget")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${terrain_pack}")
+        set(web_manifest "${CMAKE_CURRENT_BINARY_DIR}/web_asset_manifest.js")
+        file(WRITE "${web_manifest}" "const roverTerrainBytes = ${terrain_bytes};\n")
+        set(web_pack "${CMAKE_CURRENT_SOURCE_DIR}/web_asset_pack.js")
+        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_manifest}" "${web_pack}")
+        target_link_options(rover PRIVATE "--pre-js=${web_manifest}" "--pre-js=${web_pack}"
+            "--exclude-file=*terrain.pack")
+        add_custom_command(TARGET rover POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:rover>/assets/textures"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${terrain_pack}" "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
+            VERBATIM)
     endif()
     set_target_properties(rover PROPERTIES SUFFIX ".html")
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")

@@ -2,6 +2,7 @@ add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output
     queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
+target_sources(nn3d_gpu_test PRIVATE texture_memory.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
@@ -10,7 +11,7 @@ configure_file("${mapped}" assets/mapped.gltf COPYONLY)
 set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
 configure_file("${block}" assets/block.glb COPYONLY)
 list(APPEND fixtures assets/noon.ppm assets/midnight.ppm
-    assets/probe-half-red.ppm assets/probe-split.ppm)
+    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png)
 set(triangle "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/triangle.gltf")
 configure_file("${triangle}" assets/triangle.gltf COPYONLY)
 set(toy "${CMAKE_CURRENT_SOURCE_DIR}/../assets/ToyCar")
