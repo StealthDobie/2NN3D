@@ -174,8 +174,10 @@ resolution.
 `auto60` always uses a 16.67 ms workload budget. `auto120` starts with an
 8.33 ms budget and first observes frame cadence. If at least three quarters
 of a 48-frame window exceed the cadence threshold (9.38 ms), it checks the
-scene workload. Sustained overload tries the next lower tier and rechecks
-cadence after settling. If cadence misses continue at the lowest tier or
+scene workload. At least eight workload observations with at least three
+quarters over budget qualify as sustained overload, so delayed GPU queries
+can still lead to a lower tier. Cadence is checked again after the new tier
+settles. If cadence misses continue at the lowest tier or
 without evidence of an overloaded scene, the game adopts the 16.67 ms budget
 for the rest of the run. The same check continues after a successful start at
 120 Hz. This lets a compositor running near 60 Hz select
@@ -188,8 +190,9 @@ budget can differ from the actual presentation rate.
 Quality decisions use CPU scene submission time and newly completed
 asynchronous GPU timing queries. Pending queries contribute no GPU work
 or headroom, and no-timer devices use CPU samples. Workload timing excludes
-window swaps. The policy suspends sampling in the pause menu and during
-explicit stage profiling.
+window swaps. Long cadence gaps with light measured work clear timing
+history. The policy suspends sampling in the pause menu and during explicit
+stage profiling.
 
 ## Browser
 
