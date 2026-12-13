@@ -112,6 +112,7 @@ typedef struct {
     audio_sound_t *switch_sound;
     audio_sound_t *breeze;
     audio_sound_t *gust;
+    uint64_t flutter_voice; /* Zero until a wind preview attaches a loop to the cloth. */
     float wind_gain;
     course_t course;
     terrain_t terrain;

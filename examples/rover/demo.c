@@ -26,6 +26,7 @@ enum {
     DEMO_SWITCH_VOICES = 2,
     DEMO_SWITCH_PER_S = 20,
     DEMO_WIND_EVENT = 2,
+    DEMO_FLUTTER_EVENT = 3,
     DEMO_WIND_VARIANTS = 2,
     DEMO_WIND_FADE_FRAMES = MIXER_RATE / 4
 };
@@ -60,7 +61,9 @@ static const float DEMO_SWITCH_GAIN = 0.25f;
 static const float DEMO_SWITCH_GAIN_MAX = 0.4f;
 static const float DEMO_SWITCH_PITCH_MIN = 1.2f;
 static const float DEMO_SWITCH_PITCH_MAX = 1.4f;
-static const float DEMO_SWITCH_RANGE_M = 24.0f;
+static const float DEMO_AUDIO_RANGE_M = 24.0f;
+static const float DEMO_FLUTTER_GAIN = 0.18f;
+static const float DEMO_FLUTTER_PITCH = 1.8f;
 static const float DEMO_WIND_GAIN = 0.3f;
 static const float DEMO_WIND_PITCH_MIN = 0.85f;
 static const float DEMO_WIND_PITCH_MAX = 1.15f;
@@ -330,14 +333,23 @@ static void demo_apply_visibility_edges(demo_t *demo, const input_t *in);
 static demo_status_t demo_switch_cue(const demo_t *demo);
 
 /* Build the positional layer from a borrowed camera clip at the vehicle's current pose. */
-static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
-                                           vec3_t velocity_mps);
+static mixer_request_t demo_switch_request(mixer_clip_t clip, mixer_source_t source);
+
+/* Sample a vehicle node relative to the live camera into required caller storage.
+ * The borrowed demo is required. Propagate scene, physics or listener errors. */
+static demo_status_t demo_audio_source(const demo_t *demo, mixer_source_t *source, size_t node);
 
 /* Estimate the live camera velocity before switching from chase or free flight. */
 static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps);
 
 /* Crossfade two looping previews on the borrowed demo. Invalid requests fail the frame. */
-static demo_status_t demo_wind_cue(const demo_t *demo);
+static demo_status_t demo_wind_cue(demo_t *demo);
+
+/* Start or move the roof loop on the required demo. Propagate pose or audio input errors. */
+static demo_status_t demo_follow_cloth(demo_t *demo);
+
+/* Stop the required demo's cloth preview on reset. An expired handle is already silent. */
+static demo_status_t demo_stop_flutter(demo_t *demo);
 
 /* Drive the ambience bus from the live windsock. Ignore unavailable playback. */
 static demo_status_t demo_wind_volume(demo_t *demo);
@@ -531,6 +543,9 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     if (demo->daylight_active)
         demo->sky_hour = fmodf(demo->sky_hour + elapsed_s * DEMO_HOURS_PER_S, DEMO_DAY_H);
     scene_update(demo->host.scene);
+    if (demo->flutter_voice) {
+        DEMO_TRY(demo_follow_cloth(demo));
+    }
     return demo_wind_volume(demo);
 }
 
@@ -553,6 +568,7 @@ demo_status_t demo_reset(demo_t *demo)
 {
     if (demo == NULL)
         return DEMO_ERR_ARG;
+    DEMO_TRY(demo_stop_flutter(demo));
     DEMO_TRY(demo_to_chase(demo));
     DEMO_TRY(demo_reset_dust(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
@@ -1160,25 +1176,14 @@ static demo_status_t demo_switch_cue(const demo_t *demo)
         return demo_playback_status(click);
 
     /* Sample the current view before the camera changes mode. */
-    const scene_t *scene = demo->host.scene;
-    mat4_t camera = mat_identity();
-    DEMO_TRY(demo_from_scene(scene_world(scene, &camera, demo->camera_node)));
-    vec3_t velocity = vec_zero();
-    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
-    vec3_t listener_mps = demo_listener_velocity(demo, camera, velocity);
-    audio_status_t listener = audio_set_listener(camera, listener_mps);
-    if (listener != AUDIO_OK)
-        return demo_playback_status(listener);
-
-    vec3_t position = vec_zero();
-    DEMO_TRY(demo_from_scene(scene_world_position(scene, &position, demo->player.node)));
+    mixer_source_t source = {0};
+    DEMO_TRY(demo_audio_source(demo, &source, demo->player.node));
     mixer_clip_t clip = audio_sound_clip(demo->switch_sound);
-    mixer_request_t layer = demo_switch_request(clip, position, velocity);
-    return demo_playback_status(audio_play(&layer));
+    mixer_request_t layer = demo_switch_request(clip, source);
+    return demo_playback_status(audio_play(NULL, &layer));
 }
 
-static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
-                                           vec3_t velocity_mps)
+static mixer_request_t demo_switch_request(mixer_clip_t clip, mixer_source_t source)
 {
     assert(clip.samples != NULL);
     assert(clip.frames > 0);
@@ -1192,13 +1197,28 @@ static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
     layer.pitch = DEMO_SWITCH_PITCH_MIN;
     layer.pitch_max = DEMO_SWITCH_PITCH_MAX;
     layer.positioned = true;
-    layer.source.reference_m = DEMO_CAMERA.chase.distance_m;
-    layer.source.maximum_m = DEMO_SWITCH_RANGE_M;
-    layer.source.rolloff = 1;
-    layer.source.doppler = 1;
-    layer.source.position_m = position_m;
-    layer.source.velocity_mps = velocity_mps;
+    layer.source = source;
     return layer;
+}
+
+static demo_status_t demo_audio_source(const demo_t *demo, mixer_source_t *source, size_t node)
+{
+    assert(demo && demo->host.scene);
+    assert(source != NULL);
+    const scene_t *scene = demo->host.scene;
+    mat4_t camera = mat_identity();
+    DEMO_TRY(demo_from_scene(scene_world(scene, &camera, demo->camera_node)));
+    vec3_t velocity = vec_zero();
+    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
+    vec3_t position = vec_zero();
+    DEMO_TRY(demo_from_scene(scene_world_position(scene, &position, node)));
+    *source = (mixer_source_t){
+        .position_m = position, .velocity_mps = velocity,
+        .reference_m = DEMO_CAMERA.chase.distance_m, .maximum_m = DEMO_AUDIO_RANGE_M,
+        .rolloff = 1, .doppler = 1
+    };
+    vec3_t listener = demo_listener_velocity(demo, camera, velocity);
+    return demo_playback_status(audio_set_listener(camera, listener));
 }
 
 static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps)
@@ -1214,7 +1234,7 @@ static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t v
     return vec_scale(direction, DEMO_CONTROL_TUNING.fly_mps);
 }
 
-static demo_status_t demo_wind_cue(const demo_t *demo)
+static demo_status_t demo_wind_cue(demo_t *demo)
 {
     assert(demo && demo->breeze && demo->gust);
     mixer_request_t bed = mixer_request(audio_sound_clip(demo->breeze));
@@ -1223,7 +1243,50 @@ static demo_status_t demo_wind_cue(const demo_t *demo)
     bed.event = DEMO_WIND_EVENT;
     bed.pitch = DEMO_WIND_PITCH_MIN;
     bed.pitch_max = DEMO_WIND_PITCH_MAX;
-    return demo_playback_status(audio_crossfade(&bed, DEMO_WIND_FADE_FRAMES));
+    audio_status_t status = audio_crossfade(&bed, DEMO_WIND_FADE_FRAMES);
+    if (status != AUDIO_OK || demo->flutter_voice)
+        return demo_playback_status(status);
+    return demo_follow_cloth(demo);
+}
+
+static demo_status_t demo_follow_cloth(demo_t *demo)
+{
+    assert(demo && demo->gust);
+    assert(demo->host.scene != NULL);
+    size_t node = NN_NONE;
+    nn_ref_t tail = demo->wind_nodes[WINDSOCK_BANDS - 1];
+    DEMO_TRY(demo_from_scene(scene_resolve_ref(demo->host.scene, &node, tail)));
+    mixer_source_t source = {0};
+    DEMO_TRY(demo_audio_source(demo, &source, node));
+    if (demo->flutter_voice) {
+        audio_status_t moved = audio_move(demo->flutter_voice, source.position_m,
+                                           source.velocity_mps);
+        if (moved == AUDIO_ERR_VOICE) {
+            demo->flutter_voice = 0;
+            return DEMO_OK;
+        }
+        return demo_playback_status(moved);
+    }
+    mixer_request_t flutter = mixer_request(audio_sound_clip(demo->gust));
+    flutter.event = DEMO_FLUTTER_EVENT;
+    flutter.gain = DEMO_FLUTTER_GAIN;
+    flutter.pitch = DEMO_FLUTTER_PITCH;
+    flutter.positioned = true;
+    flutter.loop = true;
+    flutter.source = source;
+    return demo_playback_status(audio_play(&demo->flutter_voice, &flutter));
+}
+
+static demo_status_t demo_stop_flutter(demo_t *demo)
+{
+    assert(demo != NULL);
+    if (!demo->flutter_voice)
+        return DEMO_OK;
+    audio_status_t stopped = audio_stop(demo->flutter_voice);
+    if (stopped != AUDIO_OK && stopped != AUDIO_ERR_VOICE)
+        return demo_playback_status(stopped);
+    demo->flutter_voice = 0;
+    return DEMO_OK;
 }
 
 static demo_status_t demo_wind_volume(demo_t *demo)

@@ -160,8 +160,10 @@ wraps to linear. A visible pennant also responds to **F2**.
 
 The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
 fills. Press **F2** again while moving to crossfade into the other wind loop over
-a quarter second. **R** silences the wind until the next preview. The ambience volume
-follows the cloth independently of the camera sound.
+a quarter second. A higher flutter follows the tip of the windsock. Press **C** for
+free flight and circle the rover to hear it move between the speakers. Fly beyond
+24 m and back to hear it fade out and return. **R** stops the flutter and silences
+the wind until the next preview.
 
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.

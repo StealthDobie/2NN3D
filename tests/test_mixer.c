@@ -38,6 +38,8 @@ static mixer_request_t test_mixer_point(mixer_clip_t clip);
 static void test_mixer_spatial(mixer_t *mixer);
 /* Check attenuation at the inclusive distance limit. */
 static void test_mixer_rolloff(mixer_t *mixer);
+/* Reverse a partial fade for a moving listener in the required pool. */
+static void test_mixer_range_reversal(mixer_t *mixer);
 /* Preserve the moving listener's pose across rejected updates. */
 static void test_mixer_listener(mixer_t *mixer);
 /* Verify the approaching, receding and disabled Doppler cases. */
@@ -46,6 +48,10 @@ static void test_mixer_doppler(mixer_t *mixer);
 static void test_mixer_pool(mixer_t *mixer);
 /* Verify effective bus gain, priority and stable ties when choosing a victim. */
 static void test_mixer_replacement(mixer_t *mixer);
+/* Check the cross-channel handoff after reusing a playing slot in the required pool. */
+static void test_mixer_steal_ramp(mixer_t *mixer);
+/* Pin the first five variation draws of a required seeded mixer. */
+static void test_mixer_draws(mixer_t *mixer);
 /* Pick a fading bed over a quieter base gain when the pool is full. */
 static void test_mixer_fade_priority(mixer_t *mixer);
 /* Check event time and concurrency limits without consuming rejected draws. */
@@ -82,10 +88,13 @@ void test_mixer_run(void)
     test_mixer_resume(&mixer);
     test_mixer_spatial(&mixer);
     test_mixer_rolloff(&mixer);
+    test_mixer_range_reversal(&mixer);
     test_mixer_listener(&mixer);
     test_mixer_doppler(&mixer);
     test_mixer_pool(&mixer);
     test_mixer_replacement(&mixer);
+    test_mixer_steal_ramp(&mixer);
+    test_mixer_draws(&mixer);
     test_mixer_fade_priority(&mixer);
     test_mixer_events(&mixer);
     test_mixer_beds(&mixer);
@@ -145,7 +154,7 @@ static void test_mixer_stereo(mixer_t *mixer)
                mixer_render(mixer, out + 6, 2) == MIXER_OK &&
                out[0] == 0.5f && out[1] == -0.5f && out[2] == 0.25f && out[3] == -0.125f &&
                out[4] == 0 && out[5] == 0.25f && out[6] == out[2] && out[7] == out[3] &&
-               out[8] == out[0] && out[9] == out[1] && mixer_stop(mixer, bed),
+               out[8] == out[0] && out[9] == out[1] && mixer_stop(mixer, bed) == MIXER_OK,
                "stereo bed interpolates both channels through the loop seam");
 }
 
@@ -301,7 +310,8 @@ static void test_mixer_spatial(mixer_t *mixer)
     test_check(mixer_play(mixer, NULL, &request) == MIXER_ERR_DISTANT &&
                mixer_active_count(mixer) == 1,
                "no distant start");
-    test_check(mixer_stop(mixer, id) && !mixer_stop(mixer, id), "stop is generation checked");
+    test_check(mixer_stop(mixer, id) == MIXER_OK, "stop the live voice");
+    test_check(mixer_stop(mixer, id) == MIXER_ERR_VOICE, "stop is generation checked");
 }
 
 static void test_mixer_rolloff(mixer_t *mixer)
@@ -313,14 +323,49 @@ static void test_mixer_rolloff(mixer_t *mixer)
     request.source.maximum_m = 2;
     request.source.position_m.x = request.source.maximum_m;
     uint64_t id = 0;
-    float out[MIXER_CHANNELS] = {0};
+    float out[MIXER_RAMP_FRAMES * MIXER_CHANNELS] = {0};
     test_check(mixer_play(mixer, &id, &request) == MIXER_OK, "admit at maximum distance");
     test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 &&
                fabsf(out[1] - 1.0f / 3) < TEST_MIXER_EPSILON,
                "rolloff two at twice reference distance gives one third gain");
-    test_check(mixer_move(mixer, id, vec_make(3, 0, 0), vec_zero()) == MIXER_OK &&
-               mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 && out[1] == 0,
-               "a live source beyond maximum distance is silent");
+    test_check(mixer_move(mixer, id, vec_make(3, 0, 0), vec_zero()) == MIXER_OK, "move beyond");
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK, "start distance fade");
+    test_check(mixer_render(mixer, out + MIXER_CHANNELS, MIXER_RAMP_FRAMES - 1) == MIXER_OK,
+               "continue distance fade in another block");
+    for (size_t i = 0; i < MIXER_RAMP_FRAMES; ++i) {
+        float weight = 1 - (float)(i + 1) / (float)MIXER_RAMP_FRAMES;
+        size_t left = i * MIXER_CHANNELS;
+        test_check(out[left] == 0 && test_near(out[left + 1], weight / 3),
+                   "keep the last pan while fading to silence");
+    }
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 && out[1] == 0 &&
+               mixer_active_count(mixer) == 1, "distant loop stays alive in silence");
+    test_check(mixer_move(mixer, id, vec_make(-1, 0, 0), vec_zero()) == MIXER_OK, "return left");
+    test_check(mixer_render(mixer, out, MIXER_RAMP_FRAMES) == MIXER_OK, "fade back into range");
+    for (size_t i = 0; i < MIXER_RAMP_FRAMES; ++i) {
+        size_t left = i * MIXER_CHANNELS;
+        float weight = (float)(i + 1) / (float)MIXER_RAMP_FRAMES;
+        test_check(test_near(out[left], weight) && out[left + 1] == 0, "fade in at the new pan");
+    }
+}
+
+static void test_mixer_range_reversal(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    enum { HALF = MIXER_RAMP_FRAMES / 2, LAST = HALF * MIXER_CHANNELS - 1 };
+    float out[HALF * MIXER_CHANNELS] = {0};
+    mixer_request_t request = test_mixer_point(UNIT);
+    test_check(mixer_init(mixer, 1) == MIXER_OK, "init listener crossing");
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "start right loop");
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[1] == 1, "start at full gain");
+    mat4_t far = mat_translate(vec_make(-3, 0, 0));
+    test_check(mixer_set_listener(mixer, far, vec_zero()) == MIXER_OK, "move listener away");
+    test_check(mixer_render(mixer, out, HALF) == MIXER_OK && out[LAST] == 0.5f, "halfway out");
+    test_check(mixer_set_listener(mixer, mat_identity(), vec_zero()) == MIXER_OK,
+               "return listener early");
+    test_check(mixer_render(mixer, out, HALF) == MIXER_OK && out[LAST] == 0.75f,
+               "reverse from the current gain");
+    test_check(mixer_render(mixer, out, HALF) == MIXER_OK && out[LAST] == 1, "complete return");
 }
 
 static void test_mixer_listener(mixer_t *mixer)
@@ -369,12 +414,12 @@ static void test_mixer_doppler(mixer_t *mixer)
     test_check(mixer_render(mixer, out, 1) == MIXER_OK, "mixer_render");
     test_check(fabs(mixer->voices[0].cursor - before - 2) < TEST_MIXER_EPSILON,
                "upper Doppler limit");
-    test_check(mixer_stop(mixer, id), "mixer_stop");
+    test_check(mixer_stop(mixer, id) == MIXER_OK, "mixer_stop");
     request.source.velocity_mps.x = 500;
     test_check(mixer_play(mixer, &id, &request) == MIXER_OK, "mixer_play");
     test_check(mixer_render(mixer, out, 1) == MIXER_OK, "mixer_render");
     test_check(mixer->voices[0].cursor == 0.5, "lower Doppler limit");
-    test_check(mixer_stop(mixer, id), "mixer_stop");
+    test_check(mixer_stop(mixer, id) == MIXER_OK, "mixer_stop");
     request.source.doppler = 0;
     test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "mixer_play");
     test_check(mixer_render(mixer, out, 1) == MIXER_OK, "mixer_render");
@@ -393,10 +438,12 @@ static void test_mixer_pool(mixer_t *mixer)
         request.gain = i == 9 ? 0.01f : 1;
         test_check(mixer_play(mixer, &ids[i], &request) == MIXER_OK, "fill voice pool");
     }
-    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK && !mixer_stop(mixer, ids[7]),
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK &&
+               mixer_stop(mixer, ids[7]) == MIXER_ERR_VOICE,
                "voice 33 replaces lowest priority");
     request.priority = 0;
-    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK && !mixer_stop(mixer, ids[9]) &&
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK &&
+               mixer_stop(mixer, ids[9]) == MIXER_ERR_VOICE &&
                mixer_active_count(mixer) == MIXER_VOICES,
                "lower priority newcomer replaces the quietest tied voice");
     float out[16] = {0};
@@ -432,10 +479,67 @@ static void test_mixer_replacement(mixer_t *mixer)
                "mute ambience after admission");
     request.bus = MIXER_EFFECTS;
     test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "admit into full pool");
-    test_check(!mixer_stop(mixer, ids[FIRST]), "earliest quiet voice loses equal priority tie");
-    test_check(mixer_stop(mixer, ids[0]), "silent high priority voice survives");
+    test_check(mixer_stop(mixer, ids[FIRST]) == MIXER_ERR_VOICE,
+               "earliest quiet voice loses equal priority tie");
+    test_check(mixer_stop(mixer, ids[0]) == MIXER_OK, "silent high priority voice survives");
     test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "admit into free slot");
-    test_check(mixer_stop(mixer, ids[LAST]), "free slot wins over silent voice");
+    test_check(mixer_stop(mixer, ids[LAST]) == MIXER_OK, "free slot wins over silent voice");
+}
+
+static void test_mixer_steal_ramp(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    float sample = 1;
+    mixer_clip_t clip = {.samples = &sample, .frames = 1};
+    mixer_request_t request = mixer_request(clip);
+    request.loop = true;
+    request.pan = -1;
+    request.bus = MIXER_AMBIENCE;
+    uint64_t old = 0;
+    float out[MIXER_RAMP_FRAMES * MIXER_CHANNELS] = {0};
+    test_check(mixer_init(mixer, 1) == MIXER_OK, "init voice handoff");
+    test_check(mixer_play(mixer, &old, &request) == MIXER_OK, "start outgoing left loop");
+    request = mixer_request(UNIT);
+    request.loop = true;
+    request.priority = 1;
+    request.gain = 0;
+    for (size_t i = 1; i < MIXER_VOICES; ++i) {
+        test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "reserve higher priority");
+    }
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 1, "audible before theft");
+    request.pan = 1;
+    request.gain = 1;
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "replace with right loop");
+    test_check(mixer_stop(mixer, old) == MIXER_ERR_VOICE, "retire the stolen handle immediately");
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "reuse the slot before rendering");
+    sample = -1;
+    test_check(mixer_set_volume(mixer, MIXER_AMBIENCE, 0.5f) == MIXER_OK, "scale saved samples");
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK, "first handoff sample");
+    test_check(mixer_render(mixer, out + MIXER_CHANNELS, MIXER_RAMP_FRAMES - 1) == MIXER_OK,
+               "remaining handoff samples");
+    for (size_t i = 0; i < MIXER_RAMP_FRAMES; ++i) {
+        float weight = (float)(i + 1) / (float)MIXER_RAMP_FRAMES;
+        size_t left = i * MIXER_CHANNELS;
+        test_check(test_near(out[left], (1 - weight) * 0.5f) && test_near(out[left + 1], weight),
+                   "fade the saved left channel under the new right channel");
+    }
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 && out[1] == 1,
+               "only the replacement remains");
+}
+
+static void test_mixer_draws(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    static const uint32_t expected[] = {
+        0x00042021u, 0x04080601u, 0x9dcca8c5u, 0x1255994fu, 0x8ef917d1u
+    };
+    mixer_request_t request = mixer_request(UNIT);
+    request.pitch_max = 2;
+    test_check(mixer_init(mixer, 1) == MIXER_OK, "init xorshift sequence");
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "vary only pitch");
+        test_check(mixer->random == expected[i], "seeded xorshift draw");
+    }
 }
 
 static void test_mixer_fade_priority(mixer_t *mixer)
@@ -457,7 +561,8 @@ static void test_mixer_fade_priority(mixer_t *mixer)
                mixer_render(mixer, out, 3) == MIXER_OK &&
                mixer_active_count(mixer) == MIXER_VOICES, "fill last slots with a crossfade");
     test_check(mixer_play(mixer, NULL, &request) == MIXER_OK &&
-               !mixer_stop(mixer, outgoing) && mixer_stop(mixer, incoming),
+               mixer_stop(mixer, outgoing) == MIXER_ERR_VOICE &&
+               mixer_stop(mixer, incoming) == MIXER_OK,
                "quarter-gain fading bed loses to half-gain effects at equal priority");
 }
 
@@ -514,8 +619,8 @@ static mixer_voice_t test_mixer_event_step(mixer_t *mixer, mixer_t *copy, mixer_
     mixer_request_t immediate = request;
     immediate.retrigger_frames = 0;
     test_check(mixer_play(mixer, NULL, &immediate) == MIXER_ERR_LIMIT, "instance cap");
-    test_check(mixer_stop(mixer, id), "mixer_stop");
-    test_check(mixer_stop(copy, other), "mixer_stop");
+    test_check(mixer_stop(mixer, id) == MIXER_OK, "mixer_stop");
+    test_check(mixer_stop(copy, other) == MIXER_OK, "mixer_stop");
     test_check(mixer_render(mixer, out, 3) == MIXER_OK, "mixer_render");
     test_check(mixer_play(mixer, NULL, &request) == MIXER_ERR_LIMIT &&
                mixer->random == copy->random,
@@ -566,12 +671,13 @@ static void test_mixer_bed_cut(mixer_t *mixer)
     uint64_t second = 0;
     test_check(mixer_crossfade(mixer, &first, &request, 0) == MIXER_OK &&
                mixer_crossfade(mixer, &second, &request, 0) == MIXER_OK &&
-               mixer_active_count(mixer) == MIXER_VOICES && !mixer_stop(mixer, first),
+               mixer_active_count(mixer) == MIXER_VOICES &&
+               mixer_stop(mixer, first) == MIXER_ERR_VOICE,
                "bed switch reuses the last slot");
     bool survived = true;
     for (size_t i = 0; i < MIXER_VOICES - 1; ++i) {
-        bool stopped = mixer_stop(mixer, effects[i]);
-        survived = survived && stopped;
+        mixer_status_t stopped = mixer_stop(mixer, effects[i]);
+        survived = survived && stopped == MIXER_OK;
     }
     test_check(survived && mixer_active_count(mixer) == 1, "instant switch preserves every effect");
 
@@ -586,7 +692,7 @@ static void test_mixer_bed_cut(mixer_t *mixer)
                mixer->random == random && mixer_active_count(mixer) == 1,
                "early cut and overlapping fade respect event limits");
     test_check(mixer_crossfade(mixer, NULL, &request, 0) == MIXER_OK &&
-               mixer_active_count(mixer) == 1 && !mixer_stop(mixer, second),
+               mixer_active_count(mixer) == 1 && mixer_stop(mixer, second) == MIXER_ERR_VOICE,
                "an instant replacement never overlaps the same event");
 }
 
@@ -731,7 +837,9 @@ static void test_mixer_update_limits(mixer_t *mixer)
     test_check(mixer_move(NULL, id, zero, zero) == MIXER_ERR_ARG, "no pool for move");
     test_check(mixer_move(mixer, id, invalid, zero) == MIXER_ERR_ARG, "reject NaN move");
     test_check(mixer_move(mixer, id, zero, invalid) == MIXER_ERR_ARG, "reject NaN speed");
-    test_check(mixer_stop(mixer, id), "rejected move preserves active voice");
+    test_check(mixer_stop(NULL, id) == MIXER_ERR_ARG, "reject stop without a mixer");
+    test_check(mixer_stop(mixer, 0) == MIXER_ERR_ARG, "reject stop with the silent sentinel");
+    test_check(mixer_stop(mixer, id) == MIXER_OK, "rejected move preserves active voice");
     test_check(mixer_move(mixer, 0, zero, zero) == MIXER_ERR_ARG, "reject retired slot id zero");
     request.positioned = false;
     test_check(mixer_play(mixer, &id, &request) == MIXER_OK &&
@@ -745,6 +853,7 @@ static void test_mixer_storage(void)
     uint64_t id = 91;
     float out[MIXER_CHANNELS] = {1, 1};
     mixer_status_t status = mixer_play(&mixer, &id, &request);
+    test_check(mixer_stop(&mixer, id) == MIXER_ERR_ARG, "reject stop before initialization");
     test_check(status == MIXER_ERR_ARG && id == 91, "uninitialized pool refuses admission");
     status = mixer_render(&mixer, out, 1);
     test_check(status == MIXER_ERR_ARG && out[0] == 1 && out[1] == 1,
