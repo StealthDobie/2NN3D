@@ -23,3 +23,7 @@ exclude the terrain shard from that preload. Serve the output with its `assets/t
 The browser requests that shard separately and stages it before entering the scene. Larger games
 can use the same approach when the player requests a new area. Rover has one area, so startup
 still waits for its terrain.
+
+`textures/terrain_detail.png` is original procedural art for 2NN3D generated
+by [terrain_art.py](../tools/terrain_art.py) and [gen_assets.py](../tools/gen_assets.py).
+It uses the repository's [MIT licence](../../../LICENSE).

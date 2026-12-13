@@ -10,6 +10,13 @@ set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
 
 # The rover loads assets/ from the directory it runs in.
+option(NN3D_ROVER_TERRAIN_DETAIL "Use the detailed practice terrain in Rover" OFF)
+if(NN3D_ROVER_TERRAIN_DETAIL)
+    target_compile_definitions(rover PRIVATE NN3D_ROVER_TERRAIN_DETAIL=1)
+    set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain_detail.png")
+endif()
+
 if(EMSCRIPTEN)
     option(NN3D_ROVER_THIN "Omit the finest crate from Rover's web preload" OFF)
     if(NN3D_ROVER_THIN)
@@ -28,6 +35,9 @@ if(EMSCRIPTEN)
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack"
                 "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
             VERBATIM)
+    endif()
+    if(NOT NN3D_ROVER_TERRAIN_DETAIL)
+        target_link_options(rover PRIVATE "--exclude-file=*terrain_detail.png")
     endif()
     set_target_properties(rover PROPERTIES SUFFIX ".html")
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")

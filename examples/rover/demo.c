@@ -784,7 +784,16 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     if (terrain_init_image(&demo->terrain, path, DEMO_TERRAIN_CELL_M, DEMO_HEIGHT_SCALE_M)
         != TERRAIN_OK)
         return DEMO_ERR_IO;
-    DEMO_TRY(demo_load_terrain_color(demo, &demo->terrain_tex));
+#ifdef NN3D_ROVER_TERRAIN_DETAIL
+    const bool detail = true;
+#else
+    const bool detail = false;
+#endif
+    if (detail)
+        DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_detail.png",
+                                   TEXTURE_SRGB));
+    else
+        DEMO_TRY(demo_load_terrain_color(demo, &demo->terrain_tex));
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
 
