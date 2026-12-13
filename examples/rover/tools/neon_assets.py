@@ -25,10 +25,15 @@ PALETTE = {
     "rose": ((.94, .16, .45), 0, .32, (.94, .16, .45)),
 }
 
-# Center XYZ and full dimensions in metres. Export the same boxes to art and physics.
+# Visible wall centers and full dimensions in metres.
 TERMINAL_WALL = (0, 4.1, -29, 24, 6.4, .75)
 ARRIVAL_WALL = (0, 2.27, 30.80, 24, 2.8, .72)
 SIDE_WALLS = tuple((side * 11.7, 2.27, .9, .6, 2.8, 60.3) for side in (-1, 1))
+
+
+# The hero mesh reaches 1.043 m radially in XZ across any heading. The shared
+# sphere reaches .55 m. Allow for the gate trim and a small collision tolerance.
+WALL_CONTACT_MARGIN = .60
 
 
 FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
@@ -353,6 +358,15 @@ def road(box):
             box(x, 1.01, z, .68, .043, 1.31, "white")
 
 
+def wall_contact(wall, inward_x, inward_z):
+    """Extend just the course-facing side, keeping the wall's outer face fixed."""
+    x, y, z, width, height, depth = wall
+    half_margin = WALL_CONTACT_MARGIN / 2
+    return (x + inward_x * half_margin, y, z + inward_z * half_margin,
+            width + abs(inward_x) * WALL_CONTACT_MARGIN, height,
+            depth + abs(inward_z) * WALL_CONTACT_MARGIN)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     objects = []
@@ -368,10 +382,11 @@ def main():
     course = (OUT.parent / "course.txt").read_text(encoding="ascii")
     bindings = [line for line in course.splitlines()
                 if line.startswith(("axis ", "edge ")) and line != "edge grass g"]
-    walls = ["wall " + " ".join(f"{value:g}" for value in wall)
-             for wall in (TERMINAL_WALL, ARRIVAL_WALL, *SIDE_WALLS)]
+    contacts = (wall_contact(TERMINAL_WALL, 0, 1), wall_contact(ARRIVAL_WALL, 0, -1),
+                wall_contact(SIDE_WALLS[0], 1, 0), wall_contact(SIDE_WALLS[1], -1, 0))
+    walls = ["wall " + " ".join(f"{value:g}" for value in wall) for wall in contacts]
     lines = ["player 0 25 0 0 0 1", "crate 6 -5 1 1 0 0 0 1", "",
-             "# Static wall centers and dimensions shared with the generated models.",
+             "# Wall contacts derived from the generated models with hero body clearance.",
              *walls, "", *bindings]
     (OUT / "course.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
 
