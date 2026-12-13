@@ -1,4 +1,4 @@
-/* instances.c: isolated image checks for a single instance on a black background. */
+/* instances.c: isolated image checks for a single instance under controlled lighting. */
 
 #include <assert.h>
 #include <stdio.h>
@@ -58,6 +58,12 @@ static gpu_status_t gpu_instance_edge(gpu_instance_t *test, game_t *game);
 /* Project an off-camera caster onto a single instance in the second shadow tile. */
 static gpu_status_t gpu_instance_cascades(gpu_instance_t *test, game_t *game);
 
+/* Check a raised grass receiver against the sky, height fog and nighttime shadow cutoff. */
+static gpu_status_t gpu_instance_day(gpu_instance_t *test, game_t *game);
+
+/* Capture one full-size pass into the fixture's candidate frame. */
+static gpu_status_t gpu_instance_capture(game_t *game, const render_pass_t *pass);
+
 /* Read the whole frame. Return GPU_ERR_PICTURE when the measured range misses the target. */
 static gpu_status_t gpu_instance_expect(const gpu_instance_t *test, game_t *game,
                                         gpu_picture_t target, const char *label);
@@ -82,6 +88,8 @@ gpu_status_t gpu_check_instances(game_t *game)
         status = gpu_instance_edge(test, game);
     if (status == GPU_OK)
         status = gpu_instance_cascades(test, game);
+    if (status == GPU_OK)
+        status = gpu_instance_day(test, game);
     texture_deinit(&test->batch.texture);
     mesh_deinit(&test->batch.mesh);
     free(test);
@@ -284,17 +292,59 @@ static gpu_status_t gpu_instance_cascades(gpu_instance_t *test, game_t *game)
     return gpu_instance_expect(test, game, full, "instance beyond final split");
 }
 
-static gpu_status_t gpu_instance_expect(const gpu_instance_t *test, game_t *game,
-                                        gpu_picture_t target, const char *label)
+static gpu_status_t gpu_instance_day(gpu_instance_t *test, game_t *game)
 {
-    assert(test && game && label);
-    render_status_t drawn = render_draw(&game->renderer, &test->pass);
+    assert(test && game);
+    daylight_t night = {
+        .direction = {.y = -1},
+        .colors = {.zenith = {.x = 1}, .horizon = {.y = 1}, .ground = {.z = 1},
+                   .sun = GPU_INSTANCE_WHITE, .intensity = 1, .falloff_per_m = 1}
+    };
+    size_t eye = test->camera.node.slot;
+    scene_status_t moved = scene_set_position(&test->scene, eye, vec_up());
+    if (moved != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(&test->scene);
+    test->item.position.y = 1;
+    test->cell.centre = test->item.position;
+    test->batch.grass = true;
+    test->batch.material.fog_per_m = GPU_INSTANCE_HALF;
+    render_pass_t pass = test->pass;
+    pass.daylight = &night;
+    pass.env.sky_intensity = GPU_INSTANCE_HALF;
+    pass.env.shadow.distance_m = 8; /* The tint must disappear with the sun. */
+    gpu_status_t status = gpu_instance_capture(game, &pass);
+    if (status != GPU_OK)
+        return status;
+    /* At 5 m this ray rises 0.528 m. Visibility is 0.489 and the normal's Y is 0.928.
+     * Each channel isolates one contribution from the zenith, horizon and ground. */
+    size_t sample = (GPU_HEIGHT / 2 + 9) * GPU_WIDTH + GPU_WIDTH / 2;
+    const uint8_t *p = game->candidate.pixels[sample];
+    bool matched = p[0] >= 130 && p[0] <= 137 && p[1] >= 135 && p[1] <= 141 &&
+                   p[2] >= 19 && p[2] <= 27;
+    printf("%s grass hemisphere and fog (%u %u %u)\n", matched ? "PASS" : "FAIL",
+           (unsigned)p[0], (unsigned)p[1], (unsigned)p[2]);
+    return matched ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_instance_capture(game_t *game, const render_pass_t *pass)
+{
+    assert(game && pass && pass->width_px == GPU_WIDTH && pass->height_px == GPU_HEIGHT);
+    render_status_t drawn = render_draw(&game->renderer, pass);
     if (drawn != RENDER_OK)
         return GPU_ERR_RENDER;
     uint8_t *pixels = (uint8_t *)game->candidate.pixels;
     render_status_t captured = render_read_rgba(pixels, GPU_WIDTH, GPU_HEIGHT);
-    if (captured != RENDER_OK)
-        return GPU_ERR_RENDER;
+    return captured == RENDER_OK ? GPU_OK : GPU_ERR_RENDER;
+}
+
+static gpu_status_t gpu_instance_expect(const gpu_instance_t *test, game_t *game,
+                                        gpu_picture_t target, const char *label)
+{
+    assert(test && game && label);
+    gpu_status_t status = gpu_instance_capture(game, &test->pass);
+    if (status != GPU_OK)
+        return status;
     size_t count = 0;
     uint8_t peak = 0;
     for (size_t i = 0; i < GPU_PIXELS; i++) {

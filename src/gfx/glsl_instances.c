@@ -76,6 +76,7 @@ const char GLSL_INSTANCE_FRAG[] =
     "uniform vec3 u_fog_color;\n"
     "uniform float u_fog_density;\n"
     "out vec4 f_color;\n"
+    GLSL_DAYLIGHT
     GLSL_SHADOW_TEST
     "void main()\n"
     "{\n"
@@ -83,12 +84,13 @@ const char GLSL_INSTANCE_FRAG[] =
     "    vec2 gradient = shadow_gradient();\n"
     "    if (texel.a < u_cutoff) discard;\n"
     "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
-    "    float d = dot(normalize(v_normal), -travel);\n"
+    "    vec3 normal = normalize(v_normal);\n"
+    "    float d = dot(normal, -travel);\n"
     "    float wrapped = (d + DIFFUSE_WRAP) / (1.0 + DIFFUSE_WRAP);\n"
     "    float direct = max(u_grass ? wrapped : d, 0.0);\n"
     "    int layer = 0;\n"
     "    direct *= shadow_attenuation(gradient, layer);\n"
     "    vec3 albedo = shadow_tint(texel.rgb * v_tint * u_tint, layer);\n"
-    "    vec3 lit = albedo * (vec3(u_ambient) + u_sun * direct);\n"
-    "    f_color = vec4(fog_color(lit), u_coverage ? texel.a : 1.0);\n"
+    "    vec3 lit = albedo * (ambient_light(normal) + u_sun * direct);\n"
+    "    f_color = vec4(fog_surface(lit), u_coverage ? texel.a : 1.0);\n"
     "}\n";

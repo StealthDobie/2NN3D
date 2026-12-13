@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
@@ -141,6 +142,9 @@ typedef struct {
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
+    /* Borrowed. Replaces the clear sky or cubemap, sun, ambient and fog colour. Set
+     * env.sky_intensity to one for neutral sky and hemisphere lighting. */
+    const daylight_t *daylight;
     const render_batch_t *batches;
     size_t batch_count;
 } render_pass_t;
@@ -158,27 +162,43 @@ typedef struct {
     int32_t debug;
 } render_receiver_t;
 
+/* Uniforms shared by the procedural sky and its horizon fog. */
+typedef struct {
+    int32_t rays;
+    int32_t zenith;
+    int32_t horizon;
+} render_day_uniforms_t;
+
+/* Private surface lighting locations shared by mesh and instance receivers. */
+typedef struct {
+    render_day_uniforms_t sky;
+    int32_t day;
+    int32_t eye;
+    int32_t ground;
+    int32_t falloff;
+    int32_t light;
+    int32_t sun;
+    int32_t ambient;
+    int32_t fog_color;
+} render_lighting_t;
+
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
     shader_t shader;
     uint32_t vao;
     uint32_t vbo;
     int32_t view_proj;
-    int32_t eye;
     int32_t wind;
     int32_t time;
     int32_t distance;
     int32_t grass;
-    int32_t light;
-    int32_t sun;
-    int32_t ambient;
     int32_t albedo;
     int32_t tint;
     int32_t cutoff;
     int32_t coverage;
-    int32_t fog_color;
     int32_t fog_density;
     render_receiver_t shadow;
+    render_lighting_t lighting;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;
@@ -226,6 +246,11 @@ typedef struct {
     int32_t mesh_cutoff;
     int32_t mesh_opacity;
     shader_t sky;
+    shader_t day;
+    render_day_uniforms_t day_sky;
+    render_lighting_t mesh_lighting;
+    int32_t day_sun;
+    int32_t day_light;
     shader_t line;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
@@ -236,13 +261,9 @@ typedef struct {
     render_receiver_t mesh_shadow;
     int32_t mesh_mvp;
     int32_t mesh_normal;
-    int32_t mesh_light;
     int32_t mesh_tint;
     int32_t mesh_albedo;
-    int32_t mesh_ambient;
-    int32_t mesh_sun;
     int32_t sky_intensity;
-    int32_t mesh_fog_color;
     int32_t mesh_fog_density;
     int32_t sky_view_proj;
     int32_t sky_sampler;
@@ -279,10 +300,11 @@ void render_post_deinit(render_post_t *post);
 /* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, an empty or oversized viewport, an invalid light or exposure,
+ * pass, scene, or camera, an empty or oversized viewport, invalid lighting, daylight or exposure,
  * an unknown tone curve, bloom strength outside [0, 1], nonfinite time, an invalid stage
  * list, an uninitialized game post effect or a borrowed detail table whose level count
  * or finest level is out of range.
+ * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

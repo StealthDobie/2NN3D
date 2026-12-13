@@ -23,6 +23,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | G | Toggle grass and stones |
+| H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
@@ -189,6 +190,16 @@ stay clear. Walk close to see the grass tips bend in the wind while the opaque s
 still. In free flight (**C**), back away to see both shrink and disappear by 24 metres.
 Press **G** again to hide them. The HUD totals submitted instances and visible cells
 across both batches. The **Y** preview takes precedence while both previews are active.
+
+## Daylight
+
+Press **H** while parked beside a crate to start at noon. Watch the shadow stretch
+toward sunset and disappear at night. The HUD shows the hour between gust and
+shadow notices. One day lasts 48 seconds of frame time, with sunset at 12 seconds,
+midnight at 24 and sunrise at 36. **F7** still changes the output curve.
+
+With **G** or **Y** active, the hour appears after the preview counters.
+Press **H** again to restore the cube map. The clock and lighting affect only the view.
 
 ## Draw queue and mesh detail
 

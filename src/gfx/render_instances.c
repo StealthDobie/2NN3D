@@ -26,6 +26,7 @@ _Static_assert(offsetof(instance_t, tint) == offsetof(instance_t, scale) + sizeo
  * Setup and target sample detection are deferred until the first visible cell. */
 typedef struct {
     const render_pass_t *pass;
+    const render_day_view_t *day;
     scatter_view_t view;
     vec3_t wind;
     float bend_m;
@@ -120,14 +121,14 @@ render_status_t render_instances_validate(const render_pass_t *pass)
 }
 
 void render_instances_draw(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
-                           vec3_t eye)
+                           const render_day_view_t *day)
 {
-    assert(renderer && pass);
+    assert(renderer && pass && day);
     const render_env_t *env = &pass->env;
     vec3_t direction = vec_normalize(vec_make(env->wind_dir.x, 0, env->wind_dir.z));
     vec3_t wind = vec_scale(direction, env->wind_strength_m);
     render_field_t field = {
-        .pass = pass, .view = {.view_proj = view_proj, .eye = eye},
+        .pass = pass, .day = day, .view = {.view_proj = view_proj, .eye = day->eye},
         .wind = wind, .bend_m = vec_length(wind)
     };
     for (size_t i = 0; i < pass->batch_count; i++)
@@ -143,20 +144,16 @@ static void render_cache_instances(render_instances_t *state)
 {
     assert(state && state->shader.program);
     state->view_proj = shader_uniform(state->shader, "u_view_proj");
-    state->eye = shader_uniform(state->shader, "u_eye");
     state->wind = shader_uniform(state->shader, "u_wind");
     state->time = shader_uniform(state->shader, "u_time");
     state->distance = shader_uniform(state->shader, "u_distance");
     state->grass = shader_uniform(state->shader, "u_grass");
-    state->light = shader_uniform(state->shader, "u_light_dir");
-    state->sun = shader_uniform(state->shader, "u_sun");
-    state->ambient = shader_uniform(state->shader, "u_ambient");
     state->albedo = shader_uniform(state->shader, "u_albedo");
     state->tint = shader_uniform(state->shader, "u_tint");
     state->cutoff = shader_uniform(state->shader, "u_cutoff");
     state->coverage = shader_uniform(state->shader, "u_coverage");
-    state->fog_color = shader_uniform(state->shader, "u_fog_color");
     state->fog_density = shader_uniform(state->shader, "u_fog_density");
+    state->lighting = render_cache_lighting(state->shader);
     render_shadow_cache(&state->shadow, state->shader);
 }
 
@@ -215,17 +212,11 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field)
     const render_pass_t *pass = field->pass;
     const render_env_t *env = &pass->env;
     vec3_t wind = field->wind;
-    vec3_t sun = vec_scale(env->sun_color, env->sun_intensity);
     mat4_t clip = field->view.view_proj;
-    vec3_t eye = field->view.eye;
     glUniform3f(state->wind, wind.x, 0, wind.z);
     glUniform1f(state->time, env->wind_time_s);
     glUniformMatrix4fv(state->view_proj, 1, GL_FALSE, clip.m);
-    glUniform3f(state->eye, eye.x, eye.y, eye.z);
-    glUniform3f(state->light, env->light_dir.x, env->light_dir.y, env->light_dir.z);
-    glUniform3f(state->sun, sun.x, sun.y, sun.z);
-    glUniform3f(state->fog_color, env->fog_color.x, env->fog_color.y, env->fog_color.z);
-    glUniform1f(state->ambient, env->ambient);
+    render_bind_lighting(&state->lighting, pass, field->day);
     render_shadow_bind(renderer, &state->shadow, env->shadow);
     if (env->shadow.strength > 0)
         glUniformMatrix4fv(state->shadow.clip, 1, GL_FALSE, renderer->shadow_clip.m);

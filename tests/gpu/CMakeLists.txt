@@ -1,11 +1,12 @@
-add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c bloom.c queue.c
-               field.c instances.c)
+add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c bloom.c
+    queue.c day.c field.c instances.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
 configure_file("${block}" assets/block.glb COPYONLY)
+list(APPEND fixtures assets/noon.ppm assets/midnight.ppm)
 if(EMSCRIPTEN)
     foreach(fixture IN LISTS fixtures)
         configure_file("${fixture}" "${fixture}" COPYONLY)

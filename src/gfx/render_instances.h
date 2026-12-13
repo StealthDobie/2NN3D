@@ -1,7 +1,7 @@
 #ifndef NN_GFX_RENDER_INSTANCES_H
 #define NN_GFX_RENDER_INSTANCES_H
 
-#include "nn3d/render.h"
+#include "render_day.h"
 
 /* Creates the shader and streaming buffers, releasing partial results on failure. */
 render_status_t render_instances_init(render_instances_t *state);
@@ -14,6 +14,6 @@ render_status_t render_instances_validate(const render_pass_t *pass);
 
 /* Issues visible runs with depth writes on, before the transparent queue. */
 void render_instances_draw(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
-                           vec3_t eye);
+                           const render_day_view_t *day);
 
 #endif /* NN_GFX_RENDER_INSTANCES_H */

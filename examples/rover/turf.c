@@ -88,9 +88,11 @@ turf_status_t turf_create(turf_t **out, const demo_t *demo)
     return TURF_OK;
 }
 
-void turf_apply(const turf_t *turf, render_pass_t *pass, float elapsed_s)
+void turf_apply(turf_t *turf, render_pass_t *pass, float elapsed_s, float fog_per_m)
 {
     assert(turf && pass);
+    for (size_t i = 0; i < TURF_KINDS; i++)
+        turf->batches[i].material.fog_per_m = fog_per_m;
     pass->env.wind_dir = vec_make(1, 0, 1);
     pass->env.wind_strength_m = TURF_WIND_M;
     pass->env.wind_time_s = elapsed_s;

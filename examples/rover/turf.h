@@ -17,8 +17,9 @@ typedef enum {
  * Both pointers are required. On failure *out stays NULL. */
 turf_status_t turf_create(turf_t **out, const demo_t *demo);
 
-/* Supply two borrowed batches and wind for this pass. Both pointers are required. */
-void turf_apply(const turf_t *turf, render_pass_t *pass, float elapsed_s);
+/* Apply this view's wind and fog. Both pointers are required. Batches are borrowed until
+ * the next call to turf_apply or turf_destroy. */
+void turf_apply(turf_t *turf, render_pass_t *pass, float elapsed_s, float fog_per_m);
 
 /* Release the preview in its original context. Safe on NULL. */
 void turf_destroy(turf_t *turf);

@@ -21,6 +21,21 @@ const char GLSL_MESH_VERT[] =
     "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
     "}\n";
 
+const char GLSL_DAY_VERT[] =
+    "void main() {\n"
+    "    const vec2 p[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));\n"
+    "    gl_Position = vec4(p[gl_VertexID], 1.0, 1.0);\n"
+    "}\n";
+
+const char GLSL_DAY_FRAG[] =
+    "uniform vec3 u_light_dir, u_sun;\n"
+    GLSL_DAY_RADIANCE
+    "out vec4 f_color;\n"
+    "void main() {\n"
+    "    vec3 ray = normalize(u_rays * vec3(gl_FragCoord.xy, 1.0));\n"
+    "    f_color = vec4(sky_radiance(ray), 1.0);\n"
+    "}\n";
+
 const char GLSL_MESH_FRAG[] =
     "in vec3 v_normal;\n"
     "in vec2 v_uv;\n"
@@ -34,6 +49,7 @@ const char GLSL_MESH_FRAG[] =
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
     "uniform vec3 u_sun;\n"
+    GLSL_DAYLIGHT
     "out vec4 f_color;\n"
     GLSL_SHADOW_TEST
     "void main()\n"
@@ -46,9 +62,9 @@ const char GLSL_MESH_FRAG[] =
     "    if (texel.a < u_cutoff) discard;\n"
     "    int layer = 0;\n"
     "    ndotl *= shadow_attenuation(gradient, layer);\n"
-    "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
+    "    vec3 light = ambient_light(normal) + u_sun * ndotl;\n"
     "    vec3 albedo = shadow_tint(texel.rgb * u_tint, layer);\n"
-    "    f_color = vec4(fog_color(albedo * light), 1.0);\n"
+    "    f_color = vec4(fog_surface(albedo * light), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 
