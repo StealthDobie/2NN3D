@@ -1,4 +1,4 @@
-/* glsl.c: owns the source text of the renderer's built-in programs. */
+/* glsl.c: owns the source text of the scene programs. */
 
 #include "glsl.h"
 
@@ -40,6 +40,7 @@ const char GLSL_MESH_FRAG[] =
     "uniform float u_fog_density;\n"
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
+    "uniform vec3 u_sun;\n"
     "out vec4 f_color;\n"
     /* Derivatives must precede the per-fragment cascade selection. Each tile
      * scales xy and depth by the same factor, so the depth gradient is invariant. */
@@ -76,7 +77,7 @@ const char GLSL_MESH_FRAG[] =
     "void main()\n"
     "{\n"
     "    vec3 normal = normalize(v_normal);\n"
-    "    vec3 travel = normalize(u_light_dir);\n"
+    "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
     "    float ndotl = max(dot(normal, -travel), 0.0);\n"
     "    int layer = 0;\n"
     "    if (u_shadow_strength > 0.0) {\n"
@@ -99,7 +100,7 @@ const char GLSL_MESH_FRAG[] =
     "            ndotl *= 1.0 - u_shadow_strength * coverage;\n"
     "        }\n"
     "    }\n"
-    "    float light = u_ambient + (1.0 - u_ambient) * ndotl;\n"
+    "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    if (texel.a < u_cutoff) discard;\n"
     "    vec3 albedo = texel.rgb * u_tint;\n"
@@ -149,10 +150,11 @@ const char GLSL_SKY_VERT[] =
 const char GLSL_SKY_FRAG[] =
     "in vec3 v_dir;\n"
     "uniform samplerCube u_sky;\n"
+    "uniform float u_sky_intensity;\n"
     "out vec4 f_color;\n"
     "void main()\n"
     "{\n"
-    "    f_color = texture(u_sky, normalize(v_dir));\n"
+    "    f_color = vec4(texture(u_sky, normalize(v_dir)).rgb * u_sky_intensity, 1.0);\n"
     "}\n";
 
 const char GLSL_LINE_VERT[] =

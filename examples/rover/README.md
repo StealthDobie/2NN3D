@@ -20,9 +20,16 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
+| F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | Y | Toggle the draw queue preview |
 | R | Reset |
 | Esc | Quit |
+
+F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
+at the same exposure. The next two views return to neutral exposure with ACES and
+four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
+with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
+unavailable. The next press restores the original view.
 
 ## Movement practice
 
@@ -152,8 +159,9 @@ longer casts one. Look for gaps between the boards of the fixed crates and the s
 The same alpha cutoff removes those gaps from the shadow map. Their meshes change
 as you drive or fly in **C** mode.
 Press **Y** again for ordinary rendering. The simulation always uses the same boxes.
-The HUD lists scene draws, texture binds and visible crates at each level in the order
-fine / trim / box. Gust, shadow and impact notices take priority.
+The HUD lists draw calls and texture binds across all passes, including presentation.
+It counts visible crates in the order fine / trim / box. Gust, shadow and impact notices
+take priority.
 
 | Start in preview | Browser query | Closest mesh | Switch to trim | Switch to box |
 | --- | --- | --- | --- | --- |
@@ -182,7 +190,7 @@ The camera backs away from the first fixed crate to the edge of the course witho
 moving the simulation or opening user settings. Keep the tab in front. Each run
 warms up at the first pose for 12 callbacks and measures 120 poses, one per frame.
 A resize invalidates the run. Compare runs with the same reported `size`. The terminal
-or browser console reports total scene triangles including shadows, median and
+or browser console reports total triangles including shadows and presentation, median and
 nearest-rank p95 frame intervals in nanoseconds, and frames at each level for that crate.
 Intervals include presentation and the wait for the next callback.
 

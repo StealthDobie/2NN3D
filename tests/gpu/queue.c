@@ -76,8 +76,11 @@ gpu_status_t gpu_check_queue(game_t *game)
     char path[PATH_BYTES] = {0};
     texture_t other = {0};
     mesh_t quad = {0};
-    if (gpu_asset_path(path, sizeof(path), "assets/white.ppm") != GPU_OK ||
-        texture_load_2d(&other, path) != TEXTURE_OK)
+    gpu_status_t asset = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
+    if (asset != GPU_OK)
+        return asset;
+    texture_status_t loaded = texture_load_2d(&other, path, TEXTURE_SRGB);
+    if (loaded != TEXTURE_OK)
         return GPU_ERR_ASSET;
     scene_t *scene = calloc(1, sizeof(*scene));
     gpu_status_t status = scene ? GPU_ERR_RENDER : GPU_ERR_ALLOC;
@@ -123,8 +126,10 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
             return GPU_ERR_SCENE;
     }
     scene_update(scene);
-    render_pass_t pass = {.scene = scene, .camera = &camera, .width_px = GPU_WIDTH,
-                          .height_px = GPU_HEIGHT, .env = {.ambient = 1, .light_dir = {0,0,-1}}};
+    render_pass_t pass = {
+        .scene = scene, .camera = &camera, .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
+        .env = {.ambient = 1, .light_dir = {0, 0, -1}, .exposure = 1, .tone = RENDER_TONE_NONE}
+    };
     gpu_status_t batch = gpu_queue_batch(&game->renderer, &pass);
     if (batch != GPU_OK)
         return batch;
@@ -145,12 +150,19 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
 static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer && pass);
+    /* Warm the scene target so its allocation never counts as an albedo bind. */
     render_status_t drawn = render_draw(renderer, pass);
+    if (drawn == RENDER_OK)
+        drawn = render_draw(renderer, pass);
     if (drawn != RENDER_OK)
         return GPU_ERR_RENDER;
-    printf("Alternating textures: %" PRIu64 " draws, %" PRIu64 " binds\n",
-           renderer->stats.draw_calls, renderer->stats.texture_binds);
-    if (renderer->stats.draw_calls != GPU_QUEUE_DRAWS || renderer->stats.texture_binds != 2)
+    const perf_render_t *stats = &renderer->stats;
+    if (stats->draw_calls < GPU_OUTPUT_DRAWS || stats->texture_binds < GPU_OUTPUT_BINDS)
+        return GPU_ERR_PICTURE;
+    uint64_t draws = stats->draw_calls - GPU_OUTPUT_DRAWS;
+    uint64_t binds = stats->texture_binds - GPU_OUTPUT_BINDS;
+    printf("Alternating textures: %" PRIu64 " draws, %" PRIu64 " binds\n", draws, binds);
+    if (draws != GPU_QUEUE_DRAWS || binds != 2)
         return GPU_ERR_PICTURE;
     return GPU_OK;
 }
@@ -169,7 +181,10 @@ static gpu_status_t gpu_queue_detail(game_t *game, render_pass_t pass, scene_t *
     scene_material_t mask = {.tint = {1, 1, 1}, .blend = SCENE_CUTOUT, .cutoff = 0.5f};
     const uint8_t stripe[] = {255, 255, 255, 0, 255, 255, 255, 255};
     texture_t texture = {0};
-    texture_status_t loaded = texture_upload_rgba(&texture, stripe, 2, 1);
+    texture_rgba8_t image = {
+        .pixels = stripe, .bytes = sizeof(stripe), .width_px = 2, .height_px = 1
+    };
+    texture_status_t loaded = texture_upload_rgba(&texture, image, TEXTURE_SRGB);
     if (loaded != TEXTURE_OK)
         return GPU_ERR_ASSET;
     scene_status_t setup = scene_set_drawable(scene, pair.b, quad, texture);
@@ -202,7 +217,8 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
     size_t row = (GPU_HEIGHT / 6) * GPU_WIDTH + GPU_WIDTH / 2;
     uint8_t gap = game->candidate.pixels[row - GPU_WIDTH / 8][0];
     uint8_t board = game->candidate.pixels[row + GPU_WIDTH / 8][0];
-    bool shared = renderer->stats.triangles == 2 && renderer->stats.draw_calls == 2;
+    bool shared = renderer->stats.triangles == 2 + GPU_OUTPUT_TRIANGLES &&
+                  renderer->stats.draw_calls == 2 + GPU_OUTPUT_DRAWS;
     printf("Cutout gap and board: %u %u\n", (unsigned)gap, (unsigned)board);
     if (!shared || gap != 0 || board != 255)
         return GPU_ERR_PICTURE;
@@ -215,7 +231,8 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
      * Moving along the light ray must preserve both the gap and its shadow. */
     vec3_t mask = mat_translation(scene->nodes[pair.b].world);
     vec3_t shift = vec_scale(pass.env.light_dir, GPU_QUEUE_LIGHT_STEPS);
-    if (scene_set_position(scene, pair.b, vec_sub(mask, shift)) != SCENE_OK)
+    scene_status_t moved = scene_set_position(scene, pair.b, vec_sub(mask, shift));
+    if (moved != SCENE_OK)
         return GPU_ERR_SCENE;
     pass.env.shadow.cascades = SHADOW_MIN_CASCADES;
     pass.env.shadow.distance_m = pass.env.shadow.radius_m;
@@ -223,7 +240,8 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
     gpu_status_t fitted = gpu_queue_shadow(game, pass, scene, pair.a);
     if (fitted != GPU_OK)
         return fitted;
-    return renderer->stats.draw_calls == 1 + SHADOW_MIN_CASCADES ? GPU_OK : GPU_ERR_PICTURE;
+    uint64_t expected = 1 + SHADOW_MIN_CASCADES + GPU_OUTPUT_DRAWS;
+    return renderer->stats.draw_calls == expected ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *scene,
@@ -233,6 +251,8 @@ static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *
     assert(receiver < scene->count);
     /* Both sample points are outside the source triangle's camera silhouette. */
     pass.env.ambient = 0;
+    pass.env.sun_color = vec_make(1, 1, 1);
+    pass.env.sun_intensity = 1;
     scene_material_t white = {.tint = {1, 1, 1}, .no_shadow = true};
     scene_status_t status = scene_set_material(scene, receiver, white);
     if (status == SCENE_OK)
@@ -326,8 +346,9 @@ static bool gpu_queue_is_composite(const uint8_t *pixel, size_t top)
     size_t back = top == 0 ? 2 : 0;
     printf("Blended centre: %u %u %u\n", (unsigned)pixel[0], (unsigned)pixel[1],
            (unsigned)pixel[2]);
-    return pixel[top] >= 127 && pixel[top] <= 129 && pixel[1] == 0 &&
-           pixel[back] >= 63 && pixel[back] <= 65;
+    /* The output pass encodes linear 0.5 and 0.25 as dithered sRGB. */
+    return pixel[top] >= 187 && pixel[top] <= 188 && pixel[1] == 0 &&
+           pixel[back] >= 136 && pixel[back] <= 138;
 }
 
 static bool gpu_queue_place(scene_t *scene, size_t front, size_t back)

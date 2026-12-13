@@ -33,22 +33,36 @@ typedef enum {
 
 /* Every optional effect has an off state. Set env.shadow.strength to zero to skip the
  * shadow pass, set each material's fog_per_m to zero to bypass fog, and leave pass.post
- * NULL to bypass fullscreen processing. A NULL sky uses the clear colour. Leave
+ * NULL to bypass the game effect. A NULL sky uses the clear colour. Leave
  * draw_colliders false to skip debug lines. Leave measure_gpu false to skip timing. */
 
-/* The look of one view. clear_color and line_color are linear RGB in
- * [0, 1]. light_dir is the direction light travels and need not be unit.
- * ambient in [0, 1] is the light a face turned away still receives. */
+typedef enum {
+    RENDER_TONE_ACES,
+    RENDER_TONE_AGX,
+    RENDER_TONE_NONE
+} render_tone_t;
+
+/* Scene colours are linear RGB. light_dir points along the incoming sunlight.
+ * Use independent nonnegative sun, ambient and sky intensities in relative units.
+ * Sun RGB and its product with intensity must be finite and nonnegative.
+ * Values above one are allowed. Exposure is a linear multiplier, 1 for neutral, 0 for black.
+ * The renderer applies exposure, the selected curve (ACES by default), sRGB encoding
+ * and sub-step dither before any game post shader. Draw the HUD last, using sRGB colours. */
 typedef struct {
     vec3_t clear_color;
     vec3_t fog_color; /* Colour approached by distant fogged surfaces. */
     vec3_t light_dir;
+    vec3_t sun_color;
+    float sun_intensity;
     float ambient;
+    float sky_intensity;
+    float exposure;
+    render_tone_t tone;
     vec3_t line_color;
     shadow_cfg_t shadow;
 } render_env_t;
 
-/* Caller-owned fullscreen program. The input is the scene colour before the HUD. */
+/* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
 typedef struct {
     shader_t shader;
     int32_t scene_sampler;
@@ -59,6 +73,7 @@ typedef struct {
     uint32_t framebuffer;
     uint32_t color;
     uint32_t depth;
+    bool floating;
     int32_t width_px;
     int32_t height_px;
 } render_target_t;
@@ -72,7 +87,8 @@ typedef struct {
     const skybox_t *sky;
     const physics_world_t *physics;
     render_env_t env;
-    const render_post_t *post; /* Borrowed. NULL draws directly to the destination. */
+    const render_post_t *post; /* Borrowed. NULL presents the engine output directly. */
+    bool force_rgba8; /* Exercise the linear 8-bit fallback even on a float-capable device. */
     bool draw_colliders;
     int32_t width_px;
     int32_t height_px;
@@ -99,7 +115,13 @@ typedef struct {
     perf_render_t stats;
     render_timer_t timer;
     draw_queue_t queue;
+    render_target_t scene_target;
     render_target_t post_target;
+    render_post_t output;
+    int32_t output_exposure;
+    int32_t output_tone;
+    bool float_supported;
+    bool fallback_logged;
     shader_t mesh;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
@@ -131,6 +153,8 @@ typedef struct {
     int32_t mesh_tint;
     int32_t mesh_albedo;
     int32_t mesh_ambient;
+    int32_t mesh_sun;
+    int32_t sky_intensity;
     int32_t mesh_fog_color;
     int32_t mesh_fog_density;
     int32_t sky_view_proj;
@@ -144,7 +168,7 @@ typedef struct {
     size_t line_count;
 } renderer_t;
 
-/* Builds the built-in mesh, sky, and line programs. Needs a current GL
+/* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
@@ -166,9 +190,10 @@ void render_post_deinit(render_post_t *post);
 /* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, an empty or oversized viewport, or a borrowed detail table
+ * pass, scene, or camera, an empty or oversized viewport, an invalid light or exposure,
+ * an unknown tone curve, an uninitialized game post effect or a borrowed detail table
  * whose level count or finest level is out of range.
- * Fails with RENDER_ERR_CAMERA when the view cannot be built. Post-processing writes colour
+ * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
@@ -189,6 +214,9 @@ render_status_t render_draw_hud_batch(renderer_t *renderer, hud_view_t view,
 /* GL renderer name for diagnostics. Borrowed until the current context is destroyed.
  * Call with a current context. Returns an empty string when the name is unavailable. */
 const char *render_device_name(void);
+
+/* Diagnostic read of the current context's GL error flag. Consumes one pending error. */
+bool render_device_is_ok(void);
 
 /* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
  * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */

@@ -1,8 +1,8 @@
-add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c queue.c)
+add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c queue.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 
-set(fixtures assets/ridge.obj assets/white.ppm assets/llvmpipe.ppm)
+set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
 configure_file("${block}" assets/block.glb COPYONLY)
 if(EMSCRIPTEN)
