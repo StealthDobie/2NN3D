@@ -167,8 +167,9 @@ and `--quality=high` honor the preview controls without adaptive limits.
 Choose `--quality=low` to hold the lowest tier manually.
 
 Both automatic modes start high. Sustained scene rendering above the chosen
-budget first limits fitted shadows to two cascades and substitutes FXAA when
-MSAA was requested. A second reduction disables shadow filtering and bloom.
+budget first halves the maximum shadow tile size to 512 pixels, limits fitted
+shadows to two cascades and substitutes FXAA when MSAA was requested. A
+second reduction skips shadow rendering and bloom.
 Restoring each tier requires sustained headroom. The game keeps its fixed
 simulation step and draws the HUD at full resolution.
 
