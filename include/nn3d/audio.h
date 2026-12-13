@@ -12,7 +12,8 @@ typedef enum {
     AUDIO_ERR_DEVICE = -3,
     AUDIO_ERR_ALLOC = -4,
     AUDIO_ERR_STREAM = -5,
-    AUDIO_ERR_FULL = -6
+    AUDIO_ERR_FULL = -6,
+    AUDIO_ERR_VOICE = -7
 } audio_status_t;
 
 /* Pending requests become started or rejected at the next stream callback.
@@ -41,10 +42,19 @@ audio_status_t audio_sound_play(audio_sound_t *sound);
 mixer_clip_t audio_sound_clip(const audio_sound_t *sound);
 
 /* Queue a copy of a borrowed request. Only unmodified views of live sounds are valid.
- * AUDIO_OK means queued. The mixer evaluates admission limits. Invalid requests give
+ * On success the optional id receives a nonzero handle, usable even before admission.
+ * Pass NULL to discard it. AUDIO_OK means queued. Invalid requests give
  * AUDIO_ERR_ARG. Playback failures give AUDIO_ERR_DEVICE, AUDIO_ERR_STREAM or
  * AUDIO_ERR_FULL. Destroying a candidate cancels any queued request containing it. */
-audio_status_t audio_play(const mixer_request_t *request);
+audio_status_t audio_play(uint64_t *id, const mixer_request_t *request);
+
+/* Cancel a pending play or stop a live voice. Zero gives AUDIO_ERR_ARG. A rejected,
+ * finished, stolen or stopped handle gives AUDIO_ERR_VOICE. Lock errors give AUDIO_ERR_STREAM. */
+audio_status_t audio_stop(uint64_t id);
+
+/* Update a queued or live positioned voice in world space. Invalid motion or a
+ * non-positioned voice gives AUDIO_ERR_ARG. Other errors match audio_stop. */
+audio_status_t audio_move(uint64_t id, vec3_t position_m, vec3_t velocity_mps);
 
 /* Queue an ambience transition. The same ownership and errors as audio_play apply. */
 audio_status_t audio_crossfade(const mixer_request_t *request, uint32_t frames);

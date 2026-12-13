@@ -137,7 +137,9 @@ runs `ctest --test-dir build -R nn3d_audio_device -V` using SDL's dummy output. 
 checks that a 16-bit stereo WAV retains separate left and right samples. It then
 generates an 8-bit, 24 kHz mono WAV. Before starting output, the test requires the device
 to reject a longer view, a false stereo flag and a variant backed by unrelated storage.
-It plays the valid sound twice, checks that two voices were active at once and waits until
+Silent loops exercise moving and stopping a voice before and after the callback, including
+an out-of-range request that the mixer rejects. The test then plays the valid sound twice,
+checks that two voices were active at once and waits until
 both finish and another output block passes.
 
 For a full Emscripten build serve the build directory over HTTP, visit `tests/audio/`
