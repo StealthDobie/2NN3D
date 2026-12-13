@@ -74,6 +74,7 @@ int main(int argc, char **argv)
     test_shadow_run();
     test_render_samples_run();
     test_color_run();
+    test_daylight_run();
     test_frame_run();
     test_interpolation_run();
     test_scene_run();

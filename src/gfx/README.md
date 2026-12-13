@@ -79,8 +79,12 @@ Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic
 `roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by
 blue and green respectively. Set both factors to one to use the packed values directly.
 The shader clamps perceptual roughness to 0.089 to reduce specular aliasing. Direct light
-uses GGX with height-correlated Smith visibility and Schlick Fresnel. Set `env.ambient`
-for diffuse light and `env.sky_ambient` for the flat specular contribution.
+uses GGX with height-correlated Smith visibility and Schlick Fresnel.
+
+Without daylight, set `env.ambient` for diffuse light and `env.sky_ambient` for the flat
+specular contribution. With `pass.daylight` set, both use the ground and zenith colours
+blended according to the mapped normal. Adjust `env.sky_intensity` to scale both together
+with the sky. Emission stays independent of light and shadow.
 
 Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128, 255).
 `normal_scale` scales the X and Y components, with zero restoring the mesh normal.

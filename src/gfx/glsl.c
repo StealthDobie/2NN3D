@@ -28,6 +28,34 @@ const char GLSL_MESH_VERT[] =
     "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
     "}\n";
 
+/* Project the fragment centre onto the world camera plane. The same sky radiance
+ * function serves the background and the horizon colour seen through distance fog. */
+#define GLSL_DAY_RADIANCE                                                      \
+    "uniform mat3 u_rays;\n"                                                  \
+    "uniform vec3 u_zenith, u_horizon;\n"                                     \
+    "vec3 sky_radiance(vec3 ray) {\n"                                         \
+    "    float height = clamp(ray.y, 0.0, 1.0);\n"                            \
+    "    float facing = max(dot(ray, -u_light_dir), 0.0);\n"                  \
+    "    float glow = 0.24 * pow(facing, 12.0);\n"                           \
+    "    float disc = smoothstep(0.9992, 0.9998, facing);\n"                  \
+    "    return mix(u_horizon, u_zenith, height) + u_sun * (glow + disc);\n"  \
+    "}\n"
+
+const char GLSL_DAY_VERT[] =
+    "void main() {\n"
+    "    const vec2 p[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));\n"
+    "    gl_Position = vec4(p[gl_VertexID], 1.0, 1.0);\n"
+    "}\n";
+
+const char GLSL_DAY_FRAG[] =
+    "uniform vec3 u_light_dir, u_sun;\n"
+    GLSL_DAY_RADIANCE
+    "out vec4 f_color;\n"
+    "void main() {\n"
+    "    vec3 ray = normalize(u_rays * vec3(gl_FragCoord.xy, 1.0));\n"
+    "    f_color = vec4(sky_radiance(ray), 1.0);\n"
+    "}\n";
+
 const char GLSL_MESH_FRAG[] =
     "in vec3 v_normal;\n"
     "in vec3 v_world;\n"
@@ -64,6 +92,40 @@ const char GLSL_MESH_FRAG[] =
     "uniform vec3 u_tint;\n"
     "uniform float u_ambient;\n"
     "uniform vec3 u_sun;\n"
+    "uniform bool u_day;\n"
+    "uniform vec3 u_ground;\n"
+    "uniform float u_falloff;\n"
+    GLSL_DAY_RADIANCE
+    /* The first omitted term of log((1 - exp(-q)) / q) is -q^4 / 2880,
+     * below 3.5e-8 in magnitude over this interval. As in daylight_fog,
+     * optical depth exp(3) leaves less than 2e-9 of the surface visible. */
+    "float height_visibility(float dy) {\n"
+    "    const float SERIES_LIMIT = 0.1;\n"
+    "    const float LOG_LINEAR = -0.5;\n"
+    "    const float LOG_QUADRATIC = 1.0 / 24.0;\n"
+    "    const float LOG_OPAQUE = 3.0;\n"
+    "    float q = abs(u_falloff * dy);\n"
+    "    float logMean = q < SERIES_LIMIT ? q * (q * LOG_QUADRATIC + LOG_LINEAR) :\n"
+    "        log(1.0 - exp(-q)) - log(u_falloff) - log(abs(dy));\n"
+    "    float lower = u_eye.y + min(dy, 0.0);\n"
+    "    float logDepth = log(u_fog_density) - log(gl_FragCoord.w) + logMean;\n"
+    "    return exp(-exp(min(logDepth - u_falloff * lower, LOG_OPAQUE)));\n"
+    "}\n"
+    /* A dry surface skips fog, but still needs premultiplied alpha in the blended pass. */
+    "vec3 fog_surface(vec3 surface) {\n"
+    "    if (u_fog_density == 0.0) return surface;\n"
+    "    vec3 fog = u_fog_color;\n"
+    "    float dy = 0.0;\n"
+    "    if (u_day) {\n"
+    "        vec3 ray = u_rays * vec3(gl_FragCoord.xy, 1.0);\n"
+    "        dy = ray.y / gl_FragCoord.w;\n"
+    "        vec3 flatRay = vec3(ray.x, 0.0, ray.z);\n"
+    "        fog = sky_radiance(flatRay / max(length(flatRay), 1e-20));\n"
+    "    }\n"
+    "    float visibility = u_day && u_falloff > 0.0 ?\n"
+    "        height_visibility(dy) : exp(-u_fog_density / gl_FragCoord.w);\n"
+    "    return mix(fog, surface, visibility);\n"
+    "}\n"
     "out vec4 f_color;\n"
     /* Derivatives must precede the per-fragment cascade selection. Each tile
      * scales xy and depth by the same factor, so the depth gradient is invariant. */
@@ -123,7 +185,7 @@ const char GLSL_MESH_FRAG[] =
     "    vec3 mapped = mat3(t, b, n) * local;\n"
     "    return dot(mapped, mapped) > EPS ? normalize(mapped) : n;\n"
     "}\n"
-    "vec3 ggx(vec3 base, vec3 n, vec3 l, float shadow)\n"
+    "vec3 ggx(vec3 base, vec3 n, vec3 l, float shadow, vec3 ambient)\n"
     "{\n"
     "    vec2 factors = vec2(u_roughness, u_metallic);\n"
     "    if (u_has_packed) factors *= texture(u_packed_map, v_uv).gb;\n"
@@ -132,7 +194,8 @@ const char GLSL_MESH_FRAG[] =
     "    float a2 = alpha * alpha;\n"
     "    vec3 f0 = mix(vec3(0.04), base, factors.y);\n"
     "    vec3 diffuse = base * (1.0 - factors.y);\n"
-    "    vec3 indirect = diffuse * u_ambient + f0 * u_sky_ambient + material_emission();\n"
+    "    vec3 specular = u_day ? ambient : u_sky_ambient;\n"
+    "    vec3 indirect = diffuse * ambient + f0 * specular + material_emission();\n"
     "    vec3 eye = u_eye - v_world;\n"
     "    vec3 v = eye / max(length(eye), EPS);\n"
     "    float nl = clamp(dot(n, l), 0.0, 1.0);\n"
@@ -176,8 +239,9 @@ const char GLSL_MESH_FRAG[] =
     "            shadow -= u_shadow_strength * coverage;\n"
     "        }\n"
     "    }\n"
-    "    float ndotl = max(dot(normal, -travel), 0.0) * shadow;\n"
-    "    vec3 light = vec3(u_ambient) + u_sun * ndotl;\n"
+    "    if (u_ggx) normal = mapped_normal(normal);\n"
+    "    vec3 ambient = u_day ? mix(u_ground, u_zenith, normal.y * 0.5 + 0.5) :\n"
+    "        vec3(u_ambient);\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    vec3 albedo = texel.rgb * u_tint;\n"
     "    if (u_shadow_debug && layer < u_shadow_layers && u_shadow_strength > 0.0) {\n"
@@ -185,16 +249,16 @@ const char GLSL_MESH_FRAG[] =
     "                  : layer == 2 ? vec3(0,0,1) : vec3(1,1,0);\n"
     "        albedo = mix(albedo, tint, 0.4);\n"
     "    }\n"
-    "    float visibility = exp(-u_fog_density / gl_FragCoord.w);\n"
+    "    vec3 lit;\n"
     "    if (u_ggx) {\n"
-    "        vec3 color = ggx(clamp(albedo, 0.0, 1.0), mapped_normal(normal), -travel, shadow);\n"
-    "        f_color = vec4(mix(u_fog_color, color, visibility), 1.0);\n"
+    "        lit = ggx(clamp(albedo, 0.0, 1.0), normal, -travel, shadow, ambient);\n"
     "    } else {\n"
-    /* Keep the tint-only path's original multiply and fog blend together. */
-    "        f_color = vec4(mix(u_fog_color, albedo * light, visibility), 1.0);\n"
+    "        float ndotl = max(dot(normal, -travel), 0.0) * shadow;\n"
+    "        lit = albedo * (ambient + u_sun * ndotl);\n"
     "    }\n"
     /* Sample all maps before a cutout discards neighbours needed for mip derivatives. */
     "    if (texel.a < u_cutoff) discard;\n"
+    "    f_color = vec4(fog_surface(lit), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 

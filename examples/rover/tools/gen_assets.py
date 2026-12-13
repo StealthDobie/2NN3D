@@ -330,6 +330,7 @@ edge output f7
 edge bloom f8
 edge filter f9
 edge material m
+edge daylight h
 edge quit escape
 """
 

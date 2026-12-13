@@ -88,6 +88,8 @@ static void test_scene_material(scene_t *scene, size_t first)
     scene_material_t rough = scene->nodes[first].material;
     test_check(rough.ggx && rough.roughness == 1 && rough.metallic == 0 && rough.normal_scale == 1,
                "default is a rough GGX dielectric");
+    test_check(rough.blend == SCENE_OPAQUE && rough.opacity == 0 && rough.cutoff == 0,
+               "default surface is opaque with no blend or cutoff weight");
     static const scene_bad_material_t invalid[] = {
         {{.metallic = -1}, "negative metal"},
         {{.metallic = 2}, "excess metal"},
