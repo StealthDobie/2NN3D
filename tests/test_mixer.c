@@ -40,6 +40,8 @@ static void test_mixer_spatial(mixer_t *mixer);
 static void test_mixer_rolloff(mixer_t *mixer);
 /* Reverse a partial fade for a moving listener in the required pool. */
 static void test_mixer_range_reversal(mixer_t *mixer);
+/* Check the first audible frame after leaving range before playback in the required pool. */
+static void test_mixer_silent_start(mixer_t *mixer);
 /* Preserve the moving listener's pose across rejected updates. */
 static void test_mixer_listener(mixer_t *mixer);
 /* Verify the approaching, receding and disabled Doppler cases. */
@@ -50,6 +52,10 @@ static void test_mixer_pool(mixer_t *mixer);
 static void test_mixer_replacement(mixer_t *mixer);
 /* Check the cross-channel handoff after reusing a playing slot in the required pool. */
 static void test_mixer_steal_ramp(mixer_t *mixer);
+/* Reserve every remaining slot after the required pool's first voice with silent loops. */
+static void test_mixer_reserve_slots(mixer_t *mixer);
+/* Check limiting across successive steals on one bus in the required pool. */
+static void test_mixer_tails(mixer_t *mixer);
 /* Pin the first five variation draws of a required seeded mixer. */
 static void test_mixer_draws(mixer_t *mixer);
 /* Pick a fading bed over a quieter base gain when the pool is full. */
@@ -64,6 +70,8 @@ static mixer_voice_t test_mixer_event_step(mixer_t *mixer, mixer_t *copy, mixer_
 static void test_mixer_beds(mixer_t *mixer);
 /* Instant bed replacement can reuse an outgoing slot without stealing an effect. */
 static void test_mixer_bed_cut(mixer_t *mixer);
+/* Check the first frame of an instant switch over an audible bed in the required pool. */
+static void test_mixer_instant_bed(mixer_t *mixer);
 /* Check linear weights and the final sample after a muted half-second. */
 static void test_mixer_bed_ramp(mixer_t *mixer);
 /* Reject invalid clip layouts or admission settings before indexing pool storage. */
@@ -89,16 +97,19 @@ void test_mixer_run(void)
     test_mixer_spatial(&mixer);
     test_mixer_rolloff(&mixer);
     test_mixer_range_reversal(&mixer);
+    test_mixer_silent_start(&mixer);
     test_mixer_listener(&mixer);
     test_mixer_doppler(&mixer);
     test_mixer_pool(&mixer);
     test_mixer_replacement(&mixer);
     test_mixer_steal_ramp(&mixer);
+    test_mixer_tails(&mixer);
     test_mixer_draws(&mixer);
     test_mixer_fade_priority(&mixer);
     test_mixer_events(&mixer);
     test_mixer_beds(&mixer);
     test_mixer_bed_cut(&mixer);
+    test_mixer_instant_bed(&mixer);
     test_mixer_bed_ramp(&mixer);
     test_mixer_admission_limits();
     test_mixer_level_limits();
@@ -368,6 +379,27 @@ static void test_mixer_range_reversal(mixer_t *mixer)
     test_check(mixer_render(mixer, out, HALF) == MIXER_OK && out[LAST] == 1, "complete return");
 }
 
+static void test_mixer_silent_start(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    enum { HALF = MIXER_RAMP_FRAMES / 2 };
+    float out[HALF * MIXER_CHANNELS] = {0};
+    mixer_request_t request = test_mixer_point(UNIT);
+    uint64_t id = 0;
+    test_check(mixer_init(mixer, 1) == MIXER_OK, "init silent start");
+    test_check(mixer_play(mixer, &id, &request) == MIXER_OK, "admit loop in range");
+    vec3_t far = vec_make(request.source.maximum_m + 1, 0, 0);
+    test_check(mixer_move(mixer, id, far, vec_zero()) == MIXER_OK, "leave before first render");
+    test_check(mixer_render(mixer, out, HALF) == MIXER_OK, "render half a ramp out of range");
+    for (size_t i = 0; i < HALF * MIXER_CHANNELS; ++i) {
+        test_check(out[i] == 0, "no prior sound to fade out");
+    }
+    test_check(mixer_move(mixer, id, request.source.position_m, vec_zero()) == MIXER_OK,
+               "return before the ramp ends");
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 &&
+               test_near(out[1], 1.0f / (float)MIXER_RAMP_FRAMES), "fade in from silence");
+}
+
 static void test_mixer_listener(mixer_t *mixer)
 {
     assert(mixer != NULL);
@@ -499,16 +531,12 @@ static void test_mixer_steal_ramp(mixer_t *mixer)
     float out[MIXER_RAMP_FRAMES * MIXER_CHANNELS] = {0};
     test_check(mixer_init(mixer, 1) == MIXER_OK, "init voice handoff");
     test_check(mixer_play(mixer, &old, &request) == MIXER_OK, "start outgoing left loop");
+    test_mixer_reserve_slots(mixer);
     request = mixer_request(UNIT);
     request.loop = true;
     request.priority = 1;
-    request.gain = 0;
-    for (size_t i = 1; i < MIXER_VOICES; ++i) {
-        test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "reserve higher priority");
-    }
     test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 1, "audible before theft");
     request.pan = 1;
-    request.gain = 1;
     test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "replace with right loop");
     test_check(mixer_stop(mixer, old) == MIXER_ERR_VOICE, "retire the stolen handle immediately");
     test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "reuse the slot before rendering");
@@ -525,6 +553,47 @@ static void test_mixer_steal_ramp(mixer_t *mixer)
     }
     test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 && out[1] == 1,
                "only the replacement remains");
+}
+
+static void test_mixer_reserve_slots(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    assert(mixer_active_count(mixer) == 1);
+    mixer_request_t request = mixer_request(UNIT);
+    request.loop = true;
+    request.priority = 1;
+    request.gain = 0;
+    for (size_t i = 1; i < MIXER_VOICES; ++i) {
+        test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "reserve higher priority");
+    }
+}
+
+static void test_mixer_tails(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    static const float pair[] = {1, 1};
+    mixer_clip_t clip = {.samples = pair, .frames = 1, .stereo = true};
+    mixer_request_t request = mixer_request(clip);
+    request.loop = true;
+    request.pan = -1;
+    float out[MIXER_RAMP_FRAMES * MIXER_CHANNELS] = {0};
+    test_check(mixer_init(mixer, 1) == MIXER_OK, "init successive steals");
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "pan both channels hard left");
+    test_mixer_reserve_slots(mixer);
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 1, "limit live stereo");
+
+    /* Only the saved stereo tail can drive the left channel above full scale. */
+    request = mixer_request(UNIT);
+    request.loop = true;
+    request.pan = 1;
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "replace stereo with mono");
+    test_check(mixer_render(mixer, out, MIXER_RAMP_FRAMES) == MIXER_OK, "consume the first tail");
+    float step = 1.0f / (float)MIXER_RAMP_FRAMES;
+    test_check(out[0] == 1 && test_near(out[1], step), "limit the saved stereo sum");
+    request.gain = 0;
+    test_check(mixer_play(mixer, NULL, &request) == MIXER_OK, "replace mono with silence");
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 &&
+               test_near(out[1], 1 - step), "only the right loop remains in the second tail");
 }
 
 static void test_mixer_draws(mixer_t *mixer)
@@ -694,6 +763,22 @@ static void test_mixer_bed_cut(mixer_t *mixer)
     test_check(mixer_crossfade(mixer, NULL, &request, 0) == MIXER_OK &&
                mixer_active_count(mixer) == 1 && mixer_stop(mixer, second) == MIXER_ERR_VOICE,
                "an instant replacement never overlaps the same event");
+}
+
+static void test_mixer_instant_bed(mixer_t *mixer)
+{
+    assert(mixer != NULL);
+    float out[MIXER_CHANNELS] = {0};
+    mixer_request_t request = mixer_request(UNIT);
+    request.pan = -1;
+    test_check(mixer_init(mixer, 1) == MIXER_OK, "init instant bed switch");
+    test_check(mixer_crossfade(mixer, NULL, &request, 0) == MIXER_OK, "start left bed");
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 1 && out[1] == 0,
+               "left bed plays before the switch");
+    request.pan = 1;
+    test_check(mixer_crossfade(mixer, NULL, &request, 0) == MIXER_OK, "cut to right bed");
+    test_check(mixer_render(mixer, out, 1) == MIXER_OK && out[0] == 0 && out[1] == 1,
+               "instant switch plays only the new bed on its first frame");
 }
 
 static void test_mixer_bed_ramp(mixer_t *mixer)
