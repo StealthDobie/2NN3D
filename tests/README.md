@@ -31,6 +31,14 @@ Invalid light, gain or tone settings must fail before drawing. The harness also 
 that invalid dimensions, short pixel buffers and unknown texture colour spaces fail
 before upload.
 
+The bloom check samples just outside a small quad at intensities 8 and 0.5. Both must
+produce a halo on a floating-point target. Zero strength and the RGBA8 fallback must
+match the unfiltered frame byte for byte. A timed half-size vignette tests the stage
+inputs and output scale. A uniform 17 × 9 field must remain within one code value
+at full bloom strength. At each resize the harness checks the recorded texture,
+framebuffer and renderbuffer names against the driver, accounting for name reuse.
+After teardown none may still be live.
+
 The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
 Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
 crest unchanged. The harness subtracts the bypass counters for two, three and four 512-pixel

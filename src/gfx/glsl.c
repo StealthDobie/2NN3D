@@ -174,3 +174,63 @@ const char GLSL_LINE_FRAG[] =
     "{\n"
     "    f_color = vec4(u_color, 1.0);\n"
     "}\n";
+
+/* Five overlapping 2x2 groups from the Call of Duty 13-tap footprint. Karis weighting
+ * suppresses bright outliers only on the first level. Normalize to preserve flat fields. */
+const char GLSL_BLOOM_DOWN[] =
+    "in vec2 v_uv;\n"
+    "uniform highp sampler2D u_scene;\n"
+    "uniform bool u_first;\n"
+    "out vec4 f_color;\n"
+    "vec4 group_weight(vec3 rgb, float area)\n"
+    "{\n"
+    "    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));\n"
+    "    float weight = u_first ? area / (1.0 + max(luma, 0.0)) : area;\n"
+    "    return vec4(rgb * weight, weight);\n"
+    "}\n"
+    "vec3 tap(vec2 offset)\n"
+    "{\n"
+    "    vec2 size = vec2(textureSize(u_scene, 0));\n"
+    "    return texture(u_scene, v_uv + offset / size).rgb;\n"
+    "}\n"
+    "void main()\n"
+    "{\n"
+    "    vec3 nw = tap(vec2(-2, 2));\n"
+    "    vec3 n  = tap(vec2( 0, 2));\n"
+    "    vec3 ne = tap(vec2( 2, 2));\n"
+    "    vec3 w  = tap(vec2(-2, 0));\n"
+    "    vec3 c  = tap(vec2( 0, 0));\n"
+    "    vec3 e  = tap(vec2( 2, 0));\n"
+    "    vec3 sw = tap(vec2(-2,-2));\n"
+    "    vec3 s  = tap(vec2( 0,-2));\n"
+    "    vec3 se = tap(vec2( 2,-2));\n"
+    "    vec3 inner = tap(vec2(-1,1)) + tap(vec2(1,1)) + tap(vec2(-1,-1)) + tap(vec2(1,-1));\n"
+    "    vec4 sum = group_weight(inner * 0.25, 0.5);\n"
+    "    sum += group_weight((nw+n+w+c) * 0.25, 0.125);\n"
+    "    sum += group_weight((ne+n+e+c) * 0.25, 0.125);\n"
+    "    sum += group_weight((sw+s+w+c) * 0.25, 0.125);\n"
+    "    sum += group_weight((se+s+e+c) * 0.25, 0.125);\n"
+    "    f_color = vec4(sum.rgb / sum.a, 1.0);\n"
+    "}\n";
+
+/* Separable [1 2 1] weights reconstructed in one draw. The caller supplies the relative
+ * weight of the accumulated coarse levels, then the requested mix for the final draw. */
+const char GLSL_BLOOM_UP[] =
+    "in vec2 v_uv;\n"
+    "uniform highp sampler2D u_scene;\n"
+    "uniform highp sampler2D u_detail;\n"
+    "uniform float u_weight;\n"
+    "out vec4 f_color;\n"
+    "void main()\n"
+    "{\n"
+    "    vec2 p = 1.0 / vec2(textureSize(u_scene, 0));\n"
+    "    vec2 dx = vec2(p.x, 0.0);\n"
+    "    vec2 dy = vec2(0.0, p.y);\n"
+    "    vec3 tent = 4.0 * texture(u_scene, v_uv).rgb;\n"
+    "    tent += 2.0 * (texture(u_scene, v_uv + dx).rgb + texture(u_scene, v_uv - dx).rgb);\n"
+    "    tent += 2.0 * (texture(u_scene, v_uv + dy).rgb + texture(u_scene, v_uv - dy).rgb);\n"
+    "    tent += texture(u_scene, v_uv + dx + dy).rgb + texture(u_scene, v_uv - dx + dy).rgb;\n"
+    "    tent += texture(u_scene, v_uv + dx - dy).rgb + texture(u_scene, v_uv - dx - dy).rgb;\n"
+    "    vec3 detail = texture(u_detail, v_uv).rgb;\n"
+    "    f_color = vec4(mix(detail, tent / 16.0, u_weight), 1.0);\n"
+    "}\n";

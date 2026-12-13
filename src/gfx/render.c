@@ -86,6 +86,9 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
 /* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
 
+/* Check the display chain before touching any GL state. */
+static bool render_is_chain_valid(const render_pass_t *pass);
+
 /* True for a finite nonnegative light component or gain. */
 static bool render_is_light_value(float value);
 
@@ -214,7 +217,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
-    bool timing = pass->measure_gpu && render_timer_begin(renderer);
+    bool timing = pass->measure_gpu && !pass->measure_stages && render_timer_begin(renderer);
     render_status_t status = render_view(renderer, pass);
     if (timing)
         render_timer_end(&renderer->timer);
@@ -230,6 +233,14 @@ const char *render_device_name(void)
 bool render_device_is_ok(void)
 {
     return glGetError() == GL_NO_ERROR;
+}
+
+size_t render_device_count_objects(uint32_t texture, uint32_t framebuffer, uint32_t renderbuffer)
+{
+    size_t live = texture && glIsTexture(texture);
+    live += framebuffer && glIsFramebuffer(framebuffer);
+    live += renderbuffer && glIsRenderbuffer(renderbuffer);
+    return live;
 }
 
 render_status_t render_read_rgba(uint8_t *out_pixels, int32_t width_px, int32_t height_px)
@@ -250,9 +261,7 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
-    render_target_deinit(&renderer->post_target);
-    render_target_deinit(&renderer->scene_target);
-    render_post_deinit(&renderer->output);
+    render_output_deinit(renderer);
     render_shadow_deinit(renderer);
     shader_deinit(&renderer->cutout_shadow);
     shader_deinit(&renderer->mesh);
@@ -380,7 +389,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
-        (pass->post != NULL && !render_post_is_live(pass->post)))
+        !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
@@ -389,6 +398,26 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
     return RENDER_OK;
+}
+
+static bool render_is_chain_valid(const render_pass_t *pass)
+{
+    assert(pass != NULL);
+    const render_env_t *env = &pass->env;
+    if (!isfinite(env->bloom_strength) || env->bloom_strength < 0 || env->bloom_strength > 1 ||
+        !isfinite(pass->time_s) || pass->stage_count > RENDER_GAME_STAGES ||
+        (pass->stage_count != 0 && pass->stages == NULL) ||
+        (pass->post != NULL && !render_post_is_live(pass->post)))
+        return false;
+    const render_stage_t *stages = pass->stages;
+    for (size_t i = 0; i < pass->stage_count; i++) {
+        const render_stage_t *stage = &stages[i];
+        if (!render_post_is_live(stage->program) || stage->divisor == 0 ||
+            (stage->input != RENDER_DISPLAY && stage->input != RENDER_PREVIOUS) ||
+            (i + 1 == pass->stage_count && pass->post == NULL && stage->divisor != 1))
+            return false;
+    }
+    return true;
 }
 
 static bool render_is_light_value(float value)

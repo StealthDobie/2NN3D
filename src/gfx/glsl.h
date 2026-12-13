@@ -17,6 +17,10 @@ extern const char GLSL_CUTOUT_FRAG[];
 extern const char GLSL_SKY_VERT[];
 extern const char GLSL_SKY_FRAG[];
 
+/* Threshold-free downsample and tent reconstruction for the linear scene. */
+extern const char GLSL_BLOOM_DOWN[];
+extern const char GLSL_BLOOM_UP[];
+
 /* Flat-coloured lines. Uniforms: u_mvp, u_color. */
 extern const char GLSL_LINE_VERT[];
 extern const char GLSL_LINE_FRAG[];

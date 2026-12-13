@@ -924,6 +924,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     }
     if (input_is_pressed(in, DEMO_ACTION_OUTPUT))
         demo->output = (demo_output_t)((demo->output + 1) % DEMO_OUTPUT_COUNT);
+    if (input_is_pressed(in, DEMO_ACTION_BLOOM))
+        demo->bloom = (demo_bloom_t)((demo->bloom + 1) % DEMO_BLOOM_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
     bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);

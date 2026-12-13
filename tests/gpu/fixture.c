@@ -128,6 +128,7 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     render_pass_t pass = {
         .scene = &game->scene, .camera = &game->camera, .env = GPU_ENV,
         .measure_gpu = (effects & GPU_TIMER) != 0,
+        .measure_stages = (effects & GPU_STAGE_TIMES) != 0,
         .post = (effects & GPU_POST) ? &game->post : NULL,
         .width_px = GPU_WIDTH / (int32_t)divisor, .height_px = GPU_HEIGHT / (int32_t)divisor
     };
