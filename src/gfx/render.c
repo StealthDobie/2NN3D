@@ -226,15 +226,12 @@ static void render_pack_light(float *out_data, const light_t *light);
 /* Normalize a validated, nonzero spot direction without overflowing float products. */
 static vec3_t render_spot_axis(vec3_t direction);
 
-/* Pick lights using the radius of the mesh that the queue selected for this draw. */
+/* Pick lights using the posed local bound across all levels of detail. */
 static void render_upload_lights(render_mesh_batch_t *batch, mat4_t world, float radius_m);
 
 /* Submit the borrowed visible entry at its selected level of detail. */
 static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                         const draw_entry_t *entry);
-
-/* Recover the camera origin from a validated rigid view matrix. */
-static vec3_t render_eye(mat4_t view);
 
 /* Recover the camera origin from a validated rigid view matrix. */
 static vec3_t render_eye(mat4_t view);

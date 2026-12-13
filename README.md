@@ -253,10 +253,12 @@ Positions are in world metres. Use linear RGB and relative intensity at one metr
 falls off with inverse square distance, capped at 1 cm, and fades smoothly to zero at its
 range. At the exact emitter position, the light strikes along the surface normal.
 Spot angles are measured from the axis in radians. Only sunlight casts shadows.
-Each mesh receives up to `LIGHTS_PER_DRAW` nearby lights, chosen by distance to the mesh
-origin among lights whose range overlaps its bounding sphere. Equal distances keep list
-order. If more lights overlap a mesh, its selection can change abruptly as it moves.
-Large terrain meshes use their origin for the whole surface.
+Each individually drawn mesh receives up to `LIGHTS_PER_DRAW` nearby lights. The renderer
+selects the lights closest to the mesh origin whose ranges overlap the draw queue's
+bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
+Equal distances keep list order. If more lights overlap a mesh, its selection can change
+abruptly as it moves. Large terrain meshes use their origin for the whole surface.
+Instanced batches receive sun, sky and fog only.
 Consecutive meshes in one view with the same ordered selection share a single
 uniform upload. A zero count selects a program without a local loop and skips light
 selection.
