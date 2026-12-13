@@ -2,6 +2,31 @@
 
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
+## Spaceship application checks
+
+Add new application-level checks in [tests/spaceship](spaceship). The
+[Spaceship example guide](../examples/spaceship/README.md) covers controls and build commands.
+`spaceship_pilot_test` runs without SDL under native CTest and Node. The native flight
+render test exercises the example through the public game entry point.
+
+Run the optional hosted demo smoke test with Python and Playwright Chromium.
+
+```sh
+python3 tests/spaceship/browser.py
+```
+
+The hosted check runs in a fresh browser session. It verifies flight input and the fleet
+controls. It requires a network connection.
+
+### Legacy Rover coverage
+
+Configure with `-DNN3D_TEST_LEGACY_ROVER=ON` to include the existing course, windsock,
+renderer, multiplayer, rewind, and audio regressions. Native CI runs that profile
+alongside the Spaceship checks. To build the old browser fixture for an existing regression,
+configure its WebAssembly build with the same option and use `cmake --build build-web --target rover`.
+
+## Engine graphics checks
+
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
 The local light test views the front face of the block as a white plane. It samples the

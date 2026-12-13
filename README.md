@@ -6,6 +6,13 @@ the same fixed-step simulation, physics, and networking code with a headless ser
 Clients use SDL3 for windowing and input. The renderer shares shaders across desktop OpenGL and
 WebGL 2, with support for terrain, shadows, skyboxes, and post-processing.
 
+## Play Spaceship
+
+[Play the 2NN3D Spaceship Demo](https://nn3d-spaceship-test.splitdawig.chatgpt.site)
+in your browser. Press **W** to accelerate.
+
+For a build from this checkout, see the [Spaceship flight example](examples/spaceship/README.md).
+
 ## Multiplayer
 
 nn3d supports real-time games where the server controls the shared world. When a player jumps,
@@ -26,7 +33,7 @@ result to nearby players.
 - **Reconciliation.** [Player checkpoints](include/nn3d/control_replay.h) let a client replay
   one body and smooth the correction on a display graph. The server can query past collider
   poses in a bounded [physics history](include/nn3d/physics.h). See the
-  [Rover example](examples/rover/README.md#prediction-and-rewind).
+  [Rover regression fixture](examples/rover/README.md#prediction-and-rewind).
 
 ## Requirements
 
@@ -55,7 +62,7 @@ The [loopback simulator](src/net/README.md#simulating-a-link) lets you reproduce
 delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
+The [test guide](tests/README.md) covers Spaceship, renderer checks, and reference images.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
@@ -218,7 +225,7 @@ cells and shrinks instances near `max_distance_m`. Set the distance to zero to d
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
-[Rover example](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
+[Rover regression fixture](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
 
 ## Recording and replaying input
 

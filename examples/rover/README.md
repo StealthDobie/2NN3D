@@ -1,8 +1,11 @@
-# Rover
+# Rover legacy regressions
 
-Follow the [build instructions](../../README.md#build-and-test), then launch the game from the repository root.
+Build this fixture to reproduce existing Rover checks. The public demo and new application
+checks use [Spaceship](../spaceship/README.md).
 
 ```sh
+cmake -S . -B build -DNN3D_TEST_LEGACY_ROVER=ON
+cmake --build build --target rover
 ./build/examples/rover/rover
 ```
 
@@ -74,8 +77,8 @@ Press **M** again to restore the original finish.
 Run Rover as above. For Chrome, build from the repository root with Emscripten.
 
 ```sh
-emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
-cmake --build build-web --parallel
+emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release -DNN3D_TEST_LEGACY_ROVER=ON
+cmake --build build-web --target rover --parallel
 python3 -m http.server 3000 --bind 127.0.0.1 --directory build-web/examples/rover
 ```
 
@@ -329,7 +332,7 @@ both appeared, compare the poses on either side of `fine + trim`, the first box 
 
 Both presets normally download every packaged mesh. To omit the finest mesh, build
 in a separate directory with `emcmake cmake -S . -B build-thin -DCMAKE_BUILD_TYPE=Release
--DNN3D_ROVER_THIN=ON` and `cmake --build build-thin --target rover`. This web package
+-DNN3D_TEST_LEGACY_ROVER=ON -DNN3D_ROVER_THIN=ON` and `cmake --build build-thin --target rover`. This web package
 defaults to lean. Full still uses its own trim threshold but starts at trim (`cap=1`).
 Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
 then check actual transfer bytes with the same server compression and cache disabled.

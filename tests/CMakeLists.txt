@@ -52,8 +52,17 @@ endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
 
-# The example's data reader also runs without SDL or a GPU.
 if(NN3D_BUILD_EXAMPLES)
+    set(spaceship_source "${PROJECT_SOURCE_DIR}/examples/spaceship")
+    add_executable(spaceship_pilot_test spaceship/test_pilot.c "${spaceship_source}/pilot.c")
+    target_include_directories(spaceship_pilot_test PRIVATE "${spaceship_source}")
+    target_link_libraries(spaceship_pilot_test PRIVATE nn3d_core)
+    target_compile_options(spaceship_pilot_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+    add_test(NAME spaceship_pilot_test COMMAND spaceship_pilot_test)
+endif()
+
+# Retain the old course and windsock checks in the explicit legacy profile.
+if(NN3D_TEST_LEGACY_ROVER)
     set(rover_source "${PROJECT_SOURCE_DIR}/examples/rover")
     add_executable(rover_course_test "${rover_source}/test_course.c" "${rover_source}/course.c")
     target_link_libraries(rover_course_test PRIVATE nn3d_core)

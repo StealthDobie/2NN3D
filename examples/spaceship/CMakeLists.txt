@@ -1,0 +1,10 @@
+add_executable(spaceship game.c course.c pilot.c)
+target_link_libraries(spaceship PRIVATE nn3d_main)
+target_compile_options(spaceship PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+
+if(EMSCRIPTEN)
+    set_target_properties(spaceship PROPERTIES SUFFIX ".html")
+elseif(NN3D_BUILD_TESTS)
+    add_test(NAME spaceship_render_test COMMAND spaceship --self-test)
+    set_tests_properties(spaceship_render_test PROPERTIES LABELS gpu TIMEOUT 30)
+endif()

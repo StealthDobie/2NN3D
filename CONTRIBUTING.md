@@ -5,10 +5,10 @@ For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 ## Contribution requirements
 
 - Use the [write-legible-c skill] for all C code, including headers and tests.
-- Implement every engine feature in the [Rover demo](examples/rover/README.md) so contributors
-  can run it and see the feature in action.
-- Test engine behaviour in the engine suite. Avoid duplicating those checks in the demo.
-  Add a demo test only when it is essential to verify behaviour specific to the application.
+- Demonstrate new engine features and add new application coverage in
+  [Spaceship](examples/spaceship/README.md).
+- Test engine behaviour in the engine suite. Use the Spaceship tests for behaviour
+  specific to the application. The Rover regression profile covers the retired demo.
 
 [write-legible-c skill]: https://github.com/7etsuo/write-legible-c/blob/main/plugins/write-legible-c/skills/write-legible-c/SKILL.md
 
