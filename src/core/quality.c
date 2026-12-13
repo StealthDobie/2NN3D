@@ -6,7 +6,9 @@
 
 enum {
     QUALITY_SLOW_WINDOW = 32,
-    QUALITY_SLOW_FRAMES = 24,
+    QUALITY_MIN_WORK_SAMPLES = 8,
+    QUALITY_OVERLOAD_NUMERATOR = 3,
+    QUALITY_OVERLOAD_DENOMINATOR = 4,
     QUALITY_FAST_FRAMES = 120,
     QUALITY_SETTLE_FRAMES = 24,
     QUALITY_HEADROOM_DIVISOR = 4,
@@ -94,13 +96,17 @@ static quality_level_t quality_choose(quality_t *quality)
 quality_level_t quality_sample_frame(quality_t *quality, quality_frame_t frame)
 {
     assert(quality != NULL);
-    if (frame.cadence_ns > QUALITY_BUDGET_60_NS * QUALITY_CADENCE_GAP_FRAMES) {
-        quality_interrupt(quality);
-        return quality->level;
-    }
     uint64_t elapsed = frame.cpu_ns;
     if (frame.gpu_fresh && frame.gpu_ns > elapsed)
         elapsed = frame.gpu_ns;
+    /* A long interval with short work is a discontinuity. Keep evidence of genuinely slow work. */
+    if (frame.cadence_ns > QUALITY_BUDGET_60_NS * QUALITY_CADENCE_GAP_FRAMES &&
+        elapsed <= QUALITY_BUDGET_60_NS) {
+        /* Pending GPU work cannot distinguish overload from a presentation gap. */
+        if (!frame.gpu_supported || frame.gpu_fresh)
+            quality_interrupt(quality);
+        return quality->level;
+    }
     /* Pending queries add no new evidence of GPU headroom. CPU overload still counts. */
     if (frame.gpu_supported && !frame.gpu_fresh && elapsed <= quality->budget_ns)
         elapsed = 0;
@@ -147,7 +153,9 @@ static size_t quality_slow_count(uint32_t history)
 
 static bool quality_overloaded(const quality_t *quality)
 {
-    return quality_slow_count(quality->slow_history) >= QUALITY_SLOW_FRAMES;
+    return quality->work_count >= QUALITY_MIN_WORK_SAMPLES &&
+           quality_slow_count(quality->slow_history) * QUALITY_OVERLOAD_DENOMINATOR >=
+               quality->work_count * QUALITY_OVERLOAD_NUMERATOR;
 }
 
 static bool quality_cadence_missed(quality_t *quality, uint64_t cadence_ns)
