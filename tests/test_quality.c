@@ -18,6 +18,9 @@ static void test_quality_cadence(void);
 /* Verify cadence fallback with sparse GPU observations and very slow frames. */
 static void test_quality_sparse_cadence(void);
 
+/* Preserve real workload across pending GPU queries on long frames. */
+static void test_quality_delayed_long_gpu(void);
+
 void test_quality_run(void)
 {
     test_quality_budget(QUALITY_BUDGET_120_NS);
@@ -25,6 +28,7 @@ void test_quality_run(void)
     test_quality_gpu();
     test_quality_cadence();
     test_quality_sparse_cadence();
+    test_quality_delayed_long_gpu();
     quality_t quality = {0};
     quality_init(&quality, 0);
     test_check(test_quality_feed(&quality, 400, UINT64_MAX) == QUALITY_HIGH,
@@ -193,4 +197,19 @@ static void test_quality_sparse_cadence(void)
         quality_sample_frame(&quality, frame);
     test_check(quality.budget_ns == QUALITY_BUDGET_60_NS && quality.level == QUALITY_LOW,
                "persistent long work falls back after trying the available tiers");
+}
+
+static void test_quality_delayed_long_gpu(void)
+{
+    quality_t quality = {0};
+    quality_init_auto120(&quality);
+    quality_frame_t frame = (quality_frame_t){
+        .cadence_ns = 112000000, .cpu_ns = 1000000, .gpu_ns = 110000000, .gpu_supported = true
+    };
+    for (size_t i = 0; i < 96; i++) {
+        frame.gpu_fresh = i % 2 == 0;
+        quality_sample_frame(&quality, frame);
+    }
+    test_check(quality.budget_ns == QUALITY_BUDGET_120_NS && quality.level == QUALITY_BALANCED,
+               "pending results preserve measured long GPU workload evidence");
 }

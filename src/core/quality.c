@@ -102,7 +102,9 @@ quality_level_t quality_sample_frame(quality_t *quality, quality_frame_t frame)
     /* A long interval with short work is a discontinuity. Keep evidence of genuinely slow work. */
     if (frame.cadence_ns > QUALITY_BUDGET_60_NS * QUALITY_CADENCE_GAP_FRAMES &&
         elapsed <= QUALITY_BUDGET_60_NS) {
-        quality_interrupt(quality);
+        /* Pending GPU work cannot distinguish overload from a presentation gap. */
+        if (!frame.gpu_supported || frame.gpu_fresh)
+            quality_interrupt(quality);
         return quality->level;
     }
     /* Pending queries add no new evidence of GPU headroom. CPU overload still counts. */
