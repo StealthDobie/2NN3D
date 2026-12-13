@@ -31,8 +31,8 @@ caps the run at 60 FPS. Compare matching presets, resolutions, devices and pacin
 
 ## Neon Chrome callback observation
 
-With a built Neon web folder, Python Playwright and Google Chrome, run the observer
-and leave Chrome visible for all three captures.
+Build the web target with `-DNN3D_ROVER_SPLIT_ASSETS=ON`. Run the observer with
+Python Playwright and Google Chrome. Keep Chrome visible for all three captures.
 
 ```sh
 python3 examples/rover/tools/observe_neon.py build-web/examples/rover > neon-callbacks.json

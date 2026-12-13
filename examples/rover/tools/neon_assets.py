@@ -28,12 +28,12 @@ PALETTE = {
 # Visible wall centers and full dimensions in metres.
 TERMINAL_WALL = (0, 4.1, -29, 24, 6.4, .75)
 ARRIVAL_WALL = (0, 2.27, 30.80, 24, 2.8, .72)
-SIDE_WALLS = tuple((side * 11.7, 2.27, .9, .6, 2.8, 60.3) for side in (-1, 1))
+SIDE_WALLS = tuple((side * 4.53, 2.27, .9, .16, 2.8, 60.3) for side in (-1, 1))
 
 
 # The hero mesh reaches 1.043 m radially in XZ across any heading. The shared
 # sphere reaches .55 m. Allow for the gate trim and a small collision tolerance.
-WALL_CONTACT_MARGIN = .60
+WALL_CONTACT_MARGIN = .64
 
 
 FACES = ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
@@ -331,10 +331,14 @@ def road(box):
     for x in range(-10, 11, 2):
         box(x, 2.49, 30.43, .64, .12, .025, "gold")
     for x, y, z, width, height, depth in SIDE_WALLS:
-        box(x, y, z, width, height, depth, "steel")
+        # Low curb rail with an open upper safety fence so the storefronts stay visible.
+        box(x, 1.32, z, width, .64, depth, "steel")
+        for wire_y in (2.09, 2.64, 3.17, 3.67):
+            box(x, wire_y, z, .055, .055, depth, "black")
         face = math.copysign(abs(x) - width / 2, x)
         for marker_z in range(-26, 30, 5):
-            box(face, 2.49, marker_z, .035, .12, .64, "gold")
+            box(x, y, marker_z, width, height, .16, "steel")
+            box(face, 1.42, marker_z, .035, .12, .64, "gold")
     for side in (-1, 1):
         box(side*5.53, 1.04, 0, 1.94, .12, 58, "stone")
         box(side*4.53, 1.041, 0, .13, .134, 58, "steel")
@@ -385,7 +389,7 @@ def main():
     contacts = (wall_contact(TERMINAL_WALL, 0, 1), wall_contact(ARRIVAL_WALL, 0, -1),
                 wall_contact(SIDE_WALLS[0], 1, 0), wall_contact(SIDE_WALLS[1], -1, 0))
     walls = ["wall " + " ".join(f"{value:g}" for value in wall) for wall in contacts]
-    lines = ["player 0 25 0 0 0 1", "crate 6 -5 1 1 0 0 0 1", "",
+    lines = ["player 0 25 0 0 0 1", "crate 2.4 -5 1 1 0 0 0 1", "",
              "# Wall contacts derived from the generated models with hero body clearance.",
              *walls, "", *bindings]
     (OUT / "course.txt").write_text("\n".join(lines) + "\n", encoding="ascii")

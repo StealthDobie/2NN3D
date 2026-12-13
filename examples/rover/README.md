@@ -238,6 +238,7 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | `player` | X, Z in metres, then rotation quaternion X Y Z W |
 | `rock`, `crate`, `push-crate` | X, Z, positive scale, dynamic flag (0 or 1), then quaternion |
 | `step` | X, Z, width and height in metres for a stationary square platform |
+| `wall` | Centre X, Y, Z and full width, height and depth in metres for a stationary collider |
 | `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x` or `mouse-y` |
 | `edge` | Action and physical key name, for example `edge jump space` |
 
@@ -394,7 +395,7 @@ and rain. Set `--quality=auto60` or `?quality=auto60` to select the 60 FPS budge
 
 [The JSON manifest](assets/neon/world.json) places four architecture and road assets.
 The coupe uses the existing player physics. The amber gate marks the terminal
-turnaround, and static barriers contain the lane.
+turnaround. Curbside guardrails keep the car clear of the storefronts.
 
 The wet road uses a repeating colour scan, a normal map, and a packed roughness and
 occlusion map. Local lamps light the road and the coupe. Material reflections use a
