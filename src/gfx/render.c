@@ -10,6 +10,8 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "render_day.h"
+#include "render_instances.h"
 #include "render_metrics.h"
 #include "render_post.h"
 #include "render_shadow.h"
@@ -49,11 +51,6 @@ typedef enum {
     RENDER_AXIS_Y = 1,
     RENDER_AXIS_Z = 2
 } render_axis_t;
-
-typedef struct {
-    float rays[MAT_NORMAL_FLOATS];
-    vec3_t eye; /* Shared by material highlights and height fog. */
-} render_day_view_t;
 
 static const float RENDER_TAU = 6.28318530718f;
 
@@ -199,21 +196,17 @@ static bool render_is_scalable(vec3_t color, double intensity);
 /* Derive light in a private pass. Reject unrepresentable radiance before any GL call. */
 static render_status_t render_day_environment(render_pass_t *pass);
 
-/* Map fragment centres to world rays. Report a missing eye pose as RENDER_ERR_CAMERA. */
+/* Read the batch eye and optional daylight rays. A missing pose returns RENDER_ERR_CAMERA. */
 static render_status_t render_day_view(render_day_view_t *out, const render_pass_t *pass,
                                        mat4_t projection);
 
-/* Uploads matching sky colours and rays for either analytic program. */
+/* Upload matching sky colours and rays to the active receiver or sky program. */
 static void render_day_bind(render_day_uniforms_t uniforms, const render_pass_t *pass,
                             const render_day_view_t *view);
 
 /* Fills the far plane without a sky mesh or texture. */
 static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
                            const render_day_view_t *view);
-
-/* Bind the active mesh program's shared lighting for all visible material groups. */
-static void render_bind_lighting(renderer_t *renderer, const render_pass_t *pass,
-                                 const render_day_view_t *day);
 
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
@@ -269,6 +262,8 @@ render_status_t render_init(renderer_t *renderer)
     }
     render_cache(renderer);
     status = render_make_lines(renderer);
+    if (status == RENDER_OK)
+        status = render_instances_init(&renderer->instances);
     if (status != RENDER_OK) {
         render_deinit(renderer);
         return status;
@@ -333,6 +328,7 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
+    render_instances_deinit(&renderer->instances);
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
     shader_deinit(&renderer->cutout_shadow);
@@ -372,7 +368,7 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     render_day_view_t day = {0};
-    if (pass->daylight != NULL)
+    if (pass->daylight != NULL || pass->batch_count)
         RENDER_TRY(render_day_view(&day, pass, projection));
     else
         day.eye = render_eye(view);
@@ -395,6 +391,8 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     else if (pass->sky != NULL)
         render_sky(renderer, pass, view, projection);
     mat4_t view_proj = mat_mul(projection, view);
+    if (pass->batch_count)
+        render_instances_draw(renderer, pass, view_proj, &day);
     render_scene(renderer, pass, view_proj, &day);
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
@@ -486,39 +484,41 @@ static render_day_uniforms_t render_day_cache(shader_t shader)
     };
 }
 
+render_lighting_t render_cache_lighting(shader_t shader)
+{
+    assert(shader.program);
+    return (render_lighting_t){
+        .sky = render_day_cache(shader),
+        .day = shader_uniform(shader, "u_day"),
+        .eye = shader_uniform(shader, "u_eye"),
+        .ground = shader_uniform(shader, "u_ground"),
+        .falloff = shader_uniform(shader, "u_falloff"),
+        .light = shader_uniform(shader, "u_light_dir"),
+        .sun = shader_uniform(shader, "u_sun"),
+        .ambient = shader_uniform(shader, "u_ambient"),
+        .fog_color = shader_uniform(shader, "u_fog_color")
+    };
+}
+
 static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->mesh.program && renderer->sky.program);
     assert(renderer->line.program && renderer->cutout_shadow.program);
     render_cache_skin(renderer);
     render_cache_material(renderer);
-    renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
-    renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
-    renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
-    renderer->mesh_shadow_splits = shader_uniform(renderer->mesh, "u_shadow_splits");
-    renderer->mesh_shadow_layers = shader_uniform(renderer->mesh, "u_shadow_layers");
-    renderer->mesh_shadow_debug = shader_uniform(renderer->mesh, "u_shadow_debug");
-    renderer->mesh_shadow_transform = shader_uniform(renderer->mesh, "u_shadow_transform[0]");
-    renderer->mesh_shadow_bias = shader_uniform(renderer->mesh, "u_shadow_bias");
-    renderer->mesh_shadow_filtered = shader_uniform(renderer->mesh, "u_shadow_filtered");
+    renderer->mesh_cutoff = shader_uniform(renderer->mesh, "u_cutoff");
+    renderer->mesh_opacity = shader_uniform(renderer->mesh, "u_opacity");
+    render_shadow_cache(&renderer->mesh_shadow, renderer->mesh);
     renderer->day_sky = render_day_cache(renderer->day);
-    renderer->day_mesh = render_day_cache(renderer->mesh);
+    renderer->mesh_lighting = render_cache_lighting(renderer->mesh);
     renderer->day_sun = shader_uniform(renderer->day, "u_sun");
     renderer->day_light = shader_uniform(renderer->day, "u_light_dir");
-    renderer->mesh_day = shader_uniform(renderer->mesh, "u_day");
-    renderer->mesh_eye = shader_uniform(renderer->mesh, "u_eye");
-    renderer->mesh_falloff = shader_uniform(renderer->mesh, "u_falloff");
-    renderer->mesh_ground = shader_uniform(renderer->mesh, "u_ground");
     renderer->mesh_mvp = shader_uniform(renderer->mesh, "u_mvp");
     renderer->mesh_normal = shader_uniform(renderer->mesh, "u_normal");
-    renderer->mesh_light = shader_uniform(renderer->mesh, "u_light_dir");
     renderer->mesh_tint = shader_uniform(renderer->mesh, "u_tint");
     renderer->mesh_albedo = shader_uniform(renderer->mesh, "u_albedo");
-    renderer->mesh_fog_color = shader_uniform(renderer->mesh, "u_fog_color");
     renderer->mesh_fog_density = shader_uniform(renderer->mesh, "u_fog_density");
-    renderer->mesh_sun = shader_uniform(renderer->mesh, "u_sun");
     renderer->sky_intensity = shader_uniform(renderer->sky, "u_sky_intensity");
-    renderer->mesh_ambient = shader_uniform(renderer->mesh, "u_ambient");
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
@@ -609,7 +609,7 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
-    return RENDER_OK;
+    return render_instances_validate(pass);
 }
 
 static bool render_is_chain_valid(const render_pass_t *pass)
@@ -746,6 +746,10 @@ static render_status_t render_day_view(render_day_view_t *out, const render_pass
     scene_status_t status = scene_world(pass->scene, &camera, binding->node.slot);
     if (status != SCENE_OK)
         return RENDER_ERR_CAMERA;
+    if (!pass->daylight) {
+        out->eye = mat_translation(camera);
+        return RENDER_OK;
+    }
     vec3_t x = vec_scale(mat_right(camera), 1 / projection.m[0]);
     vec3_t y = vec_scale(mat_up_axis(camera), 1 / projection.m[MAT_ORDER + 1]);
     vec3_t origin = vec_sub(mat_forward(camera), vec_add(x, y));
@@ -786,25 +790,23 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     glDepthMask(GL_TRUE);
 }
 
-static void render_bind_lighting(renderer_t *renderer, const render_pass_t *pass,
-                                 const render_day_view_t *day)
+void render_bind_lighting(const render_lighting_t *light, const render_pass_t *pass,
+                          const render_day_view_t *day)
 {
-    assert(renderer && pass && day);
-    render_shadow_bind(renderer, pass->env.shadow);
-    render_vec3(renderer->mesh_eye, day->eye);
-    render_vec3(renderer->mesh_sky_ambient, pass->env.sky_ambient);
-    glUniform1i(renderer->mesh_day, pass->daylight != NULL);
+    assert(light && pass && day);
+    glUniform1i(light->day, pass->daylight != NULL);
+    render_vec3(light->eye, day->eye);
     if (pass->daylight != NULL) {
         const daylight_t *sample = pass->daylight;
         const daylight_colors_t *colors = &sample->colors;
-        render_day_bind(renderer->day_mesh, pass, day);
-        render_scalar(renderer->mesh_falloff, colors->falloff_per_m);
-        render_vec3(renderer->mesh_ground, vec_scale(colors->ground, pass->env.sky_intensity));
+        render_day_bind(light->sky, pass, day);
+        render_scalar(light->falloff, colors->falloff_per_m);
+        render_vec3(light->ground, vec_scale(colors->ground, pass->env.sky_intensity));
     }
-    render_vec3(renderer->mesh_light, pass->env.light_dir);
-    render_vec3(renderer->mesh_fog_color, pass->env.fog_color);
-    render_scalar(renderer->mesh_ambient, pass->env.ambient);
-    render_vec3(renderer->mesh_sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
+    render_vec3(light->light, pass->env.light_dir);
+    render_vec3(light->fog_color, pass->env.fog_color);
+    render_scalar(light->ambient, pass->env.ambient);
+    render_vec3(light->sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
 }
 
 static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
@@ -814,7 +816,9 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     const scene_t *scene = pass->scene;
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
     render_bind_program(renderer, renderer->mesh);
-    render_bind_lighting(renderer, pass, day);
+    render_shadow_bind(renderer, &renderer->mesh_shadow, pass->env.shadow);
+    render_bind_lighting(&renderer->mesh_lighting, pass, day);
+    render_vec3(renderer->mesh_sky_ambient, pass->env.sky_ambient);
     render_sampler(renderer->mesh_albedo, RENDER_UNIT_ALBEDO);
     /* WebGL checks every sampler. Start on a live unit once per pass. Each map
      * bound below stays live across subsequent draws, even when unused. */
@@ -991,7 +995,7 @@ static void render_node(renderer_t *renderer, const render_pass_t *pass, mat4_t 
     render_bind_skin(renderer->mesh_skinned, renderer->mesh_skin, skin);
     render_mat4(renderer->mesh_mvp, mvp);
     if (pass->env.shadow.strength > 0)
-        render_mat4(renderer->mesh_shadow_clip, mat_mul(renderer->shadow_clip, node->world));
+        render_mat4(renderer->mesh_shadow.clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(renderer->mesh_normal, normal);
     render_apply_material(renderer, &node->material);
 }
