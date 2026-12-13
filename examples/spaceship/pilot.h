@@ -6,6 +6,9 @@
 
 enum { SPACESHIP_GATE_COUNT = 6, SPACESHIP_PILOT_HZ = 120 };
 #define SPACESHIP_GATE_RADIUS_M 9.0f
+#define SPACESHIP_EDGE_M 1800.0f
+#define SPACESHIP_LOW_M 8.0f
+#define SPACESHIP_HIGH_M 1250.0f
 
 typedef struct {
     vec3_t position;

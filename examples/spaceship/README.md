@@ -33,18 +33,25 @@ Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 | Boost | Shift | A |
 | Switch chase distance | C | X |
 | Reset the flight and gates | R | B |
+| Preview the next crosswind curve | F2 | |
+| Switch between filtered and nearest shadows | F3 | |
 
-The window title shows speed and checkpoint progress. Fly through the six gates in order.
+The HUD and window title show speed and checkpoint progress. Fly through the six gates in
+order. The tail follows airflow. Switching chase distance plays a short cue if an audio
+device is available. Run `spaceship --grayscale` for the monochrome view.
+
+The [route and camera cue](assets/README.md) ship beside the executable. The web build
+packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
 ## Test Spaceship
 
-The headless pilot test checks movement, steering, braking, gates, and reset. The native smoke
-test holds thrust for 24 frames and checks that the renderer draws the hull.
+Run all nine application checks from a native build with tests enabled. The five
+windowed checks use the same game entry point as interactive flight.
 
 ```sh
-cmake --build build --target spaceship spaceship_pilot_test
+cmake --build build
 ctest --test-dir build --output-on-failure -R '^spaceship_'
 ```
 
-The [test guide](../../tests/README.md#spaceship-application-checks) covers the signed-out check
-against the public demo.
+The [test guide](../../tests/README.md#spaceship-application-checks) describes each check
+and a separate signed-out test of the hosted demo.

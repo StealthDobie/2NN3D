@@ -8,7 +8,7 @@ For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 - Demonstrate new engine features and add new application coverage in
   [Spaceship](examples/spaceship/README.md).
 - Test engine behaviour in the engine suite. Use the Spaceship tests for behaviour
-  specific to the application. The Rover regression profile covers the retired demo.
+  specific to the application.
 
 [write-legible-c skill]: https://github.com/7etsuo/write-legible-c/blob/main/plugins/write-legible-c/skills/write-legible-c/SKILL.md
 

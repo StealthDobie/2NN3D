@@ -9,11 +9,10 @@ fixtures below are original [nn3d assets](https://github.com/StealthDobie/2NN3D/
 by the nn3d contributors under the [MIT licence](../../../LICENSE). The post and panel
 form a hierarchy with two nodes, two meshes, seven triangle primitives and four materials.
 
-Re-export with Blender 5.3.1 from the repository root, then copy the result into the game.
+Re-export with Blender 5.3.1 from the repository root.
 
 ```sh
 blender -b tests/assets/gltf/marker.blend --python-exit-code 1 --python tests/assets/gltf/export_marker.py
-python3 examples/rover/tools/gen_assets.py
 ```
 
 [make_fixtures.py](make_fixtures.py) generates three scenes.

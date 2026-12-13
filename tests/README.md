@@ -6,8 +6,31 @@
 
 Add new application-level checks in [tests/spaceship](spaceship). The
 [Spaceship example guide](../examples/spaceship/README.md) covers controls and build commands.
-`spaceship_pilot_test` runs without SDL under native CTest and Node. The native flight
-render test exercises the example through the public game entry point.
+Run `ctest --test-dir build --output-on-failure -R '^spaceship_'` after a full native build.
+
+| Check | What it verifies |
+| --- | --- |
+| `spaceship_pilot_test` | Flight controls, swept gate crossings and reset |
+| `spaceship_course_test` | Shipped route, invalid records, file limits and recovery |
+| `spaceship_windsock_test` | Connected bands, turn lag, lift, settling and gust curves |
+| `spaceship_render_test` | Thrust over 24 frames, visible hull and instruments |
+| `spaceship_self_test` | Landing-pad physics, steering, lift, camera, shadow filter, tail and reset |
+| `spaceship_grayscale_test` | Rendered monochrome flight with visible instruments |
+| `spaceship_multiplayer_test` | Two rendered pilots, seat change, prediction and loss recovery |
+| `spaceship_rewind_test` | Delayed correction, command replay and historical collision queries |
+| `spaceship_audio_test` | Loading and replaying the camera cue on the SDL dummy device |
+
+The first three run headlessly on desktop and under Node. The next five require a display
+and carry the `gpu` label. The audio check only needs a native build. To run one windowed
+scenario directly, use the following commands in a native build with tests enabled.
+
+```sh
+./build/examples/spaceship/spaceship --self-test
+./build/examples/spaceship/spaceship --flight --self-test
+./build/examples/spaceship/spaceship --grayscale --self-test
+./build/examples/spaceship/spaceship --multiplayer --self-test
+./build/examples/spaceship/spaceship --rewind --self-test
+```
 
 Run the optional hosted demo smoke test with Python and Playwright Chromium.
 
@@ -17,13 +40,6 @@ python3 tests/spaceship/browser.py
 
 The hosted check runs in a fresh browser session. It verifies flight input and the fleet
 controls. It requires a network connection.
-
-### Legacy Rover coverage
-
-Configure with `-DNN3D_TEST_LEGACY_ROVER=ON` to include the existing course, windsock,
-renderer, multiplayer, rewind, and audio regressions. Native CI runs that profile
-alongside the Spaceship checks. To build the old browser fixture for an existing regression,
-configure its WebAssembly build with the same option and use `cmake --build build-web --target rover`.
 
 ## Engine graphics checks
 
@@ -93,14 +109,11 @@ depths produce identical pixels in either insertion order. At equal depth they f
 scene order even when texture names descend. An opaque quad hides the layer behind it.
 Both passes submit the same cutout triangle. A second quad receives light through
 its gap and a shadow under the solid board.
-See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
-for matching native and WebGL 2 frame samples.
 
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
 motion, repeatable captures, shadow reception and fully culled batches. Compare the
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
-the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
-in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
+the mean of 32 frames at 320 × 180 with a single final readback and no swap.
 An isolated quad checks wind displacement at the frustum edge, shrink distance, scale,
 yaw, face culling, alpha cutoff and lighting. The opaque version stays fixed in wind.
 An off-camera caster shadows that instance in the second cascade. The check also verifies
@@ -290,8 +303,8 @@ Each `STATE` line lists the latest acknowledged sequence and authoritative tick,
 by node slot, node generation, owner generation and Z position for each player. The two
 state payloads must match exactly. At 1 m/s² from rest the expected distances are
 1/3600 m and 3/3600 m, with 0.0000001 m tolerance. The clients consume snapshots directly.
-For prediction, reconciliation error and seeded packet loss, run
-[Rover's two-driver practice](../examples/rover/README.md#two-driver-practice).
+For prediction, reconciliation error and seeded packet loss, run the
+[Spaceship multiplayer check](#spaceship-application-checks).
 
 ## Run without the examples
 

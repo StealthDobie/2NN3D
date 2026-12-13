@@ -33,7 +33,7 @@ result to nearby players.
 - **Reconciliation.** [Player checkpoints](include/nn3d/control_replay.h) let a client replay
   one body and smooth the correction on a display graph. The server can query past collider
   poses in a bounded [physics history](include/nn3d/physics.h). See the
-  [Rover regression fixture](examples/rover/README.md#prediction-and-rewind).
+  [Spaceship rewind check](tests/spaceship/rewind.c).
 
 ## Requirements
 
@@ -72,6 +72,7 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 
 | Path | Contents |
 | --- | --- |
+| `examples/spaceship/` | Playable desktop and WebAssembly flight course |
 | `include/nn3d/` | Public headers, one per module |
 | `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, packet handling, replication, and prediction |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
@@ -196,7 +197,7 @@ influences together. The scene graph holds the object. The skeleton holds its jo
 4. For a crossfade, save the displayed pose with `anim_transition_begin` and call
    `anim_transition_step` towards the live target at fixed steps. Restart from the
    currently displayed pose to interrupt a transition.
-5. As in [the animated flag](examples/rover/pennant.c), blend the fixed poses with
+5. As in [the animation test](tests/test_animation.c), blend the fixed poses with
    `anim_blend` and the frame alpha. Call `anim_build_palette` once and supply one
    `render_skin_t` per primitive to the render pass. Both color and shadow passes use
    these matrices. Omitting the palette draws the original geometry.
@@ -225,7 +226,7 @@ cells and shrinks instances near `max_distance_m`. Set the distance to zero to d
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
-[Rover regression fixture](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
+[grass rendering test](tests/gpu/field.c) for an example.
 
 ## Recording and replaying input
 

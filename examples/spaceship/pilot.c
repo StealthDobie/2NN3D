@@ -4,9 +4,6 @@
 #include <math.h>
 
 static const float PILOT_TURN_RAD = 6.2831853f;
-static const float PILOT_EDGE_M = 1800;
-static const float PILOT_LOW_M = 8;
-static const float PILOT_HIGH_M = 1250;
 static const float PILOT_CRUISE_MPS = 44;
 static const float PILOT_BOOST_MPS = 100;
 static const float PILOT_REVERSE_MPS = 17;
@@ -242,17 +239,17 @@ static void pilot_cross_gate(spaceship_pilot_t *pilot, vec3_t from, const vec3_t
 static void pilot_rebound(spaceship_pilot_t *pilot)
 {
     assert(pilot);
-    if (fabsf(pilot->position.x) > PILOT_EDGE_M) {
-        pilot->position.x = copysignf(PILOT_EDGE_M, pilot->position.x);
+    if (fabsf(pilot->position.x) > SPACESHIP_EDGE_M) {
+        pilot->position.x = copysignf(SPACESHIP_EDGE_M, pilot->position.x);
         pilot->yaw_rad = -pilot->yaw_rad;
     }
-    if (fabsf(pilot->position.z) > PILOT_EDGE_M) {
-        pilot->position.z = copysignf(PILOT_EDGE_M, pilot->position.z);
+    if (fabsf(pilot->position.z) > SPACESHIP_EDGE_M) {
+        pilot->position.z = copysignf(SPACESHIP_EDGE_M, pilot->position.z);
         pilot->yaw_rad = PILOT_TURN_RAD / 2 - pilot->yaw_rad;
     }
-    if (pilot->position.y < PILOT_LOW_M || pilot->position.y > PILOT_HIGH_M) {
-        float direction = pilot->position.y < PILOT_LOW_M ? 1 : -1;
-        pilot->position.y = vec_clampf(pilot->position.y, PILOT_LOW_M, PILOT_HIGH_M);
+    if (pilot->position.y < SPACESHIP_LOW_M || pilot->position.y > SPACESHIP_HIGH_M) {
+        float direction = pilot->position.y < SPACESHIP_LOW_M ? 1 : -1;
+        pilot->position.y = vec_clampf(pilot->position.y, SPACESHIP_LOW_M, SPACESHIP_HIGH_M);
         if (direction * pilot->speed_mps * pilot->pitch_rad < 0)
             pilot->pitch_rad = -pilot->pitch_rad;
         if (direction * pilot->vertical_mps < 0)

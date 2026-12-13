@@ -31,12 +31,12 @@ jobs:
           persist-credentials: false
       - name: Build and test the headless configuration
         run: |
-          cmake -S . -B build-headless -DNN3D_HEADLESS=ON -DNN3D_TEST_LEGACY_ROVER=ON
+          cmake -S . -B build-headless -DNN3D_HEADLESS=ON
           cmake --build build-headless --parallel
           ctest --test-dir build-headless --output-on-failure
       - name: Compile the engine and Spaceship
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN3D_TEST_LEGACY_ROVER=ON
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
       - name: Test with an X11 display
         id: display
