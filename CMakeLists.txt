@@ -83,6 +83,7 @@ add_library(nn3d_core STATIC
     src/core/gltf_clip.c
     src/core/gltf_frame.c
     src/core/gltf_image.c
+    src/core/mesh_tangent.c
     src/core/terrain.c
     src/core/physics_ray.c
     src/core/physics.c

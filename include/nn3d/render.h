@@ -69,6 +69,7 @@ typedef struct {
     render_tone_t tone;
     vec3_t line_color;
     shadow_cfg_t shadow;
+    vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
 } render_env_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -141,8 +142,9 @@ typedef struct {
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
-    /* Borrowed. Replaces the clear sky or cubemap, sun, ambient and fog colour. Set
-     * env.sky_intensity to one for neutral sky and hemisphere lighting. */
+    /* Borrowed. Replaces the clear sky or cubemap, sun and fog colour. Its hemisphere
+     * replaces both env.ambient and env.sky_ambient. Set env.sky_intensity to one for
+     * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
     /* Borrowed for this draw. Each node may appear at most once. Omit a palette
      * to draw the mesh in bind pose. */
@@ -238,6 +240,19 @@ typedef struct {
     int32_t mesh_shadow_bias;
     int32_t mesh_shadow_filtered;
     int32_t mesh_mvp;
+    int32_t mesh_model;
+    int32_t mesh_sky_ambient;
+    int32_t mesh_ggx;
+    int32_t mesh_metallic;
+    int32_t mesh_roughness;
+    int32_t mesh_emissive;
+    int32_t mesh_emissive_map;
+    int32_t mesh_has_emissive;
+    int32_t mesh_normal_map;
+    int32_t mesh_has_normal;
+    int32_t mesh_normal_scale;
+    int32_t mesh_packed_map;
+    int32_t mesh_has_packed;
     int32_t mesh_normal;
     int32_t mesh_light;
     int32_t mesh_tint;

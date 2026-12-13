@@ -47,10 +47,15 @@ typedef enum {
     SCENE_BLENDED
 } scene_blend_t;
 
-/* Opaque ignores texture alpha. Cutouts discard alpha below cutoff in both passes.
+/* Albedo is the sRGB texture decoded to linear RGB times tint. Zero fog density disables fog.
+ * New nodes start with scene_material_default(). Tint-only initializers keep Lambert shading.
+ * Enable ggx to use the additional factors and borrowed maps. Use TEXTURE_LINEAR on normal
+ * and metallic-roughness maps, TEXTURE_SRGB on emissive colour. An empty handle means no map.
+ *
+ * Opaque ignores texture alpha. Cutouts discard alpha below cutoff in both passes.
  * Blended surfaces multiply straight texture alpha by opacity, receive shadows but never
  * cast them. The shader premultiplies the final colour for ONE, ONE_MINUS_SRC_ALPHA.
- * Zero fog density disables fog. Set opacity explicitly for a blended surface. */
+ * Set opacity explicitly for a blended surface. */
 typedef struct {
     vec3_t tint;
     float fog_per_m;
@@ -58,6 +63,15 @@ typedef struct {
     float cutoff;
     float opacity;
     bool no_shadow;
+    bool ggx;
+    float metallic; /* [0, 1], multiplied by the packed blue channel. */
+    float roughness; /* [0, 1] perceptual, multiplied by the packed green channel. */
+    texture_t metallic_roughness;
+    texture_t normal_map; /* Tangent space, +Y up. Flat RGB8 is (128, 128, 255). */
+    float normal_scale; /* Multiply tangent-space X and Y. Default 1, zero flattens. */
+    vec3_t emissive; /* Linear colour, independent of light and shadow. */
+    float emissive_strength;
+    texture_t emissive_map; /* Decoded RGB multiplies the emissive colour. */
 } scene_material_t;
 
 enum { SCENE_MAX_LODS = 4 };
@@ -168,8 +182,12 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
 
-/* Rejects negative or nonfinite fog density, unknown blend modes, or opacity and cutoff
- * outside the closed unit interval. */
+/* Opaque white, fully rough GGX dielectric with no data maps, emission or fog. */
+scene_material_t scene_material_default(void);
+
+/* Returns SCENE_ERR_ARG for unknown blend modes, opacity, cutoff, metallic or roughness
+ * outside [0, 1], negative or nonfinite colour, fog or emission, nonfinite normal scale,
+ * emission exceeding float range, or nonempty map handles without positive dimensions. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.

@@ -23,6 +23,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
+| M | Toggle a metallic finish on the rover |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
@@ -52,6 +53,12 @@ at the same exposure. The next two views return to neutral exposure with ACES an
 four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
 with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
 unavailable. The next press restores the original view.
+
+Press **M** to see the metal finish. Orbit the camera to catch highlights on the
+raised edges of the blue panels. A normal map shapes those edges. A packed map
+alternates polished and rough metal and keeps the yellow stripe painted. Three
+amber bars use an emissive map and stay lit in shadow. Press **M** again to
+restore the original finish.
 
 ## Movement practice
 

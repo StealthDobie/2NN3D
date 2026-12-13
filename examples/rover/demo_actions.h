@@ -20,6 +20,7 @@ typedef enum {
     DEMO_ACTION_OUTPUT = 17,
     DEMO_ACTION_BLOOM = 18,
     DEMO_ACTION_FILTER = 19,
+    DEMO_ACTION_MATERIAL = 20,
     /* Keep this binding distinct from the other pending Rover previews. */
     DEMO_ACTION_QUEUE = 23,
     DEMO_ACTION_DAYLIGHT = 24,
