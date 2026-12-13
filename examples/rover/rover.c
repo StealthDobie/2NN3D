@@ -10,7 +10,6 @@
 #include "nn3d/host.h"
 #include "nn3d/hud.h"
 #include "nn3d/path.h"
-#include "nn3d/settings.h"
 #include "rover.h"
 
 enum {
@@ -37,16 +36,7 @@ enum {
     ROVER_CONVOY_OFFSET_PX = 60, /* Both link rows end at y = 106. */
     ROVER_TITLE_BYTES = 128,
     ROVER_COUNTER_BYTES = 64,
-    ROVER_CLOCK_BYTES = 16,
-    ROVER_SETTINGS_BYTES = 4096,
-    ROVER_KEY_TEXT_BYTES = sizeof("A")
-};
-
-enum {
-    ROVER_FIELD_CAMERA = 0,
-    ROVER_FIELD_BIND_CAMERA,
-    ROVER_FIELD_BIND_RESET,
-    ROVER_SETTINGS_FIELDS
+    ROVER_CLOCK_BYTES = 16
 };
 
 /* Linear colours for a clear day, with warmer light near the horizon. */
@@ -90,8 +80,6 @@ static const float ROVER_LOOK_M = 8;
 static const float ROVER_IMPACT_MPS = 2.0f;
 static const float ROVER_IMPACT_NOTICE_S = 0.6f;
 static const char ROVER_ASSET_DIR[] = "assets";
-static const char ROVER_CHASE[] = "chase";
-static const char ROVER_FREE[] = "free";
 
 /* A pair of fixed lamps above the starting lane. Only sunlight casts shadows. */
 static const light_t ROVER_LIGHTS[] = {
@@ -145,15 +133,6 @@ typedef struct {
     char gate[ROVER_PROBE_BYTES];
     char ahead[ROVER_PROBE_BYTES];
 } rover_readout_t;
-
-typedef struct {
-    char mode[sizeof(ROVER_CHASE)];
-    char camera_key[ROVER_KEY_TEXT_BYTES];
-    char reset_key[ROVER_KEY_TEXT_BYTES];
-    settings_field_t fields[ROVER_SETTINGS_FIELDS];
-    input_key_t camera;
-    input_key_t reset;
-} rover_settings_t;
 
 /* Interpolate the presentation scene before checking chase camera clearance. */
 static rover_status_t rover_prepare_view(rover_t *rover);
@@ -236,33 +215,6 @@ static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse);
 
 /* Starts the engine objects and the demo. Fails with ROVER_ERR_BOOT. */
 static rover_status_t rover_boot(rover_t *rover, rover_options_t options);
-
-/* Restore preferences, preserving unreadable or newer stored values. */
-static rover_status_t rover_load_settings(rover_t *rover);
-
-/* Read and validate the current stored value without editing the game. */
-static rover_status_t rover_read_settings(rover_t *rover, rover_settings_t *values, size_t *bytes);
-
-/* Store the current preferences after a change in interactive play. */
-static rover_status_t rover_save_settings(rover_t *rover);
-
-/* Seed from the live camera and, in the browser, the supported pause-menu bindings. */
-static settings_schema_t rover_settings_schema(rover_t *rover, rover_settings_t *values);
-
-/* Decode a saved letter key. Return INPUT_KEY_NONE for invalid text. */
-static input_key_t rover_decode_key(const char *text);
-
-/* Encode a letter key and its terminator into the required buffer. */
-static void rover_encode_key(char text[ROVER_KEY_TEXT_BYTES], input_key_t key);
-
-/* A saved binding is one uppercase ASCII letter. */
-static bool rover_is_letter(const char *key);
-
-/* Only the two playable camera modes can be round-tripped. */
-static bool rover_is_camera_mode(const char *mode);
-
-/* Disable further file access after a failed read or write. Play can continue. */
-static void rover_disable_settings(rover_t *rover);
 
 /* Initializes input, scene, physics, timestep, and the renderer. */
 static rover_status_t rover_boot_engine(rover_t *rover);
@@ -393,12 +345,7 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
         ROVER_TRY(rover_pause_step(rover, &rebound, elapsed_s));
     if (!paused && !rover->pause.open)
         ROVER_TRY(rover_simulate(rover, elapsed_s));
-    bool changed = chase != demo_is_chasing(&rover->demo) ||
-                   (rebound && !host_storage_persistent());
-    if (rover->settings_path[0] && changed) {
-        if (rover_save_settings(rover) != ROVER_OK)
-            rover_disable_settings(rover);
-    }
+    rover_update_settings(rover, chase, demo_is_chasing(&rover->demo), rebound);
     ROVER_TRY(rover_draw(rover, demo_shows_colliders(&rover->demo)));
     window_swap(rover->window);
     rover_retitle(rover);
@@ -926,160 +873,20 @@ static rover_status_t rover_boot(rover_t *rover, rover_options_t options)
     ROVER_TRY(rover_boot_engine(rover));
     ROVER_TRY(rover_boot_demo(rover, options.camera_motion));
     if (options.interactive) {
-        rover_status_t status = rover_load_settings(rover);
-        if (status == ROVER_ERR_SETTINGS)
-            rover_disable_settings(rover);
-        else if (status != ROVER_OK)
-            return status;
+        bool chase = demo_is_chasing(&rover->demo);
+        rover_status_t status = rover_load_settings(rover, &chase);
+        if (status == ROVER_OK) {
+            demo_status_t applied = demo_set_chase(&rover->demo, chase);
+            if (applied != DEMO_OK)
+                return rover_report(ROVER_ERR_BOOT, "restore camera", (int)applied);
+        } else {
+            fputs("rover: settings unavailable, changes apply to this session only\n", stderr);
+        }
     }
     rover->prev_ns = host_ticks_ns();
     rover->titled_chase = !demo_is_chasing(&rover->demo);
     rover_retitle(rover);
     return ROVER_OK;
-}
-
-static rover_status_t rover_load_settings(rover_t *rover)
-{
-    assert(rover && rover->settings_path[0] == 0);
-    char directory[PATH_BYTES] = {0};
-    if (host_user_path(directory, sizeof(directory), "nn3d", "rover") != HOST_OK)
-        return ROVER_ERR_SETTINGS;
-    if (path_join(rover->settings_path, PATH_BYTES, directory, "settings.txt") != PATH_OK)
-        return ROVER_ERR_SETTINGS;
-    rover_settings_t values = {0};
-    size_t bytes = 0;
-    ROVER_TRY(rover_read_settings(rover, &values, &bytes));
-    if (values.camera != INPUT_KEY_NONE) {
-        /* The live input map borrows these fields. No input has been polled yet. */
-        course_t *course = &rover->demo.course;
-        input_key_t *camera = rover_pause_binding(course, DEMO_ACTION_TOGGLE);
-        input_key_t *reset = rover_pause_binding(course, DEMO_ACTION_RESET);
-        assert(camera && reset && camera != reset);
-        *camera = values.camera;
-        *reset = values.reset;
-    }
-    demo_status_t applied = demo_set_chase(&rover->demo, strcmp(values.mode, ROVER_CHASE) == 0);
-    if (applied != DEMO_OK)
-        return rover_report(ROVER_ERR_BOOT, "restore camera", (int)applied);
-    rover->settings_persistent = host_storage_persistent() || bytes > 0;
-    return ROVER_OK;
-}
-
-static rover_status_t rover_read_settings(rover_t *rover, rover_settings_t *values, size_t *bytes)
-{
-    assert(rover && rover->settings_path[0] && values && bytes);
-    char text[ROVER_SETTINGS_BYTES] = {0};
-    if (host_read_preferences(text, bytes, sizeof(text), rover->settings_path) != HOST_OK)
-        return ROVER_ERR_SETTINGS;
-    settings_schema_t schema = rover_settings_schema(rover, values);
-    size_t line = 0;
-    settings_status_t status = settings_parse(schema, &line, text, *bytes);
-    if (status != SETTINGS_OK) {
-        fprintf(stderr, "rover: settings.txt line %zu (status %d)\n", line, (int)status);
-        return ROVER_ERR_SETTINGS;
-    }
-    if (!values->camera_key[0])
-        return ROVER_OK;
-    values->camera = rover_decode_key(values->camera_key);
-    values->reset = rover_decode_key(values->reset_key);
-    if (!rover_pause_keys_available(&rover->demo.course, values->camera, values->reset)) {
-        fputs("rover: settings.txt has conflicting or reserved bindings\n", stderr);
-        return ROVER_ERR_SETTINGS;
-    }
-    return ROVER_OK;
-}
-
-static rover_status_t rover_save_settings(rover_t *rover)
-{
-    assert(rover && rover->settings_path[0]);
-    if (!host_storage_persistent()) {
-        /* Another browser tab can replace the stored value while Rover is open. */
-        rover_settings_t current = {0};
-        size_t read = 0;
-        ROVER_TRY(rover_read_settings(rover, &current, &read));
-    }
-    rover_settings_t values = {0};
-    settings_schema_t schema = rover_settings_schema(rover, &values);
-    char text[ROVER_SETTINGS_BYTES] = {0};
-    size_t bytes = 0;
-    if (settings_format(schema, text, &bytes, sizeof(text)) != SETTINGS_OK)
-        return ROVER_ERR_SETTINGS;
-    if (host_write_preferences(rover->settings_path, text, bytes) != HOST_OK)
-        return ROVER_ERR_SETTINGS;
-    rover->settings_persistent = true;
-    return ROVER_OK;
-}
-
-static settings_schema_t rover_settings_schema(rover_t *rover, rover_settings_t *values)
-{
-    static const settings_rule_t rules[ROVER_SETTINGS_FIELDS] = {
-        [ROVER_FIELD_CAMERA] = {.key = "camera", .is_valid = rover_is_camera_mode},
-        [ROVER_FIELD_BIND_CAMERA] = {.key = "bind.camera", .is_valid = rover_is_letter},
-        [ROVER_FIELD_BIND_RESET] = {.key = "bind.reset", .is_valid = rover_is_letter}
-    };
-    assert(rover && values);
-    const char *name = demo_is_chasing(&rover->demo) ? ROVER_CHASE : ROVER_FREE;
-    memcpy(values->mode, name, strlen(name) + 1);
-    values->fields[ROVER_FIELD_CAMERA] = (settings_field_t){
-        .rule = &rules[ROVER_FIELD_CAMERA], .value = values->mode, .capacity = sizeof(values->mode)
-    };
-    settings_schema_t schema = {.fields = values->fields, .count = 1};
-    if (host_storage_persistent())
-        return schema;
-    course_t *course = &rover->demo.course;
-    const input_key_t *camera = rover_pause_binding(course, DEMO_ACTION_TOGGLE);
-    const input_key_t *reset = rover_pause_binding(course, DEMO_ACTION_RESET);
-    if (!camera || !reset || *camera == *reset)
-        return schema;
-    rover_encode_key(values->camera_key, *camera);
-    rover_encode_key(values->reset_key, *reset);
-    values->fields[ROVER_FIELD_BIND_CAMERA] = (settings_field_t){
-        .rule = &rules[ROVER_FIELD_BIND_CAMERA],
-        .value = values->camera_key,
-        .capacity = sizeof(values->camera_key)
-    };
-    values->fields[ROVER_FIELD_BIND_RESET] = (settings_field_t){
-        .rule = &rules[ROVER_FIELD_BIND_RESET],
-        .value = values->reset_key,
-        .capacity = sizeof(values->reset_key)
-    };
-    schema.count = ROVER_SETTINGS_FIELDS;
-    return schema;
-}
-
-static input_key_t rover_decode_key(const char *text)
-{
-    assert(text);
-    if (text[0] < 'A' || text[0] > 'Z' || text[1])
-        return INPUT_KEY_NONE;
-    return (input_key_t)(INPUT_KEY_A + text[0] - 'A');
-}
-
-static void rover_encode_key(char text[ROVER_KEY_TEXT_BYTES], input_key_t key)
-{
-    assert(text);
-    assert(key >= INPUT_KEY_A && key <= INPUT_KEY_Z);
-    text[0] = (char)('A' + key - INPUT_KEY_A);
-    text[1] = 0;
-}
-
-static bool rover_is_letter(const char *key)
-{
-    return rover_decode_key(key) != INPUT_KEY_NONE;
-}
-
-static bool rover_is_camera_mode(const char *mode)
-{
-    assert(mode);
-    return strcmp(mode, ROVER_CHASE) == 0 || strcmp(mode, ROVER_FREE) == 0;
-}
-
-static void rover_disable_settings(rover_t *rover)
-{
-    assert(rover);
-    rover->settings_path[0] = 0;
-    rover->settings_persistent = false;
-    fprintf(stderr, "rover: settings unavailable, changes apply to this session only\n");
 }
 
 static rover_status_t rover_boot_engine(rover_t *rover)
@@ -1363,15 +1170,15 @@ static void rover_retitle(rover_t *rover)
     bool colliders = demo_shows_colliders(&rover->demo);
 
     if (chase == rover->titled_chase && colliders == rover->titled_colliders &&
-        rover->settings_persistent == rover->titled_persistent)
+        rover->preferences.persistent == rover->titled_persistent)
         return;
     int32_t bytes = snprintf(title, sizeof(title), "nn3d rover  %s  colliders %s  settings %s",
                              chase ? ROVER_CHASE : ROVER_FREE, colliders ? "on" : "off",
-                             rover->settings_persistent ? "persistent" : "session-only");
+                             rover->preferences.persistent ? "persistent" : "session-only");
     if (bytes < 0 || (size_t)bytes >= sizeof(title))
         return;
     window_set_title(rover->window, title);
     rover->titled_chase = chase;
     rover->titled_colliders = colliders;
-    rover->titled_persistent = rover->settings_persistent;
+    rover->titled_persistent = rover->preferences.persistent;
 }

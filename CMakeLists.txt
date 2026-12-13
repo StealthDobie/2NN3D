@@ -145,6 +145,7 @@ add_library(nn3d STATIC
     src/platform/audio.c
     src/platform/window.c
     src/platform/host.c
+    src/platform/preferences.c
     src/gfx/mesh_gpu.c
     src/gfx/gltf_gpu.c
     src/gfx/grass.c

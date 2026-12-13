@@ -329,6 +329,15 @@ python3 -m http.server 8000 --directory build-web/tests/gpu
 
 Open [the harness](http://localhost:8000/nn3d_gpu_test.html) in Chrome. The page and the developer console report each check and the final verdict. The golden comparison is advisory on WebGL unless you open the page with `?strict=1`. Record the browser result in a PR that changes rendering.
 
+## Headless preferences
+
+Run `ctest --test-dir build -R preferences --output-on-failure` without a window.
+`nn3d_preferences_test` uses an in-memory host to check round trips, fresh reads,
+unknown fields, version and concurrent changes, size limits and failed writes.
+With examples enabled, `rover_preferences_test` drives the actual pause menu with
+the shipped course to check reserved keys, swaps, save triggers and restore.
+Both run on native and WebAssembly builds.
+
 ## Browser preferences
 
 Build and [serve Rover](../examples/rover/README.md#browser) with examples enabled.
