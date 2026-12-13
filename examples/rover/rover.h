@@ -90,6 +90,7 @@ typedef struct {
     control_t control;
     renderer_t renderer;
     turf_t *turf; /* Lazy grass preview. */
+    render_post_t vignette;
     render_post_t grayscale; /* Built on demand by the game. */
     timestep_t timestep;
     demo_t demo;

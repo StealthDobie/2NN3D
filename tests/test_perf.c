@@ -1,5 +1,6 @@
 /* Exercises the frame recorder with synthetic timestamps. No platform clock is involved. */
 
+#include <assert.h>
 #include <float.h>
 #include <math.h>
 #include <string.h>
@@ -16,6 +17,7 @@ enum {
     TEST_PERF_INTERVAL_S = 3
 };
 static const double TEST_PERF_ERROR_SCALE = 1024.0;
+static const uint64_t TEST_PERF_LONG_FRAME_NS = UINT64_C(1000000000000000000);
 
 typedef struct {
     prediction_buffer_t server;
@@ -47,6 +49,13 @@ static void test_perf_scopes(void);
 /* Checks actual glyph geometry, including the missing GPU measurement and capacity rollback. */
 static void test_perf_overlay(void);
 
+/* Compare all seven rows when frame timings and prediction share the overlay. */
+static void test_perf_all_rows(const perf_summary_t *summary, const char *const *rows,
+                               size_t count);
+
+/* A later short row cannot turn an earlier overflow into a successful partial overlay. */
+static void test_perf_partial_overlay(void);
+
 /* Checks the optional prediction row across successive client and server samples. */
 static void test_perf_prediction(void);
 
@@ -74,6 +83,7 @@ void test_perf_run(void)
     test_perf_wrap();
     test_perf_scopes();
     test_perf_overlay();
+    test_perf_partial_overlay();
     test_perf_prediction();
 }
 
@@ -168,10 +178,75 @@ static void test_perf_overlay(void)
                             "CPU 3.00 MS  GPU 0.50 MS", "DRAWS 5  TRIS 49",
                             "INSTANCES 20736  CELLS 36" };
     test_perf_rows(&batch, timed, TEST_PERF_BASE_ROWS);
+    stats.latest.render.stages_requested = true;
+    perf_stage_t *stages = stats.latest.render.stages;
+    stages[PERF_BLOOM] = (perf_stage_t){.ns = TEST_MS, .available = true};
+    stages[PERF_OUTPUT] = (perf_stage_t){.ns = TEST_MS / 4, .available = true};
+    const char *groups[] = {timed[0], timed[1], timed[2], timed[3], timed[4],
+                            "BLOOM 1.00 OUT 0.25 FX N/A MS"};
+    batch.count = 0;
+    test_check(perf_build_overlay(&batch, &stats, style) == PERF_OK, "build stage overlay");
+    test_perf_rows(&batch, groups, TEST_PERF_SAMPLE_ROWS);
     batch.capacity = batch.count;
     batch.count = 1;
     test_check(perf_build_overlay(&batch, &stats, style) == PERF_ERR_CAPACITY && batch.count == 1,
                "overlay rolls back all rows");
+    test_perf_all_rows(&stats, groups, TEST_PERF_SAMPLE_ROWS);
+}
+
+static void test_perf_all_rows(const perf_summary_t *summary, const char *const *rows,
+                               size_t count)
+{
+    assert(summary != NULL && rows != NULL && count == TEST_PERF_SAMPLE_ROWS);
+    const char *all[TEST_PERF_SAMPLE_ROWS + 1] = {0};
+    for (size_t i = 0; i < count; ++i)
+        all[i] = rows[i];
+    all[count] = "CORR/S N/A MEAN ERR N/A REPEATS 1";
+    prediction_stats_t sample = {.has_server = true, .repeats = 1};
+    hud_text_style_t style = {.pixel_size = 1};
+    hud_batch_t batch = {.vertices = test_perf_vertices, .capacity = TEST_OVERLAY_VERTS};
+    perf_status_t status = perf_build_prediction_overlay(&batch, summary, &sample, style);
+    test_check(status == PERF_OK, "both optional rows fit");
+    test_perf_rows(&batch, all, count + 1);
+    char text[HUD_MAX_CHARS + 1] = {0};
+    const perf_render_t *draw = &summary->latest.render;
+    const char *expected = all[count - 1];
+    size_t length = strlen(expected);
+    status = perf_format_stages(NULL, 0, draw);
+    test_check(status == PERF_ERR_ARG, "reject a missing stage text buffer");
+    status = perf_format_stages(text, sizeof(text), NULL);
+    test_check(status == PERF_ERR_ARG, "reject missing stage measurements");
+    memset(text, '!', sizeof(text));
+    status = perf_format_stages(text, length, draw);
+    test_check(status == PERF_ERR_CAPACITY && text[0] == '!', "row needs a terminator");
+    status = perf_format_stages(text, length + 1, draw);
+    test_check(status == PERF_OK && memcmp(text, expected, length + 1) == 0,
+               "standalone stage row includes its terminator");
+}
+
+static void test_perf_partial_overlay(void)
+{
+    /* Size the batch for the short counts, including the final instance row. */
+    perf_summary_t stats = {
+        .mean_ns = 1, .p99_ns = TEST_PERF_LONG_FRAME_NS,
+        .latest = {
+            .total_ns = TEST_PERF_LONG_FRAME_NS, .render = {.draw_calls = 1, .triangles = 1}
+        }
+    };
+    hud_batch_t batch = {
+        .vertices = test_perf_vertices, .count = 1, .capacity = TEST_OVERLAY_VERTS
+    };
+    hud_text_style_t style = {.pixel_size = 1};
+    perf_status_t status = perf_build_overlay(&batch, &stats, style);
+    if (!test_check(status == PERF_OK, "measure the complete overlay"))
+        return;
+    batch.capacity = batch.count;
+    batch.count = 1;
+    /* The long triangle count fails, but the following row would still fit if retried. */
+    stats.latest.render.triangles = UINT64_MAX;
+    status = perf_build_overlay(&batch, &stats, style);
+    test_check(status == PERF_ERR_CAPACITY && batch.count == 1,
+               "first failed overlay row stops shorter later rows");
 }
 
 static void test_perf_prediction(void)

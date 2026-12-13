@@ -31,6 +31,9 @@ void render_count_instances(renderer_t *renderer, mesh_t mesh, size_t count);
  * Returns true if the caller must end it, including on an unsuccessful render. */
 bool render_timer_begin(renderer_t *renderer);
 
+/* One asynchronous query interval. Return the last completed result without waiting. */
+bool render_measure_begin(renderer_t *renderer, render_timer_t *timer, perf_stage_t *sample);
+
 /* Ends the interval started by render_timer_begin without waiting for its result. */
 void render_timer_end(render_timer_t *timer);
 

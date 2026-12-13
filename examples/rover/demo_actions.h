@@ -18,6 +18,7 @@ typedef enum {
     DEMO_ACTION_IMPACTS = 12,
     DEMO_ACTION_CASCADES = 16,
     DEMO_ACTION_OUTPUT = 17,
+    DEMO_ACTION_BLOOM = 18,
     /* Keep these bindings distinct from the other pending Rover previews. */
     DEMO_ACTION_GRASS = 22,
     DEMO_ACTION_QUEUE = 23,
