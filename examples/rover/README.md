@@ -20,8 +20,15 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
+| F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | R | Reset |
 | Esc | Quit |
+
+F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
+at the same exposure. The next two views return to neutral exposure with ACES and
+four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
+with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
+unavailable. The next press restores the original view.
 
 ## Movement practice
 

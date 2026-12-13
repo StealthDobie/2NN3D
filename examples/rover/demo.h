@@ -24,6 +24,26 @@ typedef enum {
     DEMO_ERR_CAMERA = -6
 } demo_status_t;
 
+/* F7 compares the two tone curves at the same exposure. */
+typedef enum {
+    DEMO_OUTPUT_NEUTRAL = 0,
+    DEMO_OUTPUT_DOUBLE,
+    DEMO_OUTPUT_ACES,
+    DEMO_OUTPUT_AGX,
+    DEMO_OUTPUT_BRIGHT,
+    DEMO_OUTPUT_RGBA8,
+    DEMO_OUTPUT_COUNT
+} demo_output_t;
+
+/* A NULL label hides the readout in the neutral view. Other labels have static storage. */
+typedef struct {
+    const char *label;
+    float exposure;
+    render_tone_t tone;
+    float light_scale;
+    bool force_rgba8;
+} demo_preset_t;
+
 /* Shadow coverage cycles independently of the F3 filter selection. */
 typedef enum {
     DEMO_SHADOW_FIXED = 0,
@@ -68,6 +88,7 @@ typedef struct {
     course_t course;
     terrain_t terrain;
     skybox_t sky;
+    render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;
     gltf_gpu_t *marker_gpu;
     mesh_t rover_mesh;
@@ -92,9 +113,13 @@ typedef struct {
     demo_shadow_mode_t shadow_mode;
     bool cascade_notice;
     float shadow_notice_s;
+    demo_output_t output;
 } demo_t;
 
-/* Returns the lighting with the selected shadows. NULL selects the defaults. */
+/* Look up one F7 mode. Unknown selectors use the neutral preset. */
+demo_preset_t demo_preset(demo_output_t output);
+
+/* Return the selected lighting, shadow and output settings, or the defaults for NULL. */
 render_env_t demo_env(const demo_t *demo);
 
 /* Loads assets and spawns the drive. Needs a current GL context.

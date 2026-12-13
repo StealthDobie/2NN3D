@@ -6,10 +6,13 @@
 #include <string.h>
 
 #include "demo.h"
+#include "nn3d/color.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
+
+enum { DEMO_STRIPE_COLORS = 2 };
 
 enum {
     DEMO_SWITCH_EVENT = 1,
@@ -54,8 +57,36 @@ static const vec3_t DEMO_MAST_TIP = { .x = -0.29f, .y = 1.14f, .z = 0.32f };
 static const float DEMO_ROOF_Y = 0.25f;
 static const float DEMO_MAST_WIDTH_M = 0.045f;
 static const float DEMO_HALF = 0.5f;
-static const vec3_t DEMO_STRIPES[WINDSOCK_BANDS] = {
-    { 3.8f, 0.85f, 0.18f }, { 3.1f, 3.2f, 3.4f }, { 3.8f, 0.85f, 0.18f }
+/* Display tints (3.8, .85, .18) and (3.1, 3.2, 3.4), decoded once with the sRGB
+ * power curve ((c + .055) / 1.055)^2.4 extended above one for material gains. */
+static const vec3_t DEMO_STRIPES[DEMO_STRIPE_COLORS] = {
+    {.x = 22.420878f, .y = 0.692071f, .z = 0.027212f},
+    {.x = 13.860936f, .y = 14.938826f, .z = 17.237307f}
+};
+/* Linear fog lifts dark blue faster. Keep the orange cloth saturated at chase distance. */
+static const float DEMO_CLOTH_FOG_PER_M = 0.0014f;
+
+/* The final pair isolates highlight clipping by changing only the scene target. */
+static const demo_preset_t DEMO_PRESETS[DEMO_OUTPUT_COUNT] = {
+    [DEMO_OUTPUT_NEUTRAL] = {
+        .label = NULL, .exposure = 1, .tone = RENDER_TONE_NONE, .light_scale = 1
+    },
+    [DEMO_OUTPUT_DOUBLE] = {
+        .label = "NONE - 2X", .exposure = 2, .tone = RENDER_TONE_NONE, .light_scale = 1
+    },
+    [DEMO_OUTPUT_ACES] = {
+        .label = "ACES - 2X", .exposure = 2, .tone = RENDER_TONE_ACES, .light_scale = 1
+    },
+    [DEMO_OUTPUT_AGX] = {
+        .label = "AGX - 2X", .exposure = 2, .tone = RENDER_TONE_AGX, .light_scale = 1
+    },
+    [DEMO_OUTPUT_BRIGHT] = {
+        .label = "AUTO LIGHT 4X", .exposure = 1, .tone = RENDER_TONE_ACES, .light_scale = 4
+    },
+    [DEMO_OUTPUT_RGBA8] = {
+        .label = "RGBA8 LIGHT 4X", .exposure = 1, .tone = RENDER_TONE_ACES, .light_scale = 4,
+        .force_rgba8 = true
+    }
 };
 
 static const camera_cfg_t DEMO_CAMERA = {
@@ -125,6 +156,7 @@ static const render_env_t DEMO_ENV = {
     .shadow = { .center = {0, 0, 8}, .radius_m = 32, .bias = 0.002f, .strength = 0.75f },
     .light_dir = { 0.35f, -1.0f, 0.20f }, /* Opposite sun in tools/gen_assets.py. */
     .ambient = 0.38f,
+    .sun_color = {.x = 1, .y = 1, .z = 1}, .sky_intensity = 1,
     .line_color = { 0.15f, 0.95f, 0.30f }
 };
 
@@ -166,6 +198,12 @@ static demo_status_t demo_reset_dust(demo_t *demo);
 
 /* Maps particle argument and capacity errors into the game status domain. */
 static demo_status_t demo_from_particle(particle_status_t status);
+
+/* Convert display-authored colours to the neutral lighting used by every preset. */
+static render_env_t demo_linear_env(void);
+
+/* Scale every light equally before applying the selected display settings. Pure. */
+static render_env_t demo_apply_preset(render_env_t env, demo_output_t output);
 
 /* Rejects a host with a NULL pointer. Fails with DEMO_ERR_ARG. */
 static demo_status_t demo_validate_host(demo_host_t host);
@@ -280,11 +318,18 @@ static demo_status_t demo_from_camera(camera_status_t status);
 /* Maps a control status onto a demo status. */
 static demo_status_t demo_from_control(control_status_t status);
 
+demo_preset_t demo_preset(demo_output_t output)
+{
+    if ((size_t)output >= DEMO_OUTPUT_COUNT)
+        return DEMO_PRESETS[DEMO_OUTPUT_NEUTRAL];
+    return DEMO_PRESETS[output];
+}
+
 render_env_t demo_env(const demo_t *demo)
 {
-    render_env_t env = DEMO_ENV;
     if (demo == NULL)
-        return env;
+        return demo_apply_preset(demo_linear_env(), DEMO_OUTPUT_NEUTRAL);
+    render_env_t env = demo->linear_env;
     env.shadow.filtered = demo->filtered_shadows;
     if (demo->shadow_mode != DEMO_SHADOW_FIXED) {
         env.shadow.cascades = DEMO_CASCADES;
@@ -293,7 +338,7 @@ render_env_t demo_env(const demo_t *demo)
         env.shadow.split_blend = DEMO_SPLIT_BLEND;
         env.shadow.debug_cascades = demo->shadow_mode == DEMO_SHADOW_TINT;
     }
-    return env;
+    return demo_apply_preset(env, demo->output);
 }
 
 demo_status_t demo_init(demo_t *demo, demo_host_t host)
@@ -303,6 +348,7 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     DEMO_TRY(demo_validate_host(host));
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
+    demo->linear_env = demo_linear_env();
 
     char path[PATH_BYTES] = {0};
     path_status_t joined = path_join(path, sizeof(path), host.asset_root, "course.txt");
@@ -452,6 +498,30 @@ bool demo_shows_colliders(const demo_t *demo)
     return demo->show_colliders;
 }
 
+static render_env_t demo_linear_env(void)
+{
+    render_env_t env = DEMO_ENV;
+    env.clear_color = color_linear_rgb(env.clear_color);
+    env.fog_color = color_linear_rgb(env.fog_color);
+    env.line_color = color_linear_rgb(env.line_color);
+    env.ambient = color_srgb_to_linear(env.ambient);
+    /* A white surface facing the sun should remain white under the neutral preset. */
+    env.sun_intensity = 1 - env.ambient;
+    return env;
+}
+
+static render_env_t demo_apply_preset(render_env_t env, demo_output_t output)
+{
+    demo_preset_t preset = demo_preset(output);
+    assert(preset.exposure > 0 && preset.light_scale > 0);
+    env.sun_intensity *= preset.light_scale;
+    env.ambient *= preset.light_scale;
+    env.sky_intensity *= preset.light_scale;
+    env.exposure = preset.exposure;
+    env.tone = preset.tone;
+    return env;
+}
+
 static demo_status_t demo_validate_host(demo_host_t host)
 {
     if (host.scene == NULL || host.physics == NULL || host.camera == NULL)
@@ -543,10 +613,12 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
 
 static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail)
 {
-    char path[PATH_BYTES];
+    assert(demo != NULL && texture != NULL && tail != NULL);
+    char path[PATH_BYTES] = {0};
 
     DEMO_TRY(demo_path(demo, path, tail));
-    if (texture_load_2d(texture, path) != TEXTURE_OK)
+    texture_status_t status = texture_load_2d(texture, path, TEXTURE_SRGB);
+    if (status != TEXTURE_OK)
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
     return DEMO_OK;
@@ -726,8 +798,9 @@ static demo_status_t demo_add_windsock(demo_t *demo)
     for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
         size_t node = NN_NONE;
         DEMO_TRY(demo_add_drawn(demo, &node, demo->player.node, look));
-        scene_material_t cloth = DEMO_OUTDOOR;
-        cloth.tint = DEMO_STRIPES[i];
+        scene_material_t cloth = {
+            .tint = DEMO_STRIPES[i % DEMO_STRIPE_COLORS], .fog_per_m = DEMO_CLOTH_FOG_PER_M
+        };
         DEMO_TRY(demo_from_scene(scene_set_material(scene, node, cloth)));
         DEMO_TRY(demo_from_scene(scene_capture_ref(scene, &demo->wind_nodes[i], node)));
     }
@@ -801,6 +874,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         DEMO_TRY(demo_switch_cue(demo));
         DEMO_TRY(demo_set_chase(demo, !demo->chase));
     }
+    if (input_is_pressed(in, DEMO_ACTION_OUTPUT))
+        demo->output = (demo_output_t)((demo->output + 1) % DEMO_OUTPUT_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
     bool filter = input_is_pressed(in, DEMO_ACTION_SHADOWS);
