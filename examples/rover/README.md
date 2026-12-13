@@ -204,7 +204,8 @@ Press **Escape** to cancel a key change, return to the previous page or resume p
   Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
   or gold. Click either half of the size row to decrease or increase it.
 
-These changes last until the game exits.
+Marker settings last until the game exits. See [Preferences](#preferences) for
+how Rover saves the camera mode and keyboard bindings.
 
 ## Browser
 
