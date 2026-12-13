@@ -12,6 +12,19 @@ For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 
 [write-legible-c skill]: https://github.com/7etsuo/write-legible-c/blob/main/plugins/write-legible-c/skills/write-legible-c/SKILL.md
 
+## How games are made
+
+nn3d has no editor, and it isn't heading towards one. A game is code plus text. Worlds, tuning,
+bindings and asset lists live in files such as JSON that a person or an agent can read, diff
+and change, and loaders turn them into the configuration structs the engine already takes.
+The work around a game is done from the command line too: scripts generate assets, and the
+results of checks can be read without a screen.
+
+So when a feature gives a game something to author, the natural shape is a text format with a
+loader and a headless check, not a panel. A loader that names the file, line and field it
+rejected lets the next person, or agent, fix the problem without a debugger. In-game menus and
+HUDs are part of a game; this is about how games are built.
+
 ## Submitting a change
 
 1. Find or open a [GitHub issue](https://github.com/StealthDobie/2NN3D/issues) for the change.
