@@ -6,13 +6,30 @@
 
 #include "demo.h"
 #include "nn3d/id.h"
+#include "nn3d/menu.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
 #include "nn3d/timestep.h"
 #include "nn3d/window.h"
 #include "turf.h"
 
-enum { ROVER_SIM_HZ = 60 };
+enum {
+    ROVER_SIM_HZ = 60,
+    ROVER_PAUSE_KEYS = 2,
+    ROVER_PAUSE_COMMANDS = 2, /* Resume and marker settings. */
+    ROVER_PAUSE_ROWS = ROVER_PAUSE_KEYS + ROVER_PAUSE_COMMANDS,
+    ROVER_PAUSE_GLYPHS = 9, /* CAMERA plus A-Z during capture. */
+    ROVER_PAUSE_VERTICES = ROVER_PAUSE_GLYPHS * HUD_GLYPH_VERTICES + HUD_RECT_VERTICES
+};
+
+enum {
+    ROVER_MARKER_SHOW,
+    ROVER_MARKER_SIZE,
+    ROVER_MARKER_TINT,
+    ROVER_MARKER_BACK,
+    ROVER_MARKER_ROWS
+};
+
 enum { ROVER_LOD_FINE = 0, ROVER_LOD_TRIM, ROVER_LOD_BOX };
 
 typedef enum {
@@ -32,6 +49,21 @@ typedef enum {
         if (rover_try_s_ != ROVER_OK)         \
             return rover_try_s_;              \
     } while (0)
+
+/* The menu borrows these rows and the active course's key fields while paused. */
+typedef struct {
+    menu_t menu;
+    menu_page_t page;
+    menu_item_t rows[ROVER_PAUSE_ROWS];
+    menu_page_t marker;
+    menu_item_t options[ROVER_MARKER_ROWS];
+    input_key_t *bindings[ROVER_PAUSE_KEYS];
+    vec3_t vertices[ROVER_PAUSE_ROWS * ROVER_PAUSE_VERTICES];
+    float pointer_x;
+    float pointer_y;
+    bool pointer;
+    bool open;
+} rover_pause_t;
 
 /* The playable program. window is owned. The engine objects live in this
  * struct and the demo borrows them, asset_root included. prev_ns is the
@@ -61,6 +93,7 @@ typedef struct {
     render_post_t grayscale; /* Built on demand by the game. */
     timestep_t timestep;
     demo_t demo;
+    rover_pause_t pause;
     char asset_root[PATH_BYTES];
     char settings_path[PATH_BYTES];
     uint64_t prev_ns;
@@ -107,6 +140,18 @@ rover_status_t rover_tick(rover_t *rover);
 /* Draws the scene to the back buffer without presenting it.
  * Fails with ROVER_ERR_ARG on NULL and ROVER_ERR_DRAW when it fails. */
 rover_status_t rover_draw(rover_t *rover, bool colliders);
+
+/* Pause the live Rover with Tab. Invalid arguments give ROVER_ERR_ARG.
+ * Menu errors give ROVER_ERR_STEP. The closing frame is consumed. */
+rover_status_t rover_pause_step(rover_t *rover, float elapsed_s);
+
+/* Paint the pause overlay for the live Rover. A NULL game gives ROVER_ERR_ARG.
+ * Overlay failures give ROVER_ERR_DRAW. */
+rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view);
+
+/* Paint solo driving prompts from the current presentation. A NULL game gives
+ * ROVER_ERR_ARG. Invalid scene state or a failed draw gives ROVER_ERR_DRAW. */
+rover_status_t rover_draw_prompt(rover_t *rover, hud_view_t view);
 
 /* Seconds since the previous frame. Updates the clock sample. */
 float rover_elapsed_s(rover_t *rover);
