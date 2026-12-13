@@ -4,6 +4,24 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
+display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
+intermediate colours while keeping the sky and the ground in front of the block within
+one code of bypass. FXAA must change some pixels, fewer than 10% of the image, and preserve
+the flat sky patch byte for byte. At the diagonal ridge its changes beyond dither must
+average one to three pixels per row. Tracing across the edge spreads them over four or more.
+The texture stays white at all filter settings, so the check reads the parameter back,
+including a request beyond the reported limit and a reset. Both accessors must preserve
+another texture's binding and reject cubemaps.
+
+The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
+reports supported counts separately for each colour and depth format. A request for two
+samples may be rounded up to four. A format with no shared count bypasses multisampling.
+Headless tests cover exact, rounded, disjoint and device-limited count lists.
+Switching between equivalent counts reuses the same framebuffer and renderbuffers.
+With MSAA off, a height-only resize must release the three multisample objects. The
+harness checks the saved names on the device after resizing and after teardown.
+
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
 The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
@@ -30,6 +48,14 @@ A scene target without floating point clips values above one before tone mapping
 Invalid light, gain or tone settings must fail before drawing. The harness also checks
 that invalid dimensions, short pixel buffers and unknown texture colour spaces fail
 before upload.
+
+The bloom check samples just outside a small quad at intensities 8 and 0.5. Both must
+produce a halo on a floating-point target. Zero strength and the RGBA8 fallback must
+match the unfiltered frame byte for byte. A timed half-size vignette tests the stage
+inputs and output scale. A uniform 17 × 9 field must remain within one code value
+at full bloom strength. At each resize the harness checks the recorded texture,
+framebuffer and renderbuffer names against the driver, accounting for name reuse.
+After teardown none may still be live.
 
 The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
 Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
@@ -173,6 +199,25 @@ cp build/tests/gpu/llvmpipe-new.ppm tests/gpu/assets/llvmpipe.ppm
 cmake --build build
 xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
 ```
+
+The daylight checks compare the noon horizon to fogged ground. Midnight must use fewer
+draws than noon and match the pixels and draw count with shadows disabled. With the sun
+off, the harness checks the horizon and a white block's top and side at full and quarter
+sky intensity. A black wall isolates fog opacity for horizontal, ascending and descending
+rays, which are compared to the CPU integral. The Mesa command also produces
+`noon-new.ppm` and `midnight-new.ppm`. Review both images, then stage them separately.
+Leave the shadowed-scene reference alone when adding only the two daylight references.
+
+```sh
+cp build/tests/gpu/noon-new.ppm tests/gpu/assets/noon.ppm
+cp build/tests/gpu/midnight-new.ppm tests/gpu/assets/midnight.ppm
+cmake -S . -B build
+cmake --build build
+xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
+```
+
+The desktop and web harnesses load all three references. A missing reference fails
+the run. Each comparison uses the same pixel budget and per-channel thresholds.
 
 A PR that changes a golden shows the before and after images and explains the visible change.
 

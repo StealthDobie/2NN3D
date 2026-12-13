@@ -55,10 +55,12 @@ static const course_name_t COURSE_AXES[] = {
 static const course_name_t COURSE_EDGES[] = {
     {"jump", DEMO_ACTION_JUMP}, {"toggle", DEMO_ACTION_TOGGLE}, {"reset", DEMO_ACTION_RESET},
     {"debug", DEMO_ACTION_DEBUG}, {"quit", DEMO_ACTION_QUIT}, {"gust", DEMO_ACTION_GUST},
+    {"daylight", DEMO_ACTION_DAYLIGHT},
     {"shadows", DEMO_ACTION_SHADOWS}, {"impacts", DEMO_ACTION_IMPACTS},
     {"rumble", DEMO_ACTION_RUMBLE}, {"stop-rumble", DEMO_ACTION_STOP_RUMBLE},
     {"sample", DEMO_ACTION_SAMPLE},
     {"cascades", DEMO_ACTION_CASCADES}, {"output", DEMO_ACTION_OUTPUT},
+    {"bloom", DEMO_ACTION_BLOOM}, {"filter", DEMO_ACTION_FILTER},
     {"queue", DEMO_ACTION_QUEUE}
 };
 static const course_name_t COURSE_SOURCES[] = {

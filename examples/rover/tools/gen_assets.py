@@ -312,6 +312,9 @@ edge impacts f4
 edge cascades f5
 edge cascades v
 edge output f7
+edge bloom f8
+edge filter f9
+edge daylight h
 edge quit escape
 """
 

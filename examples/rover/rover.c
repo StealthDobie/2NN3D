@@ -35,10 +35,32 @@ enum {
     ROVER_PROBES_HEIGHT_PX = 40,
     ROVER_CONVOY_OFFSET_PX = 60, /* Both link rows end at y = 106. */
     ROVER_TITLE_BYTES = 128,
+    ROVER_CLOCK_BYTES = 16,
     ROVER_QUEUE_BYTES = 64,
     ROVER_SETTINGS_BYTES = 4096
 };
 
+/* Linear colours for a clear day, with warmer light near the horizon. */
+static const daylight_key_t ROVER_SKY[] = {
+    {.hour = 0, .colors = {.zenith = {0.003f, 0.006f, 0.012f}, .horizon = {0.01f, 0.02f, 0.04f},
+                           .ground = {0.004f, 0.004f, 0.006f}, .falloff_per_m = 0.15f}},
+    {.hour = 6, .colors = {.zenith = {0.07f, 0.1f, 0.22f}, .horizon = {0.6f, 0.28f, 0.21f},
+                           .ground = {0.04f, 0.03f, 0.02f}, .sun = {1, 0.6f, 0.32f},
+                           .intensity = 1, .falloff_per_m = 0.12f}},
+    {.hour = 12, .colors = {.zenith = {0.18f, 0.36f, 0.78f}, .horizon = {0.65f, 0.8f, 0.94f},
+                            .ground = {0.09f, 0.08f, 0.07f}, .sun = {1, 0.95f, 0.9f},
+                            .intensity = 1.3f, .falloff_per_m = 0.08f}},
+    {.hour = 18, .colors = {.zenith = {0.1f, 0.08f, 0.18f}, .horizon = {0.85f, 0.25f, 0.1f},
+                            .ground = {0.045f, 0.025f, 0.02f}, .sun = {1, 0.4f, 0.15f},
+                            .intensity = 1, .falloff_per_m = 0.12f}}
+};
+
+static const daylight_cfg_t ROVER_DAY = {
+    .keys = ROVER_SKY, .count = sizeof(ROVER_SKY) / sizeof(ROVER_SKY[0]),
+    .sunrise_hour = 6, .tilt_rad = 0.5f
+};
+
+static const float ROVER_LABEL_STEP = 22.0f;
 static const float ROVER_FINE_PX = 100;
 static const float ROVER_TRIM_PX = 32;
 static const float ROVER_LEAN_PX = 60;
@@ -61,6 +83,29 @@ static const char ROVER_ASSET_DIR[] = "assets";
 static const char ROVER_CHASE[] = "chase";
 static const char ROVER_FREE[] = "free";
 
+static const float ROVER_BLOOM_STRENGTH = 0.18f;
+static const hud_rect_t ROVER_EFFECT_PANEL = {
+    .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
+    .width = ROVER_PANEL_WIDTH_PX, .height = ROVER_PANEL_HEIGHT_PX
+};
+static const hud_rect_t ROVER_TIMING_PANEL = {
+    .x = ROVER_PANEL_MARGIN_PX, .width = 384, .height = 22
+};
+static const hud_text_style_t ROVER_TIMING_ROW = {
+    .x = ROVER_PROBE_X_PX, .y = 6, .pixel_size = ROVER_PROBE_SCALE,
+    .color = {.x = 1, .y = 1, .z = 1}
+};
+static const char ROVER_VIGNETTE[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_scene;\n"
+    "uniform vec2 u_resolution;\n"
+    "out vec4 f_color;\n"
+    "void main() {\n"
+    "    vec2 p = (v_uv - 0.5) * u_resolution / u_resolution.y;\n"
+    "    float gain = 1.0 - 0.6 * smoothstep(0.2, 0.9, length(p));\n"
+    "    f_color = vec4(gain * texture(u_scene, v_uv).rgb, 1.0);\n"
+    "}\n";
+
 static const char ROVER_GRAYSCALE[] =
     "in vec2 v_uv;\n"
     "uniform sampler2D u_scene;\n"
@@ -82,6 +127,20 @@ typedef struct {
     char ahead[ROVER_PROBE_BYTES];
 } rover_readout_t;
 
+/* Attach the optional sky for this draw. Report invalid clock data as ROVER_ERR_DRAW. */
+static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
+                                           render_pass_t *pass);
+
+/* Configure the optional game stage in caller-owned storage. Compile only on first use. */
+static rover_status_t rover_prepare_bloom(rover_t *rover, render_pass_t *pass,
+                                           render_stage_t *stage);
+
+/* Borrow a static label for the selected preset. Off has no label. */
+static const char *rover_select_bloom_label(const rover_t *rover);
+
+/* Return a static feedback label for F9, or NULL if all preview filters are off. */
+static const char *rover_select_filter_label(const rover_t *rover);
+
 /* Apply the queue preview only to this frame's interpolated drawables. */
 static rover_status_t rover_queue_preview(rover_t *rover);
 
@@ -94,15 +153,31 @@ static void rover_count_crates(const rover_t *rover, size_t *counts);
 /* Format the live preview counters in the required buffer. Fail on truncation. */
 static rover_status_t rover_queue_label(const rover_t *rover, char *out, size_t capacity);
 
-/* Label the active HUD mode. Returns ROVER_ERR_DRAW on failure. */
+/* Combine the enabled previews in a borrowed empty buffer. Fail on truncation. */
+static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_t capacity);
+
+/* Draw the pause menu or the active HUD. Propagate the first failed draw. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
+
+/* Draw the highest-priority notice or active previews on the first HUD row. */
+static rover_status_t rover_draw_mode(rover_t *rover, hud_view_t view);
+
+/* Select the shared label style at the inset of a Rover panel. */
+static hud_text_style_t rover_label_style(hud_rect_t panel);
 
 /* Draw a single label on a live rover. Text is borrowed, non-NULL. Fails with ROVER_ERR_DRAW. */
 static rover_status_t rover_draw_notice(rover_t *rover, hud_view_t view, hud_rect_t panel,
                                         const char *text);
 
-/* Place the borrowed non-NULL preset label below a live rover's readouts. Propagates errors. */
-static rover_status_t rover_draw_output(rover_t *rover, hud_view_t view, const char *text);
+/* Draw enabled effects below the optional probe. Reports renderer failures. */
+static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view);
+
+/* Draw requested stage times at the first clear row below the other labels. */
+static rover_status_t rover_draw_stage_times(rover_t *rover, hud_view_t view, float y);
+
+/* Draw a borrowed label. Report renderer failures as ROVER_ERR_DRAW. */
+static rover_status_t rover_draw_label(renderer_t *renderer, hud_view_t view,
+                                       const char *text, hud_text_style_t style);
 
 /* Draw the live physics readout under the main HUD. */
 static rover_status_t rover_draw_probes(rover_t *rover, hud_view_t view);
@@ -236,6 +311,7 @@ void rover_deinit(rover_t *rover)
         return;
     convoy_destroy(rover->convoy);
     rover->convoy = NULL;
+    render_post_deinit(&rover->vignette);
     render_post_deinit(&rover->grayscale);
     demo_deinit(&rover->demo);
     if (rover->renderer_ready)
@@ -295,7 +371,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
     if (camera != CAMERA_OK)
         return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
     render_pass_t pass = {
+        .samples = filter.samples,
+        .fxaa = filter.fxaa,
         .scene = &rover->presentation,
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
@@ -306,7 +385,12 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .draw_colliders = colliders
     };
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
-
+    daylight_t day = {0};
+    ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));
+    render_stage_t stage = {0};
+    rover_status_t status = rover_prepare_bloom(rover, &pass, &stage);
+    if (status != ROVER_OK)
+        return status;
     render_status_t drawn = render_draw(&rover->renderer, &pass);
     if (drawn != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)drawn);
@@ -326,6 +410,66 @@ float rover_elapsed_s(rover_t *rover)
 
     rover->prev_ns = now_ns;
     return elapsed_s;
+}
+
+static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
+                                           render_pass_t *pass)
+{
+    assert(demo && out && pass && !pass->daylight);
+    if (!demo->daylight_active)
+        return ROVER_OK;
+    daylight_status_t status = daylight_sample(&ROVER_DAY, out, demo->sky_hour);
+    if (status != DAYLIGHT_OK)
+        return rover_report(ROVER_ERR_DRAW, "sky", (int)status);
+    /* F7 scales the selected sky and its authored sun together. */
+    out->colors.intensity *= pass->env.sky_intensity;
+    pass->daylight = out;
+    return ROVER_OK;
+}
+
+static rover_status_t rover_prepare_bloom(rover_t *rover, render_pass_t *pass,
+                                           render_stage_t *stage)
+{
+    assert(rover != NULL && pass != NULL && stage != NULL);
+    if (rover->demo.bloom == DEMO_BLOOM_OFF)
+        return ROVER_OK;
+    pass->env.bloom_strength = ROVER_BLOOM_STRENGTH;
+    if (rover->demo.bloom == DEMO_BLOOM_ON)
+        return ROVER_OK;
+    pass->measure_stages = rover->demo.bloom == DEMO_BLOOM_PROFILE;
+    if (!render_post_is_live(&rover->vignette)) {
+        render_status_t status = render_post_init(&rover->vignette, ROVER_VIGNETTE);
+        if (status != RENDER_OK)
+            return rover_report(ROVER_ERR_DRAW, "vignette shader", (int)status);
+    }
+    *stage = (render_stage_t){
+        .program = &rover->vignette, .input = RENDER_PREVIOUS, .divisor = 1
+    };
+    pass->stages = stage;
+    pass->stage_count = 1;
+    return ROVER_OK;
+}
+
+static const char *rover_select_bloom_label(const rover_t *rover)
+{
+    assert(rover != NULL);
+    if (rover->demo.bloom == DEMO_BLOOM_OFF)
+        return NULL;
+    bool lens = rover->demo.bloom != DEMO_BLOOM_ON;
+    if (!rover->renderer.stats.bloom_active)
+        return lens ? "LENS" : "BLOOM - N/A";
+    return lens ? "BLOOM / LENS" : "BLOOM";
+}
+
+static const char *rover_select_filter_label(const rover_t *rover)
+{
+    assert(rover != NULL);
+    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
+    if (filter.samples && !rover->renderer.scene_samples)
+        return filter.unavailable;
+    if (filter.anisotropy > 1 && !rover->demo.anisotropic)
+        return filter.unavailable;
+    return filter.label;
 }
 
 static rover_status_t rover_queue_preview(rover_t *rover)
@@ -412,6 +556,21 @@ static rover_status_t rover_queue_label(const rover_t *rover, char *out, size_t 
     return rover_is_complete_line(length, capacity) ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
+static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_t capacity)
+{
+    assert(rover && (rover->demo.show_queue || rover->demo.daylight_active));
+    assert(out && capacity > 0 && out[0] == '\0');
+    if (rover->demo.show_queue)
+        ROVER_TRY(rover_queue_label(rover, out, capacity));
+    if (!rover->demo.daylight_active)
+        return ROVER_OK;
+    size_t used = strlen(out);
+    size_t remaining = capacity - used;
+    int length = snprintf(out + used, remaining, "%sSKY - %02d H", used ? " " : "",
+                          (int)rover->demo.sky_hour);
+    return rover_is_complete_line(length, remaining) ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
 {
     assert(rover != NULL);
@@ -419,6 +578,15 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
         return rover_pause_draw(rover, view);
     if (!rover->convoy)
         ROVER_TRY(rover_draw_prompt(rover, view));
+    ROVER_TRY(rover_draw_mode(rover, view));
+    if (rover->show_impacts)
+        ROVER_TRY(rover_draw_probes(rover, view));
+    return rover_draw_effects(rover, view);
+}
+
+static rover_status_t rover_draw_mode(rover_t *rover, hud_view_t view)
+{
+    assert(rover && !rover->pause.open);
     hud_rect_t panel = {
         .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_MARGIN_PX,
         .width = ROVER_PANEL_WIDTH_PX, .height = ROVER_PANEL_HEIGHT_PX
@@ -426,19 +594,20 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     static const char *const shadows[DEMO_SHADOW_COUNT] = {
         "SHADOWS - FIXED", "SHADOWS - FITTED", "SHADOWS - TINT"
     };
-    char queue[ROVER_QUEUE_BYTES] = {0};
     const char *mode = windsock_label(&rover->demo.windsock);
-    if (rover->demo.show_queue && !mode && rover->impact_notice_s <= 0) {
-        ROVER_TRY(rover_queue_label(rover, queue, sizeof(queue)));
-        panel.width = (float)(strlen(queue) * HUD_ADVANCE * ROVER_LABEL_SCALE
-                              + 2 * ROVER_LABEL_INSET_X_PX);
-        mode = queue;
-    }
     if (rover->demo.shadow_notice_s > 0) {
         mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
         if (rover->demo.cascade_notice)
             mode = shadows[rover->demo.shadow_mode];
         panel.width = ROVER_NOTICE_WIDTH;
+    }
+    char preview[ROVER_QUEUE_BYTES + ROVER_CLOCK_BYTES] = {0};
+    bool active = rover->demo.show_queue || rover->demo.daylight_active;
+    if (active && mode == NULL && rover->impact_notice_s <= 0) {
+        ROVER_TRY(rover_preview_label(rover, preview, sizeof(preview)));
+        panel.width = (float)(strlen(preview) * HUD_ADVANCE * ROVER_LABEL_SCALE
+                              + 2 * ROVER_LABEL_INSET_X_PX);
+        mode = preview;
     }
     if (rover->show_impacts && mode == NULL) {
         mode = rover->impact_notice_s > 0 ? rover->impact_label : "IMPACT - READY";
@@ -446,13 +615,17 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
     }
     if (mode == NULL)
         mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
-    ROVER_TRY(rover_draw_notice(rover, view, panel, mode));
-    if (rover->show_impacts)
-        ROVER_TRY(rover_draw_probes(rover, view));
-    const char *output = demo_preset(rover->demo.output).label;
-    if (output == NULL)
-        return ROVER_OK;
-    return rover_draw_output(rover, view, output);
+    return rover_draw_notice(rover, view, panel, mode);
+}
+
+static hud_text_style_t rover_label_style(hud_rect_t panel)
+{
+    assert(panel.width > 0 && panel.height > 0);
+    return (hud_text_style_t) {
+        .x = panel.x + (float)ROVER_LABEL_INSET_X_PX,
+        .y = panel.y + (float)ROVER_LABEL_INSET_Y_PX,
+        .pixel_size = ROVER_LABEL_SCALE, .color = {.x = 1, .y = 1, .z = 1}
+    };
 }
 
 static rover_status_t rover_draw_notice(rover_t *rover, hud_view_t view, hud_rect_t panel,
@@ -460,34 +633,77 @@ static rover_status_t rover_draw_notice(rover_t *rover, hud_view_t view, hud_rec
 {
     assert(rover != NULL && text != NULL);
     assert(panel.width > 0 && panel.height > 0);
-    hud_text_style_t label = {
-        .x = panel.x + (float)ROVER_LABEL_INSET_X_PX,
-        .y = panel.y + (float)ROVER_LABEL_INSET_Y_PX,
-        .pixel_size = ROVER_LABEL_SCALE, .color = {.x = 1, .y = 1, .z = 1}
-    };
     render_status_t status = render_draw_hud_rect(&rover->renderer, view, panel,
                                                    ROVER_HUD_BACKGROUND);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD panel", (int)status);
-    status = render_draw_hud_text(&rover->renderer, view, text, label);
+    return rover_draw_label(&rover->renderer, view, text, rover_label_style(panel));
+}
+
+static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
+{
+    assert(rover != NULL && rover->demo.output < DEMO_OUTPUT_COUNT);
+    const demo_t *demo = &rover->demo;
+    const char *effects[] = {
+        demo_preset(demo->output).label, rover_select_bloom_label(rover),
+        rover_select_filter_label(rover)
+    };
+    size_t count = sizeof(effects) / sizeof(effects[0]);
+    size_t lines = 0;
+    for (size_t i = 0; i < count; i++)
+        lines += effects[i] != NULL;
+    if (!lines)
+        return ROVER_OK;
+    float offset = 0;
+    if (rover->convoy)
+        offset = ROVER_CONVOY_OFFSET_PX;
+    else if (rover->show_impacts)
+        offset = ROVER_PROBES_HEIGHT_PX + ROVER_PANEL_GAP_PX;
+    hud_rect_t panel = ROVER_EFFECT_PANEL;
+    panel.y += offset;
+    panel.height += (float)(lines - 1) * ROVER_LABEL_STEP;
+    renderer_t *renderer = &rover->renderer;
+    render_status_t rect = render_draw_hud_rect(renderer, view, panel, ROVER_HUD_BACKGROUND);
+    if (rect != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "effect panel", (int)rect);
+    hud_text_style_t row = rover_label_style(panel);
+    for (size_t i = 0; i < count; i++) {
+        if (effects[i] == NULL)
+            continue;
+        ROVER_TRY(rover_draw_label(renderer, view, effects[i], row));
+        row.y += ROVER_LABEL_STEP;
+    }
+    if (!renderer->stats.stages_requested)
+        return ROVER_OK;
+    float next = panel.y + panel.height + (float)ROVER_PANEL_GAP_PX;
+    return rover_draw_stage_times(rover, view, next);
+}
+
+static rover_status_t rover_draw_stage_times(rover_t *rover, hud_view_t view, float y)
+{
+    assert(rover != NULL && rover->renderer.stats.stages_requested);
+    char text[HUD_MAX_CHARS + 1] = {0};
+    perf_status_t status = perf_format_stages(text, sizeof(text), &rover->renderer.stats);
+    if (status != PERF_OK)
+        return rover_report(ROVER_ERR_DRAW, "post times", (int)status);
+    hud_rect_t panel = ROVER_TIMING_PANEL;
+    panel.y = y;
+    render_status_t rect = render_draw_hud_rect(&rover->renderer, view, panel, vec_zero());
+    if (rect != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "post panel", (int)rect);
+    hud_text_style_t style = ROVER_TIMING_ROW;
+    style.y += y;
+    return rover_draw_label(&rover->renderer, view, text, style);
+}
+
+static rover_status_t rover_draw_label(renderer_t *renderer, hud_view_t view,
+                                       const char *text, hud_text_style_t style)
+{
+    assert(renderer != NULL && text != NULL);
+    render_status_t status = render_draw_hud_text(renderer, view, text, style);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "HUD label", (int)status);
     return ROVER_OK;
-}
-
-static rover_status_t rover_draw_output(rover_t *rover, hud_view_t view, const char *text)
-{
-    assert(rover != NULL && text != NULL);
-    hud_rect_t panel = {
-        .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
-        .width = ROVER_PANEL_WIDTH_PX, .height = ROVER_PANEL_HEIGHT_PX
-    };
-    if (rover->convoy) {
-        panel.y += (float)ROVER_CONVOY_OFFSET_PX;
-    } else if (rover->show_impacts) {
-        panel.y += ROVER_PROBES_HEIGHT_PX + ROVER_PANEL_GAP_PX;
-    }
-    return rover_draw_notice(rover, view, panel, text);
 }
 
 static rover_status_t rover_draw_probes(rover_t *rover, hud_view_t view)

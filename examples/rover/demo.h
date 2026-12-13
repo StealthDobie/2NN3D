@@ -35,6 +35,33 @@ typedef enum {
     DEMO_OUTPUT_COUNT
 } demo_output_t;
 
+/* F8 isolates the engine effect, then adds a game stage after tone mapping. */
+typedef enum {
+    DEMO_BLOOM_OFF = 0,
+    DEMO_BLOOM_ON,
+    DEMO_BLOOM_VIGNETTE,
+    DEMO_BLOOM_PROFILE,
+    DEMO_BLOOM_COUNT
+} demo_bloom_t;
+
+/* F9 isolates one geometry, display or texture filter at a time. */
+typedef enum {
+    DEMO_FILTER_OFF = 0,
+    DEMO_FILTER_MSAA,
+    DEMO_FILTER_FXAA,
+    DEMO_FILTER_TERRAIN,
+    DEMO_FILTER_COUNT
+} demo_filter_t;
+
+/* All-zero settings disable every filter. Labels borrow static storage. */
+typedef struct {
+    uint8_t samples;
+    bool fxaa;
+    float anisotropy;
+    const char *label;
+    const char *unavailable;
+} demo_filter_preset_t;
+
 /* A NULL label hides the readout in the neutral view. Other labels have static storage. */
 typedef struct {
     const char *label;
@@ -118,6 +145,11 @@ typedef struct {
     bool cascade_notice;
     float shadow_notice_s;
     demo_output_t output;
+    demo_bloom_t bloom;
+    demo_filter_t filter;
+    bool anisotropic;
+    bool daylight_active;
+    float sky_hour;
 } demo_t;
 
 /* Look up one F7 mode. Unknown selectors use the neutral preset. */
@@ -125,6 +157,9 @@ demo_preset_t demo_preset(demo_output_t output);
 
 /* Return the selected lighting, shadow and output settings, or the defaults for NULL. */
 render_env_t demo_env(const demo_t *demo);
+
+/* Return the F9 preset, falling back to the unfiltered view for unknown modes. */
+demo_filter_preset_t demo_select_filter(demo_filter_t mode);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
  * Fails with DEMO_ERR_ARG when a host pointer is NULL.

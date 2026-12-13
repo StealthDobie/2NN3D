@@ -1,13 +1,22 @@
 /* texture.c: owns image-file decoding and GPU texture objects. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
+#include <string.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5_webgl.h>
+#endif
 
 #include "gl.h"
 #include "nn3d/texture.h"
 #include "stb_image.h"
 
 enum {
+    /* Shared EXT and ARB tokens, absent from some core headers. */
+    TEXTURE_ANISOTROPY = 0x84FE,
+    TEXTURE_ANISOTROPY_LIMIT = 0x84FF,
     TEXTURE_MAX_DIM_PX = 4096,
     TEXTURE_CHANNELS = 4
 };
@@ -17,6 +26,19 @@ typedef struct {
     int32_t width_px;
     int32_t height_px;
 } texture_image_t;
+
+/* Check the current context on asset setup. Never cache support across contexts. */
+static bool texture_has_anisotropy(void);
+
+/* Anisotropy requires a 2D handle whose borrowed texture name still exists. */
+static bool texture_is_live_2d(texture_t texture);
+
+/* Return the current unit's 2D binding, or zero when unbound. */
+static GLuint texture_bound_name(void);
+
+/* Apply a clamped value >= 1 to the live texture. Zero selects readback instead.
+ * Return the value without disturbing the active unit's binding. */
+static float texture_access_anisotropy(texture_t texture, float value);
 
 /* Is this a supported transfer function for the texture's RGB channels? */
 static bool texture_is_space_valid(texture_space_t space);
@@ -116,6 +138,39 @@ texture_status_t texture_load_cube(texture_t *out_texture, const char *const *pa
     return TEXTURE_OK;
 }
 
+float texture_anisotropy_limit(void)
+{
+    float limit = 1;
+    if (texture_has_anisotropy())
+        glGetFloatv(TEXTURE_ANISOTROPY_LIMIT, &limit);
+    return limit;
+}
+
+texture_status_t texture_set_anisotropy(texture_t texture, float requested)
+{
+    if (!isfinite(requested) || requested < 0 || !texture_is_live_2d(texture))
+        return TEXTURE_ERR_ARG;
+    float limit = texture_anisotropy_limit();
+    if (limit <= 1)
+        return TEXTURE_OK;
+    texture_access_anisotropy(texture, fminf(limit, fmaxf(1, requested)));
+    return TEXTURE_OK;
+}
+
+float texture_anisotropy(texture_t texture)
+{
+    if (!texture_is_live_2d(texture))
+        return 0;
+    if (!texture_has_anisotropy())
+        return 1;
+    return texture_access_anisotropy(texture, 0);
+}
+
+bool texture_is_bound_2d(texture_t texture)
+{
+    return texture_is_live(texture) && texture_bound_name() == texture.id;
+}
+
 void texture_bind(texture_t texture, uint32_t unit)
 {
     glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
@@ -131,6 +186,54 @@ void texture_deinit(texture_t *texture)
         glDeleteTextures(1, &name);
     }
     *texture = texture_empty();
+}
+
+static bool texture_has_anisotropy(void)
+{
+#ifdef __EMSCRIPTEN__
+    return emscripten_webgl_enable_extension(emscripten_webgl_get_current_context(),
+                                             "EXT_texture_filter_anisotropic");
+#else
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; i++) {
+        const char *name = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (name && (strcmp(name, "GL_EXT_texture_filter_anisotropic") == 0 ||
+                     strcmp(name, "GL_ARB_texture_filter_anisotropic") == 0))
+            return true;
+    }
+    return false;
+#endif
+}
+
+static bool texture_is_live_2d(texture_t texture)
+{
+    return texture_is_live(texture) && texture.width_px > 0 && texture.height_px > 0 &&
+           glIsTexture(texture.id) == GL_TRUE;
+}
+
+static GLuint texture_bound_name(void)
+{
+    GLint name = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &name);
+    return (GLuint)name;
+}
+
+static float texture_access_anisotropy(texture_t texture, float value)
+{
+    assert(texture_is_live(texture));
+    assert(value == 0 || value >= 1);
+    GLuint previous = texture_bound_name();
+    if (previous != texture.id)
+        glBindTexture(GL_TEXTURE_2D, texture.id);
+    if (value == 0) {
+        glGetTexParameterfv(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, &value);
+    } else {
+        glTexParameterf(GL_TEXTURE_2D, TEXTURE_ANISOTROPY, value);
+    }
+    if (previous != texture.id)
+        glBindTexture(GL_TEXTURE_2D, previous);
+    return value;
 }
 
 static bool texture_is_space_valid(texture_space_t space)

@@ -25,6 +25,9 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F4 | Toggle the impact pause, trigger gate and physics readout |
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
+| F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
+| F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
+| H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
@@ -35,6 +38,17 @@ Rebind either in the pause menu and the prompt updates when you resume.
 
 The **Crate** readout shows how many degrees to turn left or right from the
 camera's heading to face the push crate. **Ahead** means it is straight ahead.
+
+Use F9 to compare the edges of the rover and distant ridges with MSAA and FXAA.
+Look across the ground at a shallow angle to see the texture detail with ANISO.
+The HUD shows N/A when a mode is unavailable. Press F9 again to return to the
+unfiltered view and clear the label.
+
+To see the glow, use F7 to select AUTO LIGHT 4X and press F8 once. Look along the
+ridge against the sky or the sunlit edges of the crates. Press F8 again
+to darken the corners with a vignette. This still works on an 8-bit target. The timing view
+reports the most recent GPU times for bloom, display output and game effects in milliseconds.
+N/A means no measurement is available for that group.
 
 F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
 at the same exposure. The next two views return to neutral exposure with ACES and
@@ -213,6 +227,16 @@ in both `keys` pairs and `edge` records.
 
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
+
+## Daylight
+
+Press **H** while parked beside a crate to start at noon. Watch the shadow stretch
+toward sunset and disappear at night. The HUD shows the hour between gust and
+shadow notices. One day lasts 48 seconds of frame time, with sunset at 12 seconds,
+midnight at 24 and sunrise at 36. **F7** still changes the output curve.
+
+With the **Y** preview active, the hour appears after the draw counters.
+Press **H** again to restore the cube map. The clock and lighting affect only the view.
 
 ## Draw queue and mesh detail
 
