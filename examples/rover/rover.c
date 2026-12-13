@@ -129,6 +129,12 @@ typedef struct {
 /* Interpolate the presentation scene before checking chase camera clearance. */
 static rover_status_t rover_prepare_view(rover_t *rover);
 
+/* Draw with the chosen scene quality. The drawable and HUD keep their native sizes. */
+static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass);
+
+/* Limit expensive effects for the current quality while retaining the requested settings. */
+static void rover_limit_quality(render_pass_t *pass, quality_level_t level);
+
 /* Attach the optional sky for this draw. Report invalid clock data as ROVER_ERR_DRAW. */
 static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
                                            render_pass_t *pass);
@@ -389,9 +395,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     rover_status_t status = rover_prepare_bloom(rover, &pass, &stage);
     if (status != ROVER_OK)
         return status;
-    render_status_t drawn = render_draw(&rover->renderer, &pass);
-    if (drawn != RENDER_OK)
-        return rover_report(ROVER_ERR_DRAW, "draw", (int)drawn);
+    ROVER_TRY(rover_draw_scene(rover, &pass));
     hud_view_t view = { .width_px = pass.width_px, .height_px = pass.height_px,
                         .scale = window_display_scale(rover->window) };
     ROVER_TRY(rover_draw_hud(rover, view));
@@ -422,6 +426,49 @@ static rover_status_t rover_prepare_view(rover_t *rover)
     if (camera != CAMERA_OK)
         return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
     return ROVER_OK;
+}
+
+static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
+{
+    assert(rover && pass);
+    bool measure = rover->quality.budget_ns != 0 && !pass->measure_stages && !rover->pause.open;
+    quality_level_t level = rover->quality_limited ? QUALITY_LOW : rover->quality.level;
+    if (rover->quality_limited || rover->quality.budget_ns)
+        rover_limit_quality(pass, level);
+    pass->measure_gpu = measure;
+    uint64_t start = measure ? host_ticks_ns() : 0;
+    render_status_t status = render_draw(&rover->renderer, pass);
+    if (status != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
+    if (measure) {
+        uint64_t elapsed = host_ticks_ns() - start;
+        perf_render_t stats = rover->renderer.stats;
+        if (stats.gpu_available && stats.gpu_ns > elapsed)
+            elapsed = stats.gpu_ns;
+        quality_level_t next = quality_sample(&rover->quality, elapsed);
+        if (next != level)
+            fprintf(stderr, "rover: adaptive quality %s\n", next == QUALITY_HIGH ? "high" :
+                    next == QUALITY_BALANCED ? "balanced" : "low");
+    }
+    return ROVER_OK;
+}
+
+static void rover_limit_quality(render_pass_t *pass, quality_level_t level)
+{
+    assert(pass != NULL);
+    if (level == QUALITY_HIGH)
+        return;
+    if (pass->samples) {
+        pass->samples = 0;
+        pass->fxaa = true;
+    }
+    shadow_cfg_t *shadow = &pass->env.shadow;
+    if (shadow->cascades > SHADOW_MIN_CASCADES)
+        shadow->cascades = SHADOW_MIN_CASCADES;
+    if (level == QUALITY_LOW) {
+        shadow->filtered = false;
+        pass->env.bloom_strength = 0;
+    }
 }
 
 static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,

@@ -12,6 +12,7 @@ add_executable(nn3d_core_test
     test_mixer.c
     test_replay.c
     test_perf.c
+    test_quality.c
     test_hud.c
     test_menu.c
     test_shadow.c

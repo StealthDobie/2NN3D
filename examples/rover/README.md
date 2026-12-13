@@ -149,6 +149,26 @@ Press **Escape** to cancel a key change, return to the previous page or resume p
 
 These changes last until the game exits.
 
+## Adaptive graphics
+
+Use `--quality=auto120` or `--quality=auto60` for automatic limits during play.
+For a browser build use `?quality=auto120` or `?quality=auto60`. The defaults
+and `--quality=high` honor the preview controls without adaptive limits.
+Choose `--quality=low` to hold the lowest tier manually.
+
+Both automatic modes start high. Sustained scene rendering above the chosen
+budget first limits fitted shadows to two cascades and substitutes FXAA when
+MSAA was requested. A second reduction disables shadow filtering and bloom.
+Restoring each tier requires sustained headroom. The game keeps its fixed
+simulation step and draws the HUD at full resolution.
+
+The policy uses the larger of CPU scene submission time and the latest
+asynchronous GPU sample when available. It excludes window swaps and uses
+CPU samples alone on devices without GPU timers. It pauses sampling in the
+pause menu and during explicit stage profiling. The 8.33 ms and 16.67 ms
+budgets guide quality decisions. Device, browser, and display limits still
+determine the actual presentation rate.
+
 ## Browser
 
 After a [web build](../../README.md#web-build), serve the generated files from the repository root.

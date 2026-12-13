@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "demo.h"
+#include "nn3d/quality.h"
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
 #include "nn3d/path.h"
@@ -77,6 +78,8 @@ typedef struct {
     scene_detail_t crate_detail; /* Borrowed by presentation only. */
     bool lean_lod;
     float render_alpha;
+    quality_t quality;
+    bool quality_limited; /* Manual low preset. */
     bool show_impacts;
     nn_ref_t gate_node; /* The preview owns this root and its trigger while enabled. */
     nn_ref_t gate_body;

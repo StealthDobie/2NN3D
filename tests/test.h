@@ -35,6 +35,7 @@ void test_replay_run(const char *dir);
 void test_settings_run(void);
 void test_mixer_run(void);
 void test_perf_run(void);
+void test_quality_run(void);
 void test_hud_run(void);
 void test_menu_run(void);
 void test_shadow_run(void);
