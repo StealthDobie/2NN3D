@@ -30,6 +30,7 @@ edge stop-rumble 0
 edge sample enter
 edge toggle c
 edge reset r
+edge queue y
 edge debug f1
 edge gust f2
 edge shadows f3

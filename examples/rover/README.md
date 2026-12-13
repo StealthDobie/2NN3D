@@ -25,8 +25,16 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F4 | Toggle the impact pause, trigger gate and physics readout |
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
+| Y | Toggle the draw queue preview |
+| Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
+
+In solo play the lower HUD shows the current **Camera** and **Reset** keys.
+Rebind either in the pause menu and the prompt updates when you resume.
+
+The **Crate** readout shows how many degrees to turn left or right from the
+camera's heading to face the push crate. **Ahead** means it is straight ahead.
 
 F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
 at the same exposure. The next two views return to neutral exposure with ACES and
@@ -136,6 +144,20 @@ Park beside the crate and press **F3** to compare the edges of its shadow. The H
 briefly shows the selected mode. Nearest is the default. Filtered blends four
 samples to soften the edge.
 
+## Pause menu
+
+In solo play, press **Tab** to pause. Move the mouse to point at a row and click it,
+or use **Up** and **Down** to move the gold focus bar and **Enter** to select.
+Press **Escape** to cancel a key change, return to the previous page or resume play.
+
+- **Camera** and **Reset** accept an unused letter. Choosing the other action's letter
+  swaps the bindings. Movement keys stay reserved.
+- **Marker** points out the push crate, including when it leaves the screen.
+  Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
+  or gold. Click either half of the size row to decrease or increase it.
+
+These changes last until the game exits.
+
 ## Browser
 
 After a [web build](../../README.md#web-build), serve the generated files from the repository root.
@@ -191,6 +213,59 @@ in both `keys` pairs and `edge` records.
 
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
+
+## Draw queue and mesh detail
+
+Press **Y** to see through the push crate. It still collides, receives shadows and no
+longer casts one. Look for gaps between the boards of the fixed crates and the step.
+The same alpha cutoff removes those gaps from the shadow map. Their meshes change
+as you drive or fly in **C** mode.
+Press **Y** again for ordinary rendering. The simulation always uses the same boxes.
+The HUD lists draw calls and texture binds across all passes, including presentation.
+It counts visible crates in the order fine / trim / box. Gust, shadow and impact notices
+take priority.
+
+| Start in preview | Browser query | Closest mesh | Switch to trim | Switch to box |
+| --- | --- | --- | --- | --- |
+| `rover --lod=full` | `?lod=full` | Fine, 204 triangles | 100 px | 32 px |
+| `rover --lod=lean` | `?lod=lean` | Trim, 60 triangles | Already trim | 60 px |
+
+The plain box has 12 triangles. Radii use the height of the drawable in pixels.
+A five percent band on either side of each threshold prevents flicker. Preview crates
+leave both passes below three pixels or beyond 38 metres. Full is the default preview
+in a complete package. Lean skips the fine mesh upload and drops trim sooner.
+
+Use either preset in local play or with `--multiplayer`. For example,
+`rover --multiplayer --lod=lean` or `?multiplayer=1&lod=lean` keeps the convoy
+rows below the mesh counts. Tab still switches seats. The scripted camera tour
+is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
+
+### Compare the two presets
+
+```sh
+./build/examples/rover/rover --lod=full --lod-run
+./build/examples/rover/rover --lod=lean --lod-run
+```
+
+In a browser use `rover.html?lod=full&lod-run=1` and `rover.html?lod=lean&lod-run=1`.
+The camera backs away from the first fixed crate to the edge of the course without
+moving the simulation or opening user settings. Keep the tab in front. Each run
+warms up at the first pose for 12 callbacks and measures 120 poses, one per frame.
+A resize invalidates the run. Compare runs with the same reported `size`. The terminal
+or browser console reports total triangles including shadows and presentation, median and
+nearest-rank p95 frame intervals in nanoseconds, and frames at each level for that crate.
+Intervals include presentation and the wait for the next callback.
+
+For a capture replace `--lod-run` with `--lod-frame=N`, or use `?lod=full&lod-frame=N`.
+This retraces the same history and holds pose N, numbered 0 to 119. If trim and box
+both appeared, compare the poses on either side of `fine + trim`, the first box frame.
+
+Both presets normally download every packaged mesh. To omit the finest mesh, build
+in a separate directory with `emcmake cmake -S . -B build-thin -DCMAKE_BUILD_TYPE=Release
+-DNN3D_ROVER_THIN=ON` and `cmake --build build-thin --target rover`. This web package
+defaults to lean. Full still uses its own trim threshold but starts at trim (`cap=1`).
+Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
+then check actual transfer bytes with the same server compression and cache disabled.
 
 ## Grayscale rendering
 

@@ -9,6 +9,10 @@
 extern const char GLSL_MESH_VERT[];
 extern const char GLSL_MESH_FRAG[];
 
+/* Depth-only alpha-tested casters. */
+extern const char GLSL_CUTOUT_VERT[];
+extern const char GLSL_CUTOUT_FRAG[];
+
 /* Cubemap sky drawn at the far plane. Uniforms: u_view_proj, u_sky, u_sky_intensity. */
 extern const char GLSL_SKY_VERT[];
 extern const char GLSL_SKY_FRAG[];
