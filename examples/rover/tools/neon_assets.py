@@ -346,7 +346,8 @@ def main():
     (OUT / "world.json").write_text(json.dumps(world, indent=2) + "\n", encoding="ascii")
     write_bmp(OUT / "height.bmp", 65, 65, lambda *_: (42, 42, 42))
     course = (OUT.parent / "course.txt").read_text(encoding="ascii")
-    bindings = [line for line in course.splitlines() if line.startswith(("axis ", "edge "))]
+    bindings = [line for line in course.splitlines()
+                if line.startswith(("axis ", "edge ")) and line != "edge grass g"]
     lines = ["player 0 25 0 0 0 1", "crate 6 -5 1 1 0 0 0 1", "", *bindings]
     (OUT / "course.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
 

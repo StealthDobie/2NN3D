@@ -37,7 +37,7 @@ static render_status_t render_shadow_ensure_target(renderer_t *renderer, uint32_
 
 /* Use the first slice for receiver coordinates. Other slices differ by a uniform
  * scale and a translation, so no extra per-draw matrices or varyings are needed. */
-static void render_shadow_upload_splits(const shadow_fit_t *fit, const render_mesh_program_t *mesh,
+static void render_shadow_upload_splits(const shadow_fit_t *fit, const render_receiver_t *receiver,
                                         shadow_cfg_t cfg);
 
 /* Write all queued casters into the borrowed pass's depth atlas. */
@@ -82,33 +82,50 @@ render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pas
         render_shadow_draw_casters(renderer, pass);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+    if (status == RENDER_OK) {
+        /* Meshes and batches share this unit for the entire colour pass. */
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
+        render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
+    }
     return status;
 }
 
-void render_shadow_bind(renderer_t *renderer, const render_mesh_program_t *mesh,
+void render_shadow_cache(render_receiver_t *receiver, shader_t shader)
+{
+    assert(receiver && shader.program);
+    receiver->clip = shader_uniform(shader, "u_shadow_clip");
+    receiver->map = shader_uniform(shader, "u_shadow_map");
+    receiver->strength = shader_uniform(shader, "u_shadow_strength");
+    receiver->splits = shader_uniform(shader, "u_shadow_splits");
+    receiver->layers = shader_uniform(shader, "u_shadow_layers");
+    receiver->debug = shader_uniform(shader, "u_shadow_debug");
+    receiver->transform = shader_uniform(shader, "u_shadow_transform[0]");
+    receiver->bias = shader_uniform(shader, "u_shadow_bias");
+    receiver->filtered = shader_uniform(shader, "u_shadow_filtered");
+}
+
+void render_shadow_bind(const renderer_t *renderer, const render_receiver_t *receiver,
                         shadow_cfg_t cfg)
 {
-    assert(renderer != NULL && mesh != NULL);
-    glUniform1f(mesh->shadow_strength, cfg.strength);
+    assert(renderer && receiver);
+    glUniform1f(receiver->strength, cfg.strength);
     if (cfg.strength == 0) {
         /* Both samplers may use the complete albedo texture when depth is unused. */
-        glUniform1i(mesh->shadow_map, RENDER_UNIT_ALBEDO);
+        glUniform1i(receiver->map, RENDER_UNIT_ALBEDO);
         return;
     }
-    glUniform1i(mesh->shadow_layers, (GLint)cfg.cascades);
-    glUniform1i(mesh->shadow_debug, cfg.cascades && cfg.debug_cascades);
-    glUniform1i(mesh->shadow_filtered, cfg.filtered);
+    glUniform1i(receiver->layers, (GLint)cfg.cascades);
+    glUniform1i(receiver->debug, cfg.cascades && cfg.debug_cascades);
+    glUniform1i(receiver->filtered, cfg.filtered);
     assert(renderer->shadow_tile_px > 0);
     /* Bias represents a fraction of a texel in world space. A cascade has twice
      * the fixed cube's depth for the same width, so its depth increment halves. */
     float bias = cfg.bias * ((float)SHADOW_DEFAULT_SIZE / (float)renderer->shadow_tile_px);
-    glUniform1f(mesh->shadow_bias, cfg.cascades ? bias * RENDER_SHADOW_HALF : bias);
+    glUniform1f(receiver->bias, cfg.cascades ? bias * RENDER_SHADOW_HALF : bias);
     if (cfg.cascades)
-        render_shadow_upload_splits(&renderer->shadow_fit, mesh, cfg);
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
-    render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
-    glUniform1i(mesh->shadow_map, RENDER_UNIT_SHADOW);
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
+        render_shadow_upload_splits(&renderer->shadow_fit, receiver, cfg);
+    glUniform1i(receiver->map, RENDER_UNIT_SHADOW);
 }
 
 void render_shadow_deinit(renderer_t *renderer)
@@ -188,11 +205,11 @@ static render_status_t render_shadow_ensure_target(renderer_t *renderer, uint32_
     return RENDER_ERR_GL;
 }
 
-static void render_shadow_upload_splits(const shadow_fit_t *fit, const render_mesh_program_t *mesh,
+static void render_shadow_upload_splits(const shadow_fit_t *fit, const render_receiver_t *receiver,
                                         shadow_cfg_t cfg)
 {
-    assert(fit != NULL && mesh != NULL);
-    assert(cfg.cascades >= SHADOW_MIN_CASCADES && cfg.cascades <= SHADOW_MAX_CASCADES);
+    assert(fit && receiver && cfg.cascades >= SHADOW_MIN_CASCADES);
+    assert(cfg.cascades <= SHADOW_MAX_CASCADES);
     const shadow_slice_t *first = fit->slices;
     float splits[SHADOW_MAX_CASCADES] = {0};
     float map[SHADOW_MAX_CASCADES][RENDER_SHADOW_UNIFORM_WIDTH] = {{0}};
@@ -209,8 +226,8 @@ static void render_shadow_upload_splits(const shadow_fit_t *fit, const render_me
     /* Inactive lanes cross only past the final split, where shading is disabled. */
     for (size_t i = cfg.cascades; i < SHADOW_MAX_CASCADES; ++i)
         splits[i] = cfg.distance_m;
-    glUniform4fv(mesh->shadow_splits, 1, splits);
-    glUniform4fv(mesh->shadow_transform, (GLsizei)cfg.cascades, map[0]);
+    glUniform4fv(receiver->splits, 1, splits);
+    glUniform4fv(receiver->transform, (GLsizei)cfg.cascades, map[0]);
 }
 
 static void render_shadow_draw_casters(renderer_t *renderer, const render_pass_t *pass)

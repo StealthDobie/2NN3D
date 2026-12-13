@@ -48,6 +48,7 @@ void test_frame_run(void);
 void test_interpolation_run(void);
 void test_scene_run(void);
 void test_queue_run(void);
+void test_scatter_run(void);
 void test_timestep_run(void);
 void test_input_run(void);
 void test_quat_run(void);

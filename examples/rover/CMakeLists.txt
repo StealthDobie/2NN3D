@@ -2,7 +2,7 @@
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
-               selftest.c windsock.c pennant.c neon.c)
+               selftest.c turf.c windsock.c pennant.c neon.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 file(GLOB neon_assets CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/neon/*")
