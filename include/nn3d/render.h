@@ -6,14 +6,23 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/daylight.h"
+#include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
+#include "nn3d/render_samples.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
 
 enum {
+    RENDER_MSAA_OBJECTS = 3, /* One framebuffer plus colour and depth renderbuffers. */
+    RENDER_BLOOM_LEVELS = 5,
+    RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS,
+    RENDER_GAME_STAGES = 4,
+    /* One additional display image when FXAA precedes a game stage. */
+    RENDER_POOL_TARGETS = RENDER_BLOOM_STAGES + RENDER_GAME_STAGES + 1,
     RENDER_CIRCLE_SEGMENTS = 16,
     RENDER_RINGS = 3,
     RENDER_RING_VERTS = RENDER_CIRCLE_SEGMENTS * 2,
@@ -32,35 +41,83 @@ typedef enum {
 
 /* Every optional effect has an off state. Set env.shadow.strength to zero to skip the
  * shadow pass, set each material's fog_per_m to zero to bypass fog, and leave pass.post
- * NULL to bypass fullscreen processing. A NULL sky uses the clear colour. Leave
- * draw_colliders false to skip debug lines. Leave measure_gpu false to skip timing. */
+ * NULL with zero stage_count to bypass game effects. A NULL sky uses the clear colour. Leave
+ * draw_colliders false to skip debug lines. Leave both measurement switches off for no timing. */
 
-/* The look of one view. clear_color and line_color are linear RGB in
- * [0, 1]. light_dir is the direction light travels and need not be unit.
- * ambient in [0, 1] is the light a face turned away still receives. */
+typedef enum {
+    RENDER_TONE_ACES,
+    RENDER_TONE_AGX,
+    RENDER_TONE_NONE
+} render_tone_t;
+
+/* Scene colours are linear RGB. light_dir points along the incoming sunlight.
+ * Use independent nonnegative sun, ambient and sky intensities in relative units.
+ * Sun RGB and its product with intensity must be finite and nonnegative.
+ * Values above one are allowed. Exposure is a linear multiplier, 1 for neutral, 0 for black.
+ * The renderer applies exposure, the selected curve (ACES by default), sRGB encoding
+ * and sub-step dither before any game post shader. Draw the HUD last, using sRGB colours. */
 typedef struct {
     vec3_t clear_color;
     vec3_t fog_color; /* Colour approached by distant fogged surfaces. */
     vec3_t light_dir;
+    vec3_t sun_color;
+    float sun_intensity;
     float ambient;
+    float sky_intensity;
+    float exposure;
+    float bloom_strength; /* [0, 1] mix before exposure. Zero or an RGBA8 scene bypasses bloom. */
+    render_tone_t tone;
     vec3_t line_color;
     shadow_cfg_t shadow;
 } render_env_t;
 
-/* Caller-owned fullscreen program. The input is the scene colour before the HUD. */
+/* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
 typedef struct {
     shader_t shader;
     int32_t scene_sampler;
+    int32_t resolution;
+    int32_t time;
 } render_post_t;
+
+/* Each stage samples the previous result or the original display-space scene. Divide the
+ * viewport dimensions by divisor, rounding up. The final stage must be full resolution.
+ * The optional pass.post shorthand appends one full-size stage reading the previous result. */
+typedef enum {
+    RENDER_PREVIOUS,
+    RENDER_DISPLAY
+} render_input_t;
+typedef struct {
+    const render_post_t *program;
+    render_input_t input;
+    uint8_t divisor;
+} render_stage_t;
 
 /* Renderer-owned attachments. Width and height describe the last complete framebuffer. */
 typedef struct {
     uint32_t framebuffer;
     uint32_t color;
     uint32_t depth;
+    bool floating;
     int32_t width_px;
     int32_t height_px;
 } render_target_t;
+
+/* Mesh and shadow submissions share one palette across all detail levels. */
+typedef draw_skin_t render_skin_t;
+
+/* Cached multisample storage follows the size and format of scene_target.
+ * requested != 0 with framebuffer == 0 caches an unsupported count.
+ * actual is nonzero only while all three names are live. Only colour resolves. */
+typedef struct {
+    uint32_t framebuffer;
+    uint32_t color;
+    uint32_t depth;
+    bool floating;
+    int32_t width_px;
+    int32_t height_px;
+    int32_t requested;
+    int32_t actual;
+} render_msaa_t;
 
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
@@ -71,15 +128,36 @@ typedef struct {
     const skybox_t *sky;
     const physics_world_t *physics;
     render_env_t env;
-    const render_post_t *post; /* Borrowed. NULL draws directly to the destination. */
+    const render_stage_t *stages; /* Borrowed in array order after bloom and display output. */
+    size_t stage_count; /* Zero to RENDER_GAME_STAGES inclusive. */
+    float time_s;
+    const render_post_t *post; /* Borrowed final stage, independent of the stage array. */
+    bool force_rgba8; /* Exercise the linear 8-bit fallback even on a float-capable device. */
     bool draw_colliders;
     int32_t width_px;
     int32_t height_px;
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
+    bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
+    uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
+    bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
+    /* Borrowed. Replaces the clear sky or cubemap, sun, ambient and fog colour. Set
+     * env.sky_intensity to one for neutral sky and hemisphere lighting. */
+    const daylight_t *daylight;
+    /* Borrowed for this draw. Each node may appear at most once. Omit a palette
+     * to draw the mesh in bind pose. */
+    const render_skin_t *skins;
+    size_t skin_count;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
+
+/* Uniforms shared by the procedural sky and its horizon fog. */
+typedef struct {
+    int32_t rays;
+    int32_t zenith;
+    int32_t horizon;
+} render_day_uniforms_t;
 
 /* Renderer-owned query state. A pending query is never read until GL reports it ready. */
 typedef struct {
@@ -97,13 +175,63 @@ typedef struct {
      * Separate HUD submissions are excluded. GPU time is unavailable until a query completes. */
     perf_render_t stats;
     render_timer_t timer;
+    render_timer_t stage_timers[PERF_POST_GROUPS];
+    render_target_t pool[RENDER_POOL_TARGETS];
+    size_t pool_used;
+    size_t target_objects; /* Live framebuffer, texture and depth names for scene and stages. */
+    render_post_t downsample;
+    render_post_t upsample;
+    int32_t first_level;
+    int32_t detail_sampler;
+    int32_t blend_weight;
+    int32_t max_samples; /* Device limit. Some formats support fewer counts. */
+    int32_t scene_samples; /* Active draw sample count. Zero when bypassed. */
+    render_msaa_t msaa;
+    render_post_t fxaa;
+    draw_queue_t queue;
+    render_target_t scene_target;
     render_target_t post_target;
+    render_post_t output;
+    int32_t output_exposure;
+    int32_t output_tone;
+    bool float_supported;
+    bool fallback_logged;
     shader_t mesh;
+    shader_t cutout_shadow;
+    int32_t cutout_mvp;
+    int32_t cutout_clamp_near;
+    int32_t cutout_skinned;
+    int32_t cutout_skin;
+    int32_t cutout_albedo;
+    int32_t cutout_threshold;
+    int32_t mesh_cutoff;
+    int32_t mesh_opacity;
     shader_t sky;
+    shader_t day;
+    render_day_uniforms_t day_sky;
+    render_day_uniforms_t day_mesh;
+    int32_t day_sun;
+    int32_t day_light;
+    int32_t mesh_day;
+    int32_t mesh_eye;
+    int32_t mesh_ground;
+    int32_t mesh_falloff;
     shader_t line;
+    size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
+    int32_t mesh_skinned;
+    int32_t mesh_skin;
+    int32_t line_skinned;
+    int32_t line_skin;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
+    shadow_fit_t shadow_fit;
+    int32_t shadow_atlas_px;
+    int32_t shadow_tile_px;
+    int32_t mesh_shadow_splits;
+    int32_t mesh_shadow_layers;
+    int32_t mesh_shadow_transform;
+    int32_t mesh_shadow_debug;
     int32_t mesh_shadow_clip;
     int32_t mesh_shadow_map;
     int32_t mesh_shadow_strength;
@@ -115,11 +243,14 @@ typedef struct {
     int32_t mesh_tint;
     int32_t mesh_albedo;
     int32_t mesh_ambient;
+    int32_t mesh_sun;
+    int32_t sky_intensity;
     int32_t mesh_fog_color;
     int32_t mesh_fog_density;
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;
+    int32_t line_clamp_near;
     int32_t line_color;
     uint32_t line_vao;
     uint32_t line_vbo;
@@ -127,14 +258,17 @@ typedef struct {
     size_t line_count;
 } renderer_t;
 
-/* Builds the built-in mesh, sky, and line programs. Needs a current GL
+/* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
+ * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
 render_status_t render_init(renderer_t *renderer);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
- * Sample uniform sampler2D u_scene at in vec2 v_uv and write your own out vec4.
+ * Sample display-space uniform sampler2D u_scene at in vec2 v_uv and write an out vec4.
+ * Optional uniform vec2 u_resolution is the output size in pixels. uniform float u_time
+ * is pass.time_s in seconds. textureSize(u_scene, 0) gives the source dimensions.
  * The prelude supplies the GLSL version and highp float precision on WebGL. Both
  * pointers are required.
  * Start with unused storage. On success release it with render_post_deinit. */
@@ -146,10 +280,17 @@ bool render_post_is_live(const render_post_t *post);
 /* Deletes the effect's program. Safe on NULL or a zeroed effect, with its GL context current. */
 void render_post_deinit(render_post_t *post);
 
-/* Draws the sky when the pass has one, then visible scene meshes, then
- * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, or an empty or oversized viewport.
- * Fails with RENDER_ERR_CAMERA when the view cannot be built. Post-processing writes colour
+/* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
+ * then optional collider lines. Blending depth-tests without writing depth. The pass
+ * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
+ * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
+ * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside
+ * [0, 1], nonfinite time, an invalid stage list, an uninitialized game post effect or a
+ * borrowed detail table whose level count or finest level is out of range.
+ * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
+ * Stale or duplicate skin references and palettes incompatible with any detail level
+ * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
+ * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
@@ -170,6 +311,13 @@ render_status_t render_draw_hud_batch(renderer_t *renderer, hud_view_t view,
 /* GL renderer name for diagnostics. Borrowed until the current context is destroyed.
  * Call with a current context. Returns an empty string when the name is unavailable. */
 const char *render_device_name(void);
+
+/* Diagnostic read of the current context's GL error flag. Consumes one pending error. */
+bool render_device_is_ok(void);
+
+/* Count recorded names still live in the current context. Pass zero for unused names.
+ * A deleted name may refer to a new object after another allocation. */
+size_t render_device_count_objects(uint32_t texture, uint32_t framebuffer, uint32_t renderbuffer);
 
 /* Reads RGBA pixels, bottom-left origin, width * height * 4 bytes.
  * Fails with RENDER_ERR_ARG on a NULL buffer or an empty viewport. */

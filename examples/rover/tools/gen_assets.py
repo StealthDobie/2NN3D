@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Write the demo meshes and BMP textures. Deterministic, no third-party modules."""
+"""Write the demo meshes, BMP textures and WAV cues. Deterministic, no third-party modules."""
 
 import math
 import shutil
 import struct
 import wave
 from pathlib import Path
+
+from pennant import write_pennant
 
 ROOT = Path(__file__).resolve().parents[1]
 MESHES = ROOT / "assets" / "meshes"
@@ -74,6 +76,35 @@ def box_mesh(min_xyz, max_xyz):
     ]
     for corners, normal in faces:
         add_face(vertices, indices, corners, normal, uv)
+    return vertices, indices
+
+
+def inset_crate(box, rings):
+    """Keep the cube bounds and UVs while adding bevels and a recessed panel."""
+    vertices = []
+    indices = []
+    for start in range(0, len(box), 4):
+        face = box[start:start + 4]
+        outer = face
+        for inset, depth in rings:
+            inner = []
+            for p, n, uv in face:
+                # Move along the plane towards its centre and then into the wood.
+                point = tuple(a + inset * (b - 2 * a) - depth * b for a, b in zip(p, n))
+                inner.append((point, n, tuple(abs(t - inset) for t in uv)))
+            for i in range(4):
+                strip = (outer[i - 1], outer[i], inner[i], inner[i - 1])
+                corners, _, uvs = zip(*strip)
+                a, b, c, _ = corners
+                u = [x - y for x, y in zip(b, a)]
+                v = [x - y for x, y in zip(c, a)]
+                cross = [u[j - 2] * v[j - 1] - u[j - 1] * v[j - 2] for j in range(3)]
+                normal = tuple(axis / math.hypot(*cross) for axis in cross)
+                add_face(vertices, indices, corners, normal, uvs)
+            outer = inner
+        corners, normals, uvs = zip(*outer)
+        add_face(vertices, indices, corners, normals[0], uvs)
+    assert_outward(vertices, indices)
     return vertices, indices
 
 
@@ -223,6 +254,25 @@ def write_switch_sound():
                        * math.sin(math.tau * 660 * i / rate)) for i in range(frames))
         clip.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
 
+
+def write_wind(name, seed, window):
+    """Filter a repeating noise buffer so the loop seam has the same spectrum as its middle."""
+    rate = 12000
+    noise = []
+    for _ in range(rate):
+        seed = (1664525 * seed + 1013904223) & 0xffffffff
+        noise.append((seed >> 16) - 32768)
+    # A short circular average softens the hiss. Remove slow drift with a wider average.
+    samples = []
+    for i in range(rate):
+        smooth = sum(noise[i - j] for j in range(window)) // window
+        drift = sum(noise[i - j] for j in range(96)) // 96
+        samples.append(max(-32768, min(32767, smooth - drift)))
+    with wave.open(str(ROOT / "assets" / name), "wb") as clip:
+        clip.setparams((1, 2, rate, len(samples), "NONE", "not compressed"))
+        clip.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+
 # Named records describe the player, collision props and input bindings in any order.
 COURSE = """player 0 16 0 0 0 1
 rock -16 -10 1.4 0 0 1 0 1
@@ -245,10 +295,18 @@ axis look-y mouse-y
 edge jump space
 edge toggle c
 edge reset r
+edge queue y
 edge debug f1
 edge gust f2
 edge shadows f3
 edge impacts f4
+edge cascades f5
+edge cascades v
+edge output f7
+edge bloom f8
+edge filter f9
+edge daylight h
+edge pennant b
 edge quit escape
 """
 
@@ -257,13 +315,20 @@ def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
+    write_pennant(MESHES / "pennant.gltf")
+    write_wind("breeze.wav", 17, 24)
+    write_wind("gust.wav", 51, 12)
 
     (ROOT / "assets" / "course.txt").write_text(COURSE, encoding="ascii")
     crate = box_mesh((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))
     rover = rover_mesh()
     assert_outward(*crate)
+    trim = inset_crate(crate[0], [(0.12, 0.045)])
+    fine = inset_crate(crate[0], [(0.06, 0), (0.12, 0.045), (0.16, 0.045), (0.19, 0.025)])
     assert_outward(*rover)
     write_obj(MESHES / "crate.obj", *crate)
+    write_obj(MESHES / "crate-trim.obj", *trim)
+    write_obj(MESHES / "crate-fine.obj", *fine)
     write_obj(MESHES / "rover.obj", *rover)
     shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)

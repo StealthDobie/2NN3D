@@ -67,16 +67,24 @@ int main(int argc, char **argv)
 
     test_replay_run(dir);
     test_settings_run();
+    test_mixer_run();
     test_perf_run();
     test_hud_run();
+    test_menu_run();
     test_shadow_run();
+    test_render_samples_run();
+    test_color_run();
+    test_daylight_run();
     test_frame_run();
     test_interpolation_run();
     test_scene_run();
+    test_queue_run();
     test_timestep_run();
     test_input_run();
     test_quat_run();
     test_ease_run();
+    test_animation_run();
+    test_rig_run();
     test_camera_run();
     test_control_run(dir);
     test_control_replay_run();

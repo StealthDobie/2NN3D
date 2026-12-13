@@ -19,8 +19,39 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
+| V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
+| F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
+| F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
+| F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
+| H | Toggle a moving sun, sky and height fog |
+| Y | Toggle the draw queue preview |
+| B | Show or hide the animated trail flag |
+| Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
+
+In solo play the lower HUD shows the current **Camera** and **Reset** keys.
+Rebind either in the pause menu and the prompt updates when you resume.
+
+The **Crate** readout shows how many degrees to turn left or right from the
+camera's heading to face the push crate. **Ahead** means it is straight ahead.
+
+Use F9 to compare the edges of the rover and distant ridges with MSAA and FXAA.
+Look across the ground at a shallow angle to see the texture detail with ANISO.
+The HUD shows N/A when a mode is unavailable. Press F9 again to return to the
+unfiltered view and clear the label.
+
+To see the glow, use F7 to select AUTO LIGHT 4X and press F8 once. Look along the
+ridge against the sky or the sunlit edges of the crates. Press F8 again
+to darken the corners with a vignette. This still works on an 8-bit target. The timing view
+reports the most recent GPU times for bloom, display output and game effects in milliseconds.
+N/A means no measurement is available for that group.
+
+F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
+at the same exposure. The next two views return to neutral exposure with ACES and
+four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
+with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
+unavailable. The next press restores the original view.
 
 ## Movement practice
 
@@ -53,6 +84,18 @@ Drive through it with **W**. **GATE** shows the last crossing, **BEGIN** on entr
 a 3 m sphere around the rover, including the gate. **HIT** shows the first solid body slot
 and its world normal (X, Y, Z) within 8 m straight ahead. Turn away to see **CLEAR**.
 
+## Trail flag
+
+Press **B** at the starting line. A cyan pennant rises on the right. Watch the fabric
+and its shadow swing while the base stays planted. Press **B** again to hide and pause it.
+
+With the flag visible, press **F2** to crossfade between a gentle sway and a gust.
+Press **F2** again during the fade to reverse it from the current pose.
+
+Watch the base slide sideways during a gust. Each fixed step extracts root motion
+from the [two-joint glTF](assets/meshes/pennant.gltf) and moves the scene node once.
+The renderer blends the last two poses using the camera's frame alpha.
+
 ## Roof windsock
 
 Hold **W** to inflate the striped windsock, then strafe with **A** or **D**. The mouth
@@ -61,17 +104,50 @@ Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
 as the breeze builds and fades. Each press advances through the 11 curves, then
-wraps to linear. The gust affects only the cloth.
+wraps to linear. A visible pennant also responds to **F2**.
+
+The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
+fills. Press **F2** again while moving to crossfade into the other wind loop over
+a quarter second. **R** silences the wind until the next preview. The ambience volume
+follows the cloth independently of the camera sound.
 
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
 It reads the rover's motion at each fixed step. Its three bands have no colliders.
 
+## Camera sound
+
+Press **C** near the rover to hear the camera click and a quieter, higher note from the rover.
+In free flight, turn to put the rover on one side and press **C** again. The second note pans
+with the rover and varies in pitch and gain. Its pitch also responds to the speed
+at which the camera approaches or leaves the rover. Fly beyond 24 m before switching
+back to hear the click alone. Camera switching also works without a playback device.
+
 ## Shadow filtering
+
+Press **V** once to fit three shadow maps to the first 50 metres of the view.
+Press it again to tint the near, middle and far layers red, green and blue. Drive forward
+and watch each boundary follow the camera. A third press restores the fixed map.
+**F5** also cycles modes on desktop. Use **V** in a browser to avoid a page refresh.
+**F3** works in each mode.
 
 Park beside the crate and press **F3** to compare the edges of its shadow. The HUD
 briefly shows the selected mode. Nearest is the default. Filtered blends four
 samples to soften the edge.
+
+## Pause menu
+
+In solo play, press **Tab** to pause. Move the mouse to point at a row and click it,
+or use **Up** and **Down** to move the gold focus bar and **Enter** to select.
+Press **Escape** to cancel a key change, return to the previous page or resume play.
+
+- **Camera** and **Reset** accept an unused letter. Choosing the other action's letter
+  swaps the bindings. Movement keys stay reserved.
+- **Marker** points out the push crate, including when it leaves the screen.
+  Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
+  or gold. Click either half of the size row to decrease or increase it.
+
+These changes last until the game exits.
 
 ## Browser
 
@@ -123,6 +199,69 @@ The optional `push-crate` designates one dynamic crate for the scripted push tes
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
+
+## Daylight
+
+Press **H** while parked beside a crate to start at noon. Watch the shadow stretch
+toward sunset and disappear at night. The HUD shows the hour between gust and
+shadow notices. One day lasts 48 seconds of frame time, with sunset at 12 seconds,
+midnight at 24 and sunrise at 36. **F7** still changes the output curve.
+
+With the **Y** preview active, the hour appears after the draw counters.
+Press **H** again to restore the cube map. The clock and lighting affect only the view.
+
+## Draw queue and mesh detail
+
+Press **Y** to see through the push crate. It still collides, receives shadows and no
+longer casts one. Look for gaps between the boards of the fixed crates and the step.
+The same alpha cutoff removes those gaps from the shadow map. Their meshes change
+as you drive or fly in **C** mode.
+Press **Y** again for ordinary rendering. The simulation always uses the same boxes.
+The HUD lists draw calls and texture binds across all passes, including presentation.
+It counts visible crates in the order fine / trim / box. Gust, shadow and impact notices
+take priority.
+
+| Start in preview | Browser query | Closest mesh | Switch to trim | Switch to box |
+| --- | --- | --- | --- | --- |
+| `rover --lod=full` | `?lod=full` | Fine, 204 triangles | 100 px | 32 px |
+| `rover --lod=lean` | `?lod=lean` | Trim, 60 triangles | Already trim | 60 px |
+
+The plain box has 12 triangles. Radii use the height of the drawable in pixels.
+A five percent band on either side of each threshold prevents flicker. Preview crates
+leave both passes below three pixels or beyond 38 metres. Full is the default preview
+in a complete package. Lean skips the fine mesh upload and drops trim sooner.
+
+Use either preset in local play or with `--multiplayer`. For example,
+`rover --multiplayer --lod=lean` or `?multiplayer=1&lod=lean` keeps the convoy
+rows below the mesh counts. Tab still switches seats. The scripted camera tour
+is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
+
+### Compare the two presets
+
+```sh
+./build/examples/rover/rover --lod=full --lod-run
+./build/examples/rover/rover --lod=lean --lod-run
+```
+
+In a browser use `rover.html?lod=full&lod-run=1` and `rover.html?lod=lean&lod-run=1`.
+The camera backs away from the first fixed crate to the edge of the course without
+moving the simulation or opening user settings. Keep the tab in front. Each run
+warms up at the first pose for 12 callbacks and measures 120 poses, one per frame.
+A resize invalidates the run. Compare runs with the same reported `size`. The terminal
+or browser console reports total triangles including shadows and presentation, median and
+nearest-rank p95 frame intervals in nanoseconds, and frames at each level for that crate.
+Intervals include presentation and the wait for the next callback.
+
+For a capture replace `--lod-run` with `--lod-frame=N`, or use `?lod=full&lod-frame=N`.
+This retraces the same history and holds pose N, numbered 0 to 119. If trim and box
+both appeared, compare the poses on either side of `fine + trim`, the first box frame.
+
+Both presets normally download every packaged mesh. To omit the finest mesh, build
+in a separate directory with `emcmake cmake -S . -B build-thin -DCMAKE_BUILD_TYPE=Release
+-DNN3D_ROVER_THIN=ON` and `cmake --build build-thin --target rover`. This web package
+defaults to lean. Full still uses its own trim threshold but starts at trim (`cap=1`).
+Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
+then check actual transfer bytes with the same server compression and cache disabled.
 
 ## Grayscale rendering
 

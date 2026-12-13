@@ -1,7 +1,7 @@
 /* window.c: owns the SDL window, the OpenGL context, and frame pacing. */
 
-#include <math.h>
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -124,6 +124,38 @@ float window_display_scale(const window_t *window)
         return 1;
     float scale = SDL_GetWindowDisplayScale(window->sdl);
     return scale > 0 && isfinite(scale) ? scale : 1;
+}
+
+float window_hud_units_per_point(const window_t *window)
+{
+    if (window == NULL || window->sdl == NULL)
+        return 1;
+    float units = SDL_GetWindowPixelDensity(window->sdl) / window_display_scale(window);
+    return isfinite(units) && units > 0 ? units : 1;
+}
+
+hud_insets_t window_safe_insets(const window_t *window)
+{
+    if (!window || !window->sdl)
+        return (hud_insets_t){0};
+    SDL_Rect safe = {0};
+    bool reported = SDL_GetWindowSafeArea(window->sdl, &safe);
+    if (!reported)
+        return (hud_insets_t){0};
+    /* SDL_GetWindowSize requires int outputs in window points. */
+    int width = 0;
+    int height = 0;
+    bool sized = SDL_GetWindowSize(window->sdl, &width, &height);
+    if (!sized || width <= 0 || height <= 0 ||
+        safe.x < 0 || safe.y < 0 || safe.w <= 0 || safe.h <= 0 ||
+        safe.w > width - safe.x || safe.h > height - safe.y)
+        return (hud_insets_t){0};
+    float units = window_hud_units_per_point(window);
+    return (hud_insets_t){
+        .left = (float)safe.x * units, .top = (float)safe.y * units,
+        .right = (float)(width - safe.x - safe.w) * units,
+        .bottom = (float)(height - safe.y - safe.h) * units
+    };
 }
 
 void window_swap(window_t *window)

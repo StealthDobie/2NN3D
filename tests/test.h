@@ -33,16 +33,25 @@ bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position);
 
 void test_replay_run(const char *dir);
 void test_settings_run(void);
+void test_mixer_run(void);
 void test_perf_run(void);
 void test_hud_run(void);
+void test_menu_run(void);
 void test_shadow_run(void);
+/* Check renderbuffer sample selection with synthetic colour and depth limits. */
+void test_render_samples_run(void);
+void test_color_run(void);
+void test_daylight_run(void);
 void test_frame_run(void);
 void test_interpolation_run(void);
 void test_scene_run(void);
+void test_queue_run(void);
 void test_timestep_run(void);
 void test_input_run(void);
 void test_quat_run(void);
 void test_ease_run(void);
+void test_animation_run(void);
+void test_rig_run(void);
 void test_camera_run(void);
 void test_control_run(const char *dir);
 void test_control_replay_run(void);

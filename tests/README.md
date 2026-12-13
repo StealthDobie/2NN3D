@@ -4,10 +4,85 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
+display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
+intermediate colours while keeping the sky and the ground in front of the block within
+one code of bypass. FXAA must change some pixels, fewer than 10% of the image, and preserve
+the flat sky patch byte for byte. At the diagonal ridge its changes beyond dither must
+average one to three pixels per row. Tracing across the edge spreads them over four or more.
+The texture stays white at all filter settings, so the check reads the parameter back,
+including a request beyond the reported limit and a reset. Both accessors must preserve
+another texture's binding and reject cubemaps.
+
+The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
+reports supported counts separately for each colour and depth format. A request for two
+samples may be rounded up to four. A format with no shared count bypasses multisampling.
+Headless tests cover exact, rounded, disjoint and device-limited count lists.
+Switching between equivalent counts reuses the same framebuffer and renderbuffers.
+With MSAA off, a height-only resize must release the three multisample objects. The
+harness checks the saved names on the device after resizing and after teardown.
+
+The generated two-joint bar compares an ordinary rigid upload with a weighted bind pose
+byte for byte. It then bends the second joint by a quarter turn and checks silhouette
+movement and both gained and lost shadow pixels on the white floor.
+With the node outside both the frustum and the fitted shadow slices, a palette that
+moves the bar into view must produce a colour draw and a caster per slice. The shadow
+must darken the white floor in both the opaque and cutout passes. Removing the palette
+restores rigid culling on the next frame.
+Short, oversized, stale and duplicate skin bindings must fail before drawing.
+The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
+from the original glTF buffers. Its silhouette and shadow must both move.
+
+The headless queue tests use a fixed projection to check ordering, state grouping,
+distance and screen culls, level caps, hysteresis, node reuse and render target height.
+An animated mesh crosses a screen threshold when posed. A coarse mesh with an
+incompatible joint count must fail before either pass starts.
+The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
+depths produce identical pixels in either insertion order. At equal depth they follow
+scene order even when texture names descend. An opaque quad hides the layer behind it.
+Both passes submit the same cutout triangle. A second quad receives light through
+its gap and a shadow under the solid board.
+See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
+for matching native and WebGL 2 frame samples.
+
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
 At each viewport size the harness checks that only filtered edges contain partially shaded
 pixels, open slopes stay clear and zero strength bypasses shadows even with filtering selected.
+The edge check allows one code of dither between unshadowed samples on the same surface,
+then measures the shadow against that pixel's own unshadowed colour.
+
+The output check loads the same grey bytes as sRGB and linear data. It compares exposure,
+direct and ambient highlights, ACES and AgX before and after forcing the 8-bit path.
+It doubles the intensity of a grey cubemap under a fixed exposure. An orange sun lights
+the white ridge, where a flat patch at half green must contain both adjacent display
+codes (187 and 188) and no others.
+A scene target without floating point clips values above one before tone mapping.
+Invalid light, gain or tone settings must fail before drawing. The harness also checks
+that invalid dimensions, short pixel buffers and unknown texture colour spaces fail
+before upload.
+
+The bloom check samples just outside a small quad at intensities 8 and 0.5. Both must
+produce a halo on a floating-point target. Zero strength and the RGBA8 fallback must
+match the unfiltered frame byte for byte. A timed half-size vignette tests the stage
+inputs and output scale. A uniform 17 × 9 field must remain within one code value
+at full bloom strength. At each resize the harness checks the recorded texture,
+framebuffer and renderbuffer names against the driver, accounting for name reuse.
+After teardown none may still be live.
+
+The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
+Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
+crest unchanged. The harness subtracts the bypass counters for two, three and four 512-pixel
+tiles. With both meshes in every tile, each tile adds two caster draws and 24 triangles.
+Moving the ridge into just the last tile or beyond all four reduces the caster draws to five
+or four. Setting strength to zero must restore the bypass image and counters even with debug
+tint. A separate check moves the block 200 m toward the light. Its shadow must stay on
+the same patch in fitted mode and disappear in fixed mode. The harness also switches
+between 512-pixel tiles and the default 1024-pixel tiles to exercise atlas resizing.
+
+The headless suite covers split order, tight sphere bounds for both narrow and wide
+lenses, corner containment, snapping, rotation and invalid inputs. Both suites check
+that the fitted tiles follow the chase camera's wider field of view.
 
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
@@ -16,6 +91,27 @@ and text pixels. GPU time may read `n/a` until a result is available, or for the
 the driver withholds the timer. The reference image is captured before the overlay is drawn.
 
 ![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
+
+## Audio mixer
+
+The headless harness renders float stereo buffers in `test_mixer.c`. The full native build
+runs `ctest --test-dir build -R nn3d_audio_device -V` using SDL's dummy output. The test
+checks that a 16-bit stereo WAV retains separate left and right samples. It then
+generates an 8-bit, 24 kHz mono WAV. Before starting output, the test requires the device
+to reject a longer view, a false stereo flag and a variant backed by unrelated storage.
+It plays the valid sound twice, checks that two voices were active at once and waits until
+both finish and another output block passes.
+
+For a full Emscripten build serve the build directory over HTTP, visit `tests/audio/`
+and press **Play two voices**. After the first pass, switch tabs and return. A second pair
+must finish without another click. The page reports both results in sequence.
+
+The SDL 3.4.2 Emscripten backend uses a main-thread ScriptProcessor callback. Its
+default Web Audio block is twice SDL's normal frame count, 2048 at 44.1 and 48 kHz.
+The input byte request can differ when SDL resamples. The mixer uses the requested
+byte count and renders in chunks of at most 256 frames. Native callbacks can run
+concurrently with game code. The playback queue shares SDL's stream lock, while file
+loading and conversion run on the game thread outside the lock.
 
 ## Seeded properties and OBJ fuzzing
 
@@ -55,6 +151,12 @@ The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hi
 all three unsigned index widths, mirrored UVs, texture references and failed placement. The GPU harness
 loads `block.glb` with an embedded four-texel image. Its upper-left texel times the imported
 base-colour factor matches the original block tint in the existing llvmpipe golden.
+
+The headless [animation tests](test_animation.c) cover key sampling, loop boundaries,
+shortest-arc rotations, interruption and planar root motion. [Imported rig tests](test_rig.c)
+check bind identity, two complete loops at 60 Hz, the strip's tip at one second, expanded
+corner weights and a reversed joint list with non-unit weights. Joint poses consume no
+scene slots. A short placement span leaves the scene untouched.
 
 To run the in-memory glTF loader through libFuzzer, configure the Clang build above
 and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies the binary
@@ -116,6 +218,25 @@ cp build/tests/gpu/llvmpipe-new.ppm tests/gpu/assets/llvmpipe.ppm
 cmake --build build
 xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
 ```
+
+The daylight checks compare the noon horizon to fogged ground. Midnight must use fewer
+draws than noon and match the pixels and draw count with shadows disabled. With the sun
+off, the harness checks the horizon and a white block's top and side at full and quarter
+sky intensity. A black wall isolates fog opacity for horizontal, ascending and descending
+rays, which are compared to the CPU integral. The Mesa command also produces
+`noon-new.ppm` and `midnight-new.ppm`. Review both images, then stage them separately.
+Leave the shadowed-scene reference alone when adding only the two daylight references.
+
+```sh
+cp build/tests/gpu/noon-new.ppm tests/gpu/assets/noon.ppm
+cp build/tests/gpu/midnight-new.ppm tests/gpu/assets/midnight.ppm
+cmake -S . -B build
+cmake --build build
+xvfb-run -a ctest --test-dir build -R nn3d_gpu_test -V
+```
+
+The desktop and web harnesses load all three references. A missing reference fails
+the run. Each comparison uses the same pixel budget and per-channel thresholds.
 
 A PR that changes a golden shows the before and after images and explains the visible change.
 

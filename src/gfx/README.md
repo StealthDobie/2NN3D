@@ -6,11 +6,64 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
-A game can compile its own fullscreen fragment shader with `render_post_init`. Declare
-`in vec2 v_uv` and `uniform sampler2D u_scene` to sample the scene colour at normalized
-coordinates, with the origin at bottom left. Pass the initialized effect in
-`render_pass_t.post`. The renderer draws the sky, meshes and optional collider lines into
-an RGBA8 colour texture with a depth attachment, then draws the shaded colour to the
-original destination. Draw HUD elements afterwards. The offscreen target resizes with the
-viewport and is released by `render_deinit`. A NULL effect bypasses the pass and needs no
-offscreen allocation. Call `render_post_deinit` before releasing the GL context.
+## Scene light and display output
+
+Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.
+Both texture loaders take this final argument. Alpha remains linear in both cases.
+Use `color_linear_rgb` for scene constants authored on a display. Leave HUD colours in sRGB.
+
+The renderer draws to RGBA16F with a depth attachment. On WebGL 2 it explicitly enables
+`EXT_color_buffer_float` on the active context. If that fails it logs a note and uses linear
+RGBA8, where bright values clip before the output pass. Set `render_pass_t.force_rgba8` to
+exercise that path. Targets resize with the viewport and are released by `render_deinit`.
+
+Set a white sun with `sun_color = {1, 1, 1}` and choose independent `sun_intensity`, ambient
+and `sky_intensity` values. Intensities use relative linear units. Set exposure to 1 for
+neutral gain. Zero produces black. The default Narkowicz ACES fit and optional minimal
+AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
+The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
+
+## Edge and texture filtering
+
+Set `render_pass_t.samples` to 0 (default), `RENDER_MSAA_2X` or `RENDER_MSAA_4X`.
+Only the offscreen scene requests multisampling. Check `renderer_t.scene_samples`
+after drawing for the actual count. WebGL can round two up to four, or return zero
+if the colour and depth formats share no count. The renderer resolves in linear
+light before bloom, so a partially covered bright highlight can still approach white.
+
+Set `pass.fxaa` to filter edges after display mapping. The output timer includes FXAA.
+Both edge filters can run together. Game effects and the HUD follow them.
+
+For detail at shallow angles, call `texture_set_anisotropy(texture, 8)` on a mipmapped
+2D texture and read the applied value with `texture_anisotropy(texture)`. The request
+is capped at `texture_anisotropy_limit()`, which returns one without extension support.
+Set zero or one to restore ordinary trilinear filtering.
+
+## Bloom and game effects
+
+The order is scene, MSAA resolve, linear bloom, exposure and display mapping, FXAA,
+game stages, then HUD. Set `env.bloom_strength` between zero and one. Try 0.05 for a subtle glow.
+Zero skips bloom completely. A scene in RGBA8 also skips it. The first float-capable
+request builds two programs. Five 13-tap downsample levels use Karis weights at the
+first level only. Five tent-filter upsample draws average the levels and mix the result
+into the full-resolution scene. There is no brightness cutoff.
+
+Build each game fragment shader with render_post_init. The inputs are sampler2D u_scene
+in display-referred sRGB, vec2 u_resolution in output pixels and float u_time in seconds
+from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. Use
+textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
+program with render_post_deinit before destroying the context.
+
+Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
+pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
+RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the display image
+after any FXAA and before game effects. Viewport dimensions divide by the divisor,
+rounding up. The optional pass.post runs last at full size and samples the preceding
+result. Without it the last array entry must have divisor one. The renderer reuses
+intermediate targets by size and format. It owns their GL names until replacement
+or render_deinit.
+
+Set pass.measure_stages to query elapsed GPU time for bloom, output and the game effects
+together as three independent groups. This takes precedence over measure_gpu because
+elapsed queries cannot nest. The fifth profiler row shows the last completed results
+in milliseconds and N/A when unavailable. Leave both flags off during external queries.

@@ -3,10 +3,15 @@
 #include <assert.h>
 
 #include "gpu.h"
+#include "nn3d/color.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 
+enum { GPU_TILE_PX = 512 };
+static const float GPU_SHADOW_DISTANCE_M = 30;
+static const float GPU_CASTER_HEIGHT_M = 200;
+static const float GPU_SPLIT_BLEND = 0.5f;
 static const window_cfg_t GPU_WINDOW = {
     .title = "nn3d renderer checks", .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT
 };
@@ -21,6 +26,8 @@ static const float GPU_FOG_PER_M = 0.08f;
 static const render_env_t GPU_ENV = {
     .clear_color = { 0.16f, 0.36f, 0.67f }, .fog_color = { 0.59f, 0.71f, 0.83f },
     .light_dir = { 1, -0.75f, -0.4f }, .ambient = 0.23f,
+    .sun_color = {.x = 1, .y = 1, .z = 1}, .sky_intensity = 1,
+    .exposure = 1, .tone = RENDER_TONE_NONE,
     .shadow = { .radius_m = 12, .bias = 0.00005f, .strength = 0.8f }
 };
 
@@ -52,6 +59,7 @@ gpu_status_t gpu_fixture_init(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
+    game->cascade_count = SHADOW_MAX_CASCADES;
     if (window_create(&game->window, GPU_WINDOW) != WINDOW_OK)
         return GPU_ERR_WINDOW;
     int32_t width = 0;
@@ -91,6 +99,11 @@ void gpu_fixture_deinit(game_t *game)
     game->window = NULL;
 }
 
+shadow_cfg_t gpu_copy_shadow(void)
+{
+    return GPU_ENV.shadow;
+}
+
 gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsigned divisor)
 {
     if (out == NULL)
@@ -104,12 +117,33 @@ gpu_status_t gpu_capture(game_t *game, gpu_frame_t *out, unsigned effects, unsig
     return GPU_OK;
 }
 
+gpu_status_t gpu_read_pass(renderer_t *renderer, gpu_frame_t *out, const render_pass_t *pass)
+{
+    if (renderer == NULL || out == NULL || pass == NULL)
+        return GPU_ERR_ARG;
+    if (pass->width_px > GPU_WIDTH || pass->height_px > GPU_HEIGHT)
+        return GPU_ERR_ARG;
+    render_status_t status = render_draw(renderer, pass);
+    if (status != RENDER_OK)
+        return GPU_ERR_RENDER;
+    status = render_read_rgba(out->pixels[0], pass->width_px, pass->height_px);
+    bool clean = render_device_is_ok();
+    return status == RENDER_OK && clean ? GPU_OK : GPU_ERR_RENDER;
+}
+
+size_t gpu_count_msaa_objects(render_msaa_t target)
+{
+    size_t color = render_device_count_objects(0, target.framebuffer, target.color);
+    return color + render_device_count_objects(0, 0, target.depth);
+}
+
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
 {
     if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
         return GPU_ERR_ARG;
     scene_material_t ground = {
-        .tint = GPU_GROUND_TINT, .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
+        .tint = color_linear_rgb(GPU_GROUND_TINT),
+        .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
     };
     size_t ground_node = NN_NONE;
     if (scene_resolve_ref(&game->scene, &ground_node, game->ground) != SCENE_OK)
@@ -118,10 +152,24 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
         return GPU_ERR_SCENE;
     render_pass_t pass = {
         .scene = &game->scene, .camera = &game->camera, .env = GPU_ENV,
+        .samples = (effects & GPU_MSAA) ? RENDER_MSAA_4X : 0,
+        .fxaa = (effects & GPU_FXAA) != 0,
         .measure_gpu = (effects & GPU_TIMER) != 0,
+        .measure_stages = (effects & GPU_STAGE_TIMES) != 0,
         .post = (effects & GPU_POST) ? &game->post : NULL,
         .width_px = GPU_WIDTH / (int32_t)divisor, .height_px = GPU_HEIGHT / (int32_t)divisor
     };
+    pass.env.clear_color = color_linear_rgb(GPU_ENV.clear_color);
+    pass.env.fog_color = color_linear_rgb(GPU_ENV.fog_color);
+    pass.env.ambient = color_srgb_to_linear(GPU_ENV.ambient);
+    pass.env.sun_intensity = 1 - pass.env.ambient;
+    if (effects & GPU_CASCADES) {
+        pass.env.shadow.cascades = game->cascade_count;
+        pass.env.shadow.size_px = (effects & GPU_DEFAULT_TILE) ? 0 : GPU_TILE_PX;
+        pass.env.shadow.distance_m = GPU_SHADOW_DISTANCE_M;
+        pass.env.shadow.split_blend = GPU_SPLIT_BLEND;
+        pass.env.shadow.debug_cascades = (effects & GPU_CASCADE_TINT) != 0;
+    }
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
     pass.env.shadow.filtered = (effects & GPU_FILTER) != 0;
@@ -130,14 +178,36 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     return GPU_OK;
 }
 
+gpu_status_t gpu_raise_block(game_t *game)
+{
+    if (game == NULL)
+        return GPU_ERR_ARG;
+    size_t ground = NN_NONE;
+    scene_t *scene = &game->scene;
+    scene_status_t status = scene_resolve_ref(scene, &ground, game->ground);
+    if (status != SCENE_OK)
+        return GPU_ERR_SCENE;
+    vec3_t shift = vec_scale(vec_normalize(GPU_ENV.light_dir), -GPU_CASTER_HEIGHT_M);
+    /* The block is the only drawable besides the ridge. Keep its projected footprint. */
+    for (size_t i = 0; i < scene->count; i++) {
+        scene_node_t *node = &scene->nodes[i];
+        if (i == ground || !node->occupied || !mesh_is_live(node->mesh))
+            continue;
+        node->world = mat_mul(mat_translate(shift), node->world);
+        return GPU_OK;
+    }
+    return GPU_ERR_SCENE;
+}
+
 static gpu_status_t gpu_load_assets(game_t *game)
 {
     assert(game != NULL);
     char path[PATH_BYTES] = {0};
-    gpu_status_t status = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
+    gpu_status_t status = gpu_asset_path(path, sizeof(path), GPU_WHITE_IMAGE);
     if (status != GPU_OK)
         return status;
-    if (texture_load_2d(&game->white, path) != TEXTURE_OK)
+    texture_status_t load = texture_load_2d(&game->white, path, TEXTURE_SRGB);
+    if (load != TEXTURE_OK)
         return GPU_ERR_ASSET;
     status = gpu_load_mesh(&game->ridge, "assets/ridge.obj");
     if (status != GPU_OK)
@@ -175,9 +245,15 @@ static gpu_status_t gpu_build_scene(game_t *game)
     gpu_status_t status = gpu_add_ground(game);
     if (status != GPU_OK)
         return status;
+    size_t block = game->scene.count;
     size_t needed = 0;
     gltf_placement_t place = { .parent = NN_NONE, .gpu = game->block_gpu };
     if (gltf_scene_add(&game->scene, &needed, game->block, place) != GLTF_OK)
+        return GPU_ERR_SCENE;
+    if (needed != 1 || game->scene.count != block + 1)
+        return GPU_ERR_SCENE;
+    game->block_mesh = game->scene.nodes[block].mesh;
+    if (!mesh_is_live(game->block_mesh))
         return GPU_ERR_SCENE;
     status = gpu_place_camera(game);
     if (status != GPU_OK)
@@ -194,7 +270,7 @@ static gpu_status_t gpu_add_ground(game_t *game)
         return GPU_ERR_SCENE;
     if (scene_set_drawable(&game->scene, ground, game->ridge, game->white) != SCENE_OK)
         return GPU_ERR_SCENE;
-    scene_material_t material = { .tint = GPU_GROUND_TINT };
+    scene_material_t material = { .tint = color_linear_rgb(GPU_GROUND_TINT) };
     if (scene_set_material(&game->scene, ground, material) != SCENE_OK)
         return GPU_ERR_SCENE;
     if (scene_capture_ref(&game->scene, &game->ground, ground) != SCENE_OK)

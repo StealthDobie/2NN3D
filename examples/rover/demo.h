@@ -12,6 +12,7 @@
 
 #include "demo_actions.h"
 #include "course.h"
+#include "pennant.h"
 #include "windsock.h"
 
 typedef enum {
@@ -23,6 +24,61 @@ typedef enum {
     DEMO_ERR_PHYSICS = -5,
     DEMO_ERR_CAMERA = -6
 } demo_status_t;
+
+/* F7 compares the two tone curves at the same exposure. */
+typedef enum {
+    DEMO_OUTPUT_NEUTRAL = 0,
+    DEMO_OUTPUT_DOUBLE,
+    DEMO_OUTPUT_ACES,
+    DEMO_OUTPUT_AGX,
+    DEMO_OUTPUT_BRIGHT,
+    DEMO_OUTPUT_RGBA8,
+    DEMO_OUTPUT_COUNT
+} demo_output_t;
+
+/* F8 isolates the engine effect, then adds a game stage after tone mapping. */
+typedef enum {
+    DEMO_BLOOM_OFF = 0,
+    DEMO_BLOOM_ON,
+    DEMO_BLOOM_VIGNETTE,
+    DEMO_BLOOM_PROFILE,
+    DEMO_BLOOM_COUNT
+} demo_bloom_t;
+
+/* F9 isolates one geometry, display or texture filter at a time. */
+typedef enum {
+    DEMO_FILTER_OFF = 0,
+    DEMO_FILTER_MSAA,
+    DEMO_FILTER_FXAA,
+    DEMO_FILTER_TERRAIN,
+    DEMO_FILTER_COUNT
+} demo_filter_t;
+
+/* All-zero settings disable every filter. Labels borrow static storage. */
+typedef struct {
+    uint8_t samples;
+    bool fxaa;
+    float anisotropy;
+    const char *label;
+    const char *unavailable;
+} demo_filter_preset_t;
+
+/* A NULL label hides the readout in the neutral view. Other labels have static storage. */
+typedef struct {
+    const char *label;
+    float exposure;
+    render_tone_t tone;
+    float light_scale;
+    bool force_rgba8;
+} demo_preset_t;
+
+/* Shadow coverage cycles independently of the F3 filter selection. */
+typedef enum {
+    DEMO_SHADOW_FIXED = 0,
+    DEMO_SHADOW_FITTED,
+    DEMO_SHADOW_TINT,
+    DEMO_SHADOW_COUNT
+} demo_shadow_mode_t;
 
 /* One simulated prop. spawn is the reset pose. */
 typedef struct {
@@ -54,19 +110,27 @@ typedef struct {
 typedef struct {
     demo_host_t host;
     audio_sound_t *switch_sound;
+    audio_sound_t *breeze;
+    audio_sound_t *gust;
+    float wind_gain;
     course_t course;
     terrain_t terrain;
     skybox_t sky;
+    render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;
     gltf_gpu_t *marker_gpu;
     mesh_t rover_mesh;
     mesh_t crate_mesh;
+    mesh_t crate_trim;
+    mesh_t crate_fine;
     mesh_t terrain_mesh;
     texture_t rover_tex;
     texture_t crate_tex;
+    texture_t crate_slats;
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
+    pennant_t pennant;
     windsock_t windsock;
     nn_ref_t wind_nodes[WINDSOCK_BANDS];
     size_t camera_node;
@@ -77,12 +141,27 @@ typedef struct {
     float dust_delay_s;
     bool chase;
     bool show_colliders;
+    bool show_queue;
     bool filtered_shadows;
+    demo_shadow_mode_t shadow_mode;
+    bool cascade_notice;
     float shadow_notice_s;
+    demo_output_t output;
+    demo_bloom_t bloom;
+    demo_filter_t filter;
+    bool anisotropic;
+    bool daylight_active;
+    float sky_hour;
 } demo_t;
 
-/* Returns the lighting with the selected shadow filter. NULL selects the defaults. */
+/* Look up one F7 mode. Unknown selectors use the neutral preset. */
+demo_preset_t demo_preset(demo_output_t output);
+
+/* Return the selected lighting, shadow and output settings, or the defaults for NULL. */
 render_env_t demo_env(const demo_t *demo);
+
+/* Return the F9 preset, falling back to the unfiltered view for unknown modes. */
+demo_filter_preset_t demo_select_filter(demo_filter_t mode);
 
 /* Loads assets and spawns the drive. Needs a current GL context.
  * Fails with DEMO_ERR_ARG when a host pointer is NULL.
@@ -94,6 +173,11 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host);
 
 /* Releases the assets owned by the demo. Safe on a zeroed demo. */
 void demo_deinit(demo_t *demo);
+
+/* Loads the preview meshes and cutout texture once. A thin package omits the finest mesh.
+ * An initialized demo owns all uploads until demo_deinit, including on load errors.
+ * Fails with DEMO_ERR_ARG for missing state, DEMO_ERR_IO or DEMO_ERR_LIMIT for assets. */
+demo_status_t demo_load_detail(demo_t *demo, bool fine);
 
 /* Consumes this frame's input snapshot before the physics steps. */
 demo_status_t demo_begin_frame(demo_t *demo);

@@ -16,7 +16,15 @@ typedef enum {
     DEMO_ACTION_GUST = 10,
     DEMO_ACTION_SHADOWS = 11,
     DEMO_ACTION_IMPACTS = 12,
-    DEMO_ACTION_COUNT = DEMO_ACTION_IMPACTS + 1
+    DEMO_ACTION_CASCADES = 16,
+    DEMO_ACTION_OUTPUT = 17,
+    DEMO_ACTION_BLOOM = 18,
+    DEMO_ACTION_FILTER = 19,
+    /* Keep this binding distinct from the other pending Rover previews. */
+    DEMO_ACTION_QUEUE = 23,
+    DEMO_ACTION_DAYLIGHT = 24,
+    DEMO_ACTION_PENNANT = 26,
+    DEMO_ACTION_COUNT = DEMO_ACTION_PENNANT + 1
 } demo_action_t;
 
 #endif /* ROVER_DEMO_ACTIONS_H */

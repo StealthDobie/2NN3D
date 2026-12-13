@@ -54,8 +54,13 @@ add_library(nn3d_core STATIC
     src/core/id.c
     src/core/quat.c
     src/core/vec.c
+    src/core/color.c
+    src/core/render_samples.c
+    src/core/daylight.c
     src/core/ease.c
+    src/core/animation.c
     src/core/mat.c
+    src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
     src/core/perf_overlay.c
@@ -67,12 +72,15 @@ add_library(nn3d_core STATIC
     src/core/replay_hash.c
     src/core/input.c
     src/core/scene.c
+    src/core/draw_queue.c
     src/core/shadow.c
     src/core/mesh.c
     src/core/gltf.c
     src/core/gltf_validate.c
     src/core/gltf_scene.c
     src/core/gltf_mesh.c
+    src/core/gltf_skin.c
+    src/core/gltf_clip.c
     src/core/gltf_frame.c
     src/core/gltf_image.c
     src/core/terrain.c
@@ -82,6 +90,7 @@ add_library(nn3d_core STATIC
     src/core/control.c
     src/core/control_replay.c
     src/core/hud.c
+    src/core/menu.c
 )
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
@@ -142,6 +151,7 @@ add_library(nn3d STATIC
     src/gfx/render_metrics.c
     src/gfx/render.c
     src/gfx/render_post.c
+    src/gfx/render_aa.c
     src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )
@@ -157,6 +167,7 @@ target_link_libraries(nn3d_main PUBLIC nn3d)
 if(NN3D_BUILD_TESTS)
     add_subdirectory(tests/gpu)
     add_subdirectory(tests/storage)
+    add_subdirectory(tests/audio)
 endif()
 
 if(NN3D_BUILD_EXAMPLES)
