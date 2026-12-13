@@ -22,6 +22,13 @@ _Static_assert(SHADOW_MAX_CASCADES == RENDER_SHADOW_ATLAS_SIDE * RENDER_SHADOW_A
 static const float RENDER_SHADOW_SLOPE_FACTOR = 3.0f;
 static const float RENDER_SHADOW_DEPTH_UNITS = 4.0f;
 
+typedef struct {
+    render_bindings_t bindings;
+    mat4_t light;
+    uint32_t program;
+    bool fitted;
+} render_caster_state_t;
+
 /* Fit receiver transforms to a borrowed, validated view. Reject invalid shadow volumes. */
 static render_status_t render_shadow_prepare(renderer_t *renderer, const render_pass_t *pass);
 
@@ -32,15 +39,24 @@ static render_status_t render_shadow_ensure_target(renderer_t *renderer, uint32_
  * scale and a translation, so no extra per-draw matrices or varyings are needed. */
 static void render_shadow_upload_splits(renderer_t *renderer, shadow_cfg_t cfg);
 
-/* Writes nearest caster depths, including meshes outside the camera frustum. */
+/* Write all queued casters into the borrowed pass's depth atlas. */
 static void render_shadow_draw_casters(renderer_t *renderer, const render_pass_t *pass);
 
-/* Submit visible casters for a single tile, culling only in fitted mode. */
-static void render_shadow_draw_tile(renderer_t *renderer, const render_pass_t *pass, mat4_t light);
+/* Submit the camera's selected levels of detail, including off-camera casters. */
+static void render_shadow_draw_tile(renderer_t *renderer, render_caster_state_t *state,
+                                    const render_pass_t *pass);
 
-/* Submit one drawable node when its bounding sphere intersects this tile. */
-static void render_shadow_submit(renderer_t *renderer, const render_pass_t *pass,
-                                 size_t slot, mat4_t light);
+/* Submit one borrowed queue entry whose posed bounds reach the current tile. */
+static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *state,
+                                 const render_pass_t *pass, const draw_entry_t *entry);
+
+/* Select the depth program when the next caster changes material class. */
+static void render_shadow_select_program(renderer_t *renderer, render_caster_state_t *state,
+                                         bool cutout);
+
+/* Restore ordinary rigid clipping before leaving the shared debug line program. */
+static void render_shadow_restore_lines(const renderer_t *renderer,
+                                        const render_caster_state_t *state);
 
 render_status_t render_shadow_map(renderer_t *renderer, const render_pass_t *pass)
 {
@@ -202,55 +218,83 @@ static void render_shadow_draw_casters(renderer_t *renderer, const render_pass_t
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->shadow_framebuffer);
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT);
-    /* The flat shader writes posed depth. This target discards its colour. */
+    /* Opaque casters need only a position. Cutouts must also sample the albedo alpha. */
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(RENDER_SHADOW_SLOPE_FACTOR, RENDER_SHADOW_DEPTH_UNITS);
-    render_bind_program(renderer, renderer->line);
-    /* A fitted slice limits receivers, never the height of an up-light caster.
-     * Restore ordinary clipping for the fixed cube and the shared collider shader. */
-    if (count) {
-        glUniform1i(renderer->line_clamp_near, GL_TRUE);
-    }
+    render_caster_state_t state = {.fitted = count != 0};
     GLint side = renderer->shadow_tile_px;
     for (uint32_t layer = 0; layer < (count ? count : 1); ++layer) {
-        mat4_t light = count ? renderer->shadow_fit.slices[layer].clip : renderer->shadow_clip;
+        state.light = count ? renderer->shadow_fit.slices[layer].clip : renderer->shadow_clip;
         GLint x = (GLint)(layer % RENDER_SHADOW_ATLAS_SIDE) * side;
         GLint y = (GLint)(layer / RENDER_SHADOW_ATLAS_SIDE) * side;
         glViewport(x, y, side, side);
-        render_shadow_draw_tile(renderer, pass, light);
+        render_shadow_draw_tile(renderer, &state, pass);
     }
-    if (count) {
-        glUniform1i(renderer->line_clamp_near, GL_FALSE);
-    }
-    glUniform1i(renderer->line_skinned, 0); /* Shared with rigid debug and HUD geometry. */
+    render_shadow_restore_lines(renderer, &state);
     glDisable(GL_POLYGON_OFFSET_FILL);
 }
 
-static void render_shadow_draw_tile(renderer_t *renderer, const render_pass_t *pass, mat4_t light)
+static void render_shadow_draw_tile(renderer_t *renderer, render_caster_state_t *state,
+                                    const render_pass_t *pass)
 {
-    assert(renderer && pass && pass->scene);
-    const scene_t *scene = pass->scene;
-    for (size_t idx = 0; idx < scene->count; idx++)
-        render_shadow_submit(renderer, pass, idx, light);
+    assert(renderer != NULL && state != NULL && pass != NULL);
+    for (size_t i = 0; i < renderer->queue.count; i++) {
+        const draw_entry_t *entry = &renderer->queue.entries[i];
+        if (entry->caster) {
+            render_shadow_submit(renderer, state, pass, entry);
+        }
+    }
 }
 
-static void render_shadow_submit(renderer_t *renderer, const render_pass_t *pass,
-                                 size_t slot, mat4_t light)
+static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *state,
+                                 const render_pass_t *pass, const draw_entry_t *entry)
 {
-    assert(renderer && pass && pass->scene);
+    assert(renderer != NULL && state != NULL && pass != NULL && entry != NULL);
     const scene_t *scene = pass->scene;
-    assert(slot < scene->count);
-    const scene_node_t *node = &scene->nodes[slot];
-    if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) ||
-        !texture_is_live(node->texture))
+    assert(scene != NULL && entry->node < scene->count && entry->caster);
+    const scene_node_t *node = &scene->nodes[entry->node];
+    mat4_t clip = mat_mul(state->light, node->world);
+    if (state->fitted && !mat_is_sphere_visible_near_clamped(clip, entry->radius_m))
         return;
-    mat4_t clip = mat_mul(light, node->world);
-    const render_skin_t *skin = render_skin_at(renderer, pass, slot);
-    float radius = skin ? renderer->skin_radius_m[slot] : node->mesh.radius_m;
-    if (pass->env.shadow.cascades && !mat_is_sphere_visible_near_clamped(clip, radius))
+    bool cutout = node->material.blend == SCENE_CUTOUT;
+    render_shadow_select_program(renderer, state, cutout);
+    const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
+    if (cutout) {
+        render_bind_skin(renderer->cutout_skinned, renderer->cutout_skin, skin);
+        glUniform1f(renderer->cutout_threshold, node->material.cutoff);
+    } else {
+        render_bind_skin(renderer->line_skinned, renderer->line_skin, skin);
+    }
+    int32_t mvp = cutout ? renderer->cutout_mvp : renderer->line_mvp;
+    glUniformMatrix4fv(mvp, 1, GL_FALSE, clip.m);
+    texture_t texture = cutout ? node->texture : texture_empty();
+    render_submit(renderer, &state->bindings, entry->mesh, texture);
+}
+
+static void render_shadow_select_program(renderer_t *renderer, render_caster_state_t *state,
+                                         bool cutout)
+{
+    assert(renderer != NULL && state != NULL);
+    shader_t shader = cutout ? renderer->cutout_shadow : renderer->line;
+    if (state->program == shader.program)
         return;
-    render_bind_skin(renderer->line_skinned, renderer->line_skin, skin);
-    glUniformMatrix4fv(renderer->line_mvp, 1, GL_FALSE, clip.m);
-    mesh_draw(node->mesh);
-    render_count_mesh(renderer, node->mesh);
+    render_shadow_restore_lines(renderer, state);
+    render_bind_program(renderer, shader);
+    state->program = shader.program;
+    /* A fitted slice limits receivers, never the height of an up-light caster. */
+    int32_t clamp = cutout ? renderer->cutout_clamp_near : renderer->line_clamp_near;
+    glUniform1i(clamp, state->fitted);
+    if (cutout) {
+        glUniform1i(renderer->cutout_albedo, RENDER_UNIT_ALBEDO);
+    }
+}
+
+static void render_shadow_restore_lines(const renderer_t *renderer,
+                                        const render_caster_state_t *state)
+{
+    assert(renderer != NULL && state != NULL);
+    if (state->program != renderer->line.program)
+        return;
+    glUniform1i(renderer->line_skinned, GL_FALSE);
+    glUniform1i(renderer->line_clamp_near, GL_FALSE);
 }

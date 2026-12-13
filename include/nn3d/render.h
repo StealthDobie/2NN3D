@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
@@ -77,12 +78,8 @@ typedef struct {
     int32_t height_px;
 } render_target_t;
 
-/* One presentation-time palette. Mesh and shadow submissions share these matrices. */
-typedef struct {
-    nn_ref_t node;
-    const mat4_t *matrices;
-    size_t count;
-} render_skin_t;
+/* Mesh and shadow submissions share one palette across all detail levels. */
+typedef draw_skin_t render_skin_t;
 
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
@@ -124,6 +121,7 @@ typedef struct {
      * Separate HUD submissions are excluded. GPU time is unavailable until a query completes. */
     perf_render_t stats;
     render_timer_t timer;
+    draw_queue_t queue;
     render_target_t scene_target;
     render_target_t post_target;
     render_post_t output;
@@ -132,14 +130,18 @@ typedef struct {
     bool float_supported;
     bool fallback_logged;
     shader_t mesh;
+    shader_t cutout_shadow;
+    int32_t cutout_mvp;
+    int32_t cutout_clamp_near;
+    int32_t cutout_skinned;
+    int32_t cutout_skin;
+    int32_t cutout_albedo;
+    int32_t cutout_threshold;
+    int32_t mesh_cutoff;
+    int32_t mesh_opacity;
     shader_t sky;
     shader_t line;
     size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
-    /* Index plus one for each animated slot. Zero selects rigid geometry.
-     * Only valid during a draw with a nonempty palette list. */
-    size_t skin_by_slot[SCENE_MAX_NODES];
-    /* Posed local radius for each indexed slot, shared by the camera and all shadow slices. */
-    float skin_radius_m[SCENE_MAX_NODES];
     int32_t mesh_skinned;
     int32_t mesh_skin;
     int32_t line_skinned;
@@ -200,11 +202,14 @@ bool render_post_is_live(const render_post_t *post);
 /* Deletes the effect's program. Safe on NULL or a zeroed effect, with its GL context current. */
 void render_post_deinit(render_post_t *post);
 
-/* Draws the sky when the pass has one, then visible scene meshes, then
- * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, an empty or oversized viewport, an invalid light or
- * exposure, an unknown tone curve, an uninitialized game post effect, a stale or duplicate
- * skin reference or a mismatched palette. RENDER_ERR_LIMIT means too many skin joints.
+/* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
+ * then optional collider lines. Blending depth-tests without writing depth. The pass
+ * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
+ * pass, scene, or camera, an empty or oversized viewport, an invalid light or exposure,
+ * an unknown tone curve, an uninitialized game post effect or a borrowed detail table
+ * whose level count or finest level is out of range.
+ * Stale or duplicate skin references and palettes incompatible with any detail level
+ * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

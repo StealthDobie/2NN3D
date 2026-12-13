@@ -1,0 +1,80 @@
+#ifndef NN_DRAW_QUEUE_H
+#define NN_DRAW_QUEUE_H
+
+#include "nn3d/scene.h"
+
+typedef enum {
+    DRAW_OK = 0,
+    DRAW_ERR_ARG
+} draw_status_t;
+
+/* The high bit selects the blended layer. Full program, texture and mesh names are retained.
+ * Opaque textures group in order of first submission, independent of GL names.
+ * Depth is signed along camera forward. Blended ties retain scene order across all states. */
+typedef struct {
+    uint64_t layer_program;
+    uint64_t texture_mesh;
+    float depth_m;
+    uint32_t texture_order;
+} draw_key_t;
+
+typedef struct {
+    draw_key_t key;
+    size_t node;
+    mesh_t mesh;
+    float radius_m; /* Posed local bound across all levels, also used for caster culling. */
+    bool visible;
+    bool caster;
+} draw_entry_t;
+
+/* Renderer-local history, never copied into a scene snapshot or simulation hash. */
+typedef struct {
+    uint64_t generation;
+    uint32_t base_vao;
+    size_t level;
+    size_t finest;
+    /* Store thresholds by value. The old borrowed descriptor may no longer exist. */
+    float below_px[SCENE_MAX_LODS - 1];
+} draw_history_t;
+
+typedef struct {
+    draw_entry_t entries[SCENE_MAX_NODES];
+    draw_history_t history[SCENE_MAX_NODES];
+    size_t skin_by_slot[SCENE_MAX_NODES]; /* Palette index plus one, or zero for bind pose. */
+    size_t count;
+} draw_queue_t;
+
+/* A borrowed presentation-time palette. Every level must use the same skeleton. */
+typedef struct {
+    nn_ref_t node;
+    const mat4_t *matrices;
+    size_t count;
+} draw_skin_t;
+
+typedef struct {
+    mat4_t view;
+    mat4_t projection;
+    int32_t height_px; /* Actual scene target in drawable pixels, independent of UI density. */
+    uint32_t program;
+    bool shadows;
+    const draw_skin_t *skins; /* Optional, with one palette per animated node. */
+    size_t skin_count;
+} draw_view_t;
+
+/* Exact major radius of a projected sphere in a perspective view with square pixels.
+ * centre is in view space, looking down -Z. Returns infinity across the eye plane. */
+float draw_radius_px(vec3_t centre, float radius_m, float focal_px);
+
+/* A fresh level uses the nominal thresholds. Subsequent samples use a five-percent band.
+ * Pass SCENE_MAX_LODS when there is no prior level. A NULL descriptor selects the base
+ * mesh, as does a malformed level range. A cap also applies to an earlier, finer level. */
+size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px);
+
+/* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
+ * unchanged through submission. Off-camera casters stay in the list when shadows are on.
+ * No allocation. An invalid view, missing storage, malformed level range, stale or duplicate
+ * skin reference, or a palette that does not match its mesh returns
+ * DRAW_ERR_ARG. On failure an existing queue is empty. Its history belongs to that viewport. */
+draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view);
+
+#endif /* NN_DRAW_QUEUE_H */

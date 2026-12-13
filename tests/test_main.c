@@ -76,6 +76,7 @@ int main(int argc, char **argv)
     test_frame_run();
     test_interpolation_run();
     test_scene_run();
+    test_queue_run();
     test_timestep_run();
     test_input_run();
     test_quat_run();

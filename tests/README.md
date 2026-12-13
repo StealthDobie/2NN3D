@@ -9,10 +9,23 @@ byte for byte. It then bends the second joint by a quarter turn and checks silho
 movement and both gained and lost shadow pixels on the white floor.
 With the node outside both the frustum and the fitted shadow slices, a palette that
 moves the bar into view must produce a colour draw and a caster per slice. The shadow
-must darken the white floor. Removing the palette restores rigid culling on the next frame.
+must darken the white floor in both the opaque and cutout passes. Removing the palette
+restores rigid culling on the next frame.
 Short, oversized, stale and duplicate skin bindings must fail before drawing.
 The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
 from the original glTF buffers. Its silhouette and shadow must both move.
+
+The headless queue tests use a fixed projection to check ordering, state grouping,
+distance and screen culls, level caps, hysteresis, node reuse and render target height.
+An animated mesh crosses a screen threshold when posed. A coarse mesh with an
+incompatible joint count must fail before either pass starts.
+The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
+depths produce identical pixels in either insertion order. At equal depth they follow
+scene order even when texture names descend. An opaque quad hides the layer behind it.
+Both passes submit the same cutout triangle. A second quad receives light through
+its gap and a shadow under the solid board.
+See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
+for matching native and WebGL 2 frame samples.
 
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.

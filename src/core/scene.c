@@ -7,6 +7,7 @@
 #include "generation.h"
 #include "nn3d/id.h"
 #include "nn3d/scene.h"
+#include "scene_internal.h"
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define SCENE_TRY(expr)                       \
@@ -36,6 +37,9 @@ static scene_status_t scene_validate(const scene_t *scene, size_t node);
 
 /* Rejects a NULL output pointer. Fails with SCENE_ERR_ARG. */
 static scene_status_t scene_validate_out(const void *out);
+
+/* Check the optional limits, descending thresholds and borrowed mesh handles. */
+static scene_status_t scene_validate_detail(const scene_detail_t *detail);
 
 /* Zeroes a new node and records its parent. */
 static void scene_clear_node(scene_node_t *node, size_t parent);
@@ -218,7 +222,26 @@ scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t 
     SCENE_TRY(scene_validate(scene, node));
     if (!isfinite(material.fog_per_m) || material.fog_per_m < 0)
         return SCENE_ERR_ARG;
+    if (material.blend < SCENE_OPAQUE || material.blend > SCENE_BLENDED ||
+        !(material.opacity >= 0 && material.opacity <= 1) ||
+        !(material.cutoff >= 0 && material.cutoff <= 1))
+        return SCENE_ERR_ARG;
     scene->nodes[node].material = material;
+    return SCENE_OK;
+}
+
+bool scene_has_valid_lod_range(const scene_detail_t *detail)
+{
+    return detail && detail->count < SCENE_MAX_LODS && detail->finest <= detail->count;
+}
+
+scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail)
+{
+    SCENE_TRY(scene_validate(scene, node));
+    SCENE_TRY(scene_validate_detail(detail));
+    assert(node < scene->count);
+    assert(!detail || detail->finest <= detail->count);
+    scene->nodes[node].detail = detail;
     return SCENE_OK;
 }
 
@@ -344,6 +367,7 @@ static void scene_clear_node(scene_node_t *node, size_t parent)
     node->mesh = mesh_empty();
     node->texture = (texture_t){ .id = 0, .width_px = 0, .height_px = 0 };
     node->material = (scene_material_t){ .tint = vec_make(1, 1, 1) };
+    node->detail = NULL;
     node->visible = false;
 }
 
@@ -419,6 +443,26 @@ static void scene_blend_node(scene_node_t *node, float alpha)
                              vec_scale(vec_sub(node->position, previous.position), alpha));
     node->scale = vec_add(previous.scale, vec_scale(vec_sub(node->scale, previous.scale), alpha));
     node->rotation = quat_nlerp(previous.rotation, node->rotation, alpha);
+}
+
+static scene_status_t scene_validate_detail(const scene_detail_t *detail)
+{
+    if (!detail)
+        return SCENE_OK;
+    if (!scene_has_valid_lod_range(detail) ||
+        !isfinite(detail->max_distance_m) || detail->max_distance_m < 0 ||
+        !isfinite(detail->min_radius_px) || detail->min_radius_px < 0)
+        return SCENE_ERR_ARG;
+    float previous = INFINITY;
+    for (size_t i = 0; i < detail->count; i++) {
+        const scene_lod_t *lod = &detail->levels[i];
+        if (!(lod->below_px > 0 && lod->below_px < previous) ||
+            !mesh_is_live(lod->mesh) || lod->mesh.index_count <= 0 ||
+            !isfinite(lod->mesh.radius_m) || lod->mesh.radius_m < 0)
+            return SCENE_ERR_ARG;
+        previous = lod->below_px;
+    }
+    return SCENE_OK;
 }
 
 static scene_status_t scene_validate_out(const void *out)

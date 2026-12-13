@@ -28,6 +28,9 @@ static const vec3_t BAR_LOOK = {.y = -2, .z = -5};
 static const vec3_t BAR_FLOOR_ORIGIN = {.y = -2};
 static const vec3_t BAR_FLOOR_SIZE = {.x = 12, .y = 1, .z = 12};
 static const scene_material_t BAR_RED = {.tint = {.x = 1}};
+static const scene_material_t BAR_CUTOUT = {
+    .tint = {.x = 1}, .blend = SCENE_CUTOUT, .cutoff = 0.5f
+};
 static const camera_cfg_t BAR_CAMERA = {
     .lens = {.fov_y_rad = 0.9f, .near_m = 0.1f, .far_m = 50},
     .chase = {.min_length_m = 1, .terrain_samples = 1}
@@ -256,8 +259,11 @@ static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, m
     scene_update(scene);
     for (size_t i = 0; i < BAR_JOINTS; i++)
         palette[i] = mat_translate(vec_make(-BAR_OFFSCREEN_M, 0, 0));
-    bool casts = bar_check_fitted_shadow(game, pass);
-    if (!casts)
+    if (!bar_check_fitted_shadow(game, pass))
+        return false;
+    if (scene_set_material(scene, node, BAR_CUTOUT) != SCENE_OK)
+        return false;
+    if (!bar_check_fitted_shadow(game, pass))
         return false;
     pass.env.shadow.strength = 0;
     render_status_t drawn = render_draw(&game->renderer, &pass);
@@ -269,7 +275,7 @@ static bool bar_check_bounds(game_t *game, scene_t *scene, render_pass_t pass, m
     drawn = render_draw(&game->renderer, &pass);
     if (drawn != RENDER_OK || game->renderer.stats.draw_calls + 1 != draws)
         return false;
-    printf("PASS animated bounds and rigid culling after removing the palette\n");
+    printf("PASS opaque and cutout skinned shadows and rigid culling without a palette\n");
     return true;
 }
 

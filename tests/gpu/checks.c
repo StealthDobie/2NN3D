@@ -11,8 +11,6 @@
 #include "nn3d/menu.h"
 
 enum { GPU_SHADOW_X = 188, GPU_SHADOW_Y = 90, GPU_MIN_RED_DROP = 4 };
-/* The fullscreen output triangle is visible work, never a shadow caster. */
-enum { GPU_OUTPUT_DRAWS = 1, GPU_OUTPUT_TRIANGLES = 1 };
 
 /* Expected samples in the half-size reference image, in pixels from its top left. */
 enum {
