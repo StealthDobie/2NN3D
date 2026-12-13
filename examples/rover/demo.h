@@ -185,7 +185,7 @@ void demo_deinit(demo_t *demo);
 demo_status_t demo_load_detail(demo_t *demo, bool fine);
 
 /* Consumes this frame's input snapshot before the physics steps. */
-demo_status_t demo_begin_frame(demo_t *demo);
+demo_status_t demo_begin_frame(demo_t *demo, float frame_s);
 
 /* Advances the simulation by dt_s. */
 demo_status_t demo_substep(demo_t *demo, float dt_s);

@@ -7,15 +7,19 @@
 
 #include "demo.h"
 #include "nn3d/color.h"
+#include "nn3d/entry.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
-enum { DEMO_STRIPE_COLORS = 2 };
+enum { DEMO_PULSE_MS = 250, DEMO_STRIPE_COLORS = 2 };
 enum { DEMO_PANEL_PX = 16, DEMO_PLANK_PX = 4, DEMO_ALPHA = 3, DEMO_RGBA = DEMO_ALPHA + 1 };
 static const uint8_t DEMO_RIM[DEMO_RGBA] = {92, 48, 22, 255};
 static const uint8_t DEMO_WOOD[DEMO_RGBA] = {186, 122, 64, 255};
+
+static const input_curve_t DEMO_STICK = { .inner = 0.18f, .outer = 0.96f, .exponent = 1.5f };
+static const control_pad_look_t DEMO_PAD_LOOK = { .yaw_rad_s = 2.5f, .pitch_rad_s = 1.5f };
 
 enum {
     DEMO_SWITCH_EVENT = 1,
@@ -306,6 +310,9 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
 /* Consumes the live demo's frame edges in order. Propagates the first action failure. */
 static demo_status_t demo_apply_edges(demo_t *demo);
 
+/* Report requested controller checks using the borrowed frame snapshot. */
+static void demo_pad_feedback(const input_t *in, float frame_s);
+
 /* On F9 update the terrain sampler only when entering or leaving its preview.
  * The loaded terrain must be live. An invalid texture leaves the preset unchanged. */
 static demo_status_t demo_cycle_filter(demo_t *demo);
@@ -412,7 +419,8 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
         return DEMO_ERR_IO;
     }
     input_map_t map = { .axes = demo->course.axes, .axis_count = demo->course.axis_count,
-                        .edges = demo->course.edges, .edge_count = demo->course.edge_count };
+                        .edges = demo->course.edges, .edge_count = demo->course.edge_count,
+                        .left_stick = DEMO_STICK, .right_stick = DEMO_STICK };
     if (input_init(host.input, map) != INPUT_OK)
         return DEMO_ERR_ARG;
     demo_status_t status = demo_init_rig(demo);
@@ -475,17 +483,20 @@ demo_status_t demo_load_detail(demo_t *demo, bool fine)
     return status;
 }
 
-demo_status_t demo_begin_frame(demo_t *demo)
+demo_status_t demo_begin_frame(demo_t *demo, float frame_s)
 {
-    if (demo == NULL || demo->host.input == NULL)
+    if (!demo || !demo->host.input || !isfinite(frame_s) || frame_s < 0)
         return DEMO_ERR_ARG;
+    demo_pad_feedback(demo->host.input, frame_s);
     DEMO_TRY(demo_apply_edges(demo));
     if (demo->chase) {
-        float look_y = input_axis(demo->host.input, DEMO_ACTION_LOOK_Y);
+        /* The boom takes pixels. Match free pitch speed without scaling mouse deltas. */
+        float pixels = DEMO_PAD_LOOK.pitch_rad_s * frame_s / DEMO_CAMERA.chase.boom_per_px;
+        float look_y = input_look_delta(demo->host.input, DEMO_ACTION_LOOK_Y, 1, pixels);
 
         DEMO_TRY(demo_from_camera(camera_add_boom(demo->host.camera, look_y)));
     }
-    DEMO_TRY(demo_from_control(control_look(demo->host.control)));
+    DEMO_TRY(demo_from_control(control_look_frame(demo->host.control, frame_s, NULL)));
     DEMO_TRY(demo_from_control(control_latch(demo->host.control)));
     scene_update(demo->host.scene);
     return DEMO_OK;
@@ -621,6 +632,7 @@ static demo_status_t demo_init_rig(demo_t *demo)
         .physics = demo->host.physics,
         .input = demo->host.input,
         .actions = DEMO_CONTROL_ACTIONS,
+        .pad_look = DEMO_PAD_LOOK,
         .tuning = DEMO_CONTROL_TUNING
     };
 
@@ -1000,6 +1012,24 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m)
     if (terrain_surface_height(&demo->terrain, &ground_m, x_m, z_m) != TERRAIN_OK)
         ground_m = 0.0f;
     return vec_make(x_m, ground_m + lift_m, z_m);
+}
+
+static void demo_pad_feedback(const input_t *in, float frame_s)
+{
+    assert(in != NULL);
+    bool stop = input_is_pressed(in, DEMO_ACTION_STOP_RUMBLE);
+    if (stop || input_is_pressed(in, DEMO_ACTION_RUMBLE)) {
+        float scale = stop ? 0 : DEMO_HALF;
+        entry_status_t result = entry_rumble(1, 1, DEMO_PULSE_MS, scale);
+        fprintf(stderr, "rumble scale=%g result=%d\n", scale, result);
+    }
+    bool pressed = input_is_pressed(in, DEMO_ACTION_JUMP);
+    if (pressed || input_is_pressed(in, DEMO_ACTION_SAMPLE)) {
+        fprintf(stderr, "frame_s=%g forward=%g strafe=%g look=(%g,%g) jump=%g pressed=%d\n",
+                frame_s, input_axis(in, DEMO_ACTION_FORWARD), input_axis(in, DEMO_ACTION_STRAFE),
+                input_axis(in, DEMO_ACTION_LOOK_X), input_axis(in, DEMO_ACTION_LOOK_Y),
+                input_axis(in, DEMO_ACTION_JUMP), pressed);
+    }
 }
 
 static demo_status_t demo_cycle_filter(demo_t *demo)
