@@ -23,6 +23,19 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Specular probes and baked occlusion
+
+Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`
+to mix its radiance into GGX specular. The probe can also be the visible skybox. A missing
+probe or zero strength keeps the flat or daylight specular term. Reflections sample the
+cubemap along the view reflection vector, with roughness selecting a blurrier mip. This
+models distant environments without rendering the scene into a probe every frame.
+
+For packed linear RGB maps, set the material's `occlusion_strength` to apply red as baked
+ambient occlusion. Green remains roughness and blue remains metallic. The red channel
+only changes indirect diffuse and specular light. glTF uses this path when the occlusion
+and metallic-roughness properties name the same texture and base UV set.
+
 ## Edge and texture filtering
 
 Set `render_pass_t.samples` to 0 (default), `RENDER_MSAA_2X` or `RENDER_MSAA_4X`.

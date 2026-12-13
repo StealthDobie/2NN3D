@@ -15,6 +15,9 @@ enum {
     MATERIAL_CENTER = GPU_WIDTH * (GPU_HEIGHT / 2) + GPU_WIDTH / 2,
     MATERIAL_OFFSET = 112,
     MATERIAL_AWAY = MATERIAL_CENTER + MATERIAL_OFFSET,
+    MATERIAL_PROBE_OFFSET = 74,
+    MATERIAL_PROBE_RIGHT = MATERIAL_CENTER + MATERIAL_PROBE_OFFSET,
+    MATERIAL_PROBE_LEFT = MATERIAL_CENTER - MATERIAL_PROBE_OFFSET - 1,
     MATERIAL_TILT_PX = 39,
     MATERIAL_REFERENCE_TOLERANCE = 2,
     MATERIAL_LAMBERT_TOLERANCE = 4,
@@ -23,7 +26,9 @@ enum {
     MATERIAL_HALF_LINEAR = 188,
     MATERIAL_QUARTER_LINEAR = 137,
     MATERIAL_TRIANGLE_SLOTS = 2,
-    MATERIAL_MIN_AUTHORED_PIXELS = 1000
+    MATERIAL_MIN_AUTHORED_PIXELS = 1000,
+    MATERIAL_OCCLUSION_RED = 11,
+    MATERIAL_PROBE_POSITIVE_Z = 4
 };
 
 static const float MATERIAL_POLISHED = 0.2f;
@@ -58,6 +63,17 @@ typedef struct {
     gltf_gpu_t *upload;
     render_pass_t pass;
 } material_test_t;
+
+typedef struct {
+    const char *name;
+    bool enabled;
+    float roughness;
+    float strength;
+    float intensity;
+    float red;
+    float blue;
+    float left_red;
+} material_probe_sample_t;
 
 /* Set up the fixture once and compare the standard and forced RGBA8 paths. */
 static gpu_status_t material_check_paths(material_test_t *test, game_t *game);
@@ -104,6 +120,33 @@ static bool material_check_packed(material_test_t *test, game_t *game, int rough
 
 /* Check flat specular sky, emission with no direct light and the authored maps. */
 static bool material_check_indirect(material_test_t *test, game_t *game);
+
+/* Check packed occlusion and cube reflections without altering the light fixtures. */
+static bool material_check_environment(material_test_t *test, game_t *game);
+
+/* Repeat the indirect effects on the program selected by a populated light list. */
+static bool material_check_lit_environment(material_test_t *test, game_t *game);
+
+/* Check that the packed red channel darkens diffuse and specular ambient but spares emission. */
+static bool material_check_occlusion(material_test_t *test, game_t *game);
+
+/* Check that AO leaves the sun and an in-range point unchanged, using separate channels. */
+static bool material_check_direct_occlusion(material_test_t *test, game_t *game);
+
+/* Check fallback, reflection direction, blur, blend and intensity on a white metal. */
+static bool material_check_reflection(material_test_t *test, game_t *game);
+
+/* Sample each probe setting without owning or changing the cubemap itself. */
+static bool material_sample_probe(material_test_t *test, game_t *game, const skybox_t *probe);
+
+/* Load the split +Z face and uniform faces that match its roughest mip. */
+static bool material_probe_init(skybox_t *probe);
+
+/* Reject out-of-range and nonfinite probe strengths at the draw API. */
+static bool material_check_reflection_strength(material_test_t *test, game_t *game);
+
+/* Compare a display sample with linear radiance after exposure and sRGB encoding. */
+static bool material_matches_linear(int actual, float linear, float exposure);
 
 /* Exercise glTF import, upload and placement when one PNG has four material uses. */
 static gpu_status_t material_check_import(material_test_t *test, game_t *game);
@@ -160,6 +203,11 @@ static gpu_status_t material_check_paths(material_test_t *test, game_t *game)
     test->pass.local_lights = (light_list_t){0};
     if (!matches)
         return GPU_ERR_PICTURE;
+    if (!material_check_environment(test, game) || !material_check_lit_environment(test, game))
+        return GPU_ERR_PICTURE;
+    if (!material_check_direct_occlusion(test, game) ||
+        !material_check_reflection_strength(test, game))
+        return GPU_ERR_PICTURE;
     if (!material_check_indirect(test, game))
         return GPU_ERR_PICTURE;
     return material_check_import(test, game);
@@ -193,7 +241,8 @@ static bool material_load_maps(material_test_t *test)
         [MATERIAL_FLAT] = {128, 128, 255, 255},
         [MATERIAL_TILT_X] = {141, 128, 254, 255},
         [MATERIAL_TILT_Y] = {128, 141, 254, 255},
-        [MATERIAL_SMOOTH] = {37, 51, 255, 255}, [MATERIAL_DIELECTRIC] = {11, 255, 0, 255}
+        [MATERIAL_SMOOTH] = {37, 51, 255, 255},
+        [MATERIAL_DIELECTRIC] = {MATERIAL_OCCLUSION_RED, 255, 0, 255}
     };
     static const char *const files[] = {
         "assets/ToyCar/ToyCar_basecolor.png",
@@ -462,6 +511,181 @@ static bool material_check_indirect(material_test_t *test, game_t *game)
         abs(center[2] - MATERIAL_QUARTER_LINEAR) > 1)
         return false;
     return material_check_authored(test, game);
+}
+
+static bool material_check_environment(material_test_t *test, game_t *game)
+{
+    assert(test && game);
+    render_env_t saved = test->pass.env;
+    bool valid = material_check_occlusion(test, game) && material_check_reflection(test, game);
+    test->pass.env = saved;
+    return valid;
+}
+
+static bool material_check_lit_environment(material_test_t *test, game_t *game)
+{
+    assert(test && game && test->pass.local_lights.count == 0);
+    /* Keep the lamp outside the receiver's range so it only selects the local-light program. */
+    const light_t point = {
+        .position = {0, 0, 100}, .color = {1, 1, 1}, .intensity = 1, .range_m = 1
+    };
+    test->pass.local_lights = (light_list_t){.lights = &point, .count = 1};
+    bool valid = material_check_environment(test, game);
+    test->pass.local_lights = (light_list_t){0};
+    return valid;
+}
+
+static bool material_check_occlusion(material_test_t *test, game_t *game)
+{
+    assert(test && game);
+    scene_material_t material = scene_material_default();
+    material.metallic_roughness = test->maps[MATERIAL_DIELECTRIC];
+    material.tint.y = 0;
+    material.tint.z = 0;
+    material.emissive = vec_make(0, 0, 1);
+    material.emissive_strength = 1;
+    render_env_t *env = &test->pass.env;
+    /* Red is diffuse, green is dielectric specular (0.04 * 6.25), blue is emission. */
+    const float sky_green = 6.25f;
+    const float occlusion = (float)MATERIAL_OCCLUSION_RED / MATERIAL_BYTE;
+    env->sun_intensity = 0;
+    env->ambient = 1;
+    env->sky_ambient = vec_make(0, sky_green, 0);
+    if (!material_read(test, &game->renderer, &game->baseline, material))
+        return false;
+    material.occlusion_strength = 1;
+    if (!material_read(test, &game->renderer, &game->candidate, material))
+        return false;
+    const uint8_t *before = game->baseline.pixels[MATERIAL_CENTER];
+    const uint8_t *after = game->candidate.pixels[MATERIAL_CENTER];
+    bool valid = material_matches_linear(before[0], 1, env->exposure) &&
+                 material_matches_linear(after[0], occlusion, env->exposure) &&
+                 material_matches_linear(before[1], MATERIAL_F0 * sky_green, env->exposure) &&
+                 material_matches_linear(after[1], MATERIAL_F0 * sky_green * occlusion,
+                                         env->exposure) &&
+                 material_matches_linear(before[2], 1, env->exposure) &&
+                 material_matches_linear(after[2], 1, env->exposure);
+    printf("%s packed AO diffuse red %u -> %u, specular green %u -> %u, "
+           "emission blue %u -> %u\n", valid ? "PASS" : "FAIL",
+           before[0], after[0], before[1], after[1], before[2], after[2]);
+    return valid;
+}
+
+static bool material_check_direct_occlusion(material_test_t *test, game_t *game)
+{
+    assert(test && game && test->pass.local_lights.count == 0);
+    render_env_t saved = test->pass.env;
+    render_env_t *env = &test->pass.env;
+    env->sun_color = vec_make(1, 0, 0);
+    env->sun_intensity = MATERIAL_HALF;
+    env->ambient = 0;
+    env->sky_ambient = vec_zero();
+    const light_t point = {
+        .position = {0, 0, -2}, .color = {0, 1, 0}, .intensity = MATERIAL_HALF, .range_m = 4
+    };
+    test->pass.local_lights = (light_list_t){.lights = &point, .count = 1};
+    scene_material_t material = scene_material_default();
+    material.metallic_roughness = test->maps[MATERIAL_DIELECTRIC];
+    bool baseline = material_read(test, &game->renderer, &game->baseline, material);
+    material.occlusion_strength = 1;
+    bool candidate = baseline && material_read(test, &game->renderer, &game->candidate, material);
+    test->pass.local_lights = (light_list_t){0};
+    *env = saved;
+    if (!candidate)
+        return false;
+    const uint8_t *before = game->baseline.pixels[MATERIAL_CENTER];
+    const uint8_t *after = game->candidate.pixels[MATERIAL_CENTER];
+    bool valid = before[0] == after[0] && before[0] > MATERIAL_REFERENCE_TOLERANCE &&
+                 before[1] == after[1] && before[1] > MATERIAL_REFERENCE_TOLERANCE;
+    printf("%s packed AO preserves direct sun red %u -> %u and point green %u -> %u\n",
+           valid ? "PASS" : "FAIL", before[0], after[0], before[1], after[1]);
+    return valid;
+}
+
+static bool material_check_reflection(material_test_t *test, game_t *game)
+{
+    assert(test && game);
+    skybox_t probe = skybox_empty();
+    if (!material_probe_init(&probe))
+        return false;
+    bool valid = material_sample_probe(test, game, &probe);
+    test->pass.reflection_probe = NULL;
+    skybox_deinit(&probe);
+    return valid;
+}
+
+static bool material_sample_probe(material_test_t *test, game_t *game, const skybox_t *probe)
+{
+    assert(test && game && probe);
+    static const material_probe_sample_t samples[] = {
+        {"missing", false, 0, 1, 1, 0, 0.5f, 0},
+        {"off-axis", true, 0, 1, 1, 1, 0, 0},
+        /* At cube u near 0.7, LOD 1.5 blends 1 at 4px and 0.9 at 2px. */
+        {"half rough", true, 0.5f, 1, 1, 0.95f, 0, 0.05f},
+        {"rough", true, 1, 1, 1, 0.5f, 0, 0.5f},
+        {"blend", true, 0, 0.5f, 1, 0.5f, 0.25f, 0},
+        {"dim", true, 0, 1, 0.5f, 0.5f, 0, 0}
+    };
+    scene_material_t metal = scene_material_default();
+    metal.metallic = 1;
+    render_env_t *env = &test->pass.env;
+    env->sun_intensity = 0;
+    env->ambient = 0;
+    env->sky_ambient = vec_make(0, 0, MATERIAL_HALF);
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+        test->pass.reflection_probe = samples[i].enabled ? probe : NULL;
+        metal.roughness = samples[i].roughness;
+        env->reflection_strength = samples[i].strength;
+        env->sky_intensity = samples[i].intensity;
+        if (!material_read(test, &game->renderer, &game->candidate, metal))
+            return false;
+        const uint8_t *right = game->candidate.pixels[MATERIAL_PROBE_RIGHT];
+        const uint8_t *left = game->candidate.pixels[MATERIAL_PROBE_LEFT];
+        bool valid = material_matches_linear(right[0], samples[i].red, env->exposure) &&
+                     material_matches_linear(right[2], samples[i].blue, env->exposure) &&
+                     material_matches_linear(left[0], samples[i].left_red, env->exposure);
+        printf("%s cubemap %s, right red %u blue %u, left red %u\n",
+               valid ? "PASS" : "FAIL", samples[i].name, right[0], right[2], left[0]);
+        if (!valid)
+            return false;
+    }
+    return true;
+}
+
+static bool material_probe_init(skybox_t *probe)
+{
+    assert(probe);
+    char half_red[PATH_BYTES] = {0};
+    char split[PATH_BYTES] = {0};
+    if (gpu_asset_path(half_red, sizeof(half_red), "assets/probe-half-red.ppm") != GPU_OK ||
+        gpu_asset_path(split, sizeof(split), "assets/probe-split.ppm") != GPU_OK)
+        return false;
+    const char *paths[TEXTURE_CUBE_FACES] = {0};
+    for (size_t i = 0; i < TEXTURE_CUBE_FACES; i++)
+        paths[i] = i == MATERIAL_PROBE_POSITIVE_Z ? split : half_red;
+    return texture_load_cube(&probe->texture, paths, TEXTURE_LINEAR) == TEXTURE_OK;
+}
+
+static bool material_check_reflection_strength(material_test_t *test, game_t *game)
+{
+    assert(test && game);
+    static const float invalid[] = {-1, 2, NAN};
+    render_pass_t pass = test->pass;
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        pass.env.reflection_strength = invalid[i];
+        render_status_t status = render_draw(&game->renderer, &pass);
+        printf("%s reject reflection strength %g\n",
+               status == RENDER_ERR_ARG ? "PASS" : "FAIL", (double)invalid[i]);
+        if (status != RENDER_ERR_ARG)
+            return false;
+    }
+    return true;
+}
+
+static bool material_matches_linear(int actual, float linear, float exposure)
+{
+    int expected = (int)lroundf(MATERIAL_BYTE * color_linear_to_srgb(linear * exposure));
+    return abs(actual - expected) <= MATERIAL_REFERENCE_TOLERANCE;
 }
 
 static bool material_check_authored(material_test_t *test, game_t *game)

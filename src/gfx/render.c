@@ -26,8 +26,9 @@ enum {
      * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * Daylight adds zenith, horizon, ground, enable, falloff and three ray columns.
+     * Effects add the probe sampler, blend, gain and packed occlusion strength.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8,
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4,
     RENDER_SPARE_VECTORS = 15,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
@@ -140,6 +141,9 @@ static size_t render_query_joint_limit(void);
 /* True for a finite nonnegative light component or gain. */
 static bool render_is_light_value(float value);
 
+/* True for a finite factor between zero and one, inclusive. */
+static bool render_is_unit_value(float value);
+
 /* True for a finite nonnegative light colour. */
 static bool render_is_light_color(vec3_t color);
 
@@ -167,6 +171,12 @@ static render_status_t render_build_skin(shader_t *out, const char *vertex, cons
 
 /* Resolves the common analytic sky uniforms in either program. */
 static render_day_uniforms_t render_day_cache(shader_t shader);
+
+/* Allocate a complete black cubemap for draws without a probe. */
+static render_status_t render_make_reflection_fallback(renderer_t *renderer);
+
+/* Bind the probe or its fallback on a distinct unit. */
+static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch_t *batch);
 
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
@@ -318,10 +328,16 @@ render_status_t render_init(renderer_t *renderer)
     status = render_make_lines(renderer);
     if (status == RENDER_OK)
         status = render_instances_init(&renderer->instances);
+    if (status == RENDER_OK)
+        status = render_make_reflection_fallback(renderer);
     if (status != RENDER_OK) {
         render_deinit(renderer);
         return status;
     }
+#ifndef __EMSCRIPTEN__
+    /* OpenGL ES and WebGL filter across cubemap faces by default. */
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+#endif
     return RENDER_OK;
 }
 
@@ -385,6 +401,7 @@ void render_deinit(renderer_t *renderer)
     render_instances_deinit(&renderer->instances);
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
+    texture_deinit(&renderer->reflection_fallback);
     render_release_programs(renderer);
     render_delete_buffer(&renderer->line_vbo);
     render_delete_array(&renderer->line_vao);
@@ -619,6 +636,10 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->opacity = shader_uniform(mesh->shader, "u_opacity");
     mesh->model = shader_uniform(mesh->shader, "u_model");
     mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
+    mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
+    mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
+    mesh->reflection_intensity = shader_uniform(mesh->shader, "u_reflection_intensity");
+    mesh->occlusion_strength = shader_uniform(mesh->shader, "u_occlusion_strength");
     mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
     mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
     mesh->roughness = shader_uniform(mesh->shader, "u_roughness");
@@ -682,7 +703,9 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (env->tone < RENDER_TONE_ACES || env->tone > RENDER_TONE_NONE ||
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
-        !render_is_light_color(env->sky_ambient) || !render_is_chain_valid(pass))
+        !render_is_light_color(env->sky_ambient) ||
+        !render_is_unit_value(env->reflection_strength) ||
+        !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
@@ -702,7 +725,7 @@ static bool render_is_chain_valid(const render_pass_t *pass)
 {
     assert(pass != NULL);
     const render_env_t *env = &pass->env;
-    if (!isfinite(env->bloom_strength) || env->bloom_strength < 0 || env->bloom_strength > 1 ||
+    if (!render_is_unit_value(env->bloom_strength) ||
         !isfinite(pass->time_s) || pass->stage_count > RENDER_GAME_STAGES ||
         (pass->stage_count != 0 && pass->stages == NULL) ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
@@ -721,6 +744,11 @@ static bool render_is_chain_valid(const render_pass_t *pass)
 static bool render_is_light_value(float value)
 {
     return isfinite(value) && value >= 0;
+}
+
+static bool render_is_unit_value(float value)
+{
+    return value >= 0 && value <= 1;
 }
 
 static bool render_is_light_color(vec3_t color)
@@ -876,6 +904,42 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     glDepthMask(GL_TRUE);
 }
 
+static render_status_t render_make_reflection_fallback(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    if (name == 0)
+        return RENDER_ERR_GL;
+    renderer->reflection_fallback = (texture_t){.id = name, .width_px = 1, .height_px = 1};
+    glBindTexture(GL_TEXTURE_CUBE_MAP, name);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    const uint8_t black[TEXTURE_CHANNELS] = {0};
+    for (GLenum face = 0; face < TEXTURE_CUBE_FACES; face++)
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA8, 1, 1, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, black);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    return RENDER_OK;
+}
+
+static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch_t *batch)
+{
+    assert(renderer && batch && batch->pass && batch->mesh);
+    const render_pass_t *pass = batch->pass;
+    const render_mesh_program_t *mesh = batch->mesh;
+    const skybox_t *probe = pass->reflection_probe;
+    float strength = probe && texture_is_live(probe->texture) ? pass->env.reflection_strength : 0;
+    assert(render_is_unit_value(strength));
+    render_sampler(mesh->reflection_probe, RENDER_UNIT_REFLECTION);
+    render_scalar(mesh->reflection_strength, strength);
+    GLuint texture = strength > 0 ? probe->texture.id : renderer->reflection_fallback.id;
+    if (strength > 0)
+        render_scalar(mesh->reflection_intensity, pass->env.sky_intensity);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_REFLECTION);
+    render_bind_texture(renderer, GL_TEXTURE_CUBE_MAP, texture);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 void render_bind_lighting(const render_lighting_t *light, const render_pass_t *pass,
                           const render_day_view_t *day)
 {
@@ -905,6 +969,7 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     render_shadow_bind(renderer, &mesh->shadow, batch->pass->env.shadow);
     render_bind_lighting(&mesh->lighting, batch->pass, day);
     render_vec3(mesh->sky_ambient, batch->pass->env.sky_ambient);
+    render_bind_reflection(renderer, batch);
     render_sampler(mesh->albedo, RENDER_UNIT_ALBEDO);
     /* WebGL checks every sampler. Start on a live unit once per pass. Each map
      * bound below stays live across subsequent draws, even when unused. */
@@ -1044,6 +1109,7 @@ static void render_apply_material(renderer_t *renderer, const render_mesh_progra
         return;
     render_scalar(mesh->metallic, material->metallic);
     render_scalar(mesh->roughness, material->roughness);
+    render_scalar(mesh->occlusion_strength, material->occlusion_strength);
     render_scalar(mesh->normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
     render_vec3(mesh->emissive, emission);

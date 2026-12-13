@@ -746,6 +746,7 @@ static demo_status_t demo_load_finish(demo_t *demo)
     finish->metallic = 1;
     finish->roughness = 1;
     finish->normal_scale = 1;
+    finish->occlusion_strength = 1;
     finish->emissive = vec_make(1, 1, 1);
     finish->emissive_strength = DEMO_LAMP_STRENGTH;
     DEMO_TRY(demo_load_texture(demo, &finish->normal_map, "textures/rover_normal.bmp",
