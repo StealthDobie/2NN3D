@@ -4,6 +4,24 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The same switch table checks 4x scene MSAA at the block's left silhouette, FXAA on the
+display image and anisotropic filtering on the mipmapped white texture. MSAA must introduce
+intermediate colours while keeping the sky and the ground in front of the block within
+one code of bypass. FXAA must change some pixels, fewer than 10% of the image, and preserve
+the flat sky patch byte for byte. At the diagonal ridge its changes beyond dither must
+average one to three pixels per row. Tracing across the edge spreads them over four or more.
+The texture stays white at all filter settings, so the check reads the parameter back,
+including a request beyond the reported limit and a reset. Both accessors must preserve
+another texture's binding and reject cubemaps.
+
+The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
+reports supported counts separately for each colour and depth format. A request for two
+samples may be rounded up to four. A format with no shared count bypasses multisampling.
+Headless tests cover exact, rounded, disjoint and device-limited count lists.
+Switching between equivalent counts reuses the same framebuffer and renderbuffers.
+With MSAA off, a height-only resize must release the three multisample objects. The
+harness checks the saved names on the device after resizing and after teardown.
+
 The generated two-joint bar compares an ordinary rigid upload with a weighted bind pose
 byte for byte. It then bends the second joint by a quarter turn and checks silhouette
 movement and both gained and lost shadow pixels on the white floor.

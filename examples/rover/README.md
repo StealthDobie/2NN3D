@@ -22,6 +22,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
+| F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
@@ -34,6 +35,11 @@ Rebind either in the pause menu and the prompt updates when you resume.
 
 The **Crate** readout shows how many degrees to turn left or right from the
 camera's heading to face the push crate. **Ahead** means it is straight ahead.
+
+Use F9 to compare the edges of the rover and distant ridges with MSAA and FXAA.
+Look across the ground at a shallow angle to see the texture detail with ANISO.
+The HUD shows N/A when a mode is unavailable. Press F9 again to return to the
+unfiltered view and clear the label.
 
 To see the glow, use F7 to select AUTO LIGHT 4X and press F8 once. Look along the
 ridge against the sky or the sunlit edges of the crates. Press F8 again

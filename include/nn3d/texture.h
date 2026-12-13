@@ -63,6 +63,21 @@ texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
 texture_status_t texture_load_cube(texture_t *out_texture, const char *const *paths,
                                    texture_space_t space);
 
+/* Current context's anisotropic filtering limit, or 1 without the extension. */
+float texture_anisotropy_limit(void);
+
+/* Configure a live mipmapped 2D texture. Zero or one disables anisotropy.
+ * Larger requests clamp to the device limit. No effect without extension support.
+ * Invalid handles, cubemaps, negative or non-finite requests return TEXTURE_ERR_ARG.
+ * Both anisotropy accessors preserve the active unit's 2D binding. */
+texture_status_t texture_set_anisotropy(texture_t texture, float requested);
+
+/* Read the actual device parameter. Returns 1 without support, 0 for invalid handles. */
+float texture_anisotropy(texture_t texture);
+
+/* True if this nonempty handle names the active unit's current 2D texture. */
+bool texture_is_bound_2d(texture_t texture);
+
 /* Binds the texture to a unit. */
 void texture_bind(texture_t texture, uint32_t unit);
 

@@ -11,15 +11,18 @@
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
+#include "nn3d/render_samples.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
 
 enum {
+    RENDER_MSAA_OBJECTS = 3, /* One framebuffer plus colour and depth renderbuffers. */
     RENDER_BLOOM_LEVELS = 5,
     RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS,
     RENDER_GAME_STAGES = 4,
-    RENDER_POOL_TARGETS = RENDER_BLOOM_STAGES + RENDER_GAME_STAGES,
+    /* One additional display image when FXAA precedes a game stage. */
+    RENDER_POOL_TARGETS = RENDER_BLOOM_STAGES + RENDER_GAME_STAGES + 1,
     RENDER_CIRCLE_SEGMENTS = 16,
     RENDER_RINGS = 3,
     RENDER_RING_VERTS = RENDER_CIRCLE_SEGMENTS * 2,
@@ -102,6 +105,20 @@ typedef struct {
 /* Mesh and shadow submissions share one palette across all detail levels. */
 typedef draw_skin_t render_skin_t;
 
+/* Cached multisample storage follows the size and format of scene_target.
+ * requested != 0 with framebuffer == 0 caches an unsupported count.
+ * actual is nonzero only while all three names are live. Only colour resolves. */
+typedef struct {
+    uint32_t framebuffer;
+    uint32_t color;
+    uint32_t depth;
+    bool floating;
+    int32_t width_px;
+    int32_t height_px;
+    int32_t requested;
+    int32_t actual;
+} render_msaa_t;
+
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
  * there is none. draw_colliders adds the body wireframe after the meshes. */
@@ -122,6 +139,8 @@ typedef struct {
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
+    uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
+    bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
     /* Borrowed. Replaces the clear sky or cubemap, sun, ambient and fog colour. Set
      * env.sky_intensity to one for neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
@@ -165,6 +184,10 @@ typedef struct {
     int32_t first_level;
     int32_t detail_sampler;
     int32_t blend_weight;
+    int32_t max_samples; /* Device limit. Some formats support fewer counts. */
+    int32_t scene_samples; /* Active draw sample count. Zero when bypassed. */
+    render_msaa_t msaa;
+    render_post_t fxaa;
     draw_queue_t queue;
     render_target_t scene_target;
     render_target_t post_target;
@@ -260,10 +283,10 @@ void render_post_deinit(render_post_t *post);
 /* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, an empty or oversized viewport, invalid lighting, daylight or exposure,
- * an unknown tone curve, bloom strength outside [0, 1], nonfinite time, an invalid stage
- * list, an uninitialized game post effect or a borrowed detail table whose level count
- * or finest level is out of range.
+ * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
+ * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside
+ * [0, 1], nonfinite time, an invalid stage list, an uninitialized game post effect or a
+ * borrowed detail table whose level count or finest level is out of range.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.

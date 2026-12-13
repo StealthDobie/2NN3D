@@ -126,6 +126,9 @@ typedef struct {
     char ahead[ROVER_PROBE_BYTES];
 } rover_readout_t;
 
+/* Interpolate the presentation scene before checking chase camera clearance. */
+static rover_status_t rover_prepare_view(rover_t *rover);
+
 /* Attach the optional sky for this draw. Report invalid clock data as ROVER_ERR_DRAW. */
 static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
                                            render_pass_t *pass);
@@ -136,6 +139,9 @@ static rover_status_t rover_prepare_bloom(rover_t *rover, render_pass_t *pass,
 
 /* Borrow a static label for the selected preset. Off has no label. */
 static const char *rover_select_bloom_label(const rover_t *rover);
+
+/* Return a static feedback label for F9, or NULL if all preview filters are off. */
+static const char *rover_select_filter_label(const rover_t *rover);
 
 /* Apply the queue preview only to this frame's interpolated drawables. */
 static rover_status_t rover_queue_preview(rover_t *rover);
@@ -359,15 +365,11 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     if (rover == NULL)
         return ROVER_ERR_ARG;
 
-    if (scene_interpolate(&rover->scene, &rover->presentation, rover->render_alpha) != SCENE_OK)
-        return ROVER_ERR_DRAW;
-    if (rover->demo.show_queue)
-        ROVER_TRY(rover_queue_preview(rover));
-    camera_obstacles_t obstacles = { .world = &rover->physics, .terrain = &rover->demo.terrain };
-    camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
-    if (camera != CAMERA_OK)
-        return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    ROVER_TRY(rover_prepare_view(rover));
+    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
     render_pass_t pass = {
+        .samples = filter.samples,
+        .fxaa = filter.fxaa,
         .scene = &rover->presentation,
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
@@ -406,6 +408,20 @@ float rover_elapsed_s(rover_t *rover)
 
     rover->prev_ns = now_ns;
     return elapsed_s;
+}
+
+static rover_status_t rover_prepare_view(rover_t *rover)
+{
+    assert(rover != NULL);
+    if (scene_interpolate(&rover->scene, &rover->presentation, rover->render_alpha) != SCENE_OK)
+        return ROVER_ERR_DRAW;
+    if (rover->demo.show_queue)
+        ROVER_TRY(rover_queue_preview(rover));
+    camera_obstacles_t obstacles = { .world = &rover->physics, .terrain = &rover->demo.terrain };
+    camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
+    if (camera != CAMERA_OK)
+        return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    return ROVER_OK;
 }
 
 static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
@@ -455,6 +471,17 @@ static const char *rover_select_bloom_label(const rover_t *rover)
     if (!rover->renderer.stats.bloom_active)
         return lens ? "LENS" : "BLOOM - N/A";
     return lens ? "BLOOM / LENS" : "BLOOM";
+}
+
+static const char *rover_select_filter_label(const rover_t *rover)
+{
+    assert(rover != NULL);
+    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
+    if (filter.samples && !rover->renderer.scene_samples)
+        return filter.unavailable;
+    if (filter.anisotropy > 1 && !rover->demo.anisotropic)
+        return filter.unavailable;
+    return filter.label;
 }
 
 static rover_status_t rover_queue_preview(rover_t *rover)
@@ -630,7 +657,8 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
     assert(rover != NULL && rover->demo.output < DEMO_OUTPUT_COUNT);
     const demo_t *demo = &rover->demo;
     const char *effects[] = {
-        demo_preset(demo->output).label, rover_select_bloom_label(rover)
+        demo_preset(demo->output).label, rover_select_bloom_label(rover),
+        rover_select_filter_label(rover)
     };
     size_t count = sizeof(effects) / sizeof(effects[0]);
     size_t lines = 0;

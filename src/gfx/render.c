@@ -130,6 +130,9 @@ static render_day_uniforms_t render_day_cache(shader_t shader);
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
 
+/* Cache the palette and cutout locations for all three joint-aware programs. */
+static void render_cache_skin(renderer_t *renderer);
+
 /* Creates the dynamic line buffer. */
 static render_status_t render_make_lines(renderer_t *renderer);
 
@@ -470,16 +473,7 @@ static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->mesh.program && renderer->sky.program);
     assert(renderer->line.program && renderer->cutout_shadow.program);
-    renderer->mesh_skinned = shader_uniform(renderer->mesh, "u_skinned");
-    renderer->mesh_skin = shader_uniform(renderer->mesh, "u_skin[0]");
-    renderer->line_skinned = shader_uniform(renderer->line, "u_skinned");
-    renderer->line_skin = shader_uniform(renderer->line, "u_skin[0]");
-    renderer->cutout_skinned = shader_uniform(renderer->cutout_shadow, "u_skinned");
-    renderer->cutout_skin = shader_uniform(renderer->cutout_shadow, "u_skin[0]");
-    renderer->cutout_mvp = shader_uniform(renderer->cutout_shadow, "u_mvp");
-    renderer->cutout_clamp_near = shader_uniform(renderer->cutout_shadow, "u_clamp_near");
-    renderer->cutout_albedo = shader_uniform(renderer->cutout_shadow, "u_albedo");
-    renderer->cutout_threshold = shader_uniform(renderer->cutout_shadow, "u_cutoff");
+    render_cache_skin(renderer);
     renderer->mesh_cutoff = shader_uniform(renderer->mesh, "u_cutoff");
     renderer->mesh_opacity = shader_uniform(renderer->mesh, "u_opacity");
     renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
@@ -514,6 +508,22 @@ static void render_cache(renderer_t *renderer)
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
     renderer->line_clamp_near = shader_uniform(renderer->line, "u_clamp_near");
     renderer->line_color = shader_uniform(renderer->line, "u_color");
+}
+
+static void render_cache_skin(renderer_t *renderer)
+{
+    assert(renderer && renderer->mesh.program && renderer->line.program);
+    assert(renderer->cutout_shadow.program);
+    renderer->mesh_skinned = shader_uniform(renderer->mesh, "u_skinned");
+    renderer->mesh_skin = shader_uniform(renderer->mesh, "u_skin[0]");
+    renderer->line_skinned = shader_uniform(renderer->line, "u_skinned");
+    renderer->line_skin = shader_uniform(renderer->line, "u_skin[0]");
+    renderer->cutout_skinned = shader_uniform(renderer->cutout_shadow, "u_skinned");
+    renderer->cutout_skin = shader_uniform(renderer->cutout_shadow, "u_skin[0]");
+    renderer->cutout_mvp = shader_uniform(renderer->cutout_shadow, "u_mvp");
+    renderer->cutout_clamp_near = shader_uniform(renderer->cutout_shadow, "u_clamp_near");
+    renderer->cutout_albedo = shader_uniform(renderer->cutout_shadow, "u_albedo");
+    renderer->cutout_threshold = shader_uniform(renderer->cutout_shadow, "u_cutoff");
 }
 
 static render_status_t render_make_lines(renderer_t *renderer)
@@ -553,6 +563,9 @@ static render_status_t render_validate(const render_pass_t *pass)
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
         !render_is_chain_valid(pass))
+        return RENDER_ERR_ARG;
+    if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
+        pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;
