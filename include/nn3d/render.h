@@ -182,6 +182,13 @@ typedef struct {
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
+    shadow_fit_t shadow_fit;
+    int32_t shadow_atlas_px;
+    int32_t shadow_tile_px;
+    int32_t mesh_shadow_splits;
+    int32_t mesh_shadow_layers;
+    int32_t mesh_shadow_transform;
+    int32_t mesh_shadow_debug;
     int32_t mesh_shadow_clip;
     int32_t mesh_shadow_map;
     int32_t mesh_shadow_strength;
@@ -200,6 +207,7 @@ typedef struct {
     int32_t sky_view_proj;
     int32_t sky_sampler;
     int32_t line_mvp;
+    int32_t line_clamp_near;
     int32_t line_color;
     uint32_t line_vao;
     uint32_t line_vbo;

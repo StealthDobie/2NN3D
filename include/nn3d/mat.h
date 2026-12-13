@@ -11,6 +11,9 @@ enum {
     MAT_NORMAL_FLOATS = 9
 };
 
+/* Upper limit of a perspective field of view in radians. */
+extern const float MAT_PI;
+
 typedef enum {
     MAT_OK = 0,
     MAT_ERR_ARG = -1,
@@ -90,6 +93,10 @@ vec3_t mat_translation(mat4_t m);
 /* True if the local origin-centred sphere may intersect the clip volume.
  * clip transforms local coordinates directly to homogeneous clip coordinates. */
 bool mat_is_sphere_visible(mat4_t clip, float radius);
+
+/* As above, for a shader that clamps vertices at the near plane.
+ * The four sides and the far plane still reject a sphere entirely outside them. */
+bool mat_is_sphere_visible_near_clamped(mat4_t clip, float radius);
 
 /* Inverse-transpose of the upper 3x3, column-major, MAT_NORMAL_FLOATS floats.
  * Fails with MAT_ERR_ARG on a NULL or short buffer. Fails with

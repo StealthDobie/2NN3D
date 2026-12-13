@@ -154,6 +154,10 @@ camera_status_t camera_clamp_chase(const camera_t *camera, scene_t *presentation
 /* View matrix from the camera node's world pose. */
 camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view);
 
+/* Write the current view frustum, including the speed-dependent field of view.
+ * Both pointers are required. Invalid aspect or NULL returns CAMERA_ERR_ARG. */
+camera_status_t camera_frustum(const camera_t *camera, mat_perspective_t *out, float aspect);
+
 /* Perspective from the camera frustum. Fails with CAMERA_ERR_ARG on a bad aspect. */
 camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection, float aspect);
 

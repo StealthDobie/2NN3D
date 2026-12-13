@@ -24,6 +24,9 @@ enum {
     GPU_MSAA = 64,
     GPU_FXAA = 128,
     GPU_ANISOTROPY = 256,
+    GPU_CASCADES = 1u << 10,
+    GPU_CASCADE_TINT = 1u << 11,
+    GPU_DEFAULT_TILE = 1u << 12,
     GPU_PROFILE_FRAMES = 4,
     GPU_OVERLAY_VERTICES = HUD_MAX_CHARS * HUD_GLYPH_VERTICES
 };
@@ -58,6 +61,7 @@ struct game {
     gltf_gpu_t *block_gpu;
     texture_t white;
     nn_ref_t ground;
+    uint32_t cascade_count;
     gpu_frame_t baseline;
     gpu_frame_t candidate;
     perf_t perf;
@@ -91,6 +95,10 @@ size_t gpu_count_msaa_objects(render_msaa_t target);
 
 /* Draws the same fixed view as gpu_capture, without a synchronous readback. */
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
+
+/* Move the block up-light until scene_update restores its pose.
+ * Missing fixture resources return GPU_ERR_SCENE. */
+gpu_status_t gpu_raise_block(game_t *game);
 
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
