@@ -39,6 +39,7 @@ void test_hud_run(void);
 void test_menu_run(void);
 void test_shadow_run(void);
 void test_color_run(void);
+void test_daylight_run(void);
 void test_frame_run(void);
 void test_interpolation_run(void);
 void test_scene_run(void);

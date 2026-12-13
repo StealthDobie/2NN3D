@@ -138,6 +138,12 @@ static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count);
 /* True when the borrowed RGB pixels differ by at most one dithered code per channel. */
 static bool gpu_is_same_color(const uint8_t *pixel, const uint8_t *reference);
 
+float gpu_measure_luma(const uint8_t pixel[GPU_RGBA])
+{
+    assert(pixel != NULL);
+    return vec_dot(GPU_LUMA, vec_make(pixel[0], pixel[1], pixel[2]));
+}
+
 gpu_status_t gpu_check_switches(game_t *game)
 {
     if (game == NULL)
@@ -148,6 +154,9 @@ gpu_status_t gpu_check_switches(game_t *game)
     gpu_status_t output = gpu_check_output(game);
     if (output != GPU_OK)
         return output;
+    gpu_status_t day = gpu_check_day(game);
+    if (day != GPU_OK)
+        return day;
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);
@@ -395,7 +404,7 @@ static size_t gpu_gray_errors(const game_t *game, size_t count)
     for (size_t i = 0; i < count; i++) {
         const uint8_t *rgb = game->baseline.pixels[i];
         const uint8_t *gray = game->candidate.pixels[i];
-        float expected = vec_dot(GPU_LUMA, vec_make(rgb[0], rgb[1], rgb[2]));
+        float expected = gpu_measure_luma(rgb);
         if (gray[0] != gray[1] || gray[0] != gray[2] || fabsf(gray[0] - expected) > 2)
             errors++;
     }

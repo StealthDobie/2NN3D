@@ -128,6 +128,8 @@ typedef struct {
     float shadow_notice_s;
     demo_output_t output;
     demo_bloom_t bloom;
+    bool daylight_active;
+    float sky_hour;
 } demo_t;
 
 /* Look up one F7 mode. Unknown selectors use the neutral preset. */
