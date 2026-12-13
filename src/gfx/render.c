@@ -18,9 +18,10 @@ enum {
     RENDER_ATTRIB_POSITION = 0,
     RENDER_VECTOR_FLOATS = 4,
     RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
-    /* GLSL_LOCAL_FRAG has 24 non-array uniforms for material, sun, fog and shadows.
-     * Budget a full vec4 for each plus u_local_count and 15 spare slots. */
-    RENDER_BASE_UNIFORMS = 24,
+    /* The 24 material, sun, fog and fixed shadow uniforms each reserve a vec4.
+     * Cascades add layer count, debug tint, splits and one transform per slice.
+     * The extra slot below is u_local_count. */
+    RENDER_BASE_UNIFORMS = 24 + 3 + SHADOW_MAX_CASCADES,
     RENDER_SPARE_VECTORS = 15,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
     RENDER_POSITION_FLOATS = 3,
@@ -378,6 +379,10 @@ static void render_cache_mesh(render_mesh_program_t *mesh)
     mesh->shadow_clip = shader_uniform(mesh->shader, "u_shadow_clip");
     mesh->shadow_map = shader_uniform(mesh->shader, "u_shadow_map");
     mesh->shadow_strength = shader_uniform(mesh->shader, "u_shadow_strength");
+    mesh->shadow_splits = shader_uniform(mesh->shader, "u_shadow_splits");
+    mesh->shadow_layers = shader_uniform(mesh->shader, "u_shadow_layers");
+    mesh->shadow_transform = shader_uniform(mesh->shader, "u_shadow_transform[0]");
+    mesh->shadow_debug = shader_uniform(mesh->shader, "u_shadow_debug");
     mesh->shadow_bias = shader_uniform(mesh->shader, "u_shadow_bias");
     mesh->shadow_filtered = shader_uniform(mesh->shader, "u_shadow_filtered");
     mesh->mvp = shader_uniform(mesh->shader, "u_mvp");
@@ -406,6 +411,7 @@ static void render_cache(renderer_t *renderer)
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
+    renderer->line_clamp_near = shader_uniform(renderer->line, "u_clamp_near");
     renderer->line_color = shader_uniform(renderer->line, "u_color");
 }
 

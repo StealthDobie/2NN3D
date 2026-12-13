@@ -416,9 +416,14 @@ static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
         .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_MARGIN_PX,
         .width = ROVER_PANEL_WIDTH_PX, .height = ROVER_PANEL_HEIGHT_PX
     };
+    static const char *const shadows[DEMO_SHADOW_COUNT] = {
+        "SHADOWS - FIXED", "SHADOWS - FITTED", "SHADOWS - TINT"
+    };
     const char *mode = windsock_label(&rover->demo.windsock);
     if (rover->demo.shadow_notice_s > 0) {
         mode = rover->demo.filtered_shadows ? "SHADOWS - FILTERED" : "SHADOWS - NEAREST";
+        if (rover->demo.cascade_notice)
+            mode = shadows[rover->demo.shadow_mode];
         panel.width = ROVER_NOTICE_WIDTH;
     }
     if (rover->show_impacts && mode == NULL) {
