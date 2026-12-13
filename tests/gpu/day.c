@@ -77,7 +77,7 @@ static const day_overflow_t DAY_OVERFLOWS[] = {
 
 /* Build the receiver scene in caller storage using the fixture's white block. */
 static gpu_status_t day_build_scene(const game_t *game, scene_t *scene, camera_t *camera,
-                                    float fog);
+                                    gpu_day_case_t which);
 
 /* Capture the borrowed pass at its native dimensions, propagating readback failures. */
 static gpu_status_t day_capture_pass(game_t *game, gpu_frame_t *frame, const render_pass_t *pass);
@@ -88,7 +88,7 @@ static bool day_is_overflow_rejected(game_t *game);
 /* Compare noon with midnight, including the shadow pass draw count. */
 static gpu_status_t day_check_cycle(game_t *game);
 
-/* Test the white block at two sky intensities with the direct light disabled. */
+/* Check white diffuse and metallic surfaces with the direct light disabled. */
 static gpu_status_t day_check_ambient(game_t *game);
 
 /* Check optical depth at three heights on a black wall one metre from the camera. */
@@ -125,7 +125,8 @@ gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t whic
     daylight_status_t sampled = daylight_sample(&DAY_CYCLE, &day, hour);
     if (sampled != DAYLIGHT_OK)
         return GPU_ERR_SCENE;
-    if (which == GPU_DAY_AMBIENT || which == GPU_DAY_DIM)
+    bool dim = which == GPU_DAY_DIM || which == GPU_DAY_DIM_METAL;
+    if (which == GPU_DAY_AMBIENT || dim)
         day.colors.intensity = 0;
     camera_t camera = {0};
     scene_t *scene = calloc(1, sizeof(*scene));
@@ -135,13 +136,12 @@ gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t whic
         .scene = scene, .camera = &camera, .daylight = &day,
         .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
         .env = {.tone = RENDER_TONE_NONE, .exposure = 1, .shadow = gpu_copy_shadow(),
-                .sky_intensity = which == GPU_DAY_DIM ? DAY_DIM_SCALE : 1}
+                .sky_intensity = dim ? DAY_DIM_SCALE : 1}
     };
     pass.env.shadow.radius_m = DAY_SHADOW_RADIUS_M;
     if (which == GPU_DAY_NO_SHADOW)
         pass.env.shadow.strength = 0;
-    float fog = which == GPU_DAY_DRY ? 0 : DAY_FOG_PER_M;
-    gpu_status_t status = day_build_scene(game, scene, &camera, fog);
+    gpu_status_t status = day_build_scene(game, scene, &camera, which);
     if (status == GPU_OK)
         status = day_capture_pass(game, out, &pass);
     free(scene);
@@ -224,7 +224,15 @@ static gpu_status_t day_check_ambient(game_t *game)
     bool full = day_is_hemisphere_lit(&game->baseline, 1);
     bool dim = day_is_hemisphere_lit(&game->candidate, DAY_DIM_SCALE);
     printf("%s hemisphere\n", full && dim ? "PASS" : "FAIL");
-    return full && dim ? GPU_OK : GPU_ERR_PICTURE;
+    if (!full || !dim)
+        return GPU_ERR_PICTURE;
+    /* White metal has unit specular reflectance and no diffuse contribution. */
+    status = gpu_day_capture(game, &game->candidate, GPU_DAY_DIM_METAL);
+    if (status != GPU_OK)
+        return status;
+    bool metal = day_is_hemisphere_lit(&game->candidate, DAY_DIM_SCALE);
+    printf("%s metallic hemisphere\n", metal ? "PASS" : "FAIL");
+    return metal ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool day_is_horizon_matched(const gpu_frame_t *noon, const gpu_frame_t *dry)
@@ -293,11 +301,16 @@ static bool day_is_fog_matched(const gpu_frame_t *frame, size_t row)
 }
 
 static gpu_status_t day_build_scene(const game_t *game, scene_t *scene, camera_t *camera,
-                                    float fog)
+                                    gpu_day_case_t which)
 {
     assert(game && scene && camera);
+    float fog = which == GPU_DAY_DRY ? 0 : DAY_FOG_PER_M;
     scene_material_t earth = {.tint = {0.1f, 0.06f, 0.02f}, .fog_per_m = fog};
     scene_material_t white = {.tint = {1, 1, 1}};
+    if (which == GPU_DAY_DIM_METAL) {
+        white.ggx = true;
+        white.metallic = 1;
+    }
     gpu_status_t status = day_place_camera(scene, camera, DAY_EYE_HEIGHT_M);
     if (status != GPU_OK)
         return status;

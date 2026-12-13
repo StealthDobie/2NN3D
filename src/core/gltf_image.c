@@ -134,7 +134,7 @@ static gltf_status_t gltf_decode_image(gltf_image_t *out, size_t *remaining,
         return status;
     if (out->width_px > GLTF_MAX_IMAGE_PX || out->height_px > GLTF_MAX_IMAGE_PX)
         return GLTF_ERR_LIMIT;
-    size_t stride = (size_t)out->width_px * GLTF_RGBA;
+    size_t stride = (size_t)out->width_px * TEXTURE_CHANNELS;
     status = gltf_charge_bytes(remaining, (size_t)out->height_px, stride);
     if (status != GLTF_OK)
         return status;
@@ -167,9 +167,10 @@ static gltf_status_t gltf_load_image_pixels(gltf_image_t *out, gltf_source_t sou
     int size = (int)source.size;
     stbi_set_flip_vertically_on_load(0);
     if (source.path)
-        out->pixels = stbi_load(source.path, &width, &height, NULL, GLTF_RGBA);
+        out->pixels = stbi_load(source.path, &width, &height, NULL, TEXTURE_CHANNELS);
     else
-        out->pixels = stbi_load_from_memory(source.bytes, size, &width, &height, NULL, GLTF_RGBA);
+        out->pixels = stbi_load_from_memory(source.bytes, size, &width, &height, NULL,
+                                            TEXTURE_CHANNELS);
     if (!out->pixels || width != out->width_px || height != out->height_px)
         return GLTF_ERR_IMAGE;
     return GLTF_OK;

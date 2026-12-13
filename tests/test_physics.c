@@ -315,34 +315,34 @@ static void test_physics_gravity(void)
 
 static void test_physics_stair(physics_shape_t shape, float height, bool ceiling)
 {
-    scene_t scene = {0};
-    physics_world_t world = {0};
+    scene_t *scene = &test_physics_report_scene;
+    physics_world_t *world = &test_physics_report_world;
     size_t node = 0;
     size_t id = 0;
     size_t obstacle = 0;
     float half = height * PHYSICS_TEST_HALF;
     physics_desc_t box = {.shape = PHYSICS_SHAPE_AABB, .half_m = {1, half, 1}};
     vec3_t centre = vec_make(PHYSICS_TEST_STAIR_X_M, half, 0);
-    bool ready = scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK
-              && test_add_root(&scene, &node, vec_make(0, PHYSICS_TEST_RADIUS_M, 0))
-              && test_physics_add(&world, &id, node, shape)
-              && test_add_root(&scene, &box.node, centre)
-              && physics_add(&world, &obstacle, box) == PHYSICS_OK;
+    bool ready = scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK
+              && test_add_root(scene, &node, vec_make(0, PHYSICS_TEST_RADIUS_M, 0))
+              && test_physics_add(world, &id, node, shape)
+              && test_add_root(scene, &box.node, centre)
+              && physics_add(world, &obstacle, box) == PHYSICS_OK;
     if (ready && ceiling) {
         box.half_m = vec_make(1, 0.1f, 1);
-        ready = test_add_root(&scene, &box.node, vec_make(0, 1.2f, 0))
-             && physics_add(&world, &obstacle, box) == PHYSICS_OK;
+        ready = test_add_root(scene, &box.node, vec_make(0, 1.2f, 0))
+             && physics_add(world, &obstacle, box) == PHYSICS_OK;
     }
     if (!test_check(ready, "stair setup"))
         return;
-    physics_body_t *body = &world.bodies[id];
+    physics_body_t *body = &world->bodies[id];
     body->velocity_mps = vec_make(3, 0, 2);
     body->on_ground = true;
     body->motion = (physics_motion_t){
         .step_height_m = PHYSICS_TEST_STEP_LIMIT_M, .follow_ground = true, .own_friction = true
     };
-    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "stair motion");
-    vec3_t p = scene.nodes[node].position;
+    test_check(physics_step(world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK, "stair motion");
+    vec3_t p = scene->nodes[node].position;
     test_check(test_near(p.z, 2 * PHYSICS_TEST_STEP_S) && test_near(body->velocity_mps.z, 2),
                "step rejection preserves movement along the side");
     if (height > PHYSICS_TEST_STEP_LIMIT_M || ceiling)

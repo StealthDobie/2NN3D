@@ -265,13 +265,25 @@ static gltf_status_t gltf_attach_surface(gltf_stage_t *stage, size_t slot, size_
     if (stage->placement.skin_nodes &&
         scene_capture_ref(&stage->scene, &stage->skin_nodes[mesh], slot) != SCENE_OK)
         return GLTF_ERR_SCENE;
-    scene_status_t status = scene_set_material(&stage->scene, slot, part->material);
+    const gltf_gpu_t *gpu = stage->placement.gpu;
+    scene_material_t material = part->material;
+    texture_t texture = gpu ? gpu->white : (texture_t){0};
+    texture_t *targets[GLTF_MAP_COUNT] = {
+        [GLTF_MAP_BASE_COLOR] = &texture,
+        [GLTF_MAP_METALLIC_ROUGHNESS] = &material.metallic_roughness,
+        [GLTF_MAP_NORMAL] = &material.normal_map,
+        [GLTF_MAP_EMISSIVE] = &material.emissive_map
+    };
+    for (size_t i = 0; gpu && i < GLTF_MAP_COUNT; i++) {
+        gltf_map_t map = part->maps[i];
+        if (!nn_is_none(map.image))
+            *targets[i] = gpu->images[map.image].by_space[map.space];
+    }
+    scene_status_t status = scene_set_material(&stage->scene, slot, material);
     if (status != SCENE_OK)
         return GLTF_ERR_SCENE;
-    const gltf_gpu_t *gpu = stage->placement.gpu;
     if (!gpu)
         return GLTF_OK;
-    texture_t texture = nn_is_none(part->image) ? gpu->white : gpu->images[part->image];
     status = scene_set_drawable(&stage->scene, slot, gpu->meshes[mesh], texture);
     return status == SCENE_OK ? GLTF_OK : GLTF_ERR_SCENE;
 }

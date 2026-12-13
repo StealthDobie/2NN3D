@@ -8,8 +8,6 @@
 enum {
     GLTF_MAX_BYTES = 64 * 1024 * 1024,
     GLTF_MAX_ITEMS = 16384,
-    GLTF_TRIANGLE = 3,
-    GLTF_RGBA = 4,
     GLTF_Z = 2,
     GLTF_W = 3,
     GLTF_XYZ = GLTF_Z + 1,

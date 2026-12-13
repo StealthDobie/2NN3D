@@ -1,13 +1,22 @@
 /* test_scene.c: parent-before-child world matrices and scene error paths. */
 
+#include <float.h>
 #include <math.h>
 
 #include "test.h"
 
 static const float SCENE_QUARTER_TURN_RAD = 1.57079633f;
 
+typedef struct {
+    scene_material_t material;
+    const char *label;
+} scene_bad_material_t;
+
 /* A child's world position is its parent's plus its own offset. */
 static void test_scene_parenting(void);
+
+/* Check a new node's default material and recovery from invalid assignments. */
+static void test_scene_material(scene_t *scene, size_t first);
 
 /* Bad arguments and bad links are reported, not applied. */
 static void test_scene_errors(void);
@@ -74,6 +83,41 @@ static void test_scene_parenting(void)
     test_check(test_near_vec(world, vec_make(5.0f, 2.0f, 3.0f)), "child inherits parent");
 }
 
+static void test_scene_material(scene_t *scene, size_t first)
+{
+    scene_material_t rough = scene->nodes[first].material;
+    test_check(rough.ggx && rough.roughness == 1 && rough.metallic == 0 && rough.normal_scale == 1,
+               "default is a rough GGX dielectric");
+    test_check(rough.blend == SCENE_OPAQUE && rough.opacity == 0 && rough.cutoff == 0,
+               "default surface is opaque with no blend or cutoff weight");
+    static const scene_bad_material_t invalid[] = {
+        {{.metallic = -1}, "negative metal"},
+        {{.metallic = 2}, "excess metal"},
+        {{.metallic = NAN}, "NaN metal"},
+        {{.roughness = -1}, "negative roughness"},
+        {{.roughness = 2}, "excess roughness"},
+        {{.roughness = NAN}, "NaN roughness"},
+        {{.tint.x = -1}, "negative tint"},
+        {{.tint.y = NAN}, "NaN tint"},
+        {{.tint.z = INFINITY}, "infinite tint"},
+        {{.metallic_roughness = {.id = 1, .width_px = 1}}, "packed map missing height"},
+        {{.normal_map = {.id = 1, .height_px = 1}}, "normal map missing width"},
+        {{.normal_scale = NAN}, "NaN normal scale"},
+        {{.emissive_map.id = 1}, "invalid emission map"},
+        {{.emissive_strength = -1}, "negative emission strength"},
+        {{.emissive.x = -1}, "negative emission colour"},
+        {{.emissive_strength = FLT_MAX, .emissive.x = 2}, "emission x overflow"},
+        {{.emissive_strength = FLT_MAX, .emissive.y = 2}, "emission y overflow"},
+        {{.emissive_strength = FLT_MAX, .emissive.z = 2}, "emission z overflow"}
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        scene_status_t status = scene_set_material(scene, first, invalid[i].material);
+        test_check(status == SCENE_ERR_ARG, invalid[i].label);
+    }
+    test_check(scene->nodes[first].material.roughness == 1 &&
+               scene->nodes[first].material.emissive.y == 0, "bad factors leave material intact");
+}
+
 static void test_scene_errors(void)
 {
     scene_t scene;
@@ -95,6 +139,7 @@ static void test_scene_errors(void)
     test_check(scene.nodes[first].material.fog_per_m == 0, "neighbor keeps default material");
     test_check(test_near_vec(scene.nodes[first].material.tint, vec_make(1, 1, 1)),
                "default material leaves texture colours unchanged");
+    test_scene_material(&scene, first);
     material.fog_per_m = NAN;
     scene_status_t status = scene_set_material(&scene, second, material);
     test_check(status == SCENE_ERR_ARG, "reject non-finite fog density");
