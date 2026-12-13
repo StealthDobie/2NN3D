@@ -402,9 +402,18 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
     demo->linear_env = demo_linear_env();
+    if (host.neon) {
+        demo->linear_env.clear_color = vec_make(.013f, .025f, .057f);
+        demo->linear_env.fog_color = demo->linear_env.clear_color;
+        demo->linear_env.sun_color = vec_make(.42f, .65f, 1);
+        demo->linear_env.sun_intensity = .45f;
+        demo->linear_env.ambient = .32f;
+        demo->bloom = DEMO_BLOOM_ON;
+    }
 
     char path[PATH_BYTES] = {0};
-    path_status_t joined = path_join(path, sizeof(path), host.asset_root, "course.txt");
+    const char *course = host.neon ? "neon/course.txt" : "course.txt";
+    path_status_t joined = path_join(path, sizeof(path), host.asset_root, course);
     if (joined != PATH_OK)
         return DEMO_ERR_LIMIT;
     size_t line = 0;
@@ -431,6 +440,7 @@ void demo_deinit(demo_t *demo)
 {
     if (demo == NULL)
         return;
+    neon_deinit(&demo->neon);
     audio_sound_destroy(demo->switch_sound);
     demo->switch_sound = NULL;
     pennant_deinit(&demo->pennant);
@@ -649,14 +659,19 @@ static demo_status_t demo_load(demo_t *demo)
     status = demo_from_audio(audio_set_volume(MIXER_AMBIENCE, 0));
     if (status != DEMO_OK)
         return status;
-    DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
+    const char *vehicle = demo->host.neon ? "neon/coupe.obj" : "meshes/rover.obj";
+    DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, vehicle));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
-    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp", TEXTURE_SRGB));
+    const char *paint = demo->host.neon ? "neon/coupe.bmp" : "textures/rover.bmp";
+    DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, paint, TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_finish(demo));
     DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
+    if (demo->host.neon)
+        return neon_init(&demo->neon, demo->host.asset_root) ? DEMO_OK : DEMO_ERR_IO;
+    DEMO_TRY(demo_load_marker(demo));
     return demo_load_sky(demo);
 }
 
@@ -780,7 +795,8 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     char path[PATH_BYTES];
     mesh_cpu_t cpu = { .vertices = NULL, .indices = NULL };
 
-    DEMO_TRY(demo_path(demo, path, "textures/terrain_height.bmp"));
+    const char *height = demo->host.neon ? "neon/height.bmp" : "textures/terrain_height.bmp";
+    DEMO_TRY(demo_path(demo, path, height));
     if (terrain_init_image(&demo->terrain, path, DEMO_TERRAIN_CELL_M, DEMO_HEIGHT_SCALE_M)
         != TERRAIN_OK)
         return DEMO_ERR_IO;
@@ -789,7 +805,9 @@ static demo_status_t demo_load_terrain(demo_t *demo)
 #else
     const bool detail = false;
 #endif
-    if (detail)
+    if (demo->host.neon)
+        DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "neon/asphalt.bmp", TEXTURE_SRGB));
+    else if (detail)
         DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_detail.png",
                                    TEXTURE_SRGB));
     else
@@ -845,13 +863,20 @@ static demo_status_t demo_build(demo_t *demo)
     scene_t *scene = demo->host.scene;
 
     DEMO_TRY(demo_add_terrain(demo));
-    DEMO_TRY(demo_add_marker(demo));
+    if (demo->host.neon) {
+        if (!neon_place(&demo->neon, scene))
+            return DEMO_ERR_SCENE;
+    } else {
+        DEMO_TRY(demo_add_marker(demo));
+    }
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
     DEMO_TRY(demo_init_dust(demo));
-    DEMO_TRY(demo_add_mast(demo));
-    DEMO_TRY(demo_add_windsock(demo));
+    if (!demo->host.neon) {
+        DEMO_TRY(demo_add_mast(demo));
+        DEMO_TRY(demo_add_windsock(demo));
+    }
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
     return demo_reset(demo);
 }
@@ -992,6 +1017,8 @@ static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_
 static demo_status_t demo_sync_windsock(demo_t *demo)
 {
     assert(demo != NULL);
+    if (demo->host.neon)
+        return DEMO_OK;
     windsock_pose_t pose = windsock_pose(demo->windsock, DEMO_MAST_TIP);
     scene_t *scene = demo->host.scene;
     for (size_t i = 0; i < WINDSOCK_BANDS; i++) {

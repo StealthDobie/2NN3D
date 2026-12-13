@@ -1,0 +1,27 @@
+player 0 25 0 0 0 1
+crate 6 -5 1 1 0 0 0 1
+
+axis forward keys w s
+axis forward keys up down
+axis strafe keys d a
+axis strafe keys right left
+axis rise keys space lctrl
+axis jump keys space none
+axis look-x mouse-x
+axis look-y mouse-y
+edge jump space
+edge toggle c
+edge reset r
+edge queue y
+edge debug f1
+edge gust f2
+edge shadows f3
+edge impacts f4
+edge cascades f5
+edge cascades v
+edge output f7
+edge bloom f8
+edge filter f9
+edge daylight h
+edge pennant b
+edge quit escape

@@ -1,6 +1,8 @@
 #ifndef ROVER_DEMO_H
 #define ROVER_DEMO_H
 
+#include "neon.h"
+
 #include "nn3d/audio.h"
 #include "nn3d/camera.h"
 #include "nn3d/control.h"
@@ -101,6 +103,7 @@ typedef struct {
     input_t *input;
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
+    bool neon;
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
@@ -115,6 +118,7 @@ typedef struct {
     float wind_gain;
     course_t course;
     terrain_t terrain;
+    neon_t neon;
     skybox_t sky;
     render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;

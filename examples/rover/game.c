@@ -29,6 +29,7 @@ static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
+static const char GAME_NEON_FLAG[] = "--neon";
 static const char GAME_RUN_FLAG[] = "--lod-run";
 static const char GAME_HOLD_FLAG[] = "--lod-frame=";
 static const char GAME_QUALITY_FLAG[] = "--quality=";
@@ -53,6 +54,7 @@ typedef struct {
     size_t hold;
     bool rewind;
     bool motion;
+    bool neon;
     const char *frame_path;
     game_quality_t quality;
 } game_args_t;
@@ -109,7 +111,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     bool interactive = !args.self_test && !args.run && !args.rewind;
     rover_options_t options = {
         .interactive = interactive,
-        .camera_motion = args.motion && interactive && !args.multiplayer
+        .camera_motion = args.motion && interactive && !args.multiplayer,
+        .neon = args.neon
     };
     rover_status_t opened = rover_init(&game->rover, options);
     if (opened != ROVER_OK) {
@@ -218,6 +221,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
+    } else if (strcmp(arg, GAME_NEON_FLAG) == 0) {
+        args->neon = true;
     } else if (strcmp(arg, GAME_RUN_FLAG) == 0) {
         args->run = true;
     } else if (strncmp(arg, GAME_HOLD_FLAG, prefix) == 0) {
@@ -274,6 +279,10 @@ static game_status_t game_validate_args(game_args_t args)
     }
     if (args.run && (args.multiplayer || args.self_test || args.rewind)) {
         fprintf(stderr, "rover: run the LOD tour separately from other modes\n");
+        return GAME_ERR;
+    }
+    if (args.neon && (args.multiplayer || args.rewind || args.self_test || args.run)) {
+        fprintf(stderr, "rover: use --neon for solo play\n");
         return GAME_ERR;
     }
     if (args.rewind && args.multiplayer) {

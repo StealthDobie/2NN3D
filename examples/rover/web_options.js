@@ -6,6 +6,7 @@ if (typeof window !== 'undefined') {
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
     if (query.get('grayscale') === '1') args.push('--grayscale');
+    if (query.get('neon') === '1') args.push('--neon');
     const preset = query.get('lod');
     if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');

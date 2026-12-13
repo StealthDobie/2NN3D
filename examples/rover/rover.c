@@ -116,6 +116,24 @@ static const char ROVER_VIGNETTE[] =
     "    f_color = vec4(gain * texture(u_scene, v_uv).rgb, 1.0);\n"
     "}\n";
 
+static const char ROVER_RAIN[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_scene;\n"
+    "uniform vec2 u_resolution;\n"
+    "uniform float u_time;\n"
+    "out vec4 f_color;\n"
+    "void main() {\n"
+    "    vec2 p = v_uv * vec2(u_resolution.x / u_resolution.y, 1.0);\n"
+    "    float col = (p.x + p.y * 0.2) * 63.0;\n"
+    "    float phase = fract(sin(floor(col) * 91.37) * 187.31);\n"
+    "    float drop = fract(p.y * 6.0 + phase + u_time * 3.0);\n"
+    "    float stripe = 1.0 - smoothstep(0.015, 0.093, abs(fract(col) - 0.5));\n"
+    "    float rain = stripe * smoothstep(0.88, 1.0, drop) * phase;\n"
+    "    vec3 scene = texture(u_scene, v_uv).rgb;\n"
+    "    float edge = smoothstep(0.22, 0.83, length(v_uv - vec2(0.5)));\n"
+    "    f_color = vec4(scene * (1.0 - 0.4 * edge) + vec3(0.15, 0.22, 0.28) * rain, 1);\n"
+    "}\n";
+
 static const char ROVER_GRAYSCALE[] =
     "in vec2 v_uv;\n"
     "uniform sampler2D u_scene;\n"
@@ -236,7 +254,7 @@ static rover_status_t rover_boot_engine(rover_t *rover);
 
 /* Loads the demo from the assets directory beside the program. The path
  * is kept in the rover because the demo borrows it. */
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion);
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options);
 
 /* Prints what failed and its status code, then returns status. */
 static rover_status_t rover_report(rover_status_t status, const char *what, int code);
@@ -393,7 +411,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .fxaa = filter.fxaa,
         .scene = &rover->presentation,
         .camera = &rover->camera,
-        .sky = &rover->demo.sky,
+        .sky = rover->demo.host.neon ? NULL : &rover->demo.sky,
         .reflection_probe = rover->demo.metal ? &rover->demo.sky : NULL,
         .physics = &rover->physics,
         .env = demo_env(&rover->demo),
@@ -513,11 +531,18 @@ static rover_status_t rover_prepare_bloom(rover_t *rover, render_pass_t *pass,
     if (rover->demo.bloom == DEMO_BLOOM_OFF)
         return ROVER_OK;
     pass->env.bloom_strength = ROVER_BLOOM_STRENGTH;
-    if (rover->demo.bloom == DEMO_BLOOM_ON)
+    bool rainy = rover->demo.host.neon;
+    if (rover->demo.bloom == DEMO_BLOOM_ON && !rainy)
         return ROVER_OK;
+    if (rainy) {
+        /* Wrap at a whole number of rain cycles so long sessions stay precise. */
+        uint64_t cycle_ns = (uint64_t)ROVER_NS_PER_S * 16;
+        pass->time_s = (float)(host_ticks_ns() % cycle_ns) / ROVER_NS_PER_S;
+    }
     pass->measure_stages = rover->demo.bloom == DEMO_BLOOM_PROFILE;
     if (!render_post_is_live(&rover->vignette)) {
-        render_status_t status = render_post_init(&rover->vignette, ROVER_VIGNETTE);
+        const char *fragment = rainy ? ROVER_RAIN : ROVER_VIGNETTE;
+        render_status_t status = render_post_init(&rover->vignette, fragment);
         if (status != RENDER_OK)
             return rover_report(ROVER_ERR_DRAW, "vignette shader", (int)status);
     }
@@ -691,6 +716,13 @@ static rover_status_t rover_draw_mode(rover_t *rover, hud_view_t view)
     if (rover->show_impacts && mode == NULL) {
         mode = rover->impact_notice_s > 0 ? rover->impact_label : "IMPACT - READY";
         panel.width = ROVER_NOTICE_WIDTH;
+    }
+    if (mode == NULL && rover->demo.host.neon) {
+        vec3_t position = {0};
+        scene_status_t status = scene_world_position(&rover->presentation, &position,
+                                                     rover->demo.player.node);
+        if (status == SCENE_OK)
+            mode = neon_sector(position.z);
     }
     if (mode == NULL)
         mode = demo_is_chasing(&rover->demo) ? "CAMERA - CHASE" : "CAMERA - FREE";
@@ -890,7 +922,7 @@ static rover_status_t rover_boot(rover_t *rover, rover_options_t options)
 {
     rover->render_alpha = 1;
     ROVER_TRY(rover_boot_engine(rover));
-    ROVER_TRY(rover_boot_demo(rover, options.camera_motion));
+    ROVER_TRY(rover_boot_demo(rover, options));
     if (options.interactive) {
         rover_status_t status = rover_load_settings(rover);
         if (status == ROVER_ERR_SETTINGS)
@@ -990,7 +1022,7 @@ static rover_status_t rover_boot_engine(rover_t *rover)
     return ROVER_OK;
 }
 
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
 {
     char *assets = rover->asset_root;
 
@@ -1004,7 +1036,8 @@ static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
         .control = &rover->control,
         .input = &rover->input,
         .asset_root = assets,
-        .camera_motion = camera_motion
+        .camera_motion = options.camera_motion,
+        .neon = options.neon
     };
     demo_status_t loaded = demo_init(&rover->demo, host);
     if (loaded != DEMO_OK) {
@@ -1251,7 +1284,8 @@ static void rover_retitle(rover_t *rover)
     if (chase == rover->titled_chase && colliders == rover->titled_colliders)
         return;
     bool persistent = rover->settings_path[0] && host_storage_persistent();
-    int32_t bytes = snprintf(title, sizeof(title), "nn3d rover  %s  colliders %s  settings %s",
+    int32_t bytes = snprintf(title, sizeof(title), "%s  %s  colliders %s  settings %s",
+                             rover->demo.host.neon ? "Neon Switchback" : "nn3d rover",
                              chase ? ROVER_CHASE : ROVER_FREE, colliders ? "on" : "off",
                              persistent ? "persistent" : "session-only");
     if (bytes < 0 || (size_t)bytes >= sizeof(title))

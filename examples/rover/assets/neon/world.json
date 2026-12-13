@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "objects": [
+    {
+      "model": "neon/road.glb",
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "model": "neon/arrival.glb",
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "model": "neon/relay.glb",
+      "position": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "model": "neon/terminal.glb",
+      "position": [
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

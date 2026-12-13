@@ -353,3 +353,21 @@ This scripted run repeats without input. Press Escape to quit. It uses the solo 
 and does not load camera settings. Run it separately from `--multiplayer`. For a
 one-frame check at the correction, run `rover --rewind --self-test`. To save that same
 checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.
+
+## Neon Switchback
+
+Launch the optional solo night drive with `./build/examples/rover/rover --neon`
+or add `?neon=1` to the browser build's URL. Drive through the cyan Arrival
+gates, past the amber Relay towers and through the rose Terminal arches.
+Use **C** to scout in free flight and **R** to return to the start. **F8**
+cycles bloom and the rain overlay. The rain overlay works on the 8-bit path,
+where bloom depends on floating-point render target support.
+
+The route uses four static meshes from [the world manifest](assets/neon/world.json)
+with geometry batched by material. The game still uses its existing vehicle
+controller and a flat collision surface. The architecture beyond the street edge
+is scenic geometry. The wet-looking asphalt art uses no reflection pass.
+
+The route art and coupe are original procedural meshes. Rebuild them with
+`python3 -B examples/rover/tools/neon_assets.py`. The generator has no external
+dependencies and keeps the route separate from the default Rover course.
