@@ -63,11 +63,24 @@ Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
 as the breeze builds and fades. Each press advances through the 11 curves, then
-wraps to linear. The gust affects only the cloth.
+wraps to linear. The gust moves the cloth without pushing the rover.
+
+The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
+fills. Press **F2** again while moving to crossfade into the other wind loop over
+a quarter second. **R** silences the wind until the next preview. The ambience volume
+follows the cloth independently of the camera sound.
 
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
 It reads the rover's motion at each fixed step. Its three bands have no colliders.
+
+## Camera sound
+
+Press **C** near the rover to hear the camera click and a quieter, higher note from the rover.
+In free flight, turn to put the rover on one side and press **C** again. The second note pans
+with the rover and varies in pitch and gain. Its pitch also responds to the speed
+at which the camera approaches or leaves the rover. Fly beyond 24 m before switching
+back to hear the click alone. Camera switching also works without a playback device.
 
 ## Shadow filtering
 

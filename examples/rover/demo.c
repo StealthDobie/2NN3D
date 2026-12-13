@@ -15,6 +15,15 @@ enum { DEMO_PANEL_PX = 16, DEMO_PLANK_PX = 4, DEMO_ALPHA = 3, DEMO_RGBA = DEMO_A
 static const uint8_t DEMO_RIM[DEMO_RGBA] = {92, 48, 22, 255};
 static const uint8_t DEMO_WOOD[DEMO_RGBA] = {186, 122, 64, 255};
 
+enum {
+    DEMO_SWITCH_EVENT = 1,
+    DEMO_SWITCH_VOICES = 2,
+    DEMO_SWITCH_PER_S = 20,
+    DEMO_WIND_EVENT = 2,
+    DEMO_WIND_VARIANTS = 2,
+    DEMO_WIND_FADE_FRAMES = MIXER_RATE / 4
+};
+
 /* Three 512-pixel tiles share a 1024-pixel atlas, the size of the fixed map. */
 enum {
     DEMO_CASCADES = 3,
@@ -25,6 +34,14 @@ static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
+static const float DEMO_SWITCH_GAIN = 0.25f;
+static const float DEMO_SWITCH_GAIN_MAX = 0.4f;
+static const float DEMO_SWITCH_PITCH_MIN = 1.2f;
+static const float DEMO_SWITCH_PITCH_MAX = 1.4f;
+static const float DEMO_SWITCH_RANGE_M = 24.0f;
+static const float DEMO_WIND_GAIN = 0.3f;
+static const float DEMO_WIND_PITCH_MIN = 0.85f;
+static const float DEMO_WIND_PITCH_MAX = 1.15f;
 static const float DEMO_DUST_SIZE_M = 0.13f;
 static const float DEMO_DUST_PERIOD_S = 0.06f;
 static const float DEMO_DUST_LIFE_S = 0.65f;
@@ -163,6 +180,9 @@ static demo_status_t demo_init_rig(demo_t *demo);
 /* Loads every demo asset. Loaded assets stay in demo for demo_deinit. */
 static demo_status_t demo_load(demo_t *demo);
 
+/* Decode one relative WAV into a slot owned by the live demo. Propagate path/file errors. */
+static demo_status_t demo_load_sound(const demo_t *demo, audio_sound_t **out, const char *tail);
+
 /* Joins the asset root and a tail. Fails with DEMO_ERR_LIMIT. */
 static demo_status_t demo_path(const demo_t *demo, char *buf, const char *tail);
 
@@ -223,6 +243,25 @@ static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
 
 /* Consumes the live demo's frame edges. Propagates audio, camera or reset failures. */
 static demo_status_t demo_apply_edges(demo_t *demo);
+
+/* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
+static demo_status_t demo_switch_cue(const demo_t *demo);
+
+/* Build the positional layer from a borrowed camera clip at the vehicle's current pose. */
+static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
+                                           vec3_t velocity_mps);
+
+/* Estimate the live camera velocity before switching from chase or free flight. */
+static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps);
+
+/* Crossfade two looping previews on the borrowed demo. Invalid requests fail the frame. */
+static demo_status_t demo_wind_cue(const demo_t *demo);
+
+/* Drive the ambience bus from the live windsock. Ignore unavailable playback. */
+static demo_status_t demo_wind_volume(demo_t *demo);
+
+/* Keep camera controls available while playback is unavailable or the queue is full. */
+static demo_status_t demo_playback_status(audio_status_t status);
 
 /* Parents the camera to the player and binds driving input to the rover. */
 static demo_status_t demo_to_chase(demo_t *demo);
@@ -302,6 +341,10 @@ void demo_deinit(demo_t *demo)
         return;
     audio_sound_destroy(demo->switch_sound);
     demo->switch_sound = NULL;
+    audio_sound_destroy(demo->breeze);
+    demo->breeze = NULL;
+    audio_sound_destroy(demo->gust);
+    demo->gust = NULL;
     gltf_gpu_destroy(demo->marker_gpu);
     demo->marker_gpu = NULL;
     gltf_asset_destroy(demo->marker);
@@ -379,7 +422,7 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
                                                 elapsed_s)));
     demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
     scene_update(demo->host.scene);
-    return DEMO_OK;
+    return demo_wind_volume(demo);
 }
 
 demo_status_t demo_rebuild(demo_t *demo)
@@ -467,13 +510,20 @@ static demo_status_t demo_init_rig(demo_t *demo)
 
 static demo_status_t demo_load(demo_t *demo)
 {
-    char sound_path[PATH_BYTES] = {0};
-    demo_status_t joined = demo_path(demo, sound_path, "switch.wav");
-    if (joined != DEMO_OK)
-        return joined;
-    audio_status_t loaded = audio_sound_create(&demo->switch_sound, sound_path);
-    if (loaded != AUDIO_OK)
-        return demo_from_audio(loaded);
+    assert(demo != NULL);
+    /* demo_init tears down every populated slot if a later asset fails. */
+    demo_status_t status = demo_load_sound(demo, &demo->switch_sound, "switch.wav");
+    if (status != DEMO_OK)
+        return status;
+    status = demo_load_sound(demo, &demo->breeze, "breeze.wav");
+    if (status != DEMO_OK)
+        return status;
+    status = demo_load_sound(demo, &demo->gust, "gust.wav");
+    if (status != DEMO_OK)
+        return status;
+    status = demo_from_audio(audio_set_volume(MIXER_AMBIENCE, 0));
+    if (status != DEMO_OK)
+        return status;
     DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp"));
@@ -482,6 +532,17 @@ static demo_status_t demo_load(demo_t *demo)
     DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
+}
+
+static demo_status_t demo_load_sound(const demo_t *demo, audio_sound_t **out, const char *tail)
+{
+    assert(demo && tail);
+    assert(out && !*out);
+    char path[PATH_BYTES] = {0};
+    demo_status_t joined = demo_path(demo, path, tail);
+    if (joined != DEMO_OK)
+        return joined;
+    return demo_from_audio(audio_sound_create(out, path));
 }
 
 static demo_status_t demo_path(const demo_t *demo, char *buf, const char *tail)
@@ -782,10 +843,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
 
     bool toggle = input_is_pressed(in, DEMO_ACTION_TOGGLE);
     if (toggle) {
-        /* A missing playback device must leave camera switching available. */
-        audio_status_t status = audio_sound_play(demo->switch_sound);
-        if (status != AUDIO_ERR_DEVICE)
-            DEMO_TRY(demo_from_audio(status));
+        DEMO_TRY(demo_switch_cue(demo));
         DEMO_TRY(demo_set_chase(demo, !demo->chase));
     }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
@@ -807,6 +865,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
         demo->windsock = windsock_gust(demo->windsock);
         demo->shadow_notice_s = 0;
+        return demo_wind_cue(demo);
     }
     return DEMO_OK;
 }
@@ -831,6 +890,102 @@ static demo_status_t demo_to_free(demo_t *demo)
                                               CONTROL_DRIVE_KINEMATIC)));
     demo->chase = false;
     return DEMO_OK;
+}
+
+static demo_status_t demo_switch_cue(const demo_t *demo)
+{
+    assert(demo != NULL);
+    assert(demo->switch_sound != NULL);
+    audio_status_t click = audio_sound_play(demo->switch_sound);
+    if (click != AUDIO_OK)
+        return demo_playback_status(click);
+
+    /* Sample the current view before the camera changes mode. */
+    const scene_t *scene = demo->host.scene;
+    mat4_t camera = mat_identity();
+    DEMO_TRY(demo_from_scene(scene_world(scene, &camera, demo->camera_node)));
+    vec3_t velocity = vec_zero();
+    DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
+    vec3_t listener_mps = demo_listener_velocity(demo, camera, velocity);
+    audio_status_t listener = audio_set_listener(camera, listener_mps);
+    if (listener != AUDIO_OK)
+        return demo_playback_status(listener);
+
+    vec3_t position = vec_zero();
+    DEMO_TRY(demo_from_scene(scene_world_position(scene, &position, demo->player.node)));
+    mixer_clip_t clip = audio_sound_clip(demo->switch_sound);
+    mixer_request_t layer = demo_switch_request(clip, position, velocity);
+    return demo_playback_status(audio_play(&layer));
+}
+
+static mixer_request_t demo_switch_request(mixer_clip_t clip, vec3_t position_m,
+                                           vec3_t velocity_mps)
+{
+    assert(clip.samples != NULL);
+    assert(clip.frames > 0);
+    mixer_request_t layer = mixer_request(clip);
+    layer.event = DEMO_SWITCH_EVENT;
+    layer.priority = 1;
+    layer.max_instances = DEMO_SWITCH_VOICES;
+    layer.retrigger_frames = MIXER_RATE / DEMO_SWITCH_PER_S;
+    layer.gain = DEMO_SWITCH_GAIN;
+    layer.gain_max = DEMO_SWITCH_GAIN_MAX;
+    layer.pitch = DEMO_SWITCH_PITCH_MIN;
+    layer.pitch_max = DEMO_SWITCH_PITCH_MAX;
+    layer.positioned = true;
+    layer.source.reference_m = DEMO_CAMERA.chase.distance_m;
+    layer.source.maximum_m = DEMO_SWITCH_RANGE_M;
+    layer.source.rolloff = 1;
+    layer.source.doppler = 1;
+    layer.source.position_m = position_m;
+    layer.source.velocity_mps = velocity_mps;
+    return layer;
+}
+
+static vec3_t demo_listener_velocity(const demo_t *demo, mat4_t camera, vec3_t vehicle_mps)
+{
+    assert(demo && demo->host.input);
+    if (demo->chase)
+        return vehicle_mps;
+    const input_t *input = demo->host.input;
+    vec3_t direction = control_fly_dir(mat_forward(camera),
+                                       input_axis(input, DEMO_ACTION_FORWARD),
+                                       input_axis(input, DEMO_ACTION_STRAFE),
+                                       input_axis(input, DEMO_ACTION_RISE));
+    return vec_scale(direction, DEMO_CONTROL_TUNING.fly_mps);
+}
+
+static demo_status_t demo_wind_cue(const demo_t *demo)
+{
+    assert(demo && demo->breeze && demo->gust);
+    mixer_request_t bed = mixer_request(audio_sound_clip(demo->breeze));
+    bed.clips[1] = audio_sound_clip(demo->gust);
+    bed.count = DEMO_WIND_VARIANTS;
+    bed.event = DEMO_WIND_EVENT;
+    bed.pitch = DEMO_WIND_PITCH_MIN;
+    bed.pitch_max = DEMO_WIND_PITCH_MAX;
+    return demo_playback_status(audio_crossfade(&bed, DEMO_WIND_FADE_FRAMES));
+}
+
+static demo_status_t demo_wind_volume(demo_t *demo)
+{
+    assert(demo != NULL);
+    /* Only a deliberate gust preview enables wind audio. Reset returns to quiet driving. */
+    float gain = demo->windsock.gust ? DEMO_WIND_GAIN * demo->windsock.fullness : 0;
+    if (gain == demo->wind_gain)
+        return DEMO_OK;
+    audio_status_t status = audio_set_volume(MIXER_AMBIENCE, gain);
+    if (status == AUDIO_OK) {
+        demo->wind_gain = gain;
+    }
+    return demo_playback_status(status);
+}
+
+static demo_status_t demo_playback_status(audio_status_t status)
+{
+    if (status == AUDIO_ERR_DEVICE || status == AUDIO_ERR_STREAM || status == AUDIO_ERR_FULL)
+        return DEMO_OK;
+    return demo_from_audio(status);
 }
 
 static demo_status_t demo_still(demo_t *demo, const demo_slot_t *slot)
