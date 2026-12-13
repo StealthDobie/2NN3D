@@ -136,6 +136,33 @@ static const gltf_test_case_t GLTF_TEST_INVALID[] = {
     }
 };
 
+typedef struct {
+    const char *label;
+    float strength;
+    float expected_strength;
+    gltf_status_t expected_status;
+    int texcoord;
+    bool separate;
+    bool transformed;
+} gltf_occlusion_case_t;
+
+static const gltf_occlusion_case_t GLTF_OCCLUSION_CASES[] = {
+    {.label = "packed occlusion takes its strength from the authored map",
+     .strength = 0.75f, .expected_strength = 0.75f},
+    {.label = "a separate base-color texture cannot supply packed occlusion",
+     .strength = 0.75f, .separate = true},
+    {.label = "packed occlusion ignores a different UV set",
+     .strength = 0.75f, .texcoord = 1},
+    {.label = "packed occlusion ignores a texture transform",
+     .strength = 0.75f, .transformed = true},
+    {.label = "packed occlusion accepts strength zero"},
+    {.label = "packed occlusion accepts strength one", .strength = 1, .expected_strength = 1},
+    {.label = "packed occlusion rejects negative strength",
+     .strength = -0.5f, .expected_status = GLTF_ERR_FORMAT},
+    {.label = "packed occlusion rejects strength above one",
+     .strength = 1.5f, .expected_status = GLTF_ERR_FORMAT}
+};
+
 /* Checks geometry from interleaved vertices with 8-bit indices. */
 static void test_gltf_triangle(scene_t *scene);
 
@@ -168,6 +195,13 @@ static void test_gltf_budgets(void);
 
 /* Reject malformed factors and unsupported UV sets before reading the primitive. */
 static void test_gltf_bad_material(cgltf_data *data, size_t bytes);
+
+/* Exercise packed occlusion alongside a distinct base-color texture. */
+static void test_gltf_occlusion(cgltf_data *data, size_t bytes);
+
+/* Check the decoded material or rejection for one case. */
+static void test_gltf_occlusion_case(const cgltf_data *data, size_t bytes,
+                                     const gltf_occlusion_case_t *expected);
 
 /* Checks the total decoded geometry budget across primitives. */
 static void test_gltf_mesh_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected);
@@ -437,6 +471,7 @@ static void test_gltf_budgets(void)
         test_gltf_mesh_budget(data, meshes - 1, GLTF_ERR_LIMIT);
         test_gltf_mesh_budget(data, meshes, GLTF_OK);
         test_gltf_bad_material(data, meshes);
+        test_gltf_occlusion(data, meshes);
         test_gltf_image_budget(data, image - 1, GLTF_ERR_LIMIT);
         test_gltf_image_budget(data, image, GLTF_OK);
         if (test_check(data->images_count == 1, "one source PNG")) {
@@ -480,6 +515,49 @@ static void test_gltf_bad_material(cgltf_data *data, size_t bytes)
     bare->material = &normal_only;
     test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
     bare->material = NULL;
+}
+
+static void test_gltf_occlusion(cgltf_data *data, size_t bytes)
+{
+    if (!test_check(data->materials_count == 1, "one material for occlusion tests"))
+        return;
+    cgltf_material *material = &data->materials[0];
+    cgltf_material original = *material;
+    cgltf_pbr_metallic_roughness *base = &material->pbr_metallic_roughness;
+    cgltf_texture *color = base->base_color_texture.texture;
+    if (!test_check(color && base->metallic_roughness_texture.texture,
+                    "material has base color and packed data textures"))
+        return;
+    /* Two texture objects may share an image. Only the packed view supplies occlusion. */
+    cgltf_texture packed = *base->metallic_roughness_texture.texture;
+    base->metallic_roughness_texture.texture = &packed;
+    for (size_t i = 0; i < sizeof(GLTF_OCCLUSION_CASES) / sizeof(GLTF_OCCLUSION_CASES[0]); i++) {
+        const gltf_occlusion_case_t *test = &GLTF_OCCLUSION_CASES[i];
+        material->occlusion_texture = (cgltf_texture_view){
+            .texture = test->separate ? color : &packed,
+            .scale = test->strength,
+            .texcoord = test->texcoord,
+            .has_transform = test->transformed
+        };
+        test_gltf_occlusion_case(data, bytes, test);
+    }
+    *material = original;
+}
+
+static void test_gltf_occlusion_case(const cgltf_data *data, size_t bytes,
+                                     const gltf_occlusion_case_t *expected)
+{
+    gltf_asset_t *asset = calloc(1, sizeof(*asset));
+    if (!test_check(asset != NULL, "allocate glTF occlusion test asset"))
+        return;
+    gltf_status_t status = gltf_read_meshes(asset, data, bytes);
+    bool matches = status == expected->expected_status;
+    if (matches && status == GLTF_OK) {
+        const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
+        matches = mesh && mesh->material.occlusion_strength == expected->expected_strength;
+    }
+    test_check(matches, expected->label);
+    gltf_asset_destroy(asset);
 }
 
 static void test_gltf_mesh_budget(const cgltf_data *data, size_t bytes, gltf_status_t expected)

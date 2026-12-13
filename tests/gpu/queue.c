@@ -162,7 +162,8 @@ static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *p
     uint64_t draws = stats->draw_calls - GPU_OUTPUT_DRAWS;
     uint64_t binds = stats->texture_binds - GPU_OUTPUT_BINDS;
     printf("Alternating textures: %" PRIu64 " draws, %" PRIu64 " binds\n", draws, binds);
-    if (draws != GPU_QUEUE_DRAWS || binds != 2)
+    /* The mesh pass also binds the fallback cubemap once. */
+    if (draws != GPU_QUEUE_DRAWS || binds != 3)
         return GPU_ERR_PICTURE;
     return GPU_OK;
 }

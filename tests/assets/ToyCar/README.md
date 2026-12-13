@@ -17,5 +17,6 @@ The engine harness draws a quad with these three unmodified files from the
 | ToyCar_normal.png | Linear | 1e55f7bb6face3bfa07c9a50f6fdcec14277a317 |
 | ToyCar_occlusion_roughness_metallic.png | Linear | 446e68ee60e4993a5a09816a93db9bba19117a78 |
 
-The shader reads roughness in green and metallic in blue. It ignores occlusion in red.
+The shader reads roughness in green and metallic in blue. The red channel supplies
+baked occlusion when the material has nonzero occlusion strength.
 No glTF model or material extensions are imported.

@@ -19,12 +19,6 @@ static const float MIXER_DOPPLER_MIN_RATIO = 0.5f;
 static const float MIXER_DOPPLER_MAX_RATIO = 2.0f;
 static const float MIXER_HALF = 0.5f;
 
-typedef struct {
-    float gain;
-    float pan;
-    float pitch;
-} mixer_levels_t;
-
 /* Gains for one output block. The cross terms only apply to stereo images. */
 typedef struct {
     float left;
@@ -49,6 +43,10 @@ static bool mixer_is_finite(vec3_t value);
 static mixer_status_t mixer_start(mixer_t *mixer, uint64_t *id, const mixer_request_t *request,
                                   bool cut_beds);
 
+/* Report event limits or distance rejection for a required valid request before any draw. */
+static mixer_status_t mixer_check_start(const mixer_t *mixer, const mixer_request_t *request,
+                                        bool cut_beds);
+
 /* Check the live event limit after any instant ambience cut. */
 static bool mixer_has_capacity(const mixer_t *mixer, const mixer_request_t *request, bool cut_beds);
 
@@ -70,8 +68,15 @@ static mixer_voice_t *mixer_slot(mixer_t *mixer, bool cut_beds);
 /* Choose the quietest live slot at an existing priority in a full pool. */
 static mixer_voice_t *mixer_quietest(mixer_t *mixer, uint32_t priority);
 
-/* Combine spatial plus bus gains of a required voice before the sample ramp. */
+/* Compute pre-bus levels for a required live voice in the borrowed pool. */
 static mixer_levels_t mixer_levels(const mixer_t *mixer, const mixer_voice_t *voice);
+
+/* Scale a voice or its saved tail by both volume controls in the required pool. */
+static float mixer_bus_gain(const mixer_t *mixer, mixer_bus_t bus);
+
+/* Preserve the outgoing slot's next samples before returning its clip to the caller.
+ * Both arguments are required. True selects a matching attack for the replacement. */
+static bool mixer_save_tail(mixer_t *mixer, mixer_voice_t *voice);
 
 /* Reserve an id other than the silent sentinel in a required pool. */
 static uint64_t mixer_next_id(mixer_t *mixer);
@@ -82,6 +87,19 @@ static mixer_voice_t *mixer_find(mixer_t *mixer, uint64_t id);
 /* Set the endpoint of a required slot. An immediate cut retires old beds. */
 static void mixer_set_fade(mixer_voice_t *voice, uint64_t next, uint32_t frames);
 
+/* Retarget a required voice from its current envelope over the next output frames. */
+static void mixer_ramp(mixer_voice_t *voice, float target, uint32_t frames);
+
+/* Consume the beginning of each saved bus tail into required, cleared stereo storage. */
+static void mixer_render_tails(mixer_t *mixer, float *stereo, size_t frames);
+
+/* Add the next frames of a required live slot to borrowed output. Return its channel count. */
+static size_t mixer_render_voice(const mixer_t *mixer, mixer_voice_t *voice, float *stereo,
+                                 size_t frames);
+
+/* Update a required source's distance ramp, preserving its last pan during a fade out. */
+static void mixer_update_range(mixer_voice_t *voice, mixer_levels_t levels);
+
 /* Mix a live voice into borrowed stereo storage while advancing its playback clock. */
 static void mixer_mix(mixer_voice_t *voice, float *out, size_t frames, mixer_levels_t levels);
 
@@ -91,7 +109,7 @@ static mixer_pan_t mixer_pan(const mixer_voice_t *voice, mixer_levels_t levels);
 /* Advance a silent voice across the block without touching PCM or the mix buffer. */
 static void mixer_skip(mixer_voice_t *voice, size_t frames, float pitch);
 
-/* Advance a live bed's ramp by at most its remaining frames. */
+/* Advance a required voice's ramp by at most its remaining frames. */
 static void mixer_fade(mixer_voice_t *voice, size_t frames);
 
 /* Accumulate one live voice into a writable stereo frame. */
@@ -180,17 +198,17 @@ mixer_status_t mixer_play(mixer_t *mixer, uint64_t *id, const mixer_request_t *r
     return mixer_start(mixer, id, request, false);
 }
 
-bool mixer_stop(mixer_t *mixer, uint64_t id)
+mixer_status_t mixer_stop(mixer_t *mixer, uint64_t id)
 {
     if (!mixer_is_ready(mixer) || !id)
-        return false;
+        return MIXER_ERR_ARG;
     mixer_voice_t *voice = mixer_find(mixer, id);
     if (!voice)
-        return false;
+        return MIXER_ERR_VOICE;
     assert(voice->id == id);
     assert(voice->clip.samples != NULL);
     voice->id = 0;
-    return true;
+    return MIXER_OK;
 }
 
 mixer_status_t mixer_move(mixer_t *mixer, uint64_t id, vec3_t position_m, vec3_t velocity_mps)
@@ -250,20 +268,20 @@ mixer_status_t mixer_render(mixer_t *mixer, float *stereo, size_t frames)
 {
     if (!mixer_is_ready(mixer) || !stereo || frames > SIZE_MAX / MIXER_CHANNELS / sizeof(float))
         return MIXER_ERR_ARG;
+    if (!frames)
+        return MIXER_OK;
     size_t samples = frames * MIXER_CHANNELS;
     memset(stereo, 0, samples * sizeof(float));
     size_t channels = 0;
+    if (mixer->tail_frames) {
+        mixer_render_tails(mixer, stereo, frames);
+        channels = MIXER_CHANNELS;
+    }
     for (size_t i = 0; i < MIXER_VOICES; ++i) {
         mixer_voice_t *voice = &mixer->voices[i];
         if (!voice->id)
             continue;
-        mixer_levels_t levels = mixer_levels(mixer, voice);
-        if (levels.gain == 0) {
-            mixer_skip(voice, frames, levels.pitch);
-            continue;
-        }
-        channels += voice->clip.stereo ? MIXER_CHANNELS : 1;
-        mixer_mix(voice, stereo, frames, levels);
+        channels += mixer_render_voice(mixer, voice, stereo, frames);
     }
     /* One mono input is already bounded before gain and pan. */
     if (channels > 1) {
@@ -304,33 +322,50 @@ static mixer_status_t mixer_start(mixer_t *mixer, uint64_t *id, const mixer_requ
 {
     assert(mixer_is_ready(mixer));
     assert(request != NULL);
-    mixer_event_t *history = &mixer->history[request->event];
-    if (history->played && mixer->frames - history->last_frame < request->retrigger_frames)
-        return MIXER_ERR_LIMIT;
-    if (!mixer_has_capacity(mixer, request, cut_beds))
-        return MIXER_ERR_LIMIT;
-    if (request->positioned) {
-        mixer_levels_t check = {.gain = 1, .pitch = 1};
-        bool audible = mixer_spatial(mixer, &check, &request->source);
-        if (!audible)
-            return MIXER_ERR_DISTANT;
-    }
+    mixer_status_t status = mixer_check_start(mixer, request, cut_beds);
+    if (status != MIXER_OK)
+        return status;
     size_t index = mixer_pick_clip(mixer, request);
     float gain = mixer_vary(mixer, request->gain, request->gain_max);
     float pitch = mixer_vary(mixer, request->pitch, request->pitch_max);
     mixer_voice_t *voice = mixer_slot(mixer, cut_beds);
+    bool steal = voice->id && !(cut_beds && voice->bed);
+    bool attack = false;
+    if (steal) {
+        attack = mixer_save_tail(mixer, voice);
+    }
     uint64_t next = mixer_next_id(mixer);
     *voice = (mixer_voice_t){
         .id = next, .clip = request->clips[index], .gain = gain, .pitch = pitch,
         .pan = request->pan, .loop = request->loop, .priority = request->priority,
         .event = request->event, .source = request->source, .positioned = request->positioned,
-        .bus = request->bus, .envelope = 1
+        .bus = request->bus, .envelope = attack ? 0.0f : 1.0f, .target = 1
     };
+    if (attack) {
+        mixer_ramp(voice, 1, MIXER_RAMP_FRAMES);
+    }
+    mixer_event_t *history = &mixer->history[request->event];
     *history = (mixer_event_t){.last_frame = mixer->frames, .last_slot = index, .played = true};
     if (id) {
         *id = next;
     }
     return MIXER_OK;
+}
+
+static mixer_status_t mixer_check_start(const mixer_t *mixer, const mixer_request_t *request,
+                                        bool cut_beds)
+{
+    assert(mixer_is_ready(mixer));
+    assert(request != NULL);
+    const mixer_event_t *history = &mixer->history[request->event];
+    bool early = history->played && mixer->frames - history->last_frame < request->retrigger_frames;
+    if (early || !mixer_has_capacity(mixer, request, cut_beds))
+        return MIXER_ERR_LIMIT;
+    if (!request->positioned)
+        return MIXER_OK;
+    mixer_levels_t check = {.gain = 1, .pitch = 1};
+    bool audible = mixer_spatial(mixer, &check, &request->source);
+    return audible ? MIXER_OK : MIXER_ERR_DISTANT;
 }
 
 static bool mixer_has_capacity(const mixer_t *mixer, const mixer_request_t *request, bool cut_beds)
@@ -443,7 +478,8 @@ static mixer_voice_t *mixer_quietest(mixer_t *mixer, uint32_t priority)
         mixer_voice_t *voice = &mixer->voices[i];
         if (voice->priority != priority)
             continue;
-        float gain = mixer_levels(mixer, voice).gain * voice->envelope;
+        float volume = mixer_bus_gain(mixer, voice->bus);
+        float gain = mixer_levels(mixer, voice).gain * volume * voice->envelope;
         if (!best || gain < quietest) {
             best = voice;
             quietest = gain;
@@ -457,8 +493,7 @@ static mixer_levels_t mixer_levels(const mixer_t *mixer, const mixer_voice_t *vo
 {
     assert(mixer_is_ready(mixer));
     assert(voice && voice->id);
-    float gain = voice->gain * mixer->volume[MIXER_MASTER] * mixer->volume[voice->bus];
-    mixer_levels_t levels = {.gain = gain, .pan = voice->pan, .pitch = voice->pitch};
+    mixer_levels_t levels = {.gain = voice->gain, .pan = voice->pan, .pitch = voice->pitch};
     if (voice->positioned) {
         bool audible = mixer_spatial(mixer, &levels, &voice->source);
         if (!audible) {
@@ -466,6 +501,27 @@ static mixer_levels_t mixer_levels(const mixer_t *mixer, const mixer_voice_t *vo
         }
     }
     return levels;
+}
+
+static float mixer_bus_gain(const mixer_t *mixer, mixer_bus_t bus)
+{
+    assert(mixer != NULL);
+    assert(bus == MIXER_EFFECTS || bus == MIXER_AMBIENCE);
+    return mixer->volume[MIXER_MASTER] * mixer->volume[bus];
+}
+
+static bool mixer_save_tail(mixer_t *mixer, mixer_voice_t *voice)
+{
+    assert(mixer != NULL);
+    assert(voice && voice->id);
+    /* Several plays can reuse this slot before the next block. Keep the attack
+     * over the original tail even if the intermediate voice never made a sound. */
+    if (voice->last.gain == 0 || voice->envelope == 0)
+        return voice->fade_left > 0 && voice->target == 1;
+    mixer_ramp(voice, 0, MIXER_RAMP_FRAMES);
+    mixer_mix(voice, mixer->tails[voice->bus], MIXER_RAMP_FRAMES, voice->last);
+    mixer->tail_frames = MIXER_RAMP_FRAMES;
+    return true;
 }
 
 static uint64_t mixer_next_id(mixer_t *mixer)
@@ -499,18 +555,81 @@ static void mixer_set_fade(mixer_voice_t *voice, uint64_t next, uint32_t frames)
         return;
     if (incoming) {
         voice->bed = true;
-        voice->target = 1;
-        voice->envelope = frames ? 0.0f : 1.0f;
-    } else {
-        voice->target = 0;
-        if (!frames) {
-            voice->id = 0;
+        if (frames) {
+            voice->envelope = 0;
         }
+    } else if (!frames) {
+        voice->id = 0;
     }
-    voice->fade_left = frames;
     if (frames) {
-        voice->fade_step = ((double)voice->target - voice->envelope) / frames;
+        mixer_ramp(voice, incoming ? 1.0f : 0.0f, frames);
     }
+}
+
+static void mixer_ramp(mixer_voice_t *voice, float target, uint32_t frames)
+{
+    assert(voice && voice->id);
+    assert(frames > 0);
+    voice->target = target;
+    voice->fade_left = frames;
+    voice->fade_step = ((double)target - voice->envelope) / frames;
+}
+
+static void mixer_render_tails(mixer_t *mixer, float *stereo, size_t frames)
+{
+    assert(mixer && stereo);
+    assert(mixer->tail_frames <= MIXER_RAMP_FRAMES);
+    size_t take = frames < mixer->tail_frames ? frames : mixer->tail_frames;
+    mixer->tail_frames -= take;
+    size_t samples = take * MIXER_CHANNELS;
+    size_t keep = mixer->tail_frames * MIXER_CHANNELS;
+    for (mixer_bus_t bus = MIXER_EFFECTS; bus < MIXER_BUSES; ++bus) {
+        float *tail = mixer->tails[bus];
+        float gain = mixer_bus_gain(mixer, bus);
+        for (size_t i = 0; i < samples; ++i) {
+            stereo[i] += tail[i] * gain;
+        }
+        memmove(tail, tail + samples, keep * sizeof(float));
+        memset(tail + keep, 0, samples * sizeof(float));
+    }
+}
+
+static size_t mixer_render_voice(const mixer_t *mixer, mixer_voice_t *voice, float *stereo,
+                                 size_t frames)
+{
+    assert(mixer && voice && voice->id);
+    assert(stereo && frames > 0);
+    mixer_levels_t levels = mixer_levels(mixer, voice);
+    mixer_update_range(voice, levels);
+    if (voice->positioned && voice->fade_left && voice->target == 0) {
+        levels.gain = voice->last.gain;
+        levels.pan = voice->last.pan;
+    }
+    levels.gain *= mixer_bus_gain(mixer, voice->bus);
+    if (levels.gain == 0) {
+        mixer_skip(voice, frames, levels.pitch);
+        return 0;
+    }
+    mixer_mix(voice, stereo, frames, levels);
+    return voice->clip.stereo ? MIXER_CHANNELS : 1;
+}
+
+static void mixer_update_range(mixer_voice_t *voice, mixer_levels_t levels)
+{
+    assert(voice && voice->id);
+    assert(levels.gain >= 0);
+    if (levels.gain > 0) {
+        voice->last = levels;
+    }
+    if (!voice->positioned)
+        return;
+    float target = levels.gain > 0 ? 1.0f : 0.0f;
+    if (target == voice->target)
+        return;
+    if (voice->last.gain == 0) {
+        voice->envelope = 0;
+    }
+    mixer_ramp(voice, target, MIXER_RAMP_FRAMES);
 }
 
 static void mixer_mix(mixer_voice_t *voice, float *out, size_t frames, mixer_levels_t levels)
@@ -574,7 +693,7 @@ static void mixer_fade(mixer_voice_t *voice, size_t frames)
     /* Work from the endpoint so rounding at one frame cannot skew the next. */
     voice->fade_left = frames >= voice->fade_left ? 0 : voice->fade_left - (uint32_t)frames;
     voice->envelope = (float)(voice->target - voice->fade_left * voice->fade_step);
-    if (!voice->fade_left && voice->target == 0) {
+    if (voice->bed && !voice->fade_left && voice->target == 0) {
         voice->id = 0;
     }
 }

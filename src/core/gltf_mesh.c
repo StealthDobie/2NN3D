@@ -167,10 +167,10 @@ static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *
     out->material.emissive_strength = 1;
     if (material->normal_texture.texture)
         out->material.normal_scale = material->normal_texture.scale;
-    const cgltf_texture_view *ao = &material->occlusion_texture;
-    if (ao->texture && ao->texture == base->metallic_roughness_texture.texture &&
-        ao->texcoord == 0 && !ao->has_transform)
-        out->material.occlusion_strength = ao->scale;
+    const cgltf_texture_view *occlusion = &material->occlusion_texture;
+    if (occlusion->texture && occlusion->texture == base->metallic_roughness_texture.texture &&
+        occlusion->texcoord == 0 && !occlusion->has_transform)
+        out->material.occlusion_strength = occlusion->scale;
     return gltf_read_maps(out, material, data, has_uv);
 }
 

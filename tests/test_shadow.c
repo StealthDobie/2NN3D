@@ -1,6 +1,8 @@
 /* test_shadow.c: checks the light-space volume without a graphics context. */
 
 #include <assert.h>
+#include <fenv.h>
+#include <float.h>
 #include <math.h>
 
 #include "nn3d/camera.h"
@@ -312,6 +314,14 @@ static void test_shadow_limits(void)
     mat4_t clip = mat_identity();
     shadow_status_t status = shadow_projection(&clip, cfg, TEST_SHADOW_SUN);
     test_check(status == SHADOW_ERR_ARG, "fixed projection rejects fitted configuration");
+    cfg.cascades = 0;
+    test_check(shadow_is_valid(cfg, TEST_SHADOW_SUN), "finite fixed cube");
+    cfg.center = vec_make(NAN, 0, 0);
+    test_check(!shadow_is_valid(cfg, TEST_SHADOW_SUN), "undefined cube centre x");
+    cfg.center = vec_make(0, NAN, 0);
+    test_check(!shadow_is_valid(cfg, TEST_SHADOW_SUN), "undefined cube centre y");
+    cfg.center = vec_make(0, 0, NAN);
+    test_check(!shadow_is_valid(cfg, TEST_SHADOW_SUN), "undefined cube centre z");
 }
 
 static void test_shadow_invalid_fit(void)
@@ -362,6 +372,16 @@ static void test_shadow_invalid_lens(void)
     test_shadow_reject("infinite aspect", cfg, camera);
     camera.lens.aspect = NAN;
     test_shadow_reject("undefined aspect", cfg, camera);
+    camera.lens.aspect = FLT_MAX;
+    camera.lens.fov_y_rad = nextafterf(MAT_PI, 0);
+#ifdef FE_DIVBYZERO
+    /* A later nonfinite slice would also fail, but only after dividing by zero. */
+    test_check(feclearexcept(FE_DIVBYZERO) == 0, "clear the division flag");
+#endif
+    test_shadow_reject("finite aspect rounds the horizontal scale to zero", cfg, camera);
+#ifdef FE_DIVBYZERO
+    test_check(fetestexcept(FE_DIVBYZERO) == 0, "reject a zero scale before taking its inverse");
+#endif
     camera.lens = TEST_SHADOW_LENS;
     camera.lens.far_m = INFINITY;
     test_shadow_reject("infinite far plane", cfg, camera);

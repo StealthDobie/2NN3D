@@ -26,14 +26,17 @@ enum {
      * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * Daylight adds zenith, horizon, ground, enable, falloff and three ray columns.
-     * Effects add the probe sampler, blend and packed occlusion strength.
+     * Effects add the probe sampler, blend, gain and packed occlusion strength.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 3,
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4,
     RENDER_SPARE_VECTORS = 15,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
-    RENDER_VERTEX_RESERVED_VECTORS = 20,
+    /* Mesh vertex shader: three mat4 transforms, a mat3 normal matrix and the skin flag. */
+    RENDER_VERTEX_RESERVED_VECTORS = 3 * MAT_ORDER + 3 + 1,
+    RENDER_ES_VERTEX_VECTORS = 256,
+    RENDER_ES_SKIN_JOINTS = 60,
     RENDER_POSITION_FLOATS = 3,
     RENDER_SKY_VERTICES = 3,
     RENDER_CLIP_SPAN = 2,
@@ -56,6 +59,9 @@ enum {
     RENDER_C111 = 7,
     RENDER_BOX_CORNERS = 8
 };
+
+_Static_assert(RENDER_VERTEX_RESERVED_VECTORS + RENDER_ES_SKIN_JOINTS * MAT_ORDER ==
+               RENDER_ES_VERTEX_VECTORS, "minimum ES vertex uniform budget must fit 60 joints");
 
 typedef enum {
     RENDER_AXIS_X = 0,
@@ -135,6 +141,9 @@ static size_t render_query_joint_limit(void);
 /* True for a finite nonnegative light component or gain. */
 static bool render_is_light_value(float value);
 
+/* True for a finite factor between zero and one, inclusive. */
+static bool render_is_unit_value(float value);
+
 /* True for a finite nonnegative light colour. */
 static bool render_is_light_color(vec3_t color);
 
@@ -163,7 +172,10 @@ static render_status_t render_build_skin(shader_t *out, const char *vertex, cons
 /* Resolves the common analytic sky uniforms in either program. */
 static render_day_uniforms_t render_day_cache(shader_t shader);
 
-/* Set up the borrowed cubemap on a distinct unit. An absent probe disables sampling. */
+/* Allocate a complete black cubemap for draws without a probe. */
+static render_status_t render_make_reflection_fallback(renderer_t *renderer);
+
+/* Bind the probe or its fallback on a distinct unit. */
 static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch_t *batch);
 
 /* Caches uniform locations. */
@@ -316,10 +328,16 @@ render_status_t render_init(renderer_t *renderer)
     status = render_make_lines(renderer);
     if (status == RENDER_OK)
         status = render_instances_init(&renderer->instances);
+    if (status == RENDER_OK)
+        status = render_make_reflection_fallback(renderer);
     if (status != RENDER_OK) {
         render_deinit(renderer);
         return status;
     }
+#ifndef __EMSCRIPTEN__
+    /* OpenGL ES and WebGL filter across cubemap faces by default. */
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+#endif
     return RENDER_OK;
 }
 
@@ -383,6 +401,7 @@ void render_deinit(renderer_t *renderer)
     render_instances_deinit(&renderer->instances);
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
+    texture_deinit(&renderer->reflection_fallback);
     render_release_programs(renderer);
     render_delete_buffer(&renderer->line_vbo);
     render_delete_array(&renderer->line_vao);
@@ -490,8 +509,7 @@ static size_t render_query_joint_limit(void)
     glGetIntegerv(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &vectors);
     vectors /= MAT_ORDER;
 #endif
-    /* Reserve the model, MVP, shadow clip, normal matrix and enable flag before allocating
-     * one four-vector slot per joint. Bound the shader size on high-limit devices. */
+    /* Each palette matrix occupies four vectors. Bound shader size on high-limit devices. */
     if (vectors <= RENDER_VERTEX_RESERVED_VECTORS)
         return 0;
     size_t count = (size_t)(vectors - RENDER_VERTEX_RESERVED_VECTORS) / MAT_ORDER;
@@ -620,6 +638,7 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
     mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
     mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
+    mesh->reflection_intensity = shader_uniform(mesh->shader, "u_reflection_intensity");
     mesh->occlusion_strength = shader_uniform(mesh->shader, "u_occlusion_strength");
     mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
     mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
@@ -685,7 +704,7 @@ static render_status_t render_validate(const render_pass_t *pass)
         !render_is_light_value(env->exposure) || !render_is_sun_valid(env) ||
         !render_is_light_value(env->sky_intensity) || !render_is_light_value(env->ambient) ||
         !render_is_light_color(env->sky_ambient) ||
-        !(env->reflection_strength >= 0 && env->reflection_strength <= 1) ||
+        !render_is_unit_value(env->reflection_strength) ||
         !render_is_chain_valid(pass))
         return RENDER_ERR_ARG;
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
@@ -706,7 +725,7 @@ static bool render_is_chain_valid(const render_pass_t *pass)
 {
     assert(pass != NULL);
     const render_env_t *env = &pass->env;
-    if (!isfinite(env->bloom_strength) || env->bloom_strength < 0 || env->bloom_strength > 1 ||
+    if (!render_is_unit_value(env->bloom_strength) ||
         !isfinite(pass->time_s) || pass->stage_count > RENDER_GAME_STAGES ||
         (pass->stage_count != 0 && pass->stages == NULL) ||
         (pass->post != NULL && !render_post_is_live(pass->post)))
@@ -725,6 +744,11 @@ static bool render_is_chain_valid(const render_pass_t *pass)
 static bool render_is_light_value(float value)
 {
     return isfinite(value) && value >= 0;
+}
+
+static bool render_is_unit_value(float value)
+{
+    return value >= 0 && value <= 1;
 }
 
 static bool render_is_light_color(vec3_t color)
@@ -880,20 +904,40 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     glDepthMask(GL_TRUE);
 }
 
+static render_status_t render_make_reflection_fallback(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    if (name == 0)
+        return RENDER_ERR_GL;
+    renderer->reflection_fallback = (texture_t){.id = name, .width_px = 1, .height_px = 1};
+    glBindTexture(GL_TEXTURE_CUBE_MAP, name);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    const uint8_t black[TEXTURE_CHANNELS] = {0};
+    for (GLenum face = 0; face < TEXTURE_CUBE_FACES; face++)
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA8, 1, 1, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, black);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    return RENDER_OK;
+}
+
 static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch_t *batch)
 {
     assert(renderer && batch && batch->pass && batch->mesh);
     const render_pass_t *pass = batch->pass;
+    const render_mesh_program_t *mesh = batch->mesh;
     const skybox_t *probe = pass->reflection_probe;
     float strength = probe && texture_is_live(probe->texture) ? pass->env.reflection_strength : 0;
-    render_sampler(batch->mesh->reflection_probe, RENDER_UNIT_REFLECTION);
-    render_scalar(batch->mesh->reflection_strength, strength);
-    if (strength == 0)
-        return;
+    assert(render_is_unit_value(strength));
+    render_sampler(mesh->reflection_probe, RENDER_UNIT_REFLECTION);
+    render_scalar(mesh->reflection_strength, strength);
+    GLuint texture = strength > 0 ? probe->texture.id : renderer->reflection_fallback.id;
+    if (strength > 0)
+        render_scalar(mesh->reflection_intensity, pass->env.sky_intensity);
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_REFLECTION);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, (GLuint)probe->texture.id);
+    render_bind_texture(renderer, GL_TEXTURE_CUBE_MAP, texture);
     glActiveTexture(GL_TEXTURE0);
-    renderer->stats.texture_binds++;
 }
 
 void render_bind_lighting(const render_lighting_t *light, const render_pass_t *pass,

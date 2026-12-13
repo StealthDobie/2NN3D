@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -174,6 +175,9 @@ static const char *rover_hud_label(const rover_t *rover, hud_rect_t *panel, cons
 
 /* Combine the enabled previews in a borrowed empty buffer. Fail on truncation. */
 static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_t capacity);
+
+/* Collect the frame's scene, lighting and filter inputs. */
+static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders);
 
 /* Draw the pause menu or the active HUD. Propagate the first failed draw. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
@@ -373,7 +377,7 @@ rover_status_t rover_tick(rover_t *rover)
 {
     if (rover == NULL)
         return ROVER_ERR_ARG;
-    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
+    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo, ROVER_STEP_S)));
     rover->render_alpha = 1;
     ROVER_TRY(rover_step(rover));
     return rover_from_demo(demo_finish_frame(&rover->demo, ROVER_STEP_S));
@@ -385,26 +389,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         return ROVER_ERR_ARG;
 
     ROVER_TRY(rover_prepare_view(rover));
-    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
-    render_pass_t pass = {
-        .local_lights = {
-            .lights = ROVER_LIGHTS,
-            .count = rover->demo.lights ? sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0]) : 0
-        },
-        .samples = filter.samples,
-        .fxaa = filter.fxaa,
-        .scene = &rover->presentation,
-        .camera = &rover->camera,
-        .sky = &rover->demo.sky,
-        .reflection_probe = rover->demo.metal ? &rover->demo.sky : NULL,
-        .physics = &rover->physics,
-        .env = demo_env(&rover->demo),
-        .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
-        .force_rgba8 = demo_preset(rover->demo.output).force_rgba8,
-        .draw_colliders = colliders
-    };
-    if (pass.reflection_probe != NULL)
-        pass.env.reflection_strength = ROVER_FINISH_REFLECTION;
+    render_pass_t pass = rover_prepare_pass(rover, colliders);
     if (rover->demo.show_grass)
         ROVER_TRY(rover_apply_turf(rover, &pass));
     pennant_status_t flag = pennant_present(&rover->demo.pennant, &pass, rover->render_alpha);
@@ -434,6 +419,28 @@ float rover_elapsed_s(rover_t *rover)
 
     rover->prev_ns = now_ns;
     return elapsed_s;
+}
+
+static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders)
+{
+    assert(rover != NULL);
+    demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
+    return (render_pass_t){
+        .local_lights = {
+            .lights = ROVER_LIGHTS,
+            .count = rover->demo.lights ? sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0]) : 0
+        },
+        .samples = filter.samples,
+        .fxaa = filter.fxaa,
+        .scene = &rover->presentation,
+        .camera = &rover->camera,
+        .sky = &rover->demo.sky,
+        .physics = &rover->physics,
+        .env = demo_env(&rover->demo),
+        .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
+        .force_rgba8 = demo_preset(rover->demo.output).force_rgba8,
+        .draw_colliders = colliders
+    };
 }
 
 static rover_status_t rover_prepare_view(rover_t *rover)
@@ -470,8 +477,13 @@ static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
                                            render_pass_t *pass)
 {
     assert(demo && out && pass && !pass->daylight);
-    if (!demo->daylight_active)
+    if (!demo->daylight_active) {
+        if (demo->metal) {
+            pass->reflection_probe = &demo->sky;
+            pass->env.reflection_strength = ROVER_FINISH_REFLECTION;
+        }
         return ROVER_OK;
+    }
     daylight_status_t status = daylight_sample(&ROVER_DAY, out, demo->sky_hour);
     if (status != DAYLIGHT_OK)
         return rover_report(ROVER_ERR_DRAW, "sky", (int)status);
@@ -1018,7 +1030,8 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
         ROVER_TRY(rover_update_impacts(rover, frame_s));
     if (timestep_advance(&rover->timestep, &steps, frame_s) != TIMESTEP_OK)
         return rover_report(ROVER_ERR_STEP, "timestep", 0);
-    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo)));
+    float look_s = fminf(frame_s, ROVER_FRAME_MAX_S);
+    ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo, look_s)));
     rover->render_alpha = timestep_alpha(&rover->timestep);
     for (size_t step = 0; step < steps; step++) {
         if (scene_snapshot(&rover->scene) != SCENE_OK)

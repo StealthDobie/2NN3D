@@ -154,7 +154,8 @@ static shadow_status_t shadow_set_lens(shadow_grid_t *grid, shadow_camera_t came
     /* Reuse the projection scales instead of evaluating the field of view twice. */
     float scale_x = mat_right(projection).x;
     float scale_y = mat_up_axis(projection).y;
-    if (scale_x <= 0 || scale_y <= 0)
+    /* Even with a valid field of view, dividing by a large aspect can round X to zero. */
+    if (scale_x == 0)
         return SHADOW_ERR_ARG;
     float half_x = 1 / scale_x;
     float half_y = 1 / scale_y;

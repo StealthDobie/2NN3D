@@ -115,11 +115,15 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
         .clip = mat_mul(view.projection, view.view), .view = view, .focal_px = focal
     };
     for (size_t i = 0; i < scene->count; ++i) {
+        size_t before = queue->count;
         draw_status_t status = draw_gather(queue, &scene->nodes[i], i, &frame);
         if (status != DRAW_OK) {
             queue->count = 0;
             return status;
         }
+        /* Off-camera casters still submit a mesh and keep their level. */
+        if (queue->count == before)
+            queue->history[i].generation = 0;
     }
     assert(queue->count <= scene->count);
     return DRAW_OK;

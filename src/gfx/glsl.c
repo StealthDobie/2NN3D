@@ -92,6 +92,7 @@ const char GLSL_LOCAL_FRAG[] =
     "uniform vec3 u_sky_ambient;\n"
     "uniform samplerCube u_reflection_probe;\n"
     "uniform float u_reflection_strength;\n"
+    "uniform float u_reflection_intensity;\n"
     "uniform float u_occlusion_strength;\n"
     "uniform bool u_ggx;\n"
     "uniform float u_metallic;\n"
@@ -148,10 +149,11 @@ const char GLSL_LOCAL_FRAG[] =
     "{\n"
     "    vec3 fallback = u_day ? ambient : u_sky_ambient;\n"
     "    if (u_reflection_strength == 0.0) return fallback;\n"
-    "    const float PROBE_BLUR_LEVELS = 6.0;\n"
+    "    float face_size = float(textureSize(u_reflection_probe, 0).x);\n"
+    "    float lod = rough * floor(log2(face_size));\n"
     "    vec3 direction = reflect(-v, n);\n"
-    "    vec3 probe = textureLod(u_reflection_probe, direction, rough * PROBE_BLUR_LEVELS).rgb;\n"
-    "    return mix(fallback, probe, u_reflection_strength);\n"
+    "    vec3 probe = textureLod(u_reflection_probe, direction, lod).rgb;\n"
+    "    return mix(fallback, probe * u_reflection_intensity, u_reflection_strength);\n"
     "}\n"
     /* Resolve material textures once, even when several emitters overlap. */
     "struct Surface { vec3 diffuse, f0, v; float a2; };\n"
@@ -245,7 +247,9 @@ const char GLSL_LOCAL_FRAG[] =
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 
-/* Both shadow programs clamp only after skinning and projection. */
+/* Both shadow programs clamp after skinning and projection. Clamping each vertex
+ * changes the interpolated depth of a triangle crossing the slice's near plane.
+ * Part of its shadow can disappear unless the triangle is split at the plane. */
 #define GLSL_SHADOW_POSITION                                                       \
     "    vec4 position = vec4(a_position, 1.0);\n"                                \
     "    if (u_skinned) position = skin_matrix() * position;\n"                   \

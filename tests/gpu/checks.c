@@ -244,6 +244,9 @@ gpu_status_t gpu_check_switches(game_t *game)
     gpu_status_t material = gpu_check_material(game);
     if (material != GPU_OK)
         return material;
+    gpu_status_t mapped = gpu_check_mapped(game);
+    if (mapped != GPU_OK)
+        return mapped;
     gpu_status_t output = gpu_check_output(game);
     if (output != GPU_OK)
         return output;
@@ -573,7 +576,7 @@ static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize)
     bool draws = gpu_expect_count("draw calls", stats->draw_calls, 3);
     bool triangles = gpu_expect_count("triangles", stats->triangles, 25);
     bool programs = gpu_expect_count("program binds", stats->program_binds, 2);
-    bool textures = gpu_expect_count("texture binds", stats->texture_binds, resize ? 5u : 4u);
+    bool textures = gpu_expect_count("texture binds", stats->texture_binds, resize ? 6u : 5u);
     bool timing = gpu_expect_count("GPU timing available", stats->gpu_available, 0);
     return draws && triangles && programs && textures && timing;
 }

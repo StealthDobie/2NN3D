@@ -52,6 +52,9 @@ static void test_queue_detail(test_queue_fixture_t *fixture);
 /* Exercise both sides of the hysteresis band across successive collections. */
 static void test_queue_hysteresis(test_queue_fixture_t *fixture, draw_view_t view);
 
+/* Check when a returning mesh must use the nominal level inside the hysteresis band. */
+static void test_queue_history(test_queue_fixture_t *fixture, draw_view_t view);
+
 /* Verify culling thresholds on the required perspective fixture. */
 static void test_queue_culls(test_queue_fixture_t *fixture, draw_view_t view);
 
@@ -222,6 +225,7 @@ static void test_queue_detail(test_queue_fixture_t *fixture)
                draw_level(detail, 2, 24) == 0 && draw_level(detail, 0, 9) == 2,
                "select fresh and skip across two thresholds");
     test_queue_hysteresis(fixture, view);
+    test_queue_history(fixture, view);
     test_queue_culls(fixture, view);
     test_queue_reuse(fixture, view);
     test_queue_invalid_detail(scene);
@@ -232,6 +236,10 @@ static void test_queue_detail(test_queue_fixture_t *fixture)
 static void test_queue_hysteresis(test_queue_fixture_t *fixture, draw_view_t view)
 {
     assert(fixture);
+    const float edge = 9.5f;
+    test_check(draw_level(&TEST_QUEUE_LEVELS, 1, edge) == 1 &&
+               draw_level(&TEST_QUEUE_LEVELS, 1, nextafterf(edge, 0)) == 2,
+               "coarsen only below the lower edge of the band");
     /* For an on-axis unit sphere, pixels = 100 / sqrt(depth^2 - 1). */
     const float starts[] = {8, 12};
     const uint32_t expected[] = {7, 8};
@@ -245,6 +253,31 @@ static void test_queue_hysteresis(test_queue_fixture_t *fixture, draw_view_t vie
             test_check(mesh == expected[side], "one percent noise preserves the queued mesh");
         }
     }
+}
+
+static void test_queue_history(test_queue_fixture_t *fixture, draw_view_t view)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    scene_detail_t capped = TEST_QUEUE_LEVELS;
+    capped.finest = 1;
+    /* At depth 10 the nominal mesh is 7, but a previous 8 stays within the band. */
+    test_check(test_queue_mesh(fixture, view, 12) == 8 && test_queue_mesh(fixture, view, 10) == 8,
+               "coarse level persists inside the band");
+    test_check(scene_set_detail(scene, 0, &capped) == SCENE_OK, "change only the finest level");
+    test_check(test_queue_mesh(fixture, view, 10) == 7, "a changed cap discards history");
+    test_check(scene_set_detail(scene, 0, &TEST_QUEUE_LEVELS) == SCENE_OK, "restore levels");
+
+    test_check(test_queue_mesh(fixture, view, 12) == 8, "prime coarse mesh before removal");
+    test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "remove levels");
+    test_check(test_queue_mesh(fixture, view, 10) == UINT32_MAX, "submit the base mesh alone");
+    test_check(scene_set_detail(scene, 0, &TEST_QUEUE_LEVELS) == SCENE_OK, "restore levels");
+    test_check(test_queue_mesh(fixture, view, 10) == 7, "base-only frame discards history");
+
+    test_check(test_queue_mesh(fixture, view, 12) == 8, "prime coarse mesh before culling");
+    test_check(test_queue_mesh(fixture, view, 150) == 0 && fixture->queue.count == 0,
+               "cull the sphere beyond the far plane");
+    test_check(test_queue_mesh(fixture, view, 10) == 7, "culled mesh returns at nominal level");
 }
 
 static void test_queue_culls(test_queue_fixture_t *fixture, draw_view_t view)

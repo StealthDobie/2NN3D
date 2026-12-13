@@ -85,6 +85,10 @@ static const day_overflow_t DAY_OVERFLOWS[] = {
 static gpu_status_t day_build_scene(const game_t *game, scene_t *scene, camera_t *camera,
                                     gpu_day_case_t which);
 
+/* Render a daylight case with either fixed or cascaded shadows into caller storage. */
+static gpu_status_t day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t which,
+                                bool cascades);
+
 /* Capture the borrowed pass at its native dimensions, propagating readback failures. */
 static gpu_status_t day_capture_pass(game_t *game, gpu_frame_t *frame, const render_pass_t *pass);
 
@@ -93,6 +97,9 @@ static bool day_is_overflow_rejected(game_t *game);
 
 /* Compare noon with midnight, including the shadow pass draw count. */
 static gpu_status_t day_check_cycle(game_t *game);
+
+/* Compare cascaded midnight to the unshadowed frame in candidate and its draw statistics. */
+static gpu_status_t day_check_cascades(game_t *game, uint64_t fixed_noon_draws);
 
 /* Check white diffuse and metallic surfaces with the direct light disabled. */
 static gpu_status_t day_check_ambient(game_t *game);
@@ -128,6 +135,13 @@ gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t whic
 {
     if (game == NULL || out == NULL || (size_t)which >= GPU_DAY_OFF)
         return GPU_ERR_ARG;
+    return day_capture(game, out, which, false);
+}
+
+static gpu_status_t day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t which,
+                                bool cascades)
+{
+    assert(game && out && (size_t)which < GPU_DAY_OFF);
     bool night = which == GPU_DAY_MIDNIGHT || which == GPU_DAY_NO_SHADOW;
     daylight_t day = {0};
     float hour = night ? DAY_KEYS[0].hour : DAY_KEYS[1].hour;
@@ -150,6 +164,10 @@ gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t whic
     if (which == GPU_DAY_LAMP)
         pass.local_lights = (light_list_t){.lights = &DAY_LAMP, .count = 1};
     pass.env.shadow.radius_m = DAY_SHADOW_RADIUS_M;
+    if (cascades) {
+        pass.env.shadow.cascades = SHADOW_MIN_CASCADES;
+        pass.env.shadow.distance_m = DAY_SHADOW_RADIUS_M;
+    }
     if (which == GPU_DAY_NO_SHADOW)
         pass.env.shadow.strength = 0;
     gpu_status_t status = day_build_scene(game, scene, &camera, which);
@@ -220,7 +238,32 @@ static gpu_status_t day_check_cycle(game_t *game)
     printf("Daylight draws at noon %" PRIu64 ", midnight %" PRIu64 "\n", noon_draws, night_draws);
     printf("%s noon horizon, %s midnight (mean %.2f)\n",
            horizon ? "PASS" : "FAIL", night ? "PASS" : "FAIL", mean);
-    return horizon && night ? GPU_OK : GPU_ERR_PICTURE;
+    if (!horizon || !night)
+        return GPU_ERR_PICTURE;
+    return day_check_cascades(game, noon_draws);
+}
+
+static gpu_status_t day_check_cascades(game_t *game, uint64_t fixed_noon_draws)
+{
+    assert(game);
+    perf_render_t unshadowed = game->renderer.stats;
+    gpu_frame_t *frame = &game->baseline;
+    gpu_status_t status = day_capture(game, frame, GPU_DAY_NOON, true);
+    if (status != GPU_OK)
+        return status;
+    uint64_t noon_draws = game->renderer.stats.draw_calls;
+    status = day_capture(game, frame, GPU_DAY_MIDNIGHT, true);
+    if (status != GPU_OK)
+        return status;
+    perf_render_t night = game->renderer.stats;
+    /* The ground spans every cascade at noon. At midnight even hidden depth work must stop. */
+    bool bypass = night.draw_calls == unshadowed.draw_calls &&
+                  night.triangles == unshadowed.triangles;
+    bool matched = memcmp(frame, &game->candidate, sizeof(*frame)) == 0;
+    bool ok = noon_draws > fixed_noon_draws && bypass && matched;
+    printf("%s cascade draws at noon %" PRIu64 ", midnight %" PRIu64 "\n",
+           ok ? "PASS" : "FAIL", noon_draws, night.draw_calls);
+    return ok ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t day_check_ambient(game_t *game)
