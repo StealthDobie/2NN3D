@@ -34,6 +34,8 @@ enum {
 static const float DEMO_SHADOW_DISTANCE_M = 50.0f;
 static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
+static const float DEMO_PENNANT_X_M = 2.4f;
+static const float DEMO_PENNANT_Z_M = 13.5f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
 static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
@@ -301,7 +303,7 @@ static texture_t course_skin_texture(const demo_t *demo, course_skin_t skin);
 /* World position on the ground at x, z with the bottom lifted by lift_m. */
 static vec3_t demo_rest(const demo_t *demo, float x_m, float z_m, float lift_m);
 
-/* Consumes the live demo's frame edges. Propagates audio, camera or reset failures. */
+/* Consumes the live demo's frame edges in order. Propagates the first action failure. */
 static demo_status_t demo_apply_edges(demo_t *demo);
 
 /* On F9 update the terrain sampler only when entering or leaving its preview.
@@ -310,6 +312,9 @@ static demo_status_t demo_cycle_filter(demo_t *demo);
 
 /* Update shadow previews from this frame's input. A cascade notice takes precedence. */
 static void demo_apply_shadow_edges(demo_t *demo, const input_t *in);
+
+/* Toggle the trail flag on demand. Ignore a full scene but propagate path, IO or scene errors. */
+static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in);
 
 /* Layer a positional cue in the live scene. Propagate scene or invalid audio errors. */
 static demo_status_t demo_switch_cue(const demo_t *demo);
@@ -423,6 +428,7 @@ void demo_deinit(demo_t *demo)
         return;
     audio_sound_destroy(demo->switch_sound);
     demo->switch_sound = NULL;
+    pennant_deinit(&demo->pennant);
     audio_sound_destroy(demo->breeze);
     demo->breeze = NULL;
     audio_sound_destroy(demo->gust);
@@ -516,6 +522,7 @@ demo_status_t demo_rebuild(demo_t *demo)
 {
     if (demo == NULL)
         return DEMO_ERR_ARG;
+    pennant_deinit(&demo->pennant);
     if (scene_init(demo->host.scene) != SCENE_OK)
         return DEMO_ERR_SCENE;
     if (physics_init(demo->host.physics, demo->host.scene) != PHYSICS_OK)
@@ -1032,15 +1039,35 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);
     demo_apply_shadow_edges(demo, in);
+    DEMO_TRY(demo_apply_pennant_edge(demo, in));
     if (input_is_pressed(in, DEMO_ACTION_DEBUG))
         demo->show_colliders = !demo->show_colliders;
     if (input_is_pressed(in, DEMO_ACTION_QUEUE))
         demo->show_queue = !demo->show_queue;
     if (input_is_pressed(in, DEMO_ACTION_GUST)) {
+        pennant_status_t flag = pennant_gust(&demo->pennant);
+        if (flag != PENNANT_OK)
+            return DEMO_ERR_SCENE;
         demo->windsock = windsock_gust(demo->windsock);
         demo->shadow_notice_s = 0;
         return demo_wind_cue(demo);
     }
+    return DEMO_OK;
+}
+
+static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)
+{
+    assert(demo && in);
+    if (!input_is_pressed(in, DEMO_ACTION_PENNANT))
+        return DEMO_OK;
+    char path[PATH_BYTES] = {0};
+    DEMO_TRY(demo_path(demo, path, "meshes/pennant.gltf"));
+    vec3_t base = demo_rest(demo, DEMO_PENNANT_X_M, DEMO_PENNANT_Z_M, 0);
+    pennant_status_t flag = pennant_toggle(&demo->pennant, demo->host.scene, path, base);
+    if (flag == PENNANT_ERR_ASSET || flag == PENNANT_ERR_UPLOAD)
+        return DEMO_ERR_IO;
+    if (flag != PENNANT_OK && flag != PENNANT_ERR_CAPACITY)
+        return DEMO_ERR_SCENE;
     return DEMO_OK;
 }
 

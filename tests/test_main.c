@@ -84,6 +84,8 @@ int main(int argc, char **argv)
     test_input_run();
     test_quat_run();
     test_ease_run();
+    test_animation_run();
+    test_rig_run();
     test_camera_run();
     test_control_run(dir);
     test_control_replay_run();

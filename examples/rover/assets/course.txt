@@ -32,4 +32,5 @@ edge filter f9
 edge material m
 edge lights l
 edge daylight h
+edge pennant b
 edge quit escape

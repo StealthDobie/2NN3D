@@ -7,6 +7,8 @@ import struct
 import wave
 from pathlib import Path
 
+from pennant import write_pennant
+
 ROOT = Path(__file__).resolve().parents[1]
 MESHES = ROOT / "assets" / "meshes"
 TEXTURES = ROOT / "assets" / "textures"
@@ -332,6 +334,7 @@ edge filter f9
 edge material m
 edge lights l
 edge daylight h
+edge pennant b
 edge quit escape
 """
 
@@ -340,6 +343,7 @@ def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
+    write_pennant(MESHES / "pennant.gltf")
     write_wind("breeze.wav", 17, 24)
     write_wind("gust.wav", 51, 12)
 

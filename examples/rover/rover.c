@@ -392,6 +392,9 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
         .force_rgba8 = demo_preset(rover->demo.output).force_rgba8,
         .draw_colliders = colliders
     };
+    pennant_status_t flag = pennant_present(&rover->demo.pennant, &pass, rover->render_alpha);
+    if (flag != PENNANT_OK)
+        return rover_report(ROVER_ERR_DRAW, "pennant pose", (int)flag);
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
     daylight_t day = {0};
     ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));
@@ -989,10 +992,16 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
 static rover_status_t rover_step(rover_t *rover)
 {
     assert(rover);
-    if (rover->convoy)
-        return convoy_step(rover->convoy);
-    ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
-    return rover_landing_motion(rover);
+    if (rover->convoy) {
+        ROVER_TRY(convoy_step(rover->convoy));
+    } else {
+        ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+        ROVER_TRY(rover_landing_motion(rover));
+    }
+    pennant_status_t flag = pennant_step(&rover->demo.pennant, &rover->scene, ROVER_STEP_S);
+    if (flag != PENNANT_OK)
+        return rover_report(ROVER_ERR_STEP, "pennant step", (int)flag);
+    return ROVER_OK;
 }
 
 static rover_status_t rover_landing_motion(rover_t *rover)

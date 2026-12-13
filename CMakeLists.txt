@@ -59,6 +59,7 @@ add_library(nn3d_core STATIC
     src/core/daylight.c
     src/core/ease.c
     src/core/light.c
+    src/core/animation.c
     src/core/mat.c
     src/core/mixer.c
     src/core/particle.c
@@ -79,6 +80,8 @@ add_library(nn3d_core STATIC
     src/core/gltf_validate.c
     src/core/gltf_scene.c
     src/core/gltf_mesh.c
+    src/core/gltf_skin.c
+    src/core/gltf_clip.c
     src/core/gltf_frame.c
     src/core/gltf_image.c
     src/core/mesh_tangent.c

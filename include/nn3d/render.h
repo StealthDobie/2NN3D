@@ -104,6 +104,9 @@ typedef struct {
     int32_t height_px;
 } render_target_t;
 
+/* Mesh and shadow submissions share one palette across all detail levels. */
+typedef draw_skin_t render_skin_t;
+
 /* Cached multisample storage follows the size and format of scene_target.
  * requested != 0 with framebuffer == 0 caches an unsupported count.
  * actual is nonzero only while all three names are live. Only colour resolves. */
@@ -146,6 +149,10 @@ typedef struct {
     const daylight_t *daylight;
     /* Borrowed for render_draw. Zero count bypasses all local lighting. */
     light_list_t local_lights;
+    /* Borrowed for this draw. Each node may appear at most once. Omit a palette
+     * to draw the mesh in bind pose. */
+    const render_skin_t *skins;
+    size_t skin_count;
 } render_pass_t;
 
 typedef vec3_t render_vert_t;
@@ -200,6 +207,8 @@ typedef struct {
     int32_t normal_scale;
     int32_t packed_map;
     int32_t has_packed;
+    int32_t skinned;
+    int32_t skin;
 } render_mesh_program_t;
 
 /* Renderer-owned query state. A pending query is never read until GL reports it ready. */
@@ -244,6 +253,8 @@ typedef struct {
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
+    int32_t cutout_skinned;
+    int32_t cutout_skin;
     int32_t cutout_albedo;
     int32_t cutout_threshold;
     shader_t sky;
@@ -252,6 +263,9 @@ typedef struct {
     int32_t day_sun;
     int32_t day_light;
     shader_t line;
+    size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
+    int32_t line_skinned;
+    int32_t line_skin;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
@@ -273,6 +287,7 @@ typedef struct {
 /* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
  * Fails with RENDER_ERR_LIMIT if the local lights exceed the fragment uniform budget.
+ * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when the line buffer cannot be created. */
 render_status_t render_init(renderer_t *renderer);
@@ -301,6 +316,8 @@ void render_post_deinit(render_post_t *post);
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
+ * Stale or duplicate skin references and palettes incompatible with any detail level
+ * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

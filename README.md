@@ -125,7 +125,7 @@ The engine includes built-in shaders. Use `shader_build` or `shader_build_files`
 
 ## Loading a glTF scene
 
-[gltf.h](include/nn3d/gltf.h) imports static glTF 2.0 triangle meshes with opaque
+[gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque
 metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
 for a local `.gltf` or `.glb` and its relative files. Use `gltf_asset_create_memory`
 for self-contained bytes.
@@ -151,8 +151,42 @@ the frame from each vertex's `tangent` field. Each `gltf_mesh_t.maps` entry reco
 image index and its colour space. Maps require untransformed `TEXCOORD_0`.
 Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
 (blue) use linear data. Each image uploads once per encoding, even when several materials
-share it. The glTF defaults for both roughness and metallic are one. Skins, animations,
-morph targets, sparse accessors, compressed geometry and KTX2 are unsupported.
+share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
+accessors, compressed geometry and KTX2 are unsupported.
+
+### Animating a skin
+
+For an animated asset the importer supports one skin and one mesh. Its primitives share
+a palette. The selected scene uses one leaf mesh node and TRS joint or transform nodes.
+Use four influences per vertex and STEP or LINEAR translation, rotation and scale channels.
+Rotation keys can use floats or normalized signed or unsigned bytes or shorts.
+The loader normalizes weights and reorders the skeleton, inverse binds, key targets and
+influences together. The scene graph holds the object. The skeleton holds its joints.
+
+1. Borrow the skeleton and a clip with `gltf_asset_skeleton` and `gltf_asset_clip`.
+   Keep the asset alive. For authored data use `anim_skeleton_init` and `anim_clip_init`.
+   Keep the parent-first joint, channel and key arrays alive until the last sample.
+   Upload custom geometry with `mesh_upload_skin` and four weights per vertex.
+2. Set `skin_nodes` and `skin_capacity` on the placement to receive one node reference
+   per primitive. Reserve one local transform per joint for each pose.
+3. Sample the initial pose with `anim_sample`. At each fixed step save the current pose as
+   the previous pose, then call `anim_step`. Passing an `anim_motion_t` extracts joint zero's
+   XZ displacement and yaw to apply once to the body, including any full loops.
+   Pass NULL to keep them in the pose.
+4. For a crossfade, save the displayed pose with `anim_transition_begin` and call
+   `anim_transition_step` towards the live target at fixed steps. Restart from the
+   currently displayed pose to interrupt a transition.
+5. As in [the animated flag](examples/rover/pennant.c), blend the fixed poses with
+   `anim_blend` and the frame alpha. Call `anim_build_palette` once and supply one
+   `render_skin_t` per primitive to the render pass. Both color and shadow passes use
+   these matrices. Omitting the palette draws the original geometry.
+
+The renderer reserves 16 vertex uniform vectors for transforms, the normal matrix, flags
+and headroom. Each joint uses four more vectors. On a minimum OpenGL ES 3.0 budget of 256
+vectors this leaves 60 joints. Check `renderer.max_skin_joints` at runtime. A ceiling of 128
+limits the shader's uniform array on higher-capacity hardware. Larger submissions return
+`RENDER_ERR_LIMIT`. The culling sphere expands by the current palette's largest stretch
+and displacement, accounting for nonuniform scale and shear.
 
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.

@@ -27,6 +27,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | L | Toggle a warm point light and a cool spotlight over the starting lane |
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
+| B | Show or hide the animated trail flag |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
@@ -91,6 +92,18 @@ Drive through it with **W**. **GATE** shows the last crossing, **BEGIN** on entr
 a 3 m sphere around the rover, including the gate. **HIT** shows the first solid body slot
 and its world normal (X, Y, Z) within 8 m straight ahead. Turn away to see **CLEAR**.
 
+## Trail flag
+
+Press **B** at the starting line. A cyan pennant rises on the right. Watch the fabric
+and its shadow swing while the base stays planted. Press **B** again to hide and pause it.
+
+With the flag visible, press **F2** to crossfade between a gentle sway and a gust.
+Press **F2** again during the fade to reverse it from the current pose.
+
+Watch the base slide sideways during a gust. Each fixed step extracts root motion
+from the [two-joint glTF](assets/meshes/pennant.gltf) and moves the scene node once.
+The renderer blends the last two poses using the camera's frame alpha.
+
 ## Roof windsock
 
 Hold **W** to inflate the striped windsock, then strafe with **A** or **D**. The mouth
@@ -99,7 +112,7 @@ Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
 as the breeze builds and fades. Each press advances through the 11 curves, then
-wraps to linear. The gust moves the cloth without pushing the rover.
+wraps to linear. A visible pennant also responds to **F2**.
 
 The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
 fills. Press **F2** again while moving to crossfade into the other wind loop over
