@@ -20,6 +20,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F3 | Switch between nearest and filtered shadows |
 | F4 | Toggle the impact pause, trigger gate and physics readout |
 | V or F5 | Cycle fixed shadows, camera-fitted cascades and cascade tint |
+| F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | Tab | Pause or resume in solo play, switch seats in multiplayer |
 | R | Reset |
 | Esc | Quit |
@@ -29,6 +30,12 @@ Rebind either in the pause menu and the prompt updates when you resume.
 
 The **Crate** readout shows how many degrees to turn left or right from the
 camera's heading to face the push crate. **Ahead** means it is straight ahead.
+
+F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
+at the same exposure. The next two views return to neutral exposure with ACES and
+four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X
+with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
+unavailable. The next press restores the original view.
 
 ## Movement practice
 
@@ -69,11 +76,24 @@ Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
 as the breeze builds and fades. Each press advances through the 11 curves, then
-wraps to linear. The gust affects only the cloth.
+wraps to linear. The gust moves the cloth without pushing the rover.
+
+The first **F2** press also starts a wind loop. Drive to hear it rise as the windsock
+fills. Press **F2** again while moving to crossfade into the other wind loop over
+a quarter second. **R** silences the wind until the next preview. The ambience volume
+follows the cloth independently of the camera sound.
 
 [windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
 airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
 It reads the rover's motion at each fixed step. Its three bands have no colliders.
+
+## Camera sound
+
+Press **C** near the rover to hear the camera click and a quieter, higher note from the rover.
+In free flight, turn to put the rover on one side and press **C** again. The second note pans
+with the rover and varies in pitch and gain. Its pitch also responds to the speed
+at which the camera approaches or leaves the rover. Fly beyond 24 m before switching
+back to hear the click alone. Camera switching also works without a playback device.
 
 ## Shadow filtering
 

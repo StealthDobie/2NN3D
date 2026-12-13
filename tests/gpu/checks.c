@@ -4,12 +4,15 @@
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gpu.h"
 #include "nn3d/menu.h"
 
 enum { GPU_SHADOW_X = 188, GPU_SHADOW_Y = 90, GPU_MIN_RED_DROP = 4 };
+/* The fullscreen output triangle is visible work, never a shadow caster. */
+enum { GPU_OUTPUT_DRAWS = 1, GPU_OUTPUT_TRIANGLES = 1 };
 
 /* Expected samples in the half-size reference image, in pixels from its top left. */
 enum {
@@ -92,7 +95,7 @@ static gpu_status_t gpu_check_tint(game_t *game);
 static gpu_status_t gpu_check_size(game_t *game, unsigned divisor);
 
 /* Checks every submission counter from the bypass capture, including disabled GPU timing. */
-static bool gpu_check_bypass_stats(const perf_render_t *stats);
+static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize);
 
 /* Draw an anchored panel for the required renderer. Report layout or readback failures. */
 static gpu_status_t gpu_check_menu(game_t *game, unsigned divisor);
@@ -134,10 +137,16 @@ static size_t gpu_gray_errors(const game_t *game, size_t count);
 /* Reports the contents of the bypass image to reject a clear-only render. */
 static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count);
 
+/* True when the borrowed RGB pixels differ by at most one dithered code per channel. */
+static bool gpu_is_same_color(const uint8_t *pixel, const uint8_t *reference);
+
 gpu_status_t gpu_check_switches(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
+    gpu_status_t output = gpu_check_output(game);
+    if (output != GPU_OK)
+        return output;
     /* The second size forces reallocation of the post framebuffer. */
     gpu_status_t full = gpu_check_size(game, 1);
     gpu_status_t half = gpu_check_size(game, GPU_HALF_SIZE_DIVISOR);
@@ -150,10 +159,13 @@ static gpu_status_t gpu_check_size(game_t *game, unsigned divisor)
 {
     assert(game != NULL && divisor > 0);
     printf("Viewport %u x %u\n", GPU_WIDTH / divisor, GPU_HEIGHT / divisor);
+    const render_target_t *target = &game->renderer.scene_target;
+    bool resize = target->width_px != GPU_WIDTH / (int32_t)divisor ||
+                  target->floating != game->renderer.float_supported;
     gpu_status_t status = gpu_capture(game, &game->baseline, GPU_OFF, divisor);
     if (status != GPU_OK)
         return status;
-    bool counters = gpu_check_bypass_stats(&game->renderer.stats);
+    bool counters = gpu_check_bypass_stats(&game->renderer.stats, resize);
     size_t pixels = GPU_PIXELS / (divisor * divisor);
     bool geometry = gpu_has_geometry(&game->baseline, pixels);
     gpu_status_t verdict = counters && geometry ? GPU_OK : GPU_ERR_PICTURE;
@@ -244,13 +256,13 @@ static gpu_status_t gpu_check_rows(const game_t *game, unsigned divisor, hud_vie
     return ok ? GPU_OK : GPU_ERR_PICTURE;
 }
 
-static bool gpu_check_bypass_stats(const perf_render_t *stats)
+static bool gpu_check_bypass_stats(const perf_render_t *stats, bool resize)
 {
     assert(stats != NULL);
-    bool draws = gpu_expect_count("draw calls", stats->draw_calls, 2);
-    bool triangles = gpu_expect_count("triangles", stats->triangles, 24);
-    bool programs = gpu_expect_count("program binds", stats->program_binds, 1);
-    bool textures = gpu_expect_count("texture binds", stats->texture_binds, 2);
+    bool draws = gpu_expect_count("draw calls", stats->draw_calls, 3);
+    bool triangles = gpu_expect_count("triangles", stats->triangles, 25);
+    bool programs = gpu_expect_count("program binds", stats->program_binds, 2);
+    bool textures = gpu_expect_count("texture binds", stats->texture_binds, resize ? 5u : 4u);
     bool timing = gpu_expect_count("GPU timing available", stats->gpu_available, 0);
     return draws && triangles && programs && textures && timing;
 }
@@ -284,8 +296,11 @@ static gpu_status_t gpu_check_switch(game_t *game, gpu_switch_t feature, unsigne
     status = gpu_capture(game, &game->candidate, bypass, divisor);
     if (status != GPU_OK)
         return status;
-    if ((feature.effect & GPU_FILTER) && !gpu_check_bypass_stats(&game->renderer.stats))
-        return GPU_ERR_PICTURE;
+    if (feature.effect & GPU_FILTER) {
+        bool counters = gpu_check_bypass_stats(&game->renderer.stats, false);
+        if (!counters)
+            return GPU_ERR_PICTURE;
+    }
     size_t residual = gpu_changed(&game->baseline, &game->candidate, pixels);
     bool restored = gpu_report("repeat after bypass", residual == 0, residual);
     return passed && restored ? GPU_OK : GPU_ERR_PICTURE;
@@ -331,10 +346,14 @@ static gpu_patch_counts_t gpu_measure_patch(const game_t *game, gpu_patch_t patc
 static bool gpu_is_partial_shadow(const game_t *game, size_t idx, size_t sample)
 {
     assert(game != NULL && sample < GPU_PIXELS && idx < GPU_PIXELS);
-    int32_t lit = game->baseline.pixels[sample][0];
+    /* Dither can move a uniform receiver by one code between sample positions.
+     * Measure the actual shadow drop against this pixel's own unshadowed value. */
+    const uint8_t *reference = game->baseline.pixels[sample];
+    const uint8_t *receiver = game->baseline.pixels[idx];
+    int32_t lit = receiver[0];
     int32_t dark = game->candidate.pixels[sample][0];
     int32_t red = game->candidate.pixels[idx][0];
-    return game->baseline.pixels[idx][0] == lit && red > dark + 1 && red < lit - 1;
+    return gpu_is_same_color(receiver, reference) && red > dark + 1 && red < lit - 1;
 }
 
 static bool gpu_check_shadow(const game_t *game, unsigned divisor, bool filtered)
@@ -388,10 +407,20 @@ static bool gpu_has_geometry(const gpu_frame_t *frame, size_t count)
     const uint8_t *sky = frame->pixels[count - 1];
     size_t foreground = 0;
     for (size_t i = 0; i < count; i++) {
-        if (memcmp(frame->pixels[i], sky, GPU_RGBA) != 0)
+        if (!gpu_is_same_color(frame->pixels[i], sky))
             foreground++;
     }
     return gpu_report("all off, foreground pixels", foreground > 0, foreground);
+}
+
+static bool gpu_is_same_color(const uint8_t *pixel, const uint8_t *reference)
+{
+    assert(pixel != NULL && reference != NULL);
+    for (size_t channel = 0; channel < GPU_RGB; channel++) {
+        if (abs(pixel[channel] - reference[channel]) > 1)
+            return false;
+    }
+    return true;
 }
 
 static gpu_status_t gpu_check_tiles(game_t *game)
@@ -426,7 +455,10 @@ static bool gpu_check_caster_stats(const perf_render_t *total, const perf_render
     uint64_t triangles = total->triangles - visible->triangles;
     printf("%" PRIu32 " cascade tiles, %" PRIu64 " caster draws, %" PRIu64 " triangles\n",
            count, draws, triangles);
-    return draws == count * visible->draw_calls && triangles == count * visible->triangles;
+    if (visible->draw_calls < GPU_OUTPUT_DRAWS || visible->triangles < GPU_OUTPUT_TRIANGLES)
+        return false;
+    return draws == count * (visible->draw_calls - GPU_OUTPUT_DRAWS) &&
+           triangles == count * (visible->triangles - GPU_OUTPUT_TRIANGLES);
 }
 
 static gpu_status_t gpu_check_tint(game_t *game)
@@ -437,7 +469,7 @@ static gpu_status_t gpu_check_tint(game_t *game)
     gpu_status_t status = gpu_capture(game, &game->candidate, bypass, 1);
     if (status != GPU_OK)
         return status;
-    bool counters = gpu_check_bypass_stats(&game->renderer.stats);
+    bool counters = gpu_check_bypass_stats(&game->renderer.stats, false);
     if (!counters || memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
         return GPU_ERR_PICTURE;
     status = gpu_capture(game, &game->baseline, bypass | GPU_SHADOW, 1);

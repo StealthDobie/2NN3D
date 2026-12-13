@@ -8,6 +8,18 @@ Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow compar
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
 At each viewport size the harness checks that only filtered edges contain partially shaded
 pixels, open slopes stay clear and zero strength bypasses shadows even with filtering selected.
+The edge check allows one code of dither between unshadowed samples on the same surface,
+then measures the shadow against that pixel's own unshadowed colour.
+
+The output check loads the same grey bytes as sRGB and linear data. It compares exposure,
+direct and ambient highlights, ACES and AgX before and after forcing the 8-bit path.
+It doubles the intensity of a grey cubemap under a fixed exposure. An orange sun lights
+the white ridge, where a flat patch at half green must contain both adjacent display
+codes (187 and 188) and no others.
+A scene target without floating point clips values above one before tone mapping.
+Invalid light, gain or tone settings must fail before drawing. The harness also checks
+that invalid dimensions, short pixel buffers and unknown texture colour spaces fail
+before upload.
 
 The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
 Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
@@ -30,6 +42,27 @@ and text pixels. GPU time may read `n/a` until a result is available, or for the
 the driver withholds the timer. The reference image is captured before the overlay is drawn.
 
 ![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
+
+## Audio mixer
+
+The headless harness renders float stereo buffers in `test_mixer.c`. The full native build
+runs `ctest --test-dir build -R nn3d_audio_device -V` using SDL's dummy output. The test
+checks that a 16-bit stereo WAV retains separate left and right samples. It then
+generates an 8-bit, 24 kHz mono WAV. Before starting output, the test requires the device
+to reject a longer view, a false stereo flag and a variant backed by unrelated storage.
+It plays the valid sound twice, checks that two voices were active at once and waits until
+both finish and another output block passes.
+
+For a full Emscripten build serve the build directory over HTTP, visit `tests/audio/`
+and press **Play two voices**. After the first pass, switch tabs and return. A second pair
+must finish without another click. The page reports both results in sequence.
+
+The SDL 3.4.2 Emscripten backend uses a main-thread ScriptProcessor callback. Its
+default Web Audio block is twice SDL's normal frame count, 2048 at 44.1 and 48 kHz.
+The input byte request can differ when SDL resamples. The mixer uses the requested
+byte count and renders in chunks of at most 256 frames. Native callbacks can run
+concurrently with game code. The playback queue shares SDL's stream lock, while file
+loading and conversion run on the game thread outside the lock.
 
 ## Seeded properties and OBJ fuzzing
 
