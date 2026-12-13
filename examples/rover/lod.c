@@ -41,6 +41,9 @@ static lod_status_t lod_draw(lod_t *run);
 /* Reject a missing target rather than reporting a faster empty run. */
 static bool lod_is_visible(const draw_queue_t *queue, size_t node);
 
+/* Print the device and complete timing distribution for an offline comparison. */
+static lod_status_t lod_report_samples(const lod_t *run);
+
 /* Print the completed callback intervals, including swap and the next display wait. */
 static lod_status_t lod_report(const lod_t *run);
 
@@ -189,5 +192,24 @@ static lod_status_t lod_report(const lod_t *run)
                          summary.median_ns, run->perf.sorted_ns[LOD_P95],
                          run->levels[ROVER_LOD_FINE], run->levels[ROVER_LOD_TRIM],
                          run->levels[ROVER_LOD_BOX]);
-    return written < 0 ? LOD_ERR_FRAME : LOD_DONE;
+    return written < 0 ? LOD_ERR_FRAME : lod_report_samples(run);
+}
+
+static lod_status_t lod_report_samples(const lod_t *run)
+{
+    assert(run && run->perf.count == LOD_SAMPLES);
+#ifdef __EMSCRIPTEN__
+    const char *pace = "browser-callback";
+#else
+    const char *pace = window_has_vsync(run->rover->window) ? "vsync" : "fallback-60-fps";
+#endif
+    uint64_t draws = 0;
+    for (size_t i = 0; i < run->perf.count; i++)
+        draws += run->perf.frames[i].render.draw_calls;
+    printf("LOD environment %s %" PRIu64 " %s\n", pace, draws, render_device_name());
+    printf("LOD intervals_ns");
+    for (size_t i = 0; i < run->perf.count; i++)
+        printf(" %" PRIu64, run->perf.frames[i].total_ns);
+    putchar('\n');
+    return ferror(stdout) ? LOD_ERR_FRAME : LOD_DONE;
 }
