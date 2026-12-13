@@ -1,13 +1,18 @@
 # The rover example. Outside this repository the same file works after
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
-add_executable(rover game.c convoy.c convoy_link.c rollback.c rover.c pause.c demo.c course.c
+add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
                selftest.c windsock.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
+    option(NN3D_ROVER_THIN "Omit the finest crate from Rover's web preload" OFF)
+    if(NN3D_ROVER_THIN)
+        target_compile_definitions(rover PRIVATE NN3D_ROVER_THIN)
+        target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj")
+    endif()
     set_target_properties(rover PROPERTIES SUFFIX ".html")
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")
     set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_options}")

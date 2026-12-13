@@ -147,12 +147,15 @@ static void render_fill_normal(float *out_normal, mat4_t model);
 /* Writes the 3x3 identity into out_normal. */
 static void render_identity_normal(float *out_normal);
 
-/* Draws one visible textured node. */
+/* Sets the current node's uniforms. Its selected mesh is submitted by render_scene. */
 static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
                         bool receives_shadow);
 
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
+
+/* Keep depth tests, but leave opaque depths intact for every blended surface. */
+static void render_begin_blend(void);
 
 /* Draws the sky cube at the far plane. */
 static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t view,
@@ -260,6 +263,7 @@ void render_deinit(renderer_t *renderer)
     render_timer_deinit(&renderer->timer);
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
+    shader_deinit(&renderer->cutout_shadow);
     shader_deinit(&renderer->mesh);
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->line);
@@ -275,6 +279,13 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
     mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
+    draw_view_t gather = {
+        .view = view, .projection = projection, .height_px = pass->height_px,
+        .program = renderer->mesh.program, .shadows = pass->env.shadow.strength > 0
+    };
+    draw_status_t status_queue = draw_collect(&renderer->queue, pass->scene, gather);
+    if (status_queue != DRAW_OK)
+        return RENDER_ERR_ARG;
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
     int32_t destination = 0;
@@ -296,10 +307,13 @@ static render_status_t render_load(renderer_t *renderer)
 {
     bool built = shader_build(&renderer->mesh, GLSL_MESH_VERT, GLSL_MESH_FRAG) == SHADER_OK
               && shader_build(&renderer->sky, GLSL_SKY_VERT, GLSL_SKY_FRAG) == SHADER_OK
-              && shader_build(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG) == SHADER_OK;
+              && shader_build(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG) == SHADER_OK
+              && shader_build(&renderer->cutout_shadow, GLSL_CUTOUT_VERT, GLSL_CUTOUT_FRAG)
+                  == SHADER_OK;
 
     if (built)
         return RENDER_OK;
+    shader_deinit(&renderer->cutout_shadow);
     shader_deinit(&renderer->mesh);
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->line);
@@ -309,6 +323,12 @@ static render_status_t render_load(renderer_t *renderer)
 static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->mesh.program && renderer->sky.program);
+    renderer->cutout_mvp = shader_uniform(renderer->cutout_shadow, "u_mvp");
+    renderer->cutout_clamp_near = shader_uniform(renderer->cutout_shadow, "u_clamp_near");
+    renderer->cutout_albedo = shader_uniform(renderer->cutout_shadow, "u_albedo");
+    renderer->cutout_threshold = shader_uniform(renderer->cutout_shadow, "u_cutoff");
+    renderer->mesh_cutoff = shader_uniform(renderer->mesh, "u_cutoff");
+    renderer->mesh_opacity = shader_uniform(renderer->mesh, "u_opacity");
     renderer->mesh_shadow_clip = shader_uniform(renderer->mesh, "u_shadow_clip");
     renderer->mesh_shadow_map = shader_uniform(renderer->mesh, "u_shadow_map");
     renderer->mesh_shadow_strength = shader_uniform(renderer->mesh, "u_shadow_strength");
@@ -432,6 +452,8 @@ static void render_viewport(int32_t width_px, int32_t height_px)
 
 static void render_mesh_state(void)
 {
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_CULL_FACE);
@@ -477,10 +499,32 @@ static void render_scene(renderer_t *renderer, const render_pass_t *pass, mat4_t
     render_sampler(renderer->mesh_albedo, RENDER_UNIT_ALBEDO);
     render_scalar(renderer->mesh_ambient, pass->env.ambient);
     render_vec3(renderer->mesh_sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
-    for (size_t idx = 0; idx < scene->count; idx++) {
-        if (scene->nodes[idx].occupied)
-            render_node(renderer, view_proj, &scene->nodes[idx], pass->env.shadow.strength > 0);
+    render_bindings_t bindings = {0};
+    bool blending = false;
+    for (size_t i = 0; i < renderer->queue.count; i++) {
+        const draw_entry_t *entry = &renderer->queue.entries[i];
+        if (!entry->visible)
+            continue;
+        const scene_node_t *node = &scene->nodes[entry->node];
+        if (!blending && node->material.blend == SCENE_BLENDED) {
+            blending = true;
+            render_begin_blend();
+        }
+        render_node(renderer, view_proj, node, pass->env.shadow.strength > 0);
+        render_submit(renderer, &bindings, entry->mesh, node->texture);
     }
+    if (blending) {
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+}
+
+static void render_begin_blend(void)
+{
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
 }
 
 static void render_colliders(renderer_t *renderer, const render_pass_t *pass)
@@ -573,11 +617,7 @@ static void render_scalar(int32_t location, float value)
 static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node_t *node,
                         bool receives_shadow)
 {
-    if (!node->visible || !mesh_is_live(node->mesh) || !texture_is_live(node->texture))
-        return;
     mat4_t mvp = mat_mul(view_proj, node->world);
-    if (!mat_is_sphere_visible(mvp, node->mesh.radius_m))
-        return;
     float normal[MAT_NORMAL_FLOATS];
     render_fill_normal(normal, node->world);
     render_mat4(renderer->mesh_mvp, mvp);
@@ -586,10 +626,9 @@ static void render_node(renderer_t *renderer, mat4_t view_proj, const scene_node
     render_mat3(renderer->mesh_normal, normal);
     render_vec3(renderer->mesh_tint, node->material.tint);
     render_scalar(renderer->mesh_fog_density, node->material.fog_per_m);
-    texture_bind(node->texture, (uint32_t)RENDER_UNIT_ALBEDO);
-    renderer->stats.texture_binds++;
-    mesh_draw(node->mesh);
-    render_count_mesh(renderer, node->mesh);
+    scene_material_t material = node->material;
+    render_scalar(renderer->mesh_cutoff, material.blend == SCENE_CUTOUT ? material.cutoff : 0);
+    render_scalar(renderer->mesh_opacity, material.blend == SCENE_BLENDED ? material.opacity : -1);
 }
 
 static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)

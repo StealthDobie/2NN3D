@@ -4,6 +4,16 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The headless queue tests use a fixed projection to check ordering, state grouping,
+distance and screen culls, level caps, hysteresis, node reuse and render target height.
+The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
+depths produce identical pixels in either insertion order. At equal depth they follow
+scene order even when texture names descend. An opaque quad hides the layer behind it.
+Both passes submit the same cutout triangle. A second quad receives light through
+its gap and a shadow under the solid board.
+See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
+for matching native and WebGL 2 frame samples.
+
 Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
 At each viewport size the harness checks that only filtered edges contain partially shaded

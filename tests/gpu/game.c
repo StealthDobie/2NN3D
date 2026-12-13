@@ -67,14 +67,16 @@ static game_status_t gpu_regression_checks(game_t *game)
 {
     assert(game != NULL);
     gpu_status_t switches = gpu_check_switches(game);
-    if (game->write_golden && switches != GPU_OK) {
-        fprintf(stderr, "FAIL refusing to record a scene with failed switch checks\n");
+    gpu_status_t queue = gpu_check_queue(game);
+    bool checks = switches == GPU_OK && queue == GPU_OK;
+    if (game->write_golden && !checks) {
+        fprintf(stderr, "FAIL refusing to record a scene with failed renderer checks\n");
         return GAME_ERR;
     }
     gpu_status_t golden = gpu_check_golden(game);
-    bool passed = switches == GPU_OK && golden == GPU_OK;
-    printf("%s scene checks (switches %d, golden %d)\n", passed ? "PASS" : "FAIL",
-           switches, golden);
+    bool passed = checks && golden == GPU_OK;
+    printf("%s scene checks (switches %d, queue %d, golden %d)\n", passed ? "PASS" : "FAIL",
+           switches, queue, golden);
     return passed ? GAME_OK : GAME_ERR;
 }
 

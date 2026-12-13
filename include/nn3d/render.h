@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/camera.h"
+#include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
@@ -146,6 +147,7 @@ typedef struct {
     int32_t first_level;
     int32_t detail_sampler;
     int32_t blend_weight;
+    draw_queue_t queue;
     render_target_t scene_target;
     render_target_t post_target;
     render_post_t output;
@@ -154,6 +156,13 @@ typedef struct {
     bool float_supported;
     bool fallback_logged;
     shader_t mesh;
+    shader_t cutout_shadow;
+    int32_t cutout_mvp;
+    int32_t cutout_clamp_near;
+    int32_t cutout_albedo;
+    int32_t cutout_threshold;
+    int32_t mesh_cutoff;
+    int32_t mesh_opacity;
     shader_t sky;
     shader_t line;
     uint32_t shadow_depth;
@@ -213,11 +222,13 @@ bool render_post_is_live(const render_post_t *post);
 /* Deletes the effect's program. Safe on NULL or a zeroed effect, with its GL context current. */
 void render_post_deinit(render_post_t *post);
 
-/* Draws the sky when the pass has one, then visible scene meshes, then
- * optional collider lines. Fails with RENDER_ERR_ARG on a NULL renderer,
- * pass, scene, or camera, an empty or oversized viewport, an invalid light or
- * exposure, an unknown tone curve, bloom strength outside [0, 1], nonfinite time,
- * an invalid stage list or an uninitialized game post effect.
+/* Draws the sky, opaque and cutout meshes by state, blended meshes back to front,
+ * then optional collider lines. Blending depth-tests without writing depth. The pass
+ * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
+ * pass, scene, or camera, an empty or oversized viewport, an invalid light or exposure,
+ * an unknown tone curve, bloom strength outside [0, 1], nonfinite time, an invalid stage
+ * list, an uninitialized game post effect or a borrowed detail table whose level count
+ * or finest level is out of range.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
