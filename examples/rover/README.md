@@ -91,10 +91,17 @@ model and connection type with the terminal or DevTools output for each run.
    and any vibration. Zero means submitted, -2 disconnected, -3 unsupported and
    -4 submission failed. Chrome can deny a submitted request asynchronously.
 
-| Physical run | Drive and look | Unplug and reconnect | Pulse, zero and unsupported |
+A contributor reported passing the wired Xbox controller checklist on macOS
+desktop and Chrome using the Rover test build from `c2ebf71`.
+
+| Physical run | Drive and look | Unplug, reconnect and jump | Vibration pulse and stop |
 | --- | --- | --- | --- |
-| Desktop | Pending | Pending | Pending |
-| Chrome | Pending | Pending | Pending |
+| Desktop | Pass | Pass | Pass |
+| Chrome | Pass | Pass | Pass |
+
+The physical run used one USB controller. The unsupported-device return was
+checked with a virtual SDL joystick and a simulated browser controller without
+a vibration actuator.
 
 ## Movement practice
 
