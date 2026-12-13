@@ -127,6 +127,9 @@ typedef struct {
     char ahead[ROVER_PROBE_BYTES];
 } rover_readout_t;
 
+/* Interpolate the presentation scene before checking chase camera clearance. */
+static rover_status_t rover_prepare_view(rover_t *rover);
+
 /* Create the field on first use and borrow it until this frame is drawn. */
 static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass);
 
@@ -371,14 +374,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     if (rover == NULL)
         return ROVER_ERR_ARG;
 
-    if (scene_interpolate(&rover->scene, &rover->presentation, rover->render_alpha) != SCENE_OK)
-        return ROVER_ERR_DRAW;
-    if (rover->demo.show_queue)
-        ROVER_TRY(rover_queue_preview(rover));
-    camera_obstacles_t obstacles = { .world = &rover->physics, .terrain = &rover->demo.terrain };
-    camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
-    if (camera != CAMERA_OK)
-        return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    ROVER_TRY(rover_prepare_view(rover));
     demo_filter_preset_t filter = demo_select_filter(rover->demo.filter);
     render_pass_t pass = {
         .samples = filter.samples,
@@ -394,6 +390,9 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     };
     if (rover->demo.show_grass)
         ROVER_TRY(rover_apply_turf(rover, &pass));
+    pennant_status_t flag = pennant_present(&rover->demo.pennant, &pass, rover->render_alpha);
+    if (flag != PENNANT_OK)
+        return rover_report(ROVER_ERR_DRAW, "pennant pose", (int)flag);
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
     daylight_t day = {0};
     ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));
@@ -418,6 +417,20 @@ float rover_elapsed_s(rover_t *rover)
 
     rover->prev_ns = now_ns;
     return elapsed_s;
+}
+
+static rover_status_t rover_prepare_view(rover_t *rover)
+{
+    assert(rover != NULL);
+    if (scene_interpolate(&rover->scene, &rover->presentation, rover->render_alpha) != SCENE_OK)
+        return ROVER_ERR_DRAW;
+    if (rover->demo.show_queue)
+        ROVER_TRY(rover_queue_preview(rover));
+    camera_obstacles_t obstacles = { .world = &rover->physics, .terrain = &rover->demo.terrain };
+    camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
+    if (camera != CAMERA_OK)
+        return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    return ROVER_OK;
 }
 
 static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
@@ -1005,10 +1018,16 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
 static rover_status_t rover_step(rover_t *rover)
 {
     assert(rover);
-    if (rover->convoy)
-        return convoy_step(rover->convoy);
-    ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
-    return rover_landing_motion(rover);
+    if (rover->convoy) {
+        ROVER_TRY(convoy_step(rover->convoy));
+    } else {
+        ROVER_TRY(rover_from_demo(demo_substep(&rover->demo, ROVER_STEP_S)));
+        ROVER_TRY(rover_landing_motion(rover));
+    }
+    pennant_status_t flag = pennant_step(&rover->demo.pennant, &rover->scene, ROVER_STEP_S);
+    if (flag != PENNANT_OK)
+        return rover_report(ROVER_ERR_STEP, "pennant step", (int)flag);
+    return ROVER_OK;
 }
 
 static rover_status_t rover_landing_motion(rover_t *rover)

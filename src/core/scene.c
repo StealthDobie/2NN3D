@@ -9,8 +9,6 @@
 #include "nn3d/scene.h"
 #include "scene_internal.h"
 
-enum { SCENE_BASIS_AXES = MAT_ORDER - 1 };
-
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define SCENE_TRY(expr)                       \
     do {                                      \
@@ -48,9 +46,6 @@ static void scene_clear_node(scene_node_t *node, size_t parent);
 
 /* Rebuilds one node's local matrix, then its world matrix. */
 static void scene_compose(scene_t *scene, size_t idx);
-
-/* Builds a TRS node's local matrix by scaling the rotated basis columns. */
-static mat4_t scene_local_trs(const scene_node_t *node);
 
 /* Writes the local translation. */
 static void scene_write_position(scene_t *scene, size_t node, vec3_t position);
@@ -431,25 +426,13 @@ static void scene_compose(scene_t *scene, size_t idx)
     assert(idx < scene->count);
     scene_node_t *node = &scene->nodes[idx];
     if (node->pose == SCENE_POSE_TRS)
-        node->local = scene_local_trs(node);
+        node->local = quat_matrix_trs(node->position, node->rotation, node->scale);
     if (nn_is_none(node->parent)) {
         node->world = node->local;
         return;
     }
     assert(node->parent < idx);
     node->world = mat_mul(scene->nodes[node->parent].world, node->local);
-}
-
-static mat4_t scene_local_trs(const scene_node_t *node)
-{
-    assert(node != NULL && node->pose == SCENE_POSE_TRS);
-    const float scale[SCENE_BASIS_AXES] = {node->scale.x, node->scale.y, node->scale.z};
-    mat4_t local = quat_matrix(node->rotation);
-    for (size_t axis = 0; axis < SCENE_BASIS_AXES; axis++) {
-        for (size_t row = 0; row < SCENE_BASIS_AXES; row++)
-            local.m[axis * MAT_ORDER + row] *= scale[axis];
-    }
-    return mat_replace_translation(local, node->position);
 }
 
 static void scene_blend_node(scene_node_t *node, float alpha)

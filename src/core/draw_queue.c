@@ -4,6 +4,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "nn3d/animation.h"
 #include "nn3d/draw_queue.h"
 #include "scene_internal.h"
 
@@ -30,6 +31,13 @@ typedef struct {
     float focal_px;
 } draw_bounds_t;
 
+/* Index the borrowed palettes in the required queue. Reject mismatched or stale references. */
+static draw_status_t draw_index_skins(draw_queue_t *queue, const scene_t *scene,
+                                      const draw_view_t *view);
+
+/* Check each level of a live node against a required palette before indexing it. */
+static bool draw_is_skin_valid(const scene_node_t *node, const draw_skin_t *skin);
+
 /* Append at most one draw to the required list. Reject a malformed borrowed descriptor. */
 static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, size_t index,
                                  draw_frame_t *frame);
@@ -38,8 +46,8 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
  * scene instead of the driver's texture allocation order. */
 static uint32_t draw_texture_order(draw_frame_t *frame, size_t index);
 
-/* Bound every mesh of a live node, even levels disabled by a quality cap. */
-static float draw_radius(const scene_node_t *node);
+/* Bound all meshes of the live node in the current pose. A NULL palette means bind pose. */
+static float draw_radius(const scene_node_t *node, const draw_skin_t *skin);
 
 /* Select a shared colour/shadow mesh in live storage. False means culled. */
 static bool draw_select_mesh(draw_history_t *history, mesh_t *mesh, const scene_node_t *node,
@@ -99,6 +107,9 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
     float focal = view.projection.m[DRAW_FOCAL_Y] * (float)view.height_px * DRAW_HALF;
     if (!isfinite(focal) || focal <= 0)
         return DRAW_ERR_ARG;
+    draw_status_t indexed = draw_index_skins(queue, scene, &view);
+    if (indexed != DRAW_OK)
+        return indexed;
     draw_frame_t frame = {
         .nodes = scene->nodes,
         .clip = mat_mul(view.projection, view.view), .view = view, .focal_px = focal
@@ -114,6 +125,46 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
     return DRAW_OK;
 }
 
+static draw_status_t draw_index_skins(draw_queue_t *queue, const scene_t *scene,
+                                      const draw_view_t *view)
+{
+    assert(queue && scene && view);
+    assert(scene->count <= SCENE_MAX_NODES);
+    memset(queue->skin_by_slot, 0, sizeof(queue->skin_by_slot));
+    if (view->skin_count > scene->count || (view->skin_count && !view->skins))
+        return DRAW_ERR_ARG;
+    for (size_t i = 0; i < view->skin_count; ++i) {
+        const draw_skin_t *skin = &view->skins[i];
+        size_t slot = NN_NONE;
+        scene_status_t status = scene_resolve_ref(scene, &slot, skin->node);
+        if (status != SCENE_OK || queue->skin_by_slot[slot])
+            return DRAW_ERR_ARG;
+        if (!draw_is_skin_valid(&scene->nodes[slot], skin))
+            return DRAW_ERR_ARG;
+        queue->skin_by_slot[slot] = i + 1;
+    }
+    return DRAW_OK;
+}
+
+static bool draw_is_skin_valid(const scene_node_t *node, const draw_skin_t *skin)
+{
+    assert(node && skin);
+    if (!skin->matrices || !skin->count || !node->mesh.skin_vbo ||
+        node->mesh.joint_count != skin->count)
+        return false;
+    const scene_detail_t *detail = node->detail;
+    if (!detail)
+        return true;
+    if (!scene_has_valid_lod_range(detail))
+        return false;
+    for (size_t i = 0; i < detail->count; ++i) {
+        mesh_t mesh = detail->levels[i].mesh;
+        if (!mesh.skin_vbo || mesh.joint_count != skin->count)
+            return false;
+    }
+    return true;
+}
+
 static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, size_t index,
                                  draw_frame_t *frame)
 {
@@ -124,10 +175,11 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
     bool blend = node->material.blend == SCENE_BLENDED;
     if (blend && node->material.opacity == 0)
         return DRAW_OK;
-    const scene_detail_t *detail = node->detail;
-    if (detail && !scene_has_valid_lod_range(detail))
+    if (node->detail && !scene_has_valid_lod_range(node->detail))
         return DRAW_ERR_ARG;
-    float radius = draw_radius(node);
+    size_t palette = queue->skin_by_slot[index];
+    const draw_skin_t *skin = palette ? &frame->view.skins[palette - 1] : NULL;
+    float radius = draw_radius(node, skin);
     bool caster = frame->view.shadows && !blend && !node->material.no_shadow;
     bool visible = mat_is_sphere_visible(mat_mul(frame->clip, node->world), radius);
     if (!visible && !caster)
@@ -147,9 +199,8 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
     };
     if (!blend)
         key.texture_order = draw_texture_order(frame, index);
-    draw_entry_t entry = {
-        .key = key, .node = index, .mesh = mesh, .visible = visible, .caster = caster
-    };
+    draw_entry_t entry = {.key = key, .node = index, .mesh = mesh, .radius_m = radius,
+                          .visible = visible, .caster = caster};
     draw_insert(queue, entry);
     return DRAW_OK;
 }
@@ -173,17 +224,18 @@ static uint32_t draw_texture_order(draw_frame_t *frame, size_t index)
     return (uint32_t)index;
 }
 
-static float draw_radius(const scene_node_t *node)
+static float draw_radius(const scene_node_t *node, const draw_skin_t *skin)
 {
     assert(node != NULL);
     const scene_detail_t *detail = node->detail;
     float radius = node->mesh.radius_m;
-    if (!detail)
-        return radius;
-    assert(detail->count < SCENE_MAX_LODS);
-    for (size_t i = 0; i < detail->count; ++i) {
+    size_t levels = detail ? detail->count : 0;
+    assert(levels < SCENE_MAX_LODS);
+    for (size_t i = 0; i < levels; ++i) {
         radius = fmaxf(radius, detail->levels[i].mesh.radius_m);
     }
+    if (skin)
+        radius = anim_compute_radius(radius, skin->matrices, skin->count);
     return radius;
 }
 

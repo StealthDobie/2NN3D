@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 #include "gl.h"
 #include "mesh_layout.h"
@@ -11,12 +12,17 @@ enum {
     MESH_ATTRIB_POSITION = 0,
     MESH_ATTRIB_NORMAL = 1,
     MESH_ATTRIB_UV = 2,
+    MESH_ATTRIB_JOINTS = 4,
+    MESH_ATTRIB_WEIGHTS = 5,
     MESH_POSITION_FLOATS = 3,
     MESH_UV_FLOATS = 2
 };
 
 /* Builds the GPU buffers. Deletes them on failure. */
 static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu);
+
+/* Attaches the validated influence stream to a live mesh. */
+static mesh_status_t mesh_bind_skin(mesh_t *mesh, const anim_weights_t *weights, size_t count);
 
 /* Deletes any non-zero buffer names. */
 static void mesh_delete_names(uint32_t vao, uint32_t vbo, uint32_t ebo);
@@ -35,6 +41,38 @@ mesh_status_t mesh_upload(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     return mesh_upload_gl(out_mesh, cpu);
 }
 
+mesh_status_t mesh_upload_skin(mesh_t *out_mesh, const mesh_cpu_t *cpu,
+                               const anim_weights_t *weights, size_t joint_count)
+{
+    if (out_mesh == NULL || cpu == NULL || weights == NULL || joint_count == 0 ||
+        cpu->vertex_count == 0 || cpu->vertices == NULL || cpu->indices == NULL)
+        return MESH_ERR_ARG;
+    if (cpu->vertex_count > PTRDIFF_MAX / sizeof(*weights) ||
+        cpu->vertex_count > PTRDIFF_MAX / sizeof(*cpu->vertices))
+        return MESH_ERR_LIMIT;
+    *out_mesh = mesh_empty();
+    anim_weights_t *copy = malloc(cpu->vertex_count * sizeof(*copy));
+    if (copy == NULL)
+        return MESH_ERR_ALLOC;
+    for (size_t i = 0; i < cpu->vertex_count; i++) {
+        copy[i] = weights[i];
+        if (anim_normalize_weights(&copy[i], joint_count) != ANIM_OK) {
+            free(copy);
+            return MESH_ERR_ARG;
+        }
+    }
+    mesh_status_t status = mesh_upload(out_mesh, cpu);
+    if (status == MESH_OK) {
+        status = mesh_bind_skin(out_mesh, copy, cpu->vertex_count);
+        if (status == MESH_OK)
+            out_mesh->joint_count = joint_count;
+        else
+            mesh_deinit(out_mesh);
+    }
+    free(copy);
+    return status;
+}
+
 void mesh_draw(mesh_t mesh)
 {
     assert(mesh.vao != 0);
@@ -48,6 +86,8 @@ void mesh_deinit(mesh_t *mesh)
     if (mesh == NULL)
         return;
     mesh_delete_names(mesh->vao, mesh->vbo, mesh->ebo);
+    if (mesh->skin_vbo != 0)
+        glDeleteBuffers(1, &mesh->skin_vbo);
     *mesh = mesh_empty();
 }
 
@@ -96,6 +136,28 @@ static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     out_mesh->ebo = (uint32_t)ebo;
     out_mesh->index_count = (int32_t)cpu->index_count;
     assert(out_mesh->index_count > 0);
+    return MESH_OK;
+}
+
+static mesh_status_t mesh_bind_skin(mesh_t *mesh, const anim_weights_t *weights, size_t count)
+{
+    assert(mesh && mesh->vao && weights && count);
+    GLuint name = 0;
+    glGenBuffers(1, &name);
+    if (name == 0)
+        return MESH_ERR_GL;
+    mesh->skin_vbo = (uint32_t)name;
+    glBindVertexArray(mesh->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, name);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(*weights)), weights, GL_STATIC_DRAW);
+    GLsizei stride = (GLsizei)sizeof(*weights);
+    glEnableVertexAttribArray(MESH_ATTRIB_JOINTS);
+    glVertexAttribPointer(MESH_ATTRIB_JOINTS, ANIM_INFLUENCES, GL_UNSIGNED_SHORT, GL_FALSE,
+                          stride, (void *)offsetof(anim_weights_t, joints));
+    glEnableVertexAttribArray(MESH_ATTRIB_WEIGHTS);
+    glVertexAttribPointer(MESH_ATTRIB_WEIGHTS, ANIM_INFLUENCES, GL_FLOAT, GL_FALSE,
+                          stride, (void *)offsetof(anim_weights_t, weights));
+    glBindVertexArray(0);
     return MESH_OK;
 }
 

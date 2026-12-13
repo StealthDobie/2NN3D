@@ -84,6 +84,7 @@ static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu)
 {
     assert(gpu && gpu->asset);
     size_t count = gltf_asset_info(gpu->asset).meshes;
+    size_t joints = gltf_asset_skeleton(gpu->asset).count;
     if (!count)
         return GLTF_OK;
     gpu->meshes = calloc(count, sizeof(*gpu->meshes));
@@ -92,7 +93,12 @@ static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu)
     bool needs_white = false;
     for (size_t i = 0; i < count; i++) {
         const gltf_mesh_t *part = gltf_asset_mesh(gpu->asset, i);
-        mesh_status_t status = mesh_upload(&gpu->meshes[i], &part->cpu);
+        mesh_t *mesh = &gpu->meshes[i];
+        mesh_status_t status = MESH_OK;
+        if (part->weights)
+            status = mesh_upload_skin(mesh, &part->cpu, part->weights, joints);
+        else
+            status = mesh_upload(mesh, &part->cpu);
         if (status != MESH_OK)
             return GLTF_ERR_UPLOAD;
         needs_white |= nn_is_none(part->image);
