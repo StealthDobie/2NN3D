@@ -1,10 +1,14 @@
 #ifndef NN_RENDER_UNITS_H
 #define NN_RENDER_UNITS_H
 
-/* Fullscreen passes run after the last mesh, so neither albedo nor shadow is still sampled. */
+/* Mesh colour and caster depth are sampled simultaneously by the material shader. */
 enum {
     RENDER_UNIT_ALBEDO = 0,
     RENDER_UNIT_SHADOW = 1,
+    RENDER_UNIT_NORMAL = 2,
+    RENDER_UNIT_PACKED = 3,
+    RENDER_UNIT_EMISSIVE = 4,
+    /* Fullscreen passes reuse both units after the last mesh has been drawn. */
     RENDER_UNIT_SCENE = RENDER_UNIT_ALBEDO,
     RENDER_UNIT_DETAIL = RENDER_UNIT_SHADOW
 };

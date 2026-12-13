@@ -7,10 +7,16 @@
 #include "nn3d/mesh_gpu.h"
 #include "../gltf_gpu_internal.h"
 
-static const uint8_t GLTF_WHITE[] = {255, 255, 255, 255};
+static const uint8_t GLTF_WHITE[TEXTURE_CHANNELS] = {255, 255, 255, 255};
 
-/* Uploads each unique image once. The caller releases partial uploads. */
+/* Reserve a sparse image cache and upload only maps used by a primitive. */
 static gltf_status_t gltf_upload_images(gltf_gpu_t *gpu);
+
+/* Resolve the borrowed primitive's maps into the shared cache. Propagate upload failure. */
+static gltf_status_t gltf_upload_material(gltf_gpu_t *gpu, const gltf_mesh_t *mesh);
+
+/* Upload a referenced image once per encoding. NN_NONE leaves the cache untouched. */
+static gltf_status_t gltf_upload_map(gltf_gpu_t *gpu, gltf_map_t map);
 
 /* Uploads each primitive once, sharing a white texel for factor-only materials. */
 static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu);
@@ -47,8 +53,10 @@ void gltf_gpu_destroy(gltf_gpu_t *gpu)
             mesh_deinit(&gpu->meshes[i]);
     }
     if (gpu->images) {
-        for (size_t i = 0; i < info.images; i++)
-            texture_deinit(&gpu->images[i]);
+        for (size_t i = 0; i < info.images; i++) {
+            for (size_t space = 0; space < TEXTURE_SPACE_COUNT; space++)
+                texture_deinit(&gpu->images[i].by_space[space]);
+        }
     }
     texture_deinit(&gpu->white);
     free(gpu->meshes);
@@ -59,25 +67,50 @@ void gltf_gpu_destroy(gltf_gpu_t *gpu)
 static gltf_status_t gltf_upload_images(gltf_gpu_t *gpu)
 {
     assert(gpu && gpu->asset);
-    size_t count = gltf_asset_info(gpu->asset).images;
-    if (!count)
+    gltf_info_t info = gltf_asset_info(gpu->asset);
+    if (!info.images)
         return GLTF_OK;
-    gpu->images = calloc(count, sizeof(*gpu->images));
+    gpu->images = calloc(info.images, sizeof(*gpu->images));
     if (!gpu->images)
         return GLTF_ERR_ALLOC;
-    for (size_t i = 0; i < count; i++) {
-        const gltf_image_t *image = gltf_asset_image(gpu->asset, i);
-        texture_rgba8_t pixels = {
-            .pixels = image->pixels,
-            .bytes = (size_t)image->width_px * (size_t)image->height_px * sizeof(GLTF_WHITE),
-            .width_px = image->width_px,
-            .height_px = image->height_px
-        };
-        texture_status_t status = texture_upload_rgba(&gpu->images[i], pixels, TEXTURE_SRGB);
-        if (status != TEXTURE_OK)
-            return GLTF_ERR_UPLOAD;
+    for (size_t i = 0; i < info.meshes; i++) {
+        const gltf_mesh_t *mesh = gltf_asset_mesh(gpu->asset, i);
+        gltf_status_t status = gltf_upload_material(gpu, mesh);
+        if (status != GLTF_OK)
+            return status;
     }
     return GLTF_OK;
+}
+
+static gltf_status_t gltf_upload_material(gltf_gpu_t *gpu, const gltf_mesh_t *mesh)
+{
+    assert(gpu && mesh);
+    for (size_t i = 0; i < GLTF_MAP_COUNT; i++) {
+        gltf_status_t status = gltf_upload_map(gpu, mesh->maps[i]);
+        if (status != GLTF_OK)
+            return status;
+    }
+    return GLTF_OK;
+}
+
+static gltf_status_t gltf_upload_map(gltf_gpu_t *gpu, gltf_map_t map)
+{
+    assert(gpu && gpu->images && map.space < TEXTURE_SPACE_COUNT);
+    if (nn_is_none(map.image))
+        return GLTF_OK;
+    assert(map.image < gltf_asset_info(gpu->asset).images);
+    texture_t *target = &gpu->images[map.image].by_space[map.space];
+    if (texture_is_live(*target))
+        return GLTF_OK;
+    const gltf_image_t *image = gltf_asset_image(gpu->asset, map.image);
+    texture_rgba8_t pixels = {
+        .pixels = image->pixels,
+        .bytes = (size_t)image->width_px * (size_t)image->height_px * TEXTURE_CHANNELS,
+        .width_px = image->width_px,
+        .height_px = image->height_px
+    };
+    texture_status_t status = texture_upload_rgba(target, pixels, map.space);
+    return status == TEXTURE_OK ? GLTF_OK : GLTF_ERR_UPLOAD;
 }
 
 static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu)
@@ -101,7 +134,7 @@ static gltf_status_t gltf_upload_meshes(gltf_gpu_t *gpu)
             status = mesh_upload(mesh, &part->cpu);
         if (status != MESH_OK)
             return GLTF_ERR_UPLOAD;
-        needs_white |= nn_is_none(part->image);
+        needs_white |= nn_is_none(part->maps[GLTF_MAP_BASE_COLOR].image);
     }
     if (!needs_white)
         return GLTF_OK;

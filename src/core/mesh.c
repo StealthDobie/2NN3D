@@ -24,7 +24,6 @@ enum {
     MESH_GROWTH_FACTOR = 2,
     MESH_DECIMAL_BASE = 10,
     MESH_QUAD_CORNERS = 4,
-    MESH_TRIANGLE_CORNERS = 3,
     MESH_UV_FLOATS = 2
 };
 
@@ -604,5 +603,8 @@ static mesh_status_t mesh_parse_publish(const mesh_parse_t *parse, mesh_cpu_t *o
     memcpy(out_cpu->indices, parse->indices, index_bytes);
     out_cpu->vertex_count = parse->vertex_count;
     out_cpu->index_count = parse->index_count;
-    return MESH_OK;
+    mesh_status_t status = mesh_cpu_tangents(out_cpu);
+    if (status != MESH_OK)
+        mesh_cpu_deinit(out_cpu);
+    return status == MESH_ERR_ARG ? MESH_ERR_PARSE : status;
 }
