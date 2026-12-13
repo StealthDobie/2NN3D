@@ -225,17 +225,21 @@ height changes smoothly. A hard landing on the terrain adds a short shake.
 Start without the flag to keep the rigid camera. Multiplayer and scripted tests
 always use the rigid camera, regardless of flag order.
 
-## Camera settings
+## Preferences
 
-Press **C** to switch views. When the title shows **settings persistent**, quit and
-relaunch to return to the same camera mode. **R** restores chase mode and saves it
-if the view changed. Position and orientation always start at the course spawn.
+The default **C** key switches views. **R** restores chase mode and saves it if
+the view changed. Position and orientation always start at the course spawn.
 
-Rover writes `camera=chase` or `camera=free` in `settings.txt` under the per-user
-directory for `nn3d/rover`. The browser title shows **settings session-only** because
-reloading the page clears its files. If storage fails or the settings file is
-malformed or from a newer version, Rover leaves it alone and uses session-only
-settings. `--self-test` skips the user directory entirely.
+On desktop, Rover saves the camera to `settings.txt` in the per-user directory
+for `nn3d/rover`. The browser uses local storage for the camera and the pause
+menu's **Camera** and **Reset** letter keys. When those keys swap, Rover saves both
+together. Older camera-only settings still use the default keys.
+
+On first visit in the browser, the title shows **settings session-only** until
+the first successful save. Reload or open the same URL in another tab to restore
+the saved preferences. If storage fails or the saved preferences are invalid,
+too large or from a newer version, Rover uses session-only settings.
+`--self-test` skips the user directory entirely.
 
 ## Course
 

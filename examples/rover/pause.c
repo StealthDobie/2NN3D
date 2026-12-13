@@ -68,13 +68,13 @@ static rover_status_t pause_start(rover_pause_t *pause, course_t *course);
 /* Create the marker settings the first time the borrowed pause menu opens. */
 static void pause_init_marker(rover_pause_t *pause);
 /* Dispatch the active page's action. Propagate navigation failures as step errors. */
-static rover_status_t pause_dispatch(rover_pause_t *pause, menu_frame_t frame, menu_layout_t rows);
+static rover_status_t pause_dispatch(rover_pause_t *pause, bool *rebound, menu_frame_t frame,
+                                     menu_layout_t rows);
 /* Offer the first keyboard letter bound to this action once. */
 static void pause_add_key(rover_pause_t *pause, course_t *course, size_t action, size_t label);
 /* Preserve keys assigned to movement or to actions outside this menu. */
-static bool pause_is_available(const rover_pause_t *pause, const course_t *course, input_key_t key);
-/* True if the required borrowed field can participate in a swap. */
-static bool pause_has_binding(const rover_pause_t *pause, const input_key_t *field);
+static bool pause_is_available(const course_t *course, input_key_t key,
+                               input_key_t *const bindings[ROVER_PAUSE_KEYS]);
 /* Read safe insets from the required live window for both overlays. */
 static hud_layout_cfg_t pause_layout_config(const window_t *window);
 /* Use one safe rectangle for both hit testing and drawing. */
@@ -102,10 +102,11 @@ static rover_status_t pause_dot(renderer_t *renderer, hud_view_t view, hud_rect_
 /* Submit only the two occupied batches. */
 static rover_status_t pause_rows(rover_t *rover, hud_view_t view, menu_layout_t layout);
 
-rover_status_t rover_pause_step(rover_t *rover, float elapsed_s)
+rover_status_t rover_pause_step(rover_t *rover, bool *rebound, float elapsed_s)
 {
-    if (!rover || !rover->window || !isfinite(elapsed_s) || elapsed_s < 0)
+    if (!rover || !rebound || !rover->window || !isfinite(elapsed_s) || elapsed_s < 0)
         return ROVER_ERR_ARG;
+    *rebound = false;
     rover_pause_t *pause = &rover->pause;
     if (!pause->open) {
         if (rover->input.pressed[INPUT_KEY_TAB])
@@ -127,10 +128,34 @@ rover_status_t rover_pause_step(rover_t *rover, float elapsed_s)
         return ROVER_OK;
     }
     pause_pointer(rover, &frame, layout.rows.bounds);
-    if (pause->menu.capturing && !pause_is_available(pause, &rover->demo.course, frame.key))
+    if (pause->menu.capturing &&
+        !pause_is_available(&rover->demo.course, frame.key, pause->bindings))
         frame.key = INPUT_KEY_NONE;
     frame.elapsed_s = elapsed_s;
-    return pause_dispatch(pause, frame, layout.rows);
+    return pause_dispatch(pause, rebound, frame, layout.rows);
+}
+
+input_key_t *rover_pause_binding(course_t *course, size_t action)
+{
+    assert(course);
+    for (size_t i = 0; i < course->edge_count; ++i) {
+        input_edge_bind_t *edge = &course->edges[i];
+        if (edge->action == action && edge->key >= INPUT_KEY_A && edge->key <= INPUT_KEY_Z)
+            return &edge->key;
+    }
+    return NULL;
+}
+
+bool rover_pause_keys_available(course_t *course, input_key_t camera, input_key_t reset)
+{
+    assert(course);
+    input_key_t *bindings[ROVER_PAUSE_KEYS] = {
+        rover_pause_binding(course, DEMO_ACTION_TOGGLE),
+        rover_pause_binding(course, DEMO_ACTION_RESET)
+    };
+    return bindings[0] && bindings[1] && camera != reset &&
+           pause_is_available(course, camera, bindings) &&
+           pause_is_available(course, reset, bindings);
 }
 
 rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view)
@@ -244,7 +269,8 @@ static void pause_init_marker(rover_pause_t *pause)
     pause->marker = (menu_page_t){.items = pause->options, .count = ROVER_MARKER_ROWS};
 }
 
-static rover_status_t pause_dispatch(rover_pause_t *pause, menu_frame_t frame, menu_layout_t rows)
+static rover_status_t pause_dispatch(rover_pause_t *pause, bool *rebound, menu_frame_t frame,
+                                     menu_layout_t rows)
 {
     assert(pause && pause->open);
     menu_event_t event = MENU_NONE;
@@ -259,6 +285,10 @@ static rover_status_t pause_dispatch(rover_pause_t *pause, menu_frame_t frame, m
     }
     if (event == MENU_ACTIVATED || event == MENU_CLOSE)
         pause->open = false;
+    if (event == MENU_CHANGED) {
+        menu_level_t active = pause->menu.current;
+        *rebound = active.page->items[active.focus].kind == MENU_BINDING;
+    }
     return ROVER_OK;
 }
 
@@ -267,22 +297,18 @@ static void pause_add_key(rover_pause_t *pause, course_t *course, size_t action,
     assert(pause && course);
     assert(pause->page.count < ROVER_PAUSE_ROWS);
     size_t row = pause->page.count;
-    for (size_t i = 0; i < course->edge_count; ++i) {
-        input_edge_bind_t *edge = &course->edges[i];
-        if (edge->action != action || edge->key < INPUT_KEY_A || edge->key > INPUT_KEY_Z)
-            continue;
-        if (row > 1 && *pause->bindings[0] == edge->key)
-            return;
-        pause->bindings[row - 1] = &edge->key;
-        pause->rows[row] = (menu_item_t){.kind = MENU_BINDING, .label = label, .binding = row - 1};
-        ++pause->page.count;
+    input_key_t *key = rover_pause_binding(course, action);
+    if (!key || (row > 1 && *pause->bindings[0] == *key))
         return;
-    }
+    pause->bindings[row - 1] = key;
+    pause->rows[row] = (menu_item_t){.kind = MENU_BINDING, .label = label, .binding = row - 1};
+    ++pause->page.count;
 }
 
-static bool pause_is_available(const rover_pause_t *pause, const course_t *course, input_key_t key)
+static bool pause_is_available(const course_t *course, input_key_t key,
+                               input_key_t *const bindings[ROVER_PAUSE_KEYS])
 {
-    assert(pause != NULL);
+    assert(bindings != NULL);
     assert(course != NULL);
     if (key < INPUT_KEY_A || key > INPUT_KEY_Z)
         return false;
@@ -293,20 +319,10 @@ static bool pause_is_available(const rover_pause_t *pause, const course_t *cours
     }
     for (size_t i = 0; i < course->edge_count; ++i) {
         const input_key_t *field = &course->edges[i].key;
-        if (*field == key && !pause_has_binding(pause, field))
+        if (*field == key && field != bindings[0] && field != bindings[1])
             return false;
     }
     return true;
-}
-
-static bool pause_has_binding(const rover_pause_t *pause, const input_key_t *field)
-{
-    assert(pause && field);
-    for (size_t i = 0; i < ROVER_PAUSE_KEYS; ++i) {
-        if (field == pause->bindings[i])
-            return true;
-    }
-    return false;
 }
 
 static hud_layout_cfg_t pause_layout_config(const window_t *window)

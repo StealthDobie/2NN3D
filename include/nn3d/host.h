@@ -21,8 +21,8 @@ const char *host_base_path(void);
 /* Monotonic nanoseconds since the platform started. */
 uint64_t host_ticks_ns(void);
 
-/* True for native user files. The web build keeps files only for this page's
- * lifetime. Check before promising a setting or record will survive a restart. */
+/* True for native files. Browser files last only for this page's lifetime.
+ * The opt-in preference calls below use separate storage on the web. */
 bool host_storage_persistent(void);
 
 /* Create the per-user directory named by two stable, non-empty UTF-8 names.
@@ -40,5 +40,16 @@ host_status_t host_read_file(void *out, size_t *size, size_t capacity, const cha
  * failure before replacement leaves the original intact. This is not a power-loss
  * durability guarantee. data may be NULL for an empty file. */
 host_status_t host_write_file(const char *path, const void *data, size_t size);
+
+/* Read small UTF-8 preferences from a non-empty user path. Borrow all non-null
+ * pointers, even at zero capacity. Follow host_read_file's buffer and size rules.
+ * Browsers use this origin's localStorage. Native builds use host_read_file. */
+host_status_t host_read_preferences(char *out, size_t *size, size_t capacity, const char *path);
+
+/* Store up to INT32_MAX UTF-8 bytes at a non-empty user path. Borrow both
+ * non-null pointers, even for empty text. No terminator is required.
+ * Native builds use host_write_file. Browser writes are synchronous. On denied
+ * storage or failed readback, return HOST_ERR_IO so play can continue in memory. */
+host_status_t host_write_preferences(const char *path, const char *text, size_t size);
 
 #endif /* NN_HOST_H */
