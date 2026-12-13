@@ -3,6 +3,7 @@
 #include <assert.h>
 
 #include "gpu.h"
+#include "nn3d/color.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
@@ -25,6 +26,8 @@ static const float GPU_FOG_PER_M = 0.08f;
 static const render_env_t GPU_ENV = {
     .clear_color = { 0.16f, 0.36f, 0.67f }, .fog_color = { 0.59f, 0.71f, 0.83f },
     .light_dir = { 1, -0.75f, -0.4f }, .ambient = 0.23f,
+    .sun_color = {.x = 1, .y = 1, .z = 1}, .sky_intensity = 1,
+    .exposure = 1, .tone = RENDER_TONE_NONE,
     .shadow = { .radius_m = 12, .bias = 0.00005f, .strength = 0.8f }
 };
 
@@ -114,7 +117,8 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     if (game == NULL || (divisor != 1 && divisor != GPU_HALF_SIZE_DIVISOR))
         return GPU_ERR_ARG;
     scene_material_t ground = {
-        .tint = GPU_GROUND_TINT, .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
+        .tint = color_linear_rgb(GPU_GROUND_TINT),
+        .fog_per_m = (effects & GPU_FOG) ? GPU_FOG_PER_M : 0
     };
     size_t ground_node = NN_NONE;
     if (scene_resolve_ref(&game->scene, &ground_node, game->ground) != SCENE_OK)
@@ -127,6 +131,10 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
         .post = (effects & GPU_POST) ? &game->post : NULL,
         .width_px = GPU_WIDTH / (int32_t)divisor, .height_px = GPU_HEIGHT / (int32_t)divisor
     };
+    pass.env.clear_color = color_linear_rgb(GPU_ENV.clear_color);
+    pass.env.fog_color = color_linear_rgb(GPU_ENV.fog_color);
+    pass.env.ambient = color_srgb_to_linear(GPU_ENV.ambient);
+    pass.env.sun_intensity = 1 - pass.env.ambient;
     if (effects & GPU_CASCADES) {
         pass.env.shadow.cascades = game->cascade_count;
         pass.env.shadow.size_px = (effects & GPU_DEFAULT_TILE) ? 0 : GPU_TILE_PX;
@@ -170,7 +178,8 @@ static gpu_status_t gpu_load_assets(game_t *game)
     gpu_status_t status = gpu_asset_path(path, sizeof(path), "assets/white.ppm");
     if (status != GPU_OK)
         return status;
-    if (texture_load_2d(&game->white, path) != TEXTURE_OK)
+    texture_status_t load = texture_load_2d(&game->white, path, TEXTURE_SRGB);
+    if (load != TEXTURE_OK)
         return GPU_ERR_ASSET;
     status = gpu_load_mesh(&game->ridge, "assets/ridge.obj");
     if (status != GPU_OK)
@@ -227,7 +236,7 @@ static gpu_status_t gpu_add_ground(game_t *game)
         return GPU_ERR_SCENE;
     if (scene_set_drawable(&game->scene, ground, game->ridge, game->white) != SCENE_OK)
         return GPU_ERR_SCENE;
-    scene_material_t material = { .tint = GPU_GROUND_TINT };
+    scene_material_t material = { .tint = color_linear_rgb(GPU_GROUND_TINT) };
     if (scene_set_material(&game->scene, ground, material) != SCENE_OK)
         return GPU_ERR_SCENE;
     if (scene_capture_ref(&game->scene, &game->ground, ground) != SCENE_OK)

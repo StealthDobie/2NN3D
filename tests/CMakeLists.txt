@@ -14,6 +14,7 @@ add_executable(nn3d_core_test
     test_perf.c
     test_hud.c
     test_shadow.c
+    test_color.c
     test_frame.c
     test_interpolation.c
     test_scene.c

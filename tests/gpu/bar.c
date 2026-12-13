@@ -34,6 +34,8 @@ static const camera_cfg_t BAR_CAMERA = {
 };
 static const render_env_t BAR_ENV = {
     .light_dir = {1, -1, -0.5f}, .ambient = 0.2f, .clear_color = {0.1f, 0.2f, 0.4f},
+    .sun_color = {.x = 1, .y = 1, .z = 1}, .sun_intensity = 0.8f,
+    .exposure = 1, .tone = RENDER_TONE_NONE,
     .shadow = {.radius_m = 8, .bias = 0.0001f, .strength = 0.9f}
 };
 

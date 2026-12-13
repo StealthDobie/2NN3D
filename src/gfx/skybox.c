@@ -77,7 +77,7 @@ skybox_status_t skybox_load(skybox_t *out, const char *const *paths)
     mesh_cpu_deinit(&cpu);
     if (mesh_status != MESH_OK)
         return sky_from_mesh(mesh_status);
-    texture_status_t texture_status = texture_load_cube(&out->texture, paths);
+    texture_status_t texture_status = texture_load_cube(&out->texture, paths, TEXTURE_SRGB);
     if (texture_status != TEXTURE_OK) {
         skybox_deinit(out);
         return sky_from_texture(texture_status);

@@ -3,13 +3,16 @@
 
 #include "nn3d/render.h"
 
+/* Build the engine-owned output pass and query float renderability once per context. */
+render_status_t render_output_init(renderer_t *renderer);
+
 /* Redirects scene colour to a texture of the viewport size. Saves the destination
  * for presentation. On failure the original draw framebuffer remains bound. */
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
                                     const render_pass_t *pass);
 
-/* Applies a borrowed game program to the scene colour on the saved destination. */
-void render_post_present(renderer_t *renderer, const render_post_t *post,
+/* Present to the saved destination, optionally through the caller's display-space effect. */
+void render_post_present(renderer_t *renderer, const render_pass_t *pass,
                          int32_t destination);
 
 /* Releases all owned target attachments. Safe on a zeroed target. */

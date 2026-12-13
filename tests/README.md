@@ -18,6 +18,18 @@ Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow compar
 The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
 At each viewport size the harness checks that only filtered edges contain partially shaded
 pixels, open slopes stay clear and zero strength bypasses shadows even with filtering selected.
+The edge check allows one code of dither between unshadowed samples on the same surface,
+then measures the shadow against that pixel's own unshadowed colour.
+
+The output check loads the same grey bytes as sRGB and linear data. It compares exposure,
+direct and ambient highlights, ACES and AgX before and after forcing the 8-bit path.
+It doubles the intensity of a grey cubemap under a fixed exposure. An orange sun lights
+the white ridge, where a flat patch at half green must contain both adjacent display
+codes (187 and 188) and no others.
+A scene target without floating point clips values above one before tone mapping.
+Invalid light, gain or tone settings must fail before drawing. The harness also checks
+that invalid dimensions, short pixel buffers and unknown texture colour spaces fail
+before upload.
 
 The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
 Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
