@@ -181,8 +181,8 @@ influences together. The scene graph holds the object. The skeleton holds its jo
    `render_skin_t` per primitive to the render pass. Both color and shadow passes use
    these matrices. Omitting the palette draws the original geometry.
 
-The renderer reserves 16 vertex uniform vectors for transforms, the normal matrix, flags
-and headroom. Each joint uses four more vectors. On a minimum OpenGL ES 3.0 budget of 256
+The renderer reserves 16 vertex uniform vectors for the model, MVP, shadow and normal
+matrices and the skin enable flag. Each joint uses four more vectors. On a minimum OpenGL ES 3.0 budget of 256
 vectors this leaves 60 joints. Check `renderer.max_skin_joints` at runtime. A ceiling of 128
 limits the shader's uniform array on higher-capacity hardware. Larger submissions return
 `RENDER_ERR_LIMIT`. The culling sphere expands by the current palette's largest stretch

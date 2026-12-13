@@ -74,7 +74,7 @@ typedef struct {
 
 typedef struct {
     float rays[MAT_NORMAL_FLOATS];
-    vec3_t eye;
+    vec3_t eye; /* Shared by material highlights and height fog. */
 } render_day_view_t;
 
 static const float RENDER_TAU = 6.28318530718f;
@@ -235,6 +235,9 @@ static void render_upload_lights(render_batch_t *batch, mat4_t world, float radi
 /* Submit the borrowed visible entry at its selected level of detail. */
 static void render_node(renderer_t *renderer, render_batch_t *batch, mat4_t view_proj,
                         const draw_entry_t *entry);
+
+/* Recover the camera origin from a validated rigid view matrix. */
+static vec3_t render_eye(mat4_t view);
 
 /* Recover the camera origin from a validated rigid view matrix. */
 static vec3_t render_eye(mat4_t view);
@@ -488,7 +491,7 @@ static size_t render_query_joint_limit(void)
     glGetIntegerv(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &vectors);
     vectors /= MAT_ORDER;
 #endif
-    /* Reserve the MVP, shadow clip, normal matrix and enable flag before allocating
+    /* Reserve the model, MVP, shadow clip, normal matrix and enable flag before allocating
      * one four-vector slot per joint. Bound the shader size on high-limit devices. */
     if (vectors <= RENDER_VERTEX_RESERVED_VECTORS)
         return 0;
