@@ -2,8 +2,24 @@
 
 #include "glsl.h"
 
+/* The renderer substitutes the queried palette capacity for the array bound.
+ * Attribute locations are shared with the separate stream in mesh_gpu.c. */
+#define GLSL_SKIN                                                                 \
+    "layout(location=4) in vec4 a_joints;\n"                                     \
+    "layout(location=5) in vec4 a_weights;\n"                                    \
+    "uniform bool u_skinned;\n"                                                 \
+    "uniform mat4 u_skin[%zu];\n"                                                \
+    "mat4 skin_matrix() {\n"                                                    \
+    "    ivec4 j = ivec4(a_joints);\n"                                          \
+    "    return u_skin[j.x] * a_weights.x + u_skin[j.y] * a_weights.y +\n"        \
+    "           u_skin[j.z] * a_weights.z + u_skin[j.w] * a_weights.w;\n"          \
+    "}\n"
+
 const char GLSL_MESH_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
+    /* Singular blended transforms have no inverse. Keep the original normal. */
+    "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
     "in vec3 a_normal;\n"
     "in vec2 a_uv;\n"
     "in vec4 a_tangent;\n"
@@ -18,14 +34,26 @@ const char GLSL_MESH_VERT[] =
     "out vec2 v_uv;\n"
     "void main()\n"
     "{\n"
-    "    v_shadow = (u_shadow_clip * vec4(a_position, 1.0)).xyz * 0.5 + 0.5;\n"
-    "    v_normal = u_normal * a_normal;\n"
-    "    v_world = (u_model * vec4(a_position, 1.0)).xyz;\n"
-    "    mat3 model = mat3(u_model);\n"
+    "    vec4 position = vec4(a_position, 1.0);\n"
+    "    vec3 normal = a_normal;\n"
+    "    mat3 tangent_basis = mat3(1.0);\n"
+    "    if (u_skinned) {\n"
+    "        mat4 skin = skin_matrix();\n"
+    "        position = skin * position;\n"
+    "        mat3 basis = mat3(skin);\n"
+    "        if (abs(determinant(basis)) > SKIN_MIN_DETERMINANT) {\n"
+    "            tangent_basis = basis;\n"
+    "            normal = transpose(inverse(basis)) * normal;\n"
+    "        }\n"
+    "    }\n"
+    "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
+    "    v_normal = u_normal * normal;\n"
+    "    v_world = (u_model * position).xyz;\n"
+    "    mat3 model = mat3(u_model) * tangent_basis;\n"
     "    float handedness = a_tangent.w * sign(determinant(model));\n"
     "    v_tangent = vec4(model * a_tangent.xyz, handedness);\n"
     "    v_uv = a_uv;\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
+    "    gl_Position = u_mvp * position;\n"
     "}\n";
 
 /* Project the fragment centre onto the world camera plane. The same sky radiance
@@ -262,7 +290,15 @@ const char GLSL_MESH_FRAG[] =
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 
+/* Both shadow programs clamp only after skinning and projection. */
+#define GLSL_SHADOW_POSITION                                                       \
+    "    vec4 position = vec4(a_position, 1.0);\n"                                \
+    "    if (u_skinned) position = skin_matrix() * position;\n"                   \
+    "    gl_Position = u_mvp * position;\n"                                      \
+    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+
 const char GLSL_CUTOUT_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
     "in vec2 a_uv;\n"
     "uniform mat4 u_mvp;\n"
@@ -271,8 +307,7 @@ const char GLSL_CUTOUT_VERT[] =
     "void main()\n"
     "{\n"
     "    v_uv = a_uv;\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
-    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+    GLSL_SHADOW_POSITION
     "}\n";
 
 const char GLSL_CUTOUT_FRAG[] =
@@ -306,13 +341,13 @@ const char GLSL_SKY_FRAG[] =
     "}\n";
 
 const char GLSL_LINE_VERT[] =
+    GLSL_SKIN
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp;\n"
     "uniform bool u_clamp_near;\n"
     "void main()\n"
     "{\n"
-    "    gl_Position = u_mvp * vec4(a_position, 1.0);\n"
-    "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
+    GLSL_SHADOW_POSITION
     "}\n";
 
 const char GLSL_LINE_FRAG[] =
