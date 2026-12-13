@@ -1,6 +1,8 @@
 /* test_input.c: game-supplied bindings, one-frame edges, and scripted input. */
 
+#include <assert.h>
 #include <math.h>
+#include <string.h>
 
 #include "nn3d/input.h"
 #include "test.h"
@@ -32,6 +34,9 @@ static void test_input_pad(void);
 /* Check the response at the dead zone, diagonal and outer edge. */
 static void test_input_pad_axes(input_t *in);
 
+/* Check that a nonphysical pad sample leaves a copy of the active input unchanged. */
+static void test_input_pad_ignored(const input_t *in, input_source_t source, const char *name);
+
 /* Check device changes with a pending press. */
 static void test_input_pad_buttons(input_t *in);
 
@@ -53,7 +58,7 @@ static void test_input_mouse(void);
 /* The script replaces devices while enabled. */
 static void test_input_script(void);
 
-/* Maps naming unknown actions or keys are rejected. */
+/* Maps naming unknown actions, sources or keys are rejected. */
 static void test_input_errors(void);
 
 void test_input_run(void)
@@ -166,6 +171,10 @@ static void test_input_pad(void)
     if (!test_check(input_init(&in, map) == INPUT_OK, "pad bindings"))
         return;
     test_input_pad_axes(&in);
+    test_input_pad_ignored(&in, INPUT_SOURCE_PAD_FORWARD, "pad ignores direct forward samples");
+    test_input_pad_ignored(&in, INPUT_SOURCE_KEYS, "pad ignores keys");
+    test_input_pad_ignored(&in, INPUT_SOURCE_MOUSE_X, "pad ignores mouse X");
+    test_input_pad_ignored(&in, INPUT_SOURCE_MOUSE_Y, "pad ignores mouse Y");
     test_input_pad_buttons(&in);
     map.left_stick.inner = map.left_stick.outer;
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "collapsed range");
@@ -198,6 +207,15 @@ static void test_input_pad_axes(input_t *in)
     input_feed_pad_axis(in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, 0.9f);
     input_feed_pad_axis(in, INPUT_SOURCE_PAD_RIGHT_TRIGGER, NAN);
     test_check(input_axis(in, 2) == 1.0f, "trigger outer edge and ignored NaN");
+}
+
+static void test_input_pad_ignored(const input_t *in, input_source_t source, const char *name)
+{
+    assert(in != NULL && name != NULL);
+    input_t copy = {0};
+    memcpy(&copy, in, sizeof(copy));
+    input_feed_pad_axis(&copy, source, 1.0f);
+    test_check(memcmp(&copy, in, sizeof(copy)) == 0, name);
 }
 
 static void test_input_pad_buttons(input_t *in)
@@ -261,6 +279,11 @@ static void test_input_errors(void)
 
     test_check(input_init(NULL, test_input_map()) == INPUT_ERR_ARG, "init null");
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "unknown action rejected");
+    bad_axis = (input_axis_bind_t){
+        .action = INPUT_TEST_MOVE,
+        .source = (input_source_t)(INPUT_SOURCE_PAD_FORWARD + 1)
+    };
+    test_check(input_init(&in, map) == INPUT_ERR_MAP, "unknown axis source rejected");
     map = (input_map_t){ .edges = &bad_edge, .edge_count = 1 };
     test_check(input_init(&in, map) == INPUT_ERR_MAP, "edge without a key rejected");
     map = (input_map_t){ .axes = NULL, .axis_count = 1 };
