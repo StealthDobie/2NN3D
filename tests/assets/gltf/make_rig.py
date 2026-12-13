@@ -1,8 +1,12 @@
-"""Build the project's two-joint triangle with deliberately unnormalized weights."""
+"""Build the two-joint triangle and the normal-mapped palette limit fixture."""
 
+import base64
 import json
 import struct
+import zlib
 from pathlib import Path
+
+from make_fixtures import png_chunk
 
 HERE = Path(__file__).resolve().parent
 DATA = bytearray()
@@ -26,7 +30,7 @@ def inverse(y):
     return (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -y, 0, 1)
 
 
-def main():
+def triangle():
     attributes = {
         "POSITION": stream([(0, 0, 0), (1, 0, 0), (0, 1, 0)], "VEC3",
                            min=[0, 0, 0], max=[1, 1, 0]),
@@ -66,5 +70,44 @@ def main():
     (HERE / "rig.bin").write_bytes(DATA)
 
 
+def mapped():
+    """A +Z square with U along +Y and an asymmetric tangent-space normal."""
+    DATA.clear()
+    VIEWS.clear()
+    ACCESSORS.clear()
+    count = 60
+    points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    uv = [(0, 0), (0, 1), (1, 1), (1, 0)]
+    weights = [(0.25, 0.75, 0, 0) if u else (0.5, 0.5, 0, 0) for u, _ in uv]
+    attributes = {
+        "POSITION": stream(points, "VEC3", min=[-1, -1, 0], max=[1, 1, 0]),
+        "NORMAL": stream([(0, 0, 1)] * 4, "VEC3"),
+        "TEXCOORD_0": stream(uv, "VEC2"),
+        "JOINTS_0": stream([(0, count - 1, 0, 0)] * 4, "VEC4", "B"),
+        "WEIGHTS_0": stream(weights, "VEC4"),
+    }
+    indices = stream([(i,) for i in (0, 1, 2, 0, 2, 3)], "SCALAR", "H")
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    normal = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header)
+              + png_chunk(b"IDAT", zlib.compress(bytes([0, 230, 128, 204])))
+              + png_chunk(b"IEND", b""))
+    nodes = [{"mesh": 0, "skin": 0}, {"children": list(range(2, count + 1))}]
+    doc = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+        "nodes": nodes + [{} for _ in range(count - 1)],
+        "skins": [{"joints": list(range(1, count + 1))}],
+        "meshes": [{"primitives": [{"attributes": attributes, "indices": indices, "material": 0}]}],
+        "materials": [{"normalTexture": {"index": 0},
+                       "pbrMetallicRoughness": {"metallicFactor": 0}}],
+        "textures": [{"source": 0}],
+        "images": [{"uri": "data:image/png;base64," + base64.b64encode(normal).decode()}],
+        "buffers": [{"byteLength": len(DATA), "uri": "data:application/octet-stream;base64,"
+                     + base64.b64encode(DATA).decode()}],
+        "bufferViews": VIEWS, "accessors": ACCESSORS,
+    }
+    (HERE / "mapped.gltf").write_bytes((json.dumps(doc, indent=2) + "\n").encode("ascii"))
+
+
 if __name__ == "__main__":
-    main()
+    triangle()
+    mapped()

@@ -244,6 +244,9 @@ gpu_status_t gpu_check_switches(game_t *game)
     gpu_status_t material = gpu_check_material(game);
     if (material != GPU_OK)
         return material;
+    gpu_status_t mapped = gpu_check_mapped(game);
+    if (mapped != GPU_OK)
+        return mapped;
     gpu_status_t output = gpu_check_output(game);
     if (output != GPU_OK)
         return output;

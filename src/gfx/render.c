@@ -32,7 +32,10 @@ enum {
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
-    RENDER_VERTEX_RESERVED_VECTORS = 20,
+    /* Mesh vertex shader: three mat4 transforms, a mat3 normal matrix and the skin flag. */
+    RENDER_VERTEX_RESERVED_VECTORS = 3 * MAT_ORDER + 3 + 1,
+    RENDER_ES_VERTEX_VECTORS = 256,
+    RENDER_ES_SKIN_JOINTS = 60,
     RENDER_POSITION_FLOATS = 3,
     RENDER_SKY_VERTICES = 3,
     RENDER_CLIP_SPAN = 2,
@@ -55,6 +58,9 @@ enum {
     RENDER_C111 = 7,
     RENDER_BOX_CORNERS = 8
 };
+
+_Static_assert(RENDER_VERTEX_RESERVED_VECTORS + RENDER_ES_SKIN_JOINTS * MAT_ORDER ==
+               RENDER_ES_VERTEX_VECTORS, "minimum ES vertex uniform budget must fit 60 joints");
 
 typedef enum {
     RENDER_AXIS_X = 0,
@@ -486,8 +492,7 @@ static size_t render_query_joint_limit(void)
     glGetIntegerv(GL_MAX_VERTEX_UNIFORM_COMPONENTS, &vectors);
     vectors /= MAT_ORDER;
 #endif
-    /* Reserve the model, MVP, shadow clip, normal matrix and enable flag before allocating
-     * one four-vector slot per joint. Bound the shader size on high-limit devices. */
+    /* Each palette matrix occupies four vectors. Bound shader size on high-limit devices. */
     if (vectors <= RENDER_VERTEX_RESERVED_VECTORS)
         return 0;
     size_t count = (size_t)(vectors - RENDER_VERTEX_RESERVED_VECTORS) / MAT_ORDER;

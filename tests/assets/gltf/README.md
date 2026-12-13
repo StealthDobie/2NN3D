@@ -36,3 +36,7 @@ Run `python3 tests/assets/gltf/make_rig.py` from the repository root. Its child-
 uses weights that deliberately sum to 0.5 to test import normalization. Four rotation
 clips encode quarter turns with normalized signed and unsigned bytes and shorts. This fixture is
 for the importer test only and is expected to fail glTF's unit-weight validation.
+
+The same command builds [mapped.gltf](mapped.gltf), a normal-mapped square with U along
++Y. Each vertex blends the first and last of 60 joints. The upper edge gives the last
+joint more weight. Turning that joint rotates the tangent toward the side light.
