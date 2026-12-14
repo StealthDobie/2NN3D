@@ -1,7 +1,7 @@
 'use strict';
 
 // Both the standalone model and the game build from these parts, in metres.
-// Keep the original track, axle origins, underbody, bed, doors and light controller.
+// Keep the original track, axle origins, underbody, bed and light controller.
 globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
   const car = buildCybertruck(0xe1e5e7, true);
   refineWheels(car,28);
@@ -68,6 +68,9 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
   const blackout=0x080b0f, rubber=0x171b20, alloy=0x727981, face=0x353b43;
   const white=0xffffff;
   const projector=p=>p.y>.545 && p.y<.674 && p.z< -2.79 && p.x>.535;
+  const lightBar=p=>p.y>.92 && p.z< -2.675;
+  const doorSkin=p=>p.x>.922 && p.y>.30 && p.y<1.265 && p.z>=-1.271 && p.z<=1.221;
+  const doorGap=p=>p.x>.94 && p.y>.4 && p.y<belt(p.z)+.01 && p.z>-1.1 && p.z<1.11;
 
   // Open the opaque shell under the old windows. Select faces by their shape,
   // never by a triangle number, so retessellating the other panels is safe.
@@ -81,17 +84,21 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
     g.setIndex(next);
   }
   removeFaces(original.Paint,v=>
+    v.every(doorSkin) || v.every(lightBar) ||
+    (v.every(p=>p.z< -1.91 && p.y>=1.05) && v.some(p=>p.z< -2.75)) ||
     v.every(p=>p.z< -2.765 && p.y>.57 && p.y<.98) ||
     (v.some(p=>p.y>1.30 && Math.abs(p.y-peak(p.z))<.003 && p.x>.762) && v.some(p=>Math.abs(p.y-belt(p.z))<.003)) ||
     v.every(p=>p.y>1.145 && p.x>.76 && p.z>-1.11 && p.z<1.12));
-  removeFaces(original.Glass,v=>v.every(projector) || v.every(p=>p.y>1.1 && p.z<1.4 && p.x<1.01));
+  removeFaces(original.Glass,v=>v.every(projector) || v.every(lightBar) ||
+    v.every(p=>p.y>1.1 && p.z<1.4 && p.x<1.01));
   removeFaces(original.Trim,v=>
-    v.every(projector) ||
+    v.every(projector) || v.every(lightBar) || v.every(doorGap) ||
     (v.every(p=>p.y>1.30 && p.z<.8) && v.some(p=>p.x<.001)) ||
     v.every(p=>p.x>.765 && p.x<1.016 && p.y>1.095 && p.z>-2.26 && p.z<1.12) ||
     (v.every(p=>p.y<1.085) && v.some(p=>p.x>1.029)));
   // Replace the old side marker quads without reshuffling live brake colours.
-  removeFaces(original.Lamp,v=>v.every(projector) || v.every(p=>p.x>1.045 && p.y>.76 && p.y<.82));
+  removeFaces(original.Lamp,v=>v.every(projector) || v.every(lightBar) ||
+    v.every(p=>p.x>1.045 && p.y>.76 && p.y<.82));
 
   // Sloped window frames with an actual opening. The two separate pieces
   // at the roof apex leave a fine line across the laminated glass.
@@ -102,10 +109,37 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
     const low=z=>side(z,belt(z));
     const edge=z=>side(z,peak(z));
     const edgeIn=z=>[s*(sideX(z,peak(z))-.021),peak(z)+.005,z];
+
+    // Cut each gap into the sheet. Shared edges keep the 3.4 mm joint flush
+    // through the shoulder, tapering to a fine line below the lower fold.
+    const section=(z,top=z,d=0)=>[
+      [s*.9305,.314,z+d*.45], [s*.959,.556+.039*(z+d),z+d],
+      low(z+d), base(top+d)
+    ];
+    // The original fenders end in a straight edge. Run the lower fold out
+    // precisely on that edge to close the body behind the arch mouldings.
+    function fenderJoin(z) {
+      const row=section(z);
+      const [foot,fold,shoulder]=row;
+      const u=(fold[1]-foot[1])/(shoulder[1]-foot[1]);
+      fold[0]=foot[0]+u*(shoulder[0]-foot[0]);
+      return row;
+    }
+    let prev=fenderJoin(-1.27);
+    for(const [z,top] of [[-1.012,-1.019],[.044,.034],[1.066,1.061]]) {
+      const a=section(z,top,-.0017), b=section(z,top,.0017);
+      steel.strip(white,prev,a);
+      steel.strip(0x949697,a,b);
+      prev=b;
+    }
+    const rear=section(1.085);
+    steel.strip(white,prev,rear);
+    steel.strip(white,rear.slice(0,3),fenderJoin(1.22));
+    steel.face(white,low(-2.25),low(-1.27),base(-1.27),base(-2.25));
+
     const stations=[-2.25,-1.912,-1.018,-.29,.032,1.085];
     for(let i=1;i<stations.length;i++) {
       const l=stations[i-1], r=stations[i];
-      steel.face(white,low(l),low(r),base(r),base(l));
       bright.face(alloy,base(l),base(r),base(r,.004,.003),base(l,.004,.003));
       steel.face(white,edge(l),edge(r),edgeIn(r),edgeIn(l));
       steel.face(white,high(l),high(r),edge(r),edge(l));
@@ -134,8 +168,6 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
     pane(.961,1.056,.925,1.012,windows,0x2a3b48);
     pane(1.056,1.085,1.012,1.085,trim,blackout,.004);
     for(const [z,u] of [[-1.019,-.982],[.034,-.006],[1.061,1.017]]) {
-      trim.face(blackout,side(z-.002,belt(z),.006),side(z+.003,belt(z),.006),
-                base(z+.003,.022,.006),base(z-.002,.022,.006));
       trim.face(blackout,base(z-.003,.018,.006),base(z+.003,.018,.006),
                 high(u+.003,-.011,.006),high(u-.003,-.011,.006));
     }
@@ -143,11 +175,6 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
       const button=(d,h)=>base(z+d,v+h,.009);
       trim.face(blackout,button(-.015,0),button(.015,0),button(.015,.05),button(-.015,.05));
       bright.face(0x92979c,button(-.005,.018),button(.005,.018),button(.005,.021),button(-.005,.021));
-    }
-    // The belt crease and upper roof-edge flanges reflect a fine line of sky.
-    for(const [a,b] of [[-2.765,-1.018],[-1.006,.038],[.05,1.061],[1.072,2.755]]) {
-      steel.face(0xe1e2e4,side(a,belt(a)-.006,.002),side(b,belt(b)-.006,.002),
-                 side(b,belt(b)+.003,.001),side(a,belt(a)+.003,.001));
     }
   }
   function roofPanel(a,b,w0,w1,front) {
@@ -251,15 +278,50 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
   inside.box(lining,0,1.748,-.35,.245,.094,.134);
 
   const lamps=batch('Light guides',material('Daylight running lights',.16,.08));
-  // A continuous front sheet turns under the light bar and around both ends.
-  const nose=[[.575,.956,-2.772],[.594,.959,-2.78],[.947,.987,-2.803],
-              [.958,.99,-2.803],[.965,.99,-2.796]];
-  const beam=([y,w,z])=>[[-w,y,z+.018],[-w+.005,y,z+.004],[-w+.014,y,z],
-                         [w-.014,y,z],[w-.005,y,z+.004],[w,y,z+.018]];
-  for(let i=1;i<nose.length;i++)steel.strip(white,beam(nose[i-1]),beam(nose[i]));
+  // The hood, diffuser and folded steel meet along the same two creases.
+  // At the ends, follow the fender cross section all the way to the bumper.
+  function frontRow(x,y,z,endY) {
+    const w=endY>belt(-2.77) ? sideX(-2.77,endY) : .931+.066*(endY-.322)/.719;
+    return [[-w,endY,-2.77],[-x,y,z],[x,y,z],[w,endY,-2.77]];
+  }
+  const frontLenses=[];
+  function guide(top,bottom,radius) {
+    lamps.strip(0xfafcff,top,bottom);
+    const path=top.map(([x,y,z],i)=>[x,(y+bottom[i][1])/2,z-.003]);
+    frontLenses.push({path,radius});
+  }
+  const hood=frontRow(.65,1.058-.26*.1/.85,-2.87,peak(-2.77));
+  steel.face(white,[-.915,1.318,-1.92],[.915,1.318,-1.92],...hood.slice().reverse());
+  const diffuser=frontRow(.65,1.025,-2.871,1.055);
+  const shoulder=frontRow(.65,1.014,-2.871,belt(-2.77));
+  const lower=frontRow(.65,.984,-2.871,.999);
+  const reveal=frontRow(.65,.974,-2.87,.989);
+  const lip=frontRow(.683,.653,-2.852,.653);
+  const recess=frontRow(.683,.65,-2.835,.65);
+  steel.strip(0xe9ebec,hood,diffuser);
+  lamps.strip(0xdde2e5,diffuser,shoulder);
+  guide(shoulder,lower,.074);
+  trim.strip(blackout,lower,reveal);
+  steel.strip(white,reveal,lip);
+  steel.strip(0xbfc1c3,lip,recess);
+  trim.strip(blackout,recess,frontRow(.683,.587,-2.835,.587));
+
+  // Recess the low beams into the shadow line above the bumper. The outer
+  // position lamps turn with the corners and the projector cells face ahead.
   for(const s of sides) {
-    const fold=([y,w,z])=>[[s*w,y,z+.018],[s*(w+.003),y,-2.768]];
-    for(let i=1;i<nose.length;i++)steel.strip(0xd1d4d6,fold(nose[i-1]),fold(nose[i]));
+    const light=(x,y,inset=0)=>[s*x,y,-2.839+.233*Math.max(0,x-.683)+inset];
+    const row=(a,b,y,d)=>[light(a,y,d),light(b,y,d)];
+    const insert=(part,hex,a,b,h,d)=>part.strip(hex,row(a,b,.62+h,d),row(a,b,.62-h,d));
+    insert(mould,0x44484b,.406,.672,.023,0);
+    insert(trim,0x15181c,.409,.669,.020,-.001);
+    for(let i=0;i<9;i++) {
+      const x=.416+i*.028;
+      insert(bright,0x68747b,x,x+.021,.009,-.002);
+      insert(lamps,0x585e63,x+.005,x+.016,.004,-.003);
+    }
+    insert(mould,0x383b3e,.683,.941,.02,0);
+    insert(trim,blackout,.686,.938,.017,-.001);
+    guide(row(.691,.93,.63,-.002),row(.691,.93,.61,-.002),.042);
   }
   // Form the flares from bent sections with separate returns, shadow gaps
   // and a narrow chamfer on each side of the broad graphite face.
@@ -322,39 +384,10 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
     mould.face(0x4a4f56,peakA,peakB,noseB,noseA);
     mould.face(0x333941,noseA,peakA,p(1.227,1.265,-.942),p(1.193,1.263,-1.141));
     trim.face(rubber,noseA,noseB,p(1.046,1.253,-1.123),p(1.187,1.254,-1.137));
-    // Projector bezels, enclosed on all sides to meet the sloped fascia.
-    const head=(x,h,z)=>p(x,h,-2.812+.029*(x-.6)+.18*(h-.65)+z);
-    const frame=(dx,dy,dz)=>[head(.562+dx,.574+dy,dz),head(.941-dx,.574+dy,dz),
-       head(.934-dx,.656-dy,dz),head(.59+dx,.656-dy,dz)];
-    trim.strip(rubber,frame(0,0,.042),frame(0,0,-.006),true);
-    mould.strip(0x272f39,frame(0,0,-.006),frame(.008,.006,-.008),true);
-    trim.strip(blackout,frame(.008,.006,-.008),frame(.014,.01,.001),true);
-    trim.face(blackout,...frame(.014,.01,.001));
-    for(let i=0;i<3;i++) {
-      const X=.613+.099*i;
-      const lens=(u,h,o)=>head(X+u,.616+h,o);
-      mould.face(0x343b41,lens(-.004,-.025,0),lens(.086,-.025,0),lens(.086,.025,0),lens(-.004,.025,0));
-      bright.face(0xa2b7cc,lens(0,-.02,-.002),lens(.082,-.02,-.002),lens(.082,.02,-.002),lens(0,.02,-.002));
-      lamps.face(0xbfdafa,lens(.004,-.012,-.004),lens(.078,-.012,-.004),
-                 lens(.078,.012,-.004),lens(.004,.012,-.004));
-      for(let k=1;k<7;k++) {
-        const u=k*.011;
-        bright.face(0x9daab4,lens(u,-.012,-.005),lens(u+.001,-.012,-.005),
-                    lens(u+.001,.012,-.005),lens(u,.012,-.005));
-      }
-    }
-    // Vertical return of the headlamp under the outer black cap.
-    trim.box(0x14171a,.983*s,1.006,-2.799,.031,.086,.022);
-    lamps.box(0xd6f1ff,.967*s,1.007,-2.815,.031,.037,.009);
     // Small side-facing rear reflector above the bumper.
     trim.box(blackout,.967*s,.611,2.613,.014,.05,.159);
     lamps.box(0xe60c19,.977*s,.612,2.613,.01,.021,.121);
-    // Flush rails, sill seals and stainless corner returns.
-    for(const d of [-1.012,.044,1.066]) {
-      const y=belt(d);
-      trim.face(blackout,p(1.004,y-.008,d-.003),p(1.004,y-.008,d+.003),
-                p(.993,y+.037,d+.003),p(.993,y+.037,d-.003));
-    }
+    // Sill seal.
     trim.face(blackout,p(.958,.403,-1.153),p(.958,.403,1.109),
               p(.958,.414,1.109),p(.958,.414,-1.153));
     mould.face(0x282d31,p(.953,.4,-1.175),p(.953,.4,1.15),
@@ -364,14 +397,6 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
     trim.box(0x090b10,s*1.098,.8,-1.364,.008,.023,.044);
     bright.box(0x283746,s*1.103,.8,-1.359,.003,.012,.011);
   }
-  // Continuous lens with a white core, tinted shoulders and black weather seal.
-  const bar=(y,h,z,part,hex,w=.963)=>part.face(hex,[-w,y,z],[w,y,z],[w,y+h,z],[-w,y+h,z]);
-  bar(.965,.083,-2.81,trim,0x111517,.983);
-  bar(.98,.053,-2.813,bright,0x839ba9);
-  bar(.986,.041,-2.817,lamps,0xb4dbff,.97);
-  bar(.993,.029,-2.819,lamps,0xf3fbff,.97);
-  steel.strip(0xf2f3f5,[[-.991,1.051,-2.794],[.991,1.051,-2.794]],
-                       [[-.983,1.047,-2.811],[.983,1.047,-2.811]]);
   // Closely spaced dark fins and a small front camera in the air intake.
   for(let k=-22;k<=22;k++) {
     trim.box(0x1d2228,k*.021,.434,-2.907,.003,.166,.01);
@@ -399,5 +424,5 @@ globalThis.buildRangeTruck = function buildRangeTruck(T,live=false) {
     paint.metalness=black?.18:.89;
   }
   setFinish(false);
-  return {car,covers,paint,glass:windows.mat,light:lamps.mat,clearance,setFinish};
+  return {car,covers,paint,glass:windows.mat,light:lamps.mat,frontLenses,clearance,setFinish};
 };

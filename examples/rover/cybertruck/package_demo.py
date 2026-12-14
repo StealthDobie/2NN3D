@@ -65,7 +65,7 @@ def package(generator, orbit, three, build, studio=False):
         (dest / "Studio").mkdir(exist_ok=True)
         for model, view in (("Cybertruck", "hero"), ("Cybertruck-Satin", "hero"),
                             ("Cybertruck-Satin", "side"), ("Cybertruck", "wheel"),
-                            ("Cybertruck", "rear")):
+                            ("Cybertruck", "rear"), ("Cybertruck", "front")):
             stem = "Studio/" + model + "-" + view
             command = ["blender", "--background", "--factory-startup", "--python-exit-code", "1",
                        "--python", HERE / "studio.py", "--", dest / (model + ".glb"),

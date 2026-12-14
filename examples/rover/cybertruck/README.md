@@ -55,12 +55,12 @@ geometry on the original four pivots, so wheel travel is shared.
 ### Studio scenes
 
 Append `--studio` to the packaging command to render the exported models in
-Blender 5.2 and include two packed scenes and five PNGs in the ZIP. The
+Blender 5.2 and include two packed scenes and six PNGs in the ZIP. The
 studio uses Cycles, softboxes and a curved backdrop. Blender uses optical
 transmission for the panes and emission for the lamp guides. The interactive
 demo uses the current landscape for its reflections and lights.
 
-To render one view, choose `hero`, `side`, `rear` or `wheel`. The last two
+To render one view, choose `hero`, `front`, `side`, `rear` or `wheel`. The last two
 numbers are image width in pixels and the sample count.
 
 ```sh

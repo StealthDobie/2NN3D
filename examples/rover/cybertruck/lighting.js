@@ -11,7 +11,7 @@ globalThis.rangeLighting = function rangeLighting(T,scene,renderer,model) {
   const eye=new T.CubeCamera(.25,20000,buffer);
   const dome=scene.children.find(o=>o.renderOrder===999&&o.material?.isShaderMaterial);
   const anchor=new T.Vector3(), saved=new T.Vector3();
-  const signals=rangeLenses(T,car,model.clearance);
+  const signals=rangeLenses(T,model);
   // The contact shadow is evaluated on the terrain itself, with no floating decal.
   const ground=scene.children.find(o=>o.name==='Range terrain 1 m')?.material;
   if(ground?.isShaderMaterial) {
@@ -114,10 +114,10 @@ globalThis.rangeLighting = function rangeLighting(T,scene,renderer,model) {
     float shade=(1.-smoothstep(.001,.082,arch))*flank;
     vec2 mirror=(door-vec2(-1.05,1.193))*vec2(5.8,9.);
     shade+=.54*flank*exp(-dot(mirror,mirror));
-    float seam=min(abs(door.x+1.022),min(abs(door.x-.059),abs(door.x-1.044)));
-    shade+=.22*(1.-smoothstep(.0,.031,seam))*flank;
     float edgeShade=1.-.28*min(1.,shade);
     outgoingLight=mix(stainless,satin,blackWrap)*floorAO*edgeShade;
+    // Keep the narrow panel cuts visible in reflections on both finishes.
+    outgoingLight*=mix(.48,1.,smoothstep(.32,.67,vColor.r));
     vec3 hot=max(outgoingLight-.77,0.);
     outgoingLight+=hot/(1.+hot*4.3)-hot;
   `;
@@ -158,26 +158,31 @@ globalThis.rangeLighting = function rangeLighting(T,scene,renderer,model) {
 
 // Narrow bloom follows each lens on the truck. Depth testing keeps the glow
 // behind occluders and the direction test prevents it shining through the cab.
-function rangeLenses(T,car,clearance) {
+function rangeLenses(T,{car,clearance,frontLenses}) {
   const brake={value:0};
   const positions=[], colors=[], fields=[], indices=[];
-  function lens(x,y,z,half,depth,hex,axis,rear=0) {
+  function lens(path,depth,hex,axis=0,rear=0) {
     const color=new T.Color(hex);
-    const i=positions.length/3;
-    for(const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
-      const w=u*(half+depth);
-      positions.push(x+(axis===0?0:w),y+v*depth,z+(axis===0?w:0));
-      colors.push(color.r,color.g,color.b);
-      fields.push(w/depth,v,half/depth,rear);
+    const start=path[0][axis], end=path[path.length-1][axis];
+    const center=(start+end)/2, half=Math.abs(end-start)/2;
+    for(let j=0;j<path.length;j++) {
+      const p=path[j].slice();
+      // Only extend the ends. The other vertices lie on the lens creases.
+      if(j===0 || j===path.length-1) p[axis]+=Math.sign(p[axis]-center)*depth;
+      const i=positions.length/3;
+      for(const v of [-1,1]) {
+        positions.push(p[0],p[1]+v*depth,p[2]);
+        colors.push(color.r,color.g,color.b);
+        fields.push((p[axis]-center)/depth,v,half/depth,rear);
+      }
+      if(j) indices.push(i-2,i-1,i,i,i-1,i+1);
     }
-    indices.push(i,i+1,i+2,i,i+2,i+3);
   }
-  lens(0,1.007,-2.823,.96,.13,0xc0e7ff,2);
-  lens(0,1.257,2.84,.965,.11,0xff1612,2,1);
+  for(const {path,radius} of frontLenses) lens(path,radius,0xf5f8fc);
+  lens([[-.965,1.257,2.84],[.965,1.257,2.84]],.11,0xff1612,0,1);
   for (const s of [-1,1]) {
-    lens(s*.75,.616,-2.834,.138,.08,0xc4e2ff,2);
-    lens(s*1.096,.683,-2.292,.038,.079,0xff8a05,0);
-    lens(s*.988,.612,2.613,.055,.074,0xff0b05,0,1);
+    lens([[s*1.096,.683,-2.33],[s*1.096,.683,-2.254]],.079,0xff8a05,2);
+    lens([[s*.988,.612,2.558],[s*.988,.612,2.668]],.074,0xff0b05,2,1);
   }
   const g=new T.BufferGeometry();
   g.setAttribute('position',new T.Float32BufferAttribute(positions,3));
@@ -195,7 +200,7 @@ function rangeLenses(T,car,clearance) {
       varying float facing;
       void main(){
         vec4 mv=modelViewMatrix*vec4(position,1.);
-        vec3 dir=abs(position.z)>2.8 ? vec3(0.,0.,sign(position.z)) : vec3(sign(position.x),0.,0.);
+        vec3 dir=abs(position.z)>2.75 ? vec3(0.,0.,sign(position.z)) : vec3(sign(position.x),0.,0.);
         facing=smoothstep(0.,.48,dot(normalMatrix*dir,normalize(-mv.xyz)));
         rgb=tint; band=field; gl_Position=projectionMatrix*mv;
       }`,
