@@ -54,15 +54,18 @@ typedef struct {
  * unchanged. */
 quality_status_t quality_init(quality_t *quality, quality_cfg_t cfg);
 
-/* Forget timing evidence across a pause or discontinuity. Keep the current tier and budget. */
+/* Forget timing evidence across a pause or discontinuity. Keep the current tier and budget.
+ * This void API requires an initialized policy and asserts on NULL in debug builds. */
 void quality_interrupt(quality_t *quality);
 
 /* Supply a completed workload sample in nanoseconds. Zero is ignored.
  * Sustained overload in a bounded window reduces quality.
- * Restoration takes longer and requires spare time. Returns the level for the next frame. */
+ * Restoration takes longer and requires spare time. Returns the level for the next frame.
+ * The level has no error value. Pass an initialized policy. Debug builds assert on NULL. */
 quality_level_t quality_sample(quality_t *quality, uint64_t elapsed_ns);
 
-/* Observe cadence separately from scene work. A cached GPU value never counts as new work. */
+/* Observe cadence separately from scene work. A cached GPU value never counts as new work.
+ * The level has no error value. Pass an initialized policy. Debug builds assert on NULL. */
 quality_level_t quality_sample_frame(quality_t *quality, quality_frame_t frame);
 
 #endif /* NN_QUALITY_H */

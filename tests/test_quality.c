@@ -19,6 +19,8 @@ enum {
     TEST_WORK_WINDOW = 32,
     TEST_RECOVERY_FRAMES = 120,
     TEST_INVALID_PERCENT = 101,
+    TEST_120_HZ_NS = 8333333,
+    TEST_RECOVERY_FLOOR_NS = TEST_120_HZ_NS * 3 / 4,
     TEST_GAP_LEAD_FRAMES = 10
 };
 
@@ -48,6 +50,18 @@ static void test_quality_budget(void);
 
 /* Respect the caller's fixed tier, overload and recovery tuning. */
 static void test_quality_config(void);
+
+/* Accept the inclusive upper bound for all three shares. */
+static void test_quality_full_shares(void);
+
+/* Preserve the last whole nanosecond below a fractional recovery threshold. */
+static void test_quality_fractional_budget(void);
+
+/* Distinguish work exactly at budget from overload on a long frame. */
+static void test_quality_gap_work(void);
+
+/* Keep missing cadence or pending GPU time out of the corresponding window. */
+static void test_quality_missing_evidence(void);
 
 /* Ignore cached GPU times, but still recognize measurable CPU overload. */
 static void test_quality_gpu(void);
@@ -83,6 +97,10 @@ void test_quality_run(void)
 {
     test_quality_budget();
     test_quality_config();
+    test_quality_full_shares();
+    test_quality_fractional_budget();
+    test_quality_gap_work();
+    test_quality_missing_evidence();
     test_quality_gpu();
     test_quality_cadence_thresholds();
     test_quality_cadence_settle();
@@ -185,6 +203,69 @@ static void test_quality_config(void)
     test_quality_feed_frame(&quality, TEST_CADENCE_WINDOW / 2, frame);
     test_check(quality.budget_ns == TEST_FALLBACK_NS && quality.level == QUALITY_HIGH,
                "game can configure fallback after half the cadence window misses");
+}
+
+static void test_quality_full_shares(void)
+{
+    quality_t quality = {0};
+    quality_cfg_t cfg = test_fallback_budget;
+    cfg.overload_percent = 100;
+    cfg.recovery_percent = 100;
+    cfg.cadence_miss_percent = 100;
+    test_check(quality_init(&quality, cfg) == QUALITY_OK, "allow 100 percent for each share");
+}
+
+static void test_quality_fractional_budget(void)
+{
+    quality_t quality = {0};
+    quality_cfg_t cfg = test_fixed_budget;
+    cfg.budget_ns = TEST_120_HZ_NS;
+    if (!test_quality_init(&quality, cfg))
+        return;
+    test_quality_feed(&quality, TEST_WORK_WINDOW, TEST_SLOW_NS);
+    test_quality_feed(&quality, TEST_SETTLE_FRAMES, TEST_SLOW_NS);
+    test_quality_feed(&quality, TEST_RECOVERY_FRAMES - 1, TEST_RECOVERY_FLOOR_NS);
+    test_check(quality.level == QUALITY_BALANCED, "wait for the last 120 Hz recovery sample");
+    test_check(quality_sample(&quality, TEST_RECOVERY_FLOOR_NS) == QUALITY_HIGH,
+               "round a fractional recovery threshold up to the next nanosecond");
+}
+
+static void test_quality_gap_work(void)
+{
+    quality_t quality = {0};
+    if (!test_quality_init(&quality, test_fallback_budget))
+        return;
+    quality_frame_t frame = {.cadence_ns = TEST_GAP_NS, .cpu_ns = TEST_FALLBACK_NS};
+    quality_sample(&quality, TEST_SLOW_NS);
+    quality_sample_frame(&quality, frame);
+    test_check(!quality.work_count && !quality.cadence_count,
+               "work at the fallback budget still allows a gap to clear history");
+    frame.cpu_ns++;
+    quality_sample_frame(&quality, frame);
+    test_check(quality.work_count == 1 && quality.cadence_misses == 1,
+               "one more nanosecond of work explains the long frame");
+}
+
+static void test_quality_missing_evidence(void)
+{
+    quality_t quality = {0};
+    if (!test_quality_init(&quality, test_fallback_budget))
+        return;
+    quality_frame_t frame = {.cpu_ns = TEST_SLOW_NS, .gpu_supported = true};
+    test_quality_feed_frame(&quality, TEST_WORK_WINDOW, frame);
+    test_check(quality.cadence_count == 0 && quality.work_count == TEST_WORK_WINDOW,
+               "zero cadence only contributes work");
+
+    frame.cadence_ns = TEST_TARGET_NS;
+    frame.cpu_ns = TEST_TARGET_NS;
+    test_quality_feed_frame(&quality, TEST_CADENCE_WINDOW, frame);
+    test_check(quality.cadence_ready && quality.level == QUALITY_HIGH,
+               "a window ending without a fresh sample cannot act on old overload");
+    test_check(quality_sample_frame(&quality, frame) == QUALITY_HIGH,
+               "a pending query at the CPU budget is still missing work");
+    frame.gpu_fresh = true;
+    test_check(quality_sample_frame(&quality, frame) == QUALITY_BALANCED,
+               "the first fresh sample acts on preserved overload evidence");
 }
 
 static void test_quality_gpu(void)

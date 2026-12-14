@@ -1,5 +1,12 @@
 # Engine tests
 
+The headless quality tests feed synthetic work and cadence samples to the controller.
+Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
+owns an SDL window and GL context, and only a native swap without vsync uses the period.
+On a display that refuses vsync, compare swap intervals at two requested budgets, then
+pass zero to restore the fallback. With vsync or browser pacing, swap timing cannot
+verify the software limit.
+
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
