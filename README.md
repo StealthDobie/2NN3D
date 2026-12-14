@@ -115,6 +115,9 @@ void game_destroy(game_t *game);            /* release everything */
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
+Games can configure adaptive rendering budgets with [`quality_cfg_t`](include/nn3d/quality.h).
+Each game chooses the effects to limit at each tier.
+
 For a chase camera, set the optional fields of `camera_cfg_t.motion` to lead a moving
 target, smooth its vertical motion or widen the field of view at speed. Call
 `camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
