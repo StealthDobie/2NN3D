@@ -44,6 +44,13 @@ if(EMSCRIPTEN)
     set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_options}")
     target_link_options(rover PRIVATE "--pre-js=${web_options}"
         "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets")
+
+    set(NN3D_ORBIT_ROOT "" CACHE PATH "Local Orbit Rush sources for the Cybertruck demo")
+    if(NN3D_ORBIT_ROOT)
+        set_target_properties(rover PROPERTIES OUTPUT_NAME "rover-classic")
+        add_subdirectory(cybertruck)
+        add_dependencies(rover cybertruck)
+    endif()
 else()
     add_custom_command(TARGET rover POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory

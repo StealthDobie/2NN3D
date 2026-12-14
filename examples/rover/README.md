@@ -1,4 +1,24 @@
-# Rover
+# Cybertruck Demo
+
+Open `cybertruck.html` in a WebGL 2 browser and select **Start driving**.
+Choose Copper Wash, Sage Valley, Sawtooth Pass or Glacier Crown. Drive between the
+six pairs of amber posts in order for a timed run, or leave the trail to test
+suspension travel. The clock starts when the truck moves.
+
+Use **WASD** or the arrow keys. Hold the brake at rest to reverse.
+Press **V** to watch the front left Cyber Wheel, **B** to toggle the covers and
+**T** to show or hide travel at all four wheels. **C** cycles through six views.
+Use **F** for drive modes, **R** to restart and **1–4** to switch ranges.
+Press **H** for controls, **Esc** to pause and **M** for audio.
+
+[Build and test the browser demo and export the models](cybertruck/README.md).
+It uses local Orbit Rush and 420NN3D inputs. The target and folder keep the
+`rover` name so existing build commands and regression tests continue to work.
+
+## Classic engine checks
+
+The native build and the default web build use the original Rover test scene.
+The controls below apply to that scene.
 
 Follow the [build instructions](../../README.md#build-and-test), then launch the game from the repository root.
 
@@ -6,7 +26,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 ./build/examples/rover/rover
 ```
 
-## Controls
+### Controls
 
 | Input | Action |
 | --- | --- |

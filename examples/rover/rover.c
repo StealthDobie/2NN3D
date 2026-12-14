@@ -13,6 +13,8 @@
 #include "nn3d/settings.h"
 #include "rover.h"
 
+#define ROVER_TITLE "nn3d Cybertruck Demo"
+
 enum {
     ROVER_WINDOW_W = 1280,
     ROVER_WINDOW_H = 720,
@@ -950,7 +952,7 @@ static bool rover_is_complete_line(int length, size_t capacity)
 static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse)
 {
     window_cfg_t cfg = {
-        .title = "nn3d rover",
+        .title = ROVER_TITLE,
         .width_px = ROVER_WINDOW_W,
         .height_px = ROVER_WINDOW_H,
         .grab_mouse = grab_mouse
@@ -1328,7 +1330,8 @@ static void rover_retitle(rover_t *rover)
     if (chase == rover->titled_chase && colliders == rover->titled_colliders)
         return;
     bool persistent = rover->settings_path[0] && host_storage_persistent();
-    int32_t bytes = snprintf(title, sizeof(title), "nn3d rover  %s  colliders %s  settings %s",
+    int32_t bytes = snprintf(title, sizeof(title),
+                             ROVER_TITLE "  %s  colliders %s  settings %s",
                              chase ? ROVER_CHASE : ROVER_FREE, colliders ? "on" : "off",
                              persistent ? "persistent" : "session-only");
     if (bytes < 0 || (size_t)bytes >= sizeof(title))
