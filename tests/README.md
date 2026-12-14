@@ -185,6 +185,12 @@ or `.reject.obj` suffix. Normal CTest discovers the file and checks the expected
 Add a future loader with `nn3d_add_fuzzer` in `tests/fuzz/CMakeLists.txt` and give it its own
 corpus. The single CI fuzz step runs each registered target for about 30 seconds.
 
+`smoke_nn3d_fuzz_asset_pack` exercises the path-based loader using temporary local files.
+Its [tracked seed](fuzz/corpus/asset_pack/two-entries.pack) contains `first.bin` and
+`second.bin` with the corresponding ASCII payloads `first` and `second`.
+Recreate it with `write_pack` from [the pack writer](../tools/asset_pack.py). The
+loader's index and read checks also run in the ordinary core suite.
+
 ## glTF scene checks
 
 The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,

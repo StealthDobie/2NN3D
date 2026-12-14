@@ -374,6 +374,18 @@ defaults to lean. Full still uses its own trim threshold but starts at trim (`ca
 Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
 then check actual transfer bytes with the same server compression and cache disabled.
 
+## Terrain pack
+
+Rover reads the terrain colour from [`assets/textures/terrain.pack`](assets/textures/terrain.pack)
+when it loads its scene. The default web build includes the shard in `rover.data`.
+
+For a separate terrain request, run `emcmake cmake -S . -B build-split -DCMAKE_BUILD_TYPE=Release
+-DNN3D_ROVER_SPLIT_ASSETS=ON` and `cmake --build build-split --target rover`. Serve the output
+with its `assets/textures/terrain.pack` file. The browser fetches the shard and stages it
+in the virtual filesystem during Emscripten's `preRun` before Rover starts. The
+[platform guide](../../src/platform/README.md#shipped-asset-packs) describes both
+packaging modes.
+
 ## Grayscale rendering
 
 Run `rover --grayscale` to render the world in grayscale before drawing the HUD. Use `rover.html?grayscale=1` for the same effect in a browser.
