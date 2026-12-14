@@ -835,8 +835,11 @@ static demo_status_t demo_load_terrain_color(const demo_t *demo, texture_t *text
     if (demo_path(demo, path, "textures/terrain.pack") != DEMO_OK)
         return DEMO_ERR_IO;
     asset_pack_t *pack = NULL;
-    if (asset_pack_create(&pack, path) != ASSET_PACK_OK)
+    asset_pack_error_t error = {0};
+    if (asset_pack_create_detailed(&pack, &error, path) != ASSET_PACK_OK) {
+        fprintf(stderr, "%s: pack record %zu, %s\n", path, error.record, error.field);
         return DEMO_ERR_IO;
+    }
     const char *key = "terrain_color.png";
     size_t size = 0;
     asset_pack_status_t found = asset_pack_size(pack, &size, key);
