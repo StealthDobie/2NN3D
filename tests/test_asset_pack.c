@@ -114,6 +114,9 @@ static void test_pack_limits(const char *path);
 /* Exercise a required scratch path after its fixture has been removed. */
 static void test_pack_missing(const char *path);
 
+/* Match a reported record against a required field name. */
+static bool test_pack_is_error(asset_pack_error_t error, size_t record, const char *field);
+
 /* Verify that the fixtures reject each invalid pack with its expected status. */
 static void test_pack_rejects(const char *path);
 
@@ -224,10 +227,22 @@ static void test_pack_limits(const char *path)
 
 static void test_pack_missing(const char *path)
 {
+    assert(path);
     asset_pack_t *pack = NULL;
-    test_check(asset_pack_create(&pack, path) == ASSET_PACK_ERR_IO && !pack,
-               "missing file is an I/O error");
-    test_check(asset_pack_create(NULL, path) == ASSET_PACK_ERR_ARG, "reject null pack output");
+    asset_pack_error_t error = {.record = 1};
+    asset_pack_status_t status = asset_pack_create_detailed(&pack, &error, path);
+    test_check(status == ASSET_PACK_ERR_IO && !pack && test_pack_is_error(error, 0, "file"),
+               "identify a missing file before reading the index");
+    error = (asset_pack_error_t){.record = 1};
+    status = asset_pack_create_detailed(NULL, &error, path);
+    test_check(status == ASSET_PACK_ERR_ARG && test_pack_is_error(error, 0, "out"),
+               "reject null pack output");
+}
+
+static bool test_pack_is_error(asset_pack_error_t error, size_t record, const char *field)
+{
+    assert(field);
+    return error.record == record && error.field && strcmp(error.field, field) == 0;
 }
 
 static void test_pack_rejects(const char *path)
@@ -253,19 +268,22 @@ static void test_pack_rejection(const char *path, const test_pack_case_t *reject
     asset_pack_t *pack = NULL;
     asset_pack_error_t error = {0};
     asset_pack_status_t status = asset_pack_create_detailed(&pack, &error, path);
-    test_check(status == rejected->expected && !pack && error.record == rejected->record &&
-               error.field && strcmp(error.field, rejected->field) == 0, rejected->name);
+    test_check(status == rejected->expected && !pack &&
+               test_pack_is_error(error, rejected->record, rejected->field), rejected->name);
     asset_pack_destroy(pack);
 }
 
 static void test_pack_create_reject(asset_pack_t *pack)
 {
-    asset_pack_t *failed = pack;
-    test_check(asset_pack_create(&failed, NULL) == ASSET_PACK_ERR_ARG && !failed,
-               "clear output after rejecting a null path");
-    failed = pack;
-    test_check(asset_pack_create(&failed, "") == ASSET_PACK_ERR_ARG && failed == NULL,
-               "clear output after rejecting an empty path");
+    assert(pack);
+    const char *paths[] = {NULL, ""};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        asset_pack_t *failed = pack;
+        asset_pack_error_t error = {.record = 1};
+        asset_pack_status_t status = asset_pack_create_detailed(&failed, &error, paths[i]);
+        test_check(status == ASSET_PACK_ERR_ARG && !failed && test_pack_is_error(error, 0, "path"),
+                   paths[i] ? "report an empty path" : "report a null path");
+    }
 }
 
 static void test_pack_sizes(const asset_pack_t *pack)

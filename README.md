@@ -66,7 +66,7 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [JSON worlds](#json-worlds), [asset packs](#loading-an-asset-pack), packet handling, replication and prediction. |
+| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), packet handling, replication and prediction. |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
@@ -207,13 +207,6 @@ and displacement, accounting for nonuniform scale and shear.
 
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.
-
-## JSON worlds
-
-A game can describe a static world in JSON with a model key and a transform for each
-placement. The game reads the records, resolves each key to a local asset and
-[places the glTF scene](#loading-a-gltf-scene). Several placements can reuse one
-uploaded model. Keep gameplay data such as spawn points in the game.
 
 ## Loading an asset pack
 
