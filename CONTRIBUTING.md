@@ -2,6 +2,17 @@
 
 For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 
+## How games are built
+
+An nn3d game combines C code with text data. There is no scene editor. For example,
+[Rover's course file](examples/rover/assets/course.txt) describes the player, props
+and controls. Its [loader](examples/rover/course.c) turns those records into
+configuration structs that the game passes to the engine.
+
+The whole workflow runs from the command line, from generating assets and building
+the game to replaying inputs and checking the results. This makes it easy to review
+a course change in a diff and reproduce the same run on another machine.
+
 ## Contribution requirements
 
 - Use the [write-legible-c skill] for all C code, including headers and tests.

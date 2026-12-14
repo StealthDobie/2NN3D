@@ -25,6 +25,9 @@ A change is done when the build is warning-free and `ctest` passes. Release buil
 
 ## Workflow
 
+See [how games are built](CONTRIBUTING.md#how-games-are-built) for the role of game code,
+text data and command-line tools.
+
 All work goes through GitHub. Planned work is a GitHub issue, so find or open one (`gh issue list`) before starting rather than keeping a roadmap or to-do list in a file. A change lands as a pull request that references its issue (`Closes #N`), and `.github/workflows/ci.yml` runs on it.
 
 Keep READMEs focused on supported features and how to use them. Put plans, work in progress,
