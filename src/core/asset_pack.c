@@ -31,24 +31,33 @@ struct asset_pack {
     pack_entry_t entries[ASSET_PACK_MAX_ENTRIES];
 };
 
+/* The next payload must start at offset and fit in file_size. */
+typedef struct {
+    uint32_t offset;
+    uint32_t file_size;
+} pack_extent_t;
+
 static const char PACK_MAGIC[] = "NN3DPK01";
 
-/* Read a contiguous index. Return ERR_IO on I/O failure, ERR_LIMIT above a
+/* Read a contiguous index into a live pack, updating the required diagnostic.
+ * Return ERR_IO on I/O failure, ERR_LIMIT above a
  * format limit or for zero entries/payloads, and ERR_FORMAT for malformed data. */
-static asset_pack_status_t pack_index(asset_pack_t *pack);
+static asset_pack_status_t pack_index(asset_pack_t *pack, asset_pack_error_t *error);
 
 /* Report the file size with the cursor left at the beginning. Return ERR_IO
  * for a failed seek or size query, or ERR_LIMIT above the file size limit. */
 static asset_pack_status_t pack_file_size(FILE *file, uint32_t *file_size);
 
-/* Read the entry count. Return ERR_IO on read failure, ERR_FORMAT for missing
+/* Read the entry count into a live pack, updating the required diagnostic.
+ * Return ERR_IO on read failure, ERR_FORMAT for missing
  * or unknown magic, and ERR_LIMIT if the count is outside the supported range. */
-static asset_pack_status_t pack_header(asset_pack_t *pack);
+static asset_pack_status_t pack_header(asset_pack_t *pack, asset_pack_error_t *error);
 
-/* Read one index record. Return ERR_IO on read failure, ERR_LIMIT for an
+/* Read one index record into a live pack, updating the required diagnostic.
+ * Return ERR_IO on read failure, ERR_LIMIT for an
  * unsupported entry size, or ERR_FORMAT for invalid ordering, key, or extent. */
-static asset_pack_status_t pack_record(asset_pack_t *pack, size_t index,
-                                       uint32_t offset, uint32_t file_size);
+static asset_pack_status_t pack_record(asset_pack_t *pack, asset_pack_error_t *error,
+                                       size_t index, pack_extent_t extent);
 
 /* Read an index field exactly. Return ERR_IO on I/O error or ERR_FORMAT on EOF. */
 static asset_pack_status_t pack_read_exact(FILE *file, void *out, size_t size);
@@ -64,25 +73,39 @@ static const pack_entry_t *pack_find(const asset_pack_t *pack, const char *key);
 
 asset_pack_status_t asset_pack_create(asset_pack_t **out, const char *path)
 {
+    return asset_pack_create_detailed(out, NULL, path);
+}
+
+asset_pack_status_t asset_pack_create_detailed(asset_pack_t **out, asset_pack_error_t *error,
+                                              const char *path)
+{
+    asset_pack_error_t ignored = {0};
+    if (error == NULL)
+        error = &ignored;
+    *error = (asset_pack_error_t){.field = "out"};
     if (out == NULL)
         return ASSET_PACK_ERR_ARG;
     *out = NULL;
+    error->field = "path";
     if (path == NULL || path[0] == '\0')
         return ASSET_PACK_ERR_ARG;
+    error->field = "allocation";
     asset_pack_t *pack = calloc(1, sizeof(*pack));
     if (pack == NULL)
         return ASSET_PACK_ERR_ALLOC;
+    error->field = "file";
     pack->file = fopen(path, "rb");
     if (pack->file == NULL) {
         free(pack);
         return ASSET_PACK_ERR_IO;
     }
-    asset_pack_status_t status = pack_index(pack);
+    asset_pack_status_t status = pack_index(pack, error);
     if (status != ASSET_PACK_OK) {
         asset_pack_destroy(pack);
         return status;
     }
     *out = pack;
+    *error = (asset_pack_error_t){0};
     return ASSET_PACK_OK;
 }
 
@@ -125,26 +148,29 @@ void asset_pack_destroy(asset_pack_t *pack)
     free(pack);
 }
 
-static asset_pack_status_t pack_index(asset_pack_t *pack)
+static asset_pack_status_t pack_index(asset_pack_t *pack, asset_pack_error_t *error)
 {
-    assert(pack && pack->file);
-    uint32_t file_size = 0;
-    asset_pack_status_t status = pack_file_size(pack->file, &file_size);
+    assert(pack && pack->file && error);
+    pack_extent_t extent = {0};
+    error->field = "file size";
+    asset_pack_status_t status = pack_file_size(pack->file, &extent.file_size);
     if (status != ASSET_PACK_OK)
         return status;
-    status = pack_header(pack);
+    status = pack_header(pack, error);
     if (status != ASSET_PACK_OK)
         return status;
-    uint32_t offset = PACK_HEADER_BYTES + (uint32_t)pack->count * PACK_RECORD_BYTES;
-    if (offset > file_size)
+    extent.offset = PACK_HEADER_BYTES + (uint32_t)pack->count * PACK_RECORD_BYTES;
+    error->field = "index";
+    if (extent.offset > extent.file_size)
         return ASSET_PACK_ERR_FORMAT;
     for (size_t index = 0; index < pack->count; index++) {
-        status = pack_record(pack, index, offset, file_size);
+        status = pack_record(pack, error, index, extent);
         if (status != ASSET_PACK_OK)
             return status;
-        offset += pack->entries[index].size;
+        extent.offset += pack->entries[index].size;
     }
-    return offset == file_size ? ASSET_PACK_OK : ASSET_PACK_ERR_FORMAT;
+    *error = (asset_pack_error_t){.field = "trailing bytes"};
+    return extent.offset == extent.file_size ? ASSET_PACK_OK : ASSET_PACK_ERR_FORMAT;
 }
 
 static asset_pack_status_t pack_file_size(FILE *file, uint32_t *file_size)
@@ -161,15 +187,18 @@ static asset_pack_status_t pack_file_size(FILE *file, uint32_t *file_size)
     return ASSET_PACK_OK;
 }
 
-static asset_pack_status_t pack_header(asset_pack_t *pack)
+static asset_pack_status_t pack_header(asset_pack_t *pack, asset_pack_error_t *error)
 {
-    assert(pack && pack->file);
+    assert(pack && pack->file && error);
+    error->field = "header";
     uint8_t header[PACK_HEADER_BYTES] = {0};
     asset_pack_status_t status = pack_read_exact(pack->file, header, sizeof(header));
     if (status != ASSET_PACK_OK)
         return status;
+    error->field = "magic";
     if (memcmp(header, PACK_MAGIC, PACK_MAGIC_BYTES) != 0)
         return ASSET_PACK_ERR_FORMAT;
+    error->field = "count";
     uint32_t count = pack_u32(&header[PACK_MAGIC_BYTES]);
     if (count == 0 || count > ASSET_PACK_MAX_ENTRIES)
         return ASSET_PACK_ERR_LIMIT;
@@ -177,15 +206,18 @@ static asset_pack_status_t pack_header(asset_pack_t *pack)
     return ASSET_PACK_OK;
 }
 
-static asset_pack_status_t pack_record(asset_pack_t *pack, size_t index,
-                                       uint32_t offset, uint32_t file_size)
+static asset_pack_status_t pack_record(asset_pack_t *pack, asset_pack_error_t *error,
+                                       size_t index, pack_extent_t extent)
 {
-    assert(pack && pack->file && index < pack->count && offset <= file_size);
+    assert(pack && pack->file && error);
+    assert(index < pack->count && extent.offset <= extent.file_size);
+    *error = (asset_pack_error_t){.record = index + 1, .field = "record"};
     uint8_t record[PACK_RECORD_BYTES] = {0};
     asset_pack_status_t status = pack_read_exact(pack->file, record, sizeof(record));
     if (status != ASSET_PACK_OK)
         return status;
     pack_entry_t *entry = &pack->entries[index];
+    error->field = "key";
     memcpy(entry->key, record, sizeof(entry->key));
     if (!pack_is_key_valid(entry->key))
         return ASSET_PACK_ERR_FORMAT;
@@ -193,10 +225,14 @@ static asset_pack_status_t pack_record(asset_pack_t *pack, size_t index,
         return ASSET_PACK_ERR_FORMAT;
     entry->offset = pack_u32(&record[ASSET_PACK_KEY_BYTES]);
     entry->size = pack_u32(&record[ASSET_PACK_KEY_BYTES + PACK_U32_BYTES]);
+    error->field = "size";
     if (entry->size == 0 || entry->size > ASSET_PACK_MAX_ENTRY_BYTES)
         return ASSET_PACK_ERR_LIMIT;
-    return entry->offset == offset && entry->size <= file_size - offset
-        ? ASSET_PACK_OK : ASSET_PACK_ERR_FORMAT;
+    if (entry->offset != extent.offset) {
+        error->field = "offset";
+        return ASSET_PACK_ERR_FORMAT;
+    }
+    return entry->size <= extent.file_size - extent.offset ? ASSET_PACK_OK : ASSET_PACK_ERR_FORMAT;
 }
 
 static asset_pack_status_t pack_read_exact(FILE *file, void *out, size_t size)

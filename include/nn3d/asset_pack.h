@@ -22,6 +22,13 @@ typedef enum {
 
 typedef struct asset_pack asset_pack_t;
 
+/* One-based index record, or zero for a file-level error. The field is a static
+ * string, or NULL on success. The caller never frees the field. */
+typedef struct {
+    size_t record;
+    const char *field;
+} asset_pack_error_t;
+
 /* Open a local or virtual filesystem shard, keeping only its index in memory.
  * Do not replace or modify the file while it is open. Release with destroy.
  * On failure, a valid *out is NULL. Returns ASSET_PACK_ERR_ARG for invalid
@@ -29,6 +36,11 @@ typedef struct asset_pack asset_pack_t;
  * on file errors, ASSET_PACK_ERR_FORMAT for malformed data or wrong version,
  * or ASSET_PACK_ERR_LIMIT when a file, entry size, or count is out of bounds. */
 asset_pack_status_t asset_pack_create(asset_pack_t **out, const char *path);
+
+/* Same ownership and status codes as asset_pack_create. If error is non-NULL,
+ * report where validation stopped without borrowing the path or the file. */
+asset_pack_status_t asset_pack_create_detailed(asset_pack_t **out, asset_pack_error_t *error,
+                                              const char *path);
 
 /* Return the stored byte size of a named entry. Keys are case-sensitive.
  * A valid output receives zero on failure. Returns ASSET_PACK_ERR_ARG for

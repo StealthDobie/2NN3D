@@ -66,7 +66,7 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, packet handling, replication, and prediction. See also [JSON worlds](https://github.com/StealthDobie/2NN3D/issues/172) and [asset packs](https://github.com/StealthDobie/2NN3D/issues/174). |
+| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [JSON worlds](#json-worlds), [asset packs](#loading-an-asset-pack), packet handling, replication and prediction. |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
@@ -208,6 +208,13 @@ and displacement, accounting for nonuniform scale and shear.
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.
 
+## JSON worlds
+
+A game can describe a static world in JSON with a model key and a transform for each
+placement. The game reads the records, resolves each key to a local asset and
+[places the glTF scene](#loading-a-gltf-scene). Several placements can reuse one
+uploaded model. Keep gameplay data such as spawn points in the game.
+
 ## Loading an asset pack
 
 [asset_pack.h](include/nn3d/asset_pack.h) reads a bounded pack from a native or virtual
@@ -215,6 +222,12 @@ filesystem path. `asset_pack_create` validates the index and keeps the file open
 Use `asset_pack_size` to size a buffer, then `asset_pack_read` to read just the named
 entry. Call `asset_pack_destroy` to close the file. Keep the file unchanged while it
 is open and serialize reads through the same handle.
+
+For loader diagnostics, pass `&pack`, `&error` and the path to
+`asset_pack_create_detailed`. On failure, `asset_pack_error_t` identifies the field
+and the one-based record number. For example, a duplicate second key reports record
+2 and field `key`. Record zero means a file-level problem such as an invalid count.
+Success clears both fields.
 
 With a graphics context current, pass an encoded image to
 [`texture_load_2d_memory`](include/nn3d/texture.h). After the upload returns, the game
