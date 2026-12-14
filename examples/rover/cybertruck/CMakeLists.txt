@@ -18,7 +18,7 @@ add_custom_command(OUTPUT "${page}" "${alias}"
         "${NN3D_ORBIT_ROOT}" "${NN3D_RANGE_PROPS}" "$<TARGET_FILE:cybertruck_core>" "${page}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${page}" "${alias}"
     DEPENDS cybertruck_core bundle.py index.html drive.js terrain.js surface.js cyberwheel.js
-        style.css ${inputs}
+        coachwork.js lighting.js style.css ${inputs}
         "${NN3D_ORBIT_ROOT}/vendor/three.min.js" "${NN3D_ORBIT_ROOT}/vendor/LICENSE-three"
         "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/third_party/cgltf.h"
         "${PROJECT_SOURCE_DIR}/third_party/stb_image.h"

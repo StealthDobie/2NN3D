@@ -9,7 +9,8 @@ Use **WASD** or the arrow keys. Hold the brake at rest to reverse.
 Press **V** to watch the front left Cyber Wheel, **B** to toggle the covers and
 **T** to show or hide travel at all four wheels. **C** cycles through six views.
 Use **F** for drive modes, **R** to restart and **1–4** to switch ranges.
-Press **H** for controls, **Esc** to pause and **M** for audio.
+Press **X** to switch between brushed steel and satin black, **H** for
+controls, **Esc** to pause and **M** for audio.
 
 [Build and test the browser demo and export the models](cybertruck/README.md).
 It uses local Orbit Rush and 420NN3D inputs. The target and folder keep the

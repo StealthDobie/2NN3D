@@ -15,10 +15,8 @@ const held = new Set();
 const keys = ['ArrowUp','ArrowLeft','ArrowDown','ArrowRight','KeyW','KeyA','KeyS','KeyD','Space'];
 
 function truck(scene,physics) {
-  const car = buildCybertruck(0xe1e5e7, true);
-  refineWheels(car, 28);
-  const covers = fitCyberWheels(T,car);
-  finishTrailTruck(car);
+  const model = buildRangeTruck(T,true);
+  const {car,covers} = model;
   applyRangeSurfaces(T,car);
   const root = new T.Group(), fleet = new T.Group();
   root.add(car);
@@ -51,7 +49,7 @@ function truck(scene,physics) {
     }
     root.updateMatrixWorld(true);
   }
-  return {car,root,pose,wheels,covers};
+  return {car,root,pose,wheels,covers,model};
 }
 
 function route(terrain, site) {
@@ -146,6 +144,7 @@ async function start() {
   const driver = new TruckDrive(physics,obstacles(scenery,props));
   const display = truckPresentation(driver);
   const hero = truck(scene,physics);
+  const finish = rangeLighting(T,scene,renderer,hero.model);
   const probe = createPaintProbe(scene,renderer), shadow = createSunShadows(scene,renderer);
   const sound = motorSound();
   const menu = $('menu');
@@ -171,7 +170,8 @@ async function start() {
   });
   function resize() {
     camera.aspect=innerWidth/innerHeight;
-    renderer.setPixelRatio(Math.min(devicePixelRatio,1.75,Math.sqrt(3300000/(innerWidth*innerHeight))));
+    const ratio=running||matchMedia('(pointer:coarse)').matches ? devicePixelRatio : Math.max(devicePixelRatio,1.55);
+    renderer.setPixelRatio(Math.min(ratio,1.85,Math.sqrt(3900000/(innerWidth*innerHeight))));
     renderer.setSize(innerWidth,innerHeight,false);
   }
   function message(text,duration=1.7) {
@@ -202,7 +202,10 @@ async function start() {
     ride=driver.y;
     last=0;
     stamp=seconds;
-    running=go;
+    if (running!==go) {
+      running=go;
+      resize();
+    }
     document.body.classList.toggle('run',go);
     message('');
     best=null;
@@ -229,6 +232,13 @@ async function start() {
     $('covers').textContent=on?'Cyber Wheels':'Exposed rims';
     message($('covers').textContent);
   }
+  function togglePaint() {
+    const button=$('paint');
+    const black=button.ariaPressed!=='true';
+    finish.setBlack(black);
+    button.ariaPressed=String(black);
+    button.querySelector('span').textContent=black?'Satin black':'Steel';
+  }
   function action(e) {
     if (e.repeat || menu.open) return;
     const key=e.code;
@@ -238,6 +248,7 @@ async function start() {
     }
     if (key==='KeyM') return sound.toggle();
     if (key==='KeyB') return toggleCovers();
+    if (key==='KeyX') return togglePaint();
     if (/^Digit[1-4]$/.test(key)) return select(+key.slice(-1)-1,running);
     if (!running && (key==='ArrowLeft'||key==='ArrowRight')) {
       e.preventDefault();
@@ -269,6 +280,7 @@ async function start() {
   $('cam').onclick=()=>viewMode(view+1);
   $('sound').onclick=sound.toggle;
   $('covers').onclick=toggleCovers;
+  $('paint').onclick=togglePaint;
   menu.onclose=clear;
   addEventListener('resize',resize);
   addEventListener('keydown',action);
@@ -345,15 +357,15 @@ async function start() {
     const target=new T.Vector3(d.x,d.y+.93,d.z);
     if (!running || view===3) {
       const wave=reduced || running ? 0 : .14*Math.sin((seconds-stamp)*.24);
-      const angle=d.yaw+orbit+wave;
-      const r=Math.max(8.35,9.7/aspect)*zoom;
-      camera.position.set(d.x+Math.cos(angle+.82)*r,d.y+1.29+r*(.02+tilt),
-                          d.z-Math.sin(angle+.82)*r);
-      camera.fov=running?46:38;
+      const angle=orbit+d.yaw+wave+.775;
+      const r=Math.max(10.2,12.4/aspect)*zoom;
+      camera.position.set(d.x-Math.cos(angle)*r,d.y+1.12+r*(.018+tilt),
+                          d.z-Math.sin(angle)*r);
+      camera.fov=running?36:28.5;
       if (!running) {
         const wide=aspect>1.15;
-        camera.setViewOffset(innerWidth,innerHeight,wide?-innerWidth*.08:0,
-                             innerHeight*(wide?.069:.12),innerWidth,innerHeight);
+        camera.setViewOffset(innerWidth,innerHeight,wide?-innerWidth*.074:0,
+                             innerHeight*(wide?.094:.12),innerWidth,innerHeight);
       }
     } else if (view===5) {
       const distance=Math.max(7,9.6/aspect)*zoom;
@@ -393,6 +405,7 @@ async function start() {
     sky.update(camera,d,dt);
     probe.update(camera,hero.car,dt,false);
     shadow.update(camera,hero.root,dt,false);
+    finish.update(d);
     renderer.render(scene,camera);
   }
   function instruments(d) {
@@ -446,7 +459,7 @@ async function start() {
   resize();
   select(0);
   if (live) window.rangeTest={
-    driver,physics,hero,scene,terrain,courses,select,simulate,display,render,
+    driver,physics,hero,scene,terrain,courses,select,simulate,display,render,finish,camera,
     state:()=>({view,region,ticks,gate,time,running,seconds})
   };
   addEventListener('pagehide',e=>{if(!e.persisted)physics.dispose();});

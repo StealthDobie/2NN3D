@@ -18,6 +18,9 @@ button{cursor:pointer;touch-action:manipulation;border:1px solid #fffa;border-ra
 button:hover,button:focus-visible{background:white;color:#12161d}
 button:focus-visible{outline:3px solid var(--amber);outline-offset:3px}
 #sound[aria-pressed=true]{border-color:var(--amber);color:var(--amber);background:#21180396}
+#paint{display:flex;align-items:center;gap:8px}
+#paint i{display:block;width:15px;height:15px;background:linear-gradient(145deg,#5d626c,#fff 48%,#91969b 90%);border-radius:50%;border:1px solid #fffa}
+#paint[aria-pressed=true] i{background:linear-gradient(145deg,#53555a,#060709 74%)}
 main{left:var(--space);bottom:8vh;max-width:68%;pointer-events:none}
 .kicker,#detail,#launch div,#timer,#tips,#angles,#wheels{font-family:Consolas,'Courier New',monospace;font-variant-numeric:tabular-nums}
 .kicker{gap:10px;font-size:12px;font-weight:bold;letter-spacing:1.8px}
@@ -86,6 +89,8 @@ p{font-size:14px;color:#d2dce2;line-height:1.45}
   #objective,#timer{top:84px}#timer{font-size:17px}#gate{font-size:17px}
 }
 @media(max-aspect-ratio:4/5){
+  #paint span{display:none}
+  .run .brand strong{display:none}
   main{bottom:16vh;max-width:96%}h1{font-size:11vw}
   #launch{left:var(--space);bottom:4vh}#drive{width:100%}
 }

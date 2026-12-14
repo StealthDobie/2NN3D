@@ -72,6 +72,20 @@ async function check() {
     const url=pathToFileURL(path.resolve(process.argv[2])).href;
     await p.goto(url+'#verify');
     await p.waitForFunction(()=>window.rangeTest && !document.body.classList.contains('loading'));
+    const body=await p.evaluate(()=>{
+      const {model}=rangeTest.hero;
+      const parts=['Panoramic glazing','Cabin','Wheel arch mouldings','Light guides'];
+      return [parts.every(name=>model.car.getObjectByName(name)?.isMesh),
+              model.glass.transparent,model.glass.opacity<1,
+              model.paint.normalMap?.isTexture,model.paint.roughnessMap?.isTexture];
+    });
+    assert.ok(body.every(Boolean),'Missing cab, glazing or surface maps');
+    const steel=await p.evaluate(()=>rangeTest.hero.model.paint.color.getHex());
+    await p.click('#paint');
+    const satin=await p.evaluate(()=>rangeTest.hero.model.paint.color.getHex());
+    assert.notEqual(steel,satin);
+    await p.keyboard.press('x');
+    assert.equal(await p.evaluate(()=>rangeTest.hero.model.paint.color.getHex()),steel);
     const results=await p.evaluate(driveCourses);
     console.table(results);
     assert.equal(results.length,4);
@@ -86,6 +100,8 @@ async function check() {
     await p.keyboard.up('w');
     await p.keyboard.press('v');
     await p.waitForFunction(()=>rangeTest.state().view===2);
+    await p.keyboard.press('x');
+    assert.equal(await p.evaluate(()=>rangeTest.hero.model.paint.color.getHex()),satin);
     await p.keyboard.press('b');
     assert.ok(await p.evaluate(()=>rangeTest.hero.covers.every(c=>!c.visible)));
     for(let j=0;j<3;j++) await p.keyboard.press('c');
@@ -106,12 +122,14 @@ async function check() {
     await p.keyboard.up('s');
     await p.keyboard.press('4');
     assert.equal(await p.evaluate(()=>rangeTest.state().region),3);
+    assert.equal(await p.evaluate(()=>rangeTest.hero.model.paint.color.getHex()),satin);
     await p.setViewportSize({width:390,height:844});
     await p.click('#pause');
     await p.click('#choose');
     await p.click('#next');
     await p.click('#drive');
     assert.equal(await p.evaluate(()=>rangeTest.state().region),0);
+    assert.ok(await p.evaluate(()=>document.querySelector('header').scrollWidth<=innerWidth));
     assert.deepEqual(errors,[]);
     console.log('Offline driving, wheel fit, cameras, rim toggle, reset, reverse, mode, pause and range selection passed.');
   } finally {

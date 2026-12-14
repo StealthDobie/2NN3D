@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import './surface.js';
 import './cyberwheel.js';
+import './coachwork.js';
 
 const [orbit,three,out] = process.argv.slice(2);
 const moduleAt = name => import(pathToFileURL(path.resolve(three,name)).href);
@@ -27,9 +28,7 @@ globalThis.FileReader = class {
 for (const file of ['expeditionTruck','truckBodyDetail','truckWheels','truckFinish','wheelFinish']) {
   await import(pathToFileURL(path.resolve(orbit,file+'.js')).href);
 }
-const truck = buildCybertruck(0xe1e5e7,true);
-refineWheels(truck,28);
-fitCyberWheels(THREE,truck);
+const {car:truck,setFinish} = buildRangeTruck(THREE);
 const hubs = truck.userData.wheels;
 if (hubs.length!==4) throw Error('Expected four wheel pivots');
 truck.traverse(obj=>{
@@ -49,7 +48,8 @@ async function exportPair(dir) {
   const wheel=hubs.find(h=>h.position.x>0 && h.position.z<0).clone();
   wheel.position.set(0,0,0);
   await fs.mkdir(dir,{recursive:true});
-  for (const [file,object] of [['Cybertruck',truck],['CyberWheel',wheel]]) {
+  for (const [file,object] of [['Cybertruck',truck],['CyberWheel',wheel],['Cybertruck-Satin',truck]]) {
+    setFinish(file==='Cybertruck-Satin');
     object.userData.itemId=file.toLowerCase();
     const data=await new GLTFExporter().parseAsync(object,{binary:true,trs:true});
     const dest=path.join(dir,file+'.glb');

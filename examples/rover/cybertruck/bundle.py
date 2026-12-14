@@ -42,7 +42,7 @@ def bundle(orbit, props, engine, page):
     code = "".join(script((orbit / name).read_text(encoding="utf8")) for name in FILES)
     code += script(engine.read_text(encoding="utf8"))
     code += script("const trailAssets = " + json.dumps(assets) + ";")
-    for name in ("terrain.js", "surface.js", "cyberwheel.js", "drive.js"):
+    for name in ("terrain.js", "surface.js", "cyberwheel.js", "coachwork.js", "lighting.js", "drive.js"):
         code += script((HERE / name).read_text(encoding="utf8"))
     license_text = notices(orbit)
     style = (HERE / "style.css").read_text(encoding="utf8")

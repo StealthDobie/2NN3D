@@ -9,6 +9,7 @@ WASD or arrows    Steer, accelerate and brake. Hold brake at rest to reverse.
 Space             Handbrake
 V                 Watch the front left wheel or return to chase view
 B                 Switch between Cyber Wheels and the exposed rims
+X                 Switch between brushed steel and satin black
 C                 Cycle views, including the rear axle and side profile
 Drag / scroll     Orbit / zoom
 T                 Toggle wheel travel in millimetres, pitch and roll
@@ -18,12 +19,17 @@ R                 Restart this range
 Esc or H          Pause, controls, range selection and wheel style
 M                 Sound on or off
 
-Cybertruck.glb contains four named wheel pivots. CyberWheel.glb is the
-standalone front right assembly centered at its axle. The PBR models
-include brushed steel or rubber surface maps. Files marked -2NN3D use
-the engine's palette textures. Runtime suspension, steering, lighting
+Cybertruck.glb and Cybertruck-Satin.glb have four named wheel pivots,
+a modeled cabin and tinted glass. CyberWheel.glb is the standalone front
+right assembly centered at its axle. The PBR models include steel and
+rubber surface maps. Files marked -2NN3D use the engine's palette textures
+and opaque glazing for its glTF importer. Suspension, steering, lighting
 and live reflections run in Cybertruck.html. The GLBs contain static
 parts with transforms in metres, Y up, forward along negative Z.
+
+The optional Studio folder contains editable Blender scenes and ray-traced
+previews. Select a camera in Blender and press Ctrl+Numpad 0 to activate it.
+Use F12 to render. The game runs with its own terrain lighting.
 
 The map and base vehicle come from Orbit Rush. The extra trail scenery
 was built with the 420NN3D Asset Generator. The seven-panel Cyber Wheels

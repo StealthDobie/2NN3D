@@ -81,6 +81,23 @@ globalThis.fitCyberWheels = function fitCyberWheels(T, truck) {
     return result;
   }
   const geometry = finish();
+  // A recessed valve in a gap between spokes. Keep it on the tyre when the
+  // cover is removed. A narrow bright collar separates the cap and the stem.
+  const valve=origin+4.5*step;
+  const cap=(x,r)=>Array.from({length:12},(_,i)=>{
+    const a=i*Math.PI/6;
+    return point(valve,x,289+r*Math.cos(a),r*Math.sin(a));
+  });
+  const rings=[[153,10],[165,9,0x121416],[169,5,0x393b3e],[177,5,0x212427],
+               [178,6,0x89939a],[184,6,0x32383e],[185,5,0x111419]];
+  for(let i=1;i<rings.length;i++) {
+    const a=cap(...rings[i-1]), b=cap(...rings[i]);
+    for(let k=0;k<12;k++) {
+      const j=(k+1)%12;
+      polygon(rings[i][2],a[k],a[j],b[j],b[k]);
+    }
+  }
+  polygon(0x687078,...cap(185,5));
   // Extend the alternating shoulder blocks over the sidewall. The grooves
   // face outboard and leave the original rolling circumference untouched.
   for (let i=0; i<40; i++) {
@@ -95,6 +112,21 @@ globalThis.fitCyberWheels = function fitCyberWheels(T, truck) {
     for (let k=1; k<rows.length; k++) {
       const top=[0x373a3e,0x272a2f,0x15181c,0x393c40,0x2b2e32,0x202226][k-1];
       band([0x1c1e20,top,0x34363a],rows[k-1],rows[k]);
+    }
+    // Directional shoulder cuts follow the stagger of the outer tread.
+    const cut=(r,offset,x)=>point(angle+offset,x,r);
+    for (const d of [.021,.034]) {
+      const p=cut(387,d+ .017,161.6), q=cut(393,d+.036,158);
+      const a=cut(387,d+.021,161.6), b=cut(393,d+.040,158);
+      polygon(0x121518,p,q,b,a);
+    }
+    // Narrow radial knurls between the sidewall mould marks and bead.
+    if(Math.abs(Math.sin(angle))>.45) for(let k=0;k<7;k++) {
+      const a=angle+k*.020;
+      const base=point(a,158.4,313), end=point(a+.02,158.4,334);
+      const lip=point(a+.024,159,334), foot=point(a+.004,159,313);
+      polygon(0x383b3d,base,end,lip,foot);
+      polygon(0x121519,foot,lip,point(a+.029,158,334),point(a+.009,158,313));
     }
   }
   const shoulders = finish();

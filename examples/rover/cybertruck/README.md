@@ -42,11 +42,31 @@ python "$demo/package_demo.py" "$generator" "$orbit" "$NODE_PATH/three" build
 node "$demo/verify.cjs" build/Cybertruck/Cybertruck.html
 ```
 
-The packaging step checks the named pivots and cover attachments, exports a
-PBR pair and a palette pair, and verifies the ZIP at `build/Cybertruck-Demo.zip`.
+The packaging step checks the named pivots, cover attachments and glass
+materials. It exports the steel and satin black trucks and one separate
+wheel, then verifies the ZIP at `build/Cybertruck-Demo.zip`. The standard
+GLBs use tinted transparent panes. Use the files ending in `-2NN3D.glb`
+with the engine's opaque glTF importer. Those use a baked colour palette.
+
 The standalone wheel is the right front assembly. Mirror local X for the left
 side. Spin about local X and steer about Y. The covers and shoulder tread are
 geometry on the original four pivots, so wheel travel is shared.
+
+### Studio scenes
+
+Append `--studio` to the packaging command to render the exported models in
+Blender 5.2 and include two packed scenes and five PNGs in the ZIP. The
+studio uses Cycles, softboxes and a curved backdrop. Blender uses optical
+transmission for the panes and emission for the lamp guides. The interactive
+demo uses the current landscape for its reflections and lights.
+
+To render one view, choose `hero`, `side`, `rear` or `wheel`. The last two
+numbers are image width in pixels and the sample count.
+
+```sh
+blender --background --factory-startup --python-exit-code 1 \
+  --python "$demo/studio.py" -- build/Cybertruck/Cybertruck.glb build/preview 1920 48 hero
+```
 
 ## Contact and rendering
 
@@ -60,5 +80,5 @@ each hub within the suspension stops.
 The `#verify` URL fragment enables the test interface. The test drives through
 all 24 gates. It evaluates the terrain triangles independently and compares
 them with the engine height and the hub height minus tyre radius. It checks the
-cover transforms, wheel spin, steering, camera controls, reverse and pause,
+cover transforms, both finishes, wheel spin, steering, camera controls, reverse and pause,
 and fails if the page requests network resources.

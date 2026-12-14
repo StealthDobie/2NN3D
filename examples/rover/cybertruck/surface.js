@@ -60,7 +60,7 @@ globalThis.applyRangeSurfaces = function applyRangeSurfaces(T, car) {
     seen.add(mesh.geometry);
     if (!maps.has(steel)) maps.set(steel,materialMaps(steel));
     Object.assign(mat,maps.get(steel));
-    mat.roughness = steel ? .335 : .965;
+    if (!steel) mat.roughness = .965;
     mat.needsUpdate = true;
     const pos = mesh.geometry.attributes.position;
     const uv = new Float32Array(pos.count*2);
