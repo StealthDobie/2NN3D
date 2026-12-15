@@ -55,7 +55,9 @@ The [loopback simulator](src/net/README.md#simulating-a-link) lets you reproduce
 delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-The [test guide](tests/README.md) covers the renderer checks and reference images. To drive the [Cybertruck Demo](examples/rover/README.md), open the offline browser build. The same guide covers the classic engine checks.
+The [test guide](tests/README.md) covers renderer checks and reference images.
+Launch the [Cybertruck Demo](examples/rover/README.md) on desktop or open
+the offline browser range. Use `--classic` for the original diagnostic scene.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs

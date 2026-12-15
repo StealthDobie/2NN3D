@@ -34,6 +34,8 @@ static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
+static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
+static const char GAME_CLASSIC_FLAG[] = "--classic";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
 static const char GAME_RUN_FLAG[] = "--lod-run";
@@ -79,6 +81,8 @@ typedef struct {
     bool has_quality;
     bool quality_check;
     bool self_test;
+    bool truck_test;
+    bool classic;
     bool grayscale;
     bool multiplayer;
     bool preview;
@@ -128,6 +132,9 @@ static game_status_t game_self_test(game_t *game, const char *frame_path);
 /* Exercise both live views in place of the solo golden check. */
 static game_status_t game_check_link(rover_t *rover);
 
+/* Run the native truck drive, brake, reverse and reset check on an isolated course. */
+static game_status_t game_check_truck(rover_t *rover, const char *frame_path);
+
 game_status_t game_create(game_t **out_game, int argc, char **argv)
 {
     if (out_game == NULL)
@@ -143,8 +150,14 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     game->args = args;
     bool interactive = !args.self_test && !args.run && !args.rewind;
+    bool truck = args.truck_test;
+#ifndef __EMSCRIPTEN__
+    if (interactive && !args.classic && !args.preview && !args.multiplayer)
+        truck = true;
+#endif
     rover_options_t options = {
         .interactive = interactive,
+        .cybertruck = truck,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
     rover_status_t opened = rover_init(&game->rover, options);
@@ -174,6 +187,8 @@ game_status_t game_frame(game_t *game)
 {
     if (game == NULL)
         return GAME_ERR;
+    if (game->args.truck_test)
+        return game_check_truck(&game->rover, game->args.frame_path);
     if (game->rollback) {
         const input_t *input = &game->rover.input;
         if (input_has_quit(input) || input_is_pressed(input, DEMO_ACTION_QUIT))
@@ -244,6 +259,11 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->quality_check = true;
     } else if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0) {
         args->self_test = true;
+    } else if (strcmp(arg, GAME_TRUCK_TEST_FLAG) == 0) {
+        args->truck_test = true;
+        args->self_test = true;
+    } else if (strcmp(arg, GAME_CLASSIC_FLAG) == 0) {
+        args->classic = true;
     } else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0) {
         args->multiplayer = true;
     } else if (strcmp(arg, GAME_REWIND_FLAG) == 0) {
@@ -293,6 +313,11 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.truck_test && (args.rewind || args.multiplayer || args.classic || args.preview ||
+                            args.quality_check || args.grayscale)) {
+        fprintf(stderr, "rover: run the truck check separately from other modes\n");
+        return GAME_ERR;
+    }
     if (args.quality == GAME_QUALITY_INVALID) {
         fprintf(stderr, "rover: choose one quality preset: auto120, auto60, low or high\n");
         return GAME_ERR;
@@ -385,6 +410,53 @@ static game_status_t game_self_test(game_t *game, const char *frame_path)
         return GAME_ERR;
     }
     printf("self-test ok\n");
+    return GAME_DONE;
+}
+
+static game_status_t game_check_truck(rover_t *rover, const char *frame_path)
+{
+    enum { TURN = ROVER_SIM_HZ, BRAKE = ROVER_SIM_HZ, BACK = ROVER_SIM_HZ / 2 };
+    truck_t *truck = &rover->demo.truck;
+    input_t *input = &rover->input;
+    input_script_enable(input, false);
+    input_feed_key(input, INPUT_KEY_W, true);
+    input_feed_key(input, INPUT_KEY_D, true);
+    for (int i = 0; i < TURN; i++) {
+        if (rover_tick(rover) != ROVER_OK)
+            return GAME_ERR;
+    }
+    vec3_t position = vec_zero();
+    size_t player = rover->demo.player.node;
+    vec3_t start = rover->demo.player.spawn;
+    if (scene_position(&rover->scene, &position, player) != SCENE_OK ||
+        position.z >= start.z || position.x <= start.x || truck->steer_rad >= 0 ||
+        truck->speed_mps <= 0 || truck->spin_rad[TRUCK_FL] == truck->spin_rad[TRUCK_FR])
+        return GAME_ERR;
+    if (rover_draw(rover, false) != ROVER_OK ||
+        selftest_picture(rover, frame_path) != SELFTEST_OK)
+        return GAME_ERR;
+    input_feed_key(input, INPUT_KEY_W, false);
+    input_feed_key(input, INPUT_KEY_D, false);
+    input_feed_key(input, INPUT_KEY_SPACE, true);
+    for (int i = 0; i < BRAKE; i++) {
+        if (rover_tick(rover) != ROVER_OK)
+            return GAME_ERR;
+        input_end_frame(input);
+    }
+    if (truck->speed_mps != 0)
+        return GAME_ERR;
+    input_feed_key(input, INPUT_KEY_SPACE, false);
+    input_feed_key(input, INPUT_KEY_S, true);
+    for (int i = 0; i < BACK; i++) {
+        if (rover_tick(rover) != ROVER_OK)
+            return GAME_ERR;
+    }
+    if (truck->speed_mps >= 0 || demo_reset(&rover->demo) != DEMO_OK ||
+        truck->speed_mps != 0 || truck->steer_rad != 0 ||
+        scene_position(&rover->scene, &position, player) != SCENE_OK ||
+        !vec_near(position, start, 0))
+        return GAME_ERR;
+    printf("Cybertruck drive check passed\n");
     return GAME_DONE;
 }
 

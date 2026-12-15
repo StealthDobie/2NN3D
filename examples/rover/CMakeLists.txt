@@ -2,7 +2,7 @@
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
-               selftest.c turf.c windsock.c pennant.c)
+               selftest.c turf.c windsock.c pennant.c truck.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
@@ -52,9 +52,18 @@ if(EMSCRIPTEN)
         add_dependencies(rover cybertruck)
     endif()
 else()
+    set(NN3D_CYBERTRUCK_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/cybertruck.glb"
+        CACHE FILEPATH "Native Cybertruck with four unrotated axle pivots, Y up, forward -Z")
+    if(NOT EXISTS "${NN3D_CYBERTRUCK_MODEL}")
+        message(FATAL_ERROR "Missing Cybertruck GLB: ${NN3D_CYBERTRUCK_MODEL}")
+    endif()
+    set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${NN3D_CYBERTRUCK_MODEL}")
     add_custom_command(TARGET rover POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:rover>/assets
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NN3D_CYBERTRUCK_MODEL}"
+                "$<TARGET_FILE_DIR:rover>/assets/meshes/cybertruck.glb"
+        VERBATIM
         COMMENT "Copying rover assets beside the executable")
 endif()
 
@@ -62,13 +71,15 @@ endif()
 # ctest -LE gpu skips it on a headless machine.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
+    add_test(NAME cybertruck_drive_test COMMAND rover --truck-test)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test
         COMMAND rover --quality=auto60 --quality-check --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
-    set_tests_properties(rover_self_test rover_low_quality_test rover_grayscale_test
+    set_tests_properties(cybertruck_drive_test rover_self_test rover_low_quality_test
+                         rover_grayscale_test
                          rover_adaptive_quality_test rover_multiplayer_test rover_rewind_test
                          PROPERTIES LABELS gpu)
 endif()

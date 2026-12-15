@@ -1,5 +1,19 @@
 # Cybertruck Demo
 
+## Desktop
+
+Follow the [build instructions](../../README.md#build-and-test) and start
+`./build/examples/rover/rover`. Drive with **WASD** or the arrow keys, use
+**Space** for the handbrake, **C** for the free camera and **R** to reset.
+Steering, rolling and suspension move each wheel relative to the body.
+
+The standard desktop build includes a lightweight procedural truck. To use
+the detailed model from your own browser export, configure CMake with
+`-DNN3D_CYBERTRUCK_MODEL=/absolute/path/to/Cybertruck-2NN3D.glb`. Use
+`--truck-test drive.ppm` to exercise the truck and capture a frame.
+
+## Browser range
+
 Open `cybertruck.html` in a WebGL 2 browser and select **Start driving**.
 Choose Copper Wash, Sage Valley, Sawtooth Pass or Glacier Crown. Drive between the
 six pairs of amber posts in order for a timed run, or leave the trail to test
@@ -18,13 +32,14 @@ It uses local Orbit Rush and 420NN3D inputs. The target and folder keep the
 
 ## Classic engine checks
 
-The native build and the default web build use the original Rover test scene.
-The controls below apply to that scene.
+Use `--classic` on desktop to open the original diagnostic scene.
+The self-test and the web build without a range use that scene as well.
+The controls below apply to the diagnostic scene.
 
 Follow the [build instructions](../../README.md#build-and-test), then launch the game from the repository root.
 
 ```sh
-./build/examples/rover/rover
+./build/examples/rover/rover --classic
 ```
 
 ### Controls

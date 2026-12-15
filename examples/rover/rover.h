@@ -110,6 +110,7 @@ typedef struct {
 typedef struct {
     bool interactive;
     bool camera_motion;
+    bool cybertruck;
 } rover_options_t;
 
 /* Opens the window and loads the demo. Interactive play captures the mouse and

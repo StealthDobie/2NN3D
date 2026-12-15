@@ -253,7 +253,7 @@ static rover_status_t rover_boot_engine(rover_t *rover);
 
 /* Loads the demo from the assets directory beside the program. The path
  * is kept in the rover because the demo borrows it. */
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion);
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options);
 
 /* Prints what failed and its status code, then returns status. */
 static rover_status_t rover_report(rover_status_t status, const char *what, int code);
@@ -554,7 +554,7 @@ static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
 {
     assert(demo && out && pass && !pass->daylight);
     if (!demo->daylight_active) {
-        if (demo->metal) {
+        if (demo->metal || demo->truck_model) {
             pass->reflection_probe = &demo->sky;
             pass->env.reflection_strength = ROVER_FINISH_REFLECTION;
         }
@@ -765,6 +765,17 @@ static rover_status_t rover_draw_mode(rover_t *rover, hud_view_t view)
     const char *mode = windsock_label(&rover->demo.windsock);
     const demo_t *demo = &rover->demo;
     bool preview = demo->show_queue || demo->show_grass || demo->daylight_active;
+    if (demo->truck_model && demo->chase && !preview && !rover->show_impacts) {
+        const float kph = 3.6f;
+        float speed = demo->truck.speed_mps;
+        int length = snprintf(counters, sizeof(counters), "CYBERTRUCK  %s %02.0f KMH",
+                              speed < 0 ? "R" : "D", (double)(fabsf(speed) * kph));
+        if (!rover_is_complete_line(length, sizeof(counters)))
+            return ROVER_ERR_DRAW;
+        panel.width = (float)(strlen(counters) * HUD_ADVANCE * ROVER_LABEL_SCALE
+                              + ROVER_LABEL_PADDING_PX);
+        mode = counters;
+    }
     if (preview && !mode && rover->impact_notice_s <= 0 && demo->shadow_notice_s <= 0) {
         ROVER_TRY(rover_preview_label(rover, counters, sizeof(counters)));
         panel.width = (float)(strlen(counters) * HUD_ADVANCE * ROVER_LABEL_SCALE
@@ -968,7 +979,7 @@ static rover_status_t rover_boot(rover_t *rover, rover_options_t options)
 {
     rover->render_alpha = 1;
     ROVER_TRY(rover_boot_engine(rover));
-    ROVER_TRY(rover_boot_demo(rover, options.camera_motion));
+    ROVER_TRY(rover_boot_demo(rover, options));
     if (options.interactive) {
         rover_status_t status = rover_load_settings(rover);
         if (status == ROVER_ERR_SETTINGS)
@@ -1068,7 +1079,7 @@ static rover_status_t rover_boot_engine(rover_t *rover)
     return ROVER_OK;
 }
 
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
 {
     char *assets = rover->asset_root;
 
@@ -1082,7 +1093,8 @@ static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
         .control = &rover->control,
         .input = &rover->input,
         .asset_root = assets,
-        .camera_motion = camera_motion
+        .camera_motion = options.camera_motion,
+        .cybertruck = options.cybertruck
     };
     demo_status_t loaded = demo_init(&rover->demo, host);
     if (loaded != DEMO_OK) {

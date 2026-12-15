@@ -13,6 +13,7 @@
 #include "demo_actions.h"
 #include "course.h"
 #include "pennant.h"
+#include "truck.h"
 #include "windsock.h"
 
 typedef enum {
@@ -101,6 +102,7 @@ typedef struct {
     input_t *input;
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
+    bool cybertruck;
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
@@ -120,6 +122,9 @@ typedef struct {
     render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;
     gltf_gpu_t *marker_gpu;
+    gltf_asset_t *truck_model;
+    gltf_gpu_t *truck_gpu;
+    truck_t truck;
     mesh_t rover_mesh;
     mesh_t crate_mesh;
     mesh_t crate_trim;
