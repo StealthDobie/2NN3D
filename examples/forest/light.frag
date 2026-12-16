@@ -186,10 +186,10 @@ void main(){
         if(pos.y>2.7) base*=.92;
         if(kind==14 || (tint.b>.44 && tint.r<.86)){
             SampleMap concrete=scan(vec2(2,1),wall*.49);
-            vec3 cast=vec3(gray(concrete.color))*vec3(1.,.99,.95);
+            vec3 cement=vec3(gray(concrete.color))*vec3(1.,.99,.95);
             float grime=fbm(wall*vec2(7.4,1.16))+.21*(grain-.5);
             float flake=smoothstep(.59,.77,grime+.11*fleck);
-            base=kind==14 ? mix(tint*(.65+.52*gray(cast)),cast,flake) : cast;
+            base=kind==14 ? mix(tint*(.65+.52*gray(cement)),cement,flake) : cement;
             base*=.62+.52*grime+.22*(fleck-.5);
             base*=.46+.54*smoothstep(.02,.63,pos.y+.15*(stain-.5));
             base*=1.-.58*smoothstep(.89,1.54,pos.y)*step(pos.y,1.54)*streak;
@@ -223,10 +223,10 @@ void main(){
             base=base*(.78+.37*weave+.21*dirt)+.074*stitch;
             ao*=.59+.41*smoothstep(.231,.342,-local.y);
         }else if(kind==23){
-            float patch=fbm(fabricUV*20.)+.08*noise(fabricUV*230.);
-            base=mix(vec3(.15,.15,.12),vec3(.315,.335,.211),smoothstep(.42,.44,patch));
-            base=mix(base,vec3(.51,.448,.325),smoothstep(.565,.59,patch));
-            base=mix(base,vec3(.105,.11,.087),smoothstep(.683,.7,patch));
+            float pattern=fbm(fabricUV*20.)+.08*noise(fabricUV*230.);
+            base=mix(vec3(.15,.15,.12),vec3(.315,.335,.211),smoothstep(.42,.44,pattern));
+            base=mix(base,vec3(.51,.448,.325),smoothstep(.565,.59,pattern));
+            base=mix(base,vec3(.105,.11,.087),smoothstep(.683,.7,pattern));
             base*=.79+.32*weave+.14*dirt;
         }else{
             float rim=pow(1.-abs(dot(n,v)),3.);
