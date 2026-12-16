@@ -6,12 +6,27 @@ endif()
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 set(data "${CMAKE_CURRENT_BINARY_DIR}/station")
 set(shaders world.vert sun.frag light.frag screen.vert resolve.frag)
+set(maps "${CMAKE_CURRENT_SOURCE_DIR}/assets/materials")
+file(GLOB scans CONFIGURE_DEPENDS "${maps}/*.jpg")
+add_custom_command(OUTPUT "${data}/material.png" "${data}/detail.png"
+    COMMAND "${Python3_EXECUTABLE}" "${maps}/pack.py" "${data}"
+    DEPENDS "${maps}/pack.py" ${scans} VERBATIM)
+set(NN3D_FOREST_VIEW "${CMAKE_CURRENT_SOURCE_DIR}/view" CACHE PATH
+    "Camera-space mesh and texture directory")
+add_custom_command(OUTPUT "${data}/hands.bin" "${data}/hands.jpg"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/view/prepare.py"
+            "${data}" "${NN3D_FOREST_VIEW}"
+    DEPENDS view/prepare.py "${NN3D_FOREST_VIEW}/hands.npz" "${NN3D_FOREST_VIEW}/hands.jpg"
+    VERBATIM)
 set(files valley.bin scout.bin leaves.png finish.png)
 list(TRANSFORM files PREPEND "${data}/")
 add_custom_command(OUTPUT ${files}
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/prepare.py" "${data}"
     DEPENDS prepare.py assets/templates.npz assets/Kite07-Lite.glb
+            droids/crawler.npz droids/hover.npz
     VERBATIM)
+list(APPEND files "${data}/hands.bin" "${data}/hands.jpg"
+                  "${data}/material.png" "${data}/detail.png")
 foreach(shader IN LISTS shaders)
     configure_file("${shader}" "station/${shader}" COPYONLY)
     list(APPEND files "${data}/${shader}")

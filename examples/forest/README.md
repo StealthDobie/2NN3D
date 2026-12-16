@@ -4,7 +4,9 @@ Walk down the road past KITE 07. Cross the yellow stripe between the two posts, 
 return to the station. The desktop window title tracks the survey.
 
 Use W A S D to walk, the mouse to look, left Shift to run, R to restart and Escape to quit.
-Movement stays in the road corridor. KITE patrols independently.
+Movement stays in the road corridor. KITE patrols independently. A gold progress bar
+tracks the descent and turns teal for the return. The small wheeled scout and hovering
+robot are decorative. The fictional first-person prop has no interaction or combat controls.
 
 ## Build
 
@@ -19,10 +21,10 @@ From the repository root on Linux or macOS run
 
 For WebGL 2 use the same option with emcmake, build the forest target, and serve the
 resulting examples/forest directory over HTTP. Open forest.html and click the canvas.
-The build expands the scene locally. Allow about 60 MB for the web data file.
+The build expands the scene locally. Allow about 110 MB for the web data file.
 
-Run with `--self-test station.ppm` for a settled opening frame. Append `reverse`, `valley`
-or `walk` to change the camera. The walk check feeds forward motion and horizontal look
+Run with `--self-test station.ppm` for a settled opening frame. Append `reverse`, `valley`,
+`team`, `service` or `walk` to change the camera. The walk check feeds forward motion and horizontal look
 at a fixed frame interval and checks movement, GL status and image readback.
 
 ## Rendering
@@ -31,7 +33,12 @@ A directional depth map supplies filtered surface shadows and 24 visibility samp
 camera ray for mist. Eight subpixel projection offsets feed temporal antialiasing with
 camera reprojection, depth rejection and local colour bounds. Moving objects have no
 velocity buffer, so KITE may leave short trails. The sky, glass reflections, ambient fill,
-contact darkening and wet ground are shader approximations. Nearby trees use tapered trunks and crossed needle sprays along the
-generator's branch axes. Distant trees use a projected crown texture. KITE's two legs use height-weighted vertex displacement without a skeleton.
+contact darkening and wet ground are shader approximations. Nearby trees use tapered
+trunks and crossed needle sprays along the generator's branch axes. Distant trees use a
+projected crown texture. KITE's legs use height-weighted vertex displacement.
+The public build includes a decorative prop only. A local artwork directory with
+`hands.npz` and `hands.jpg` can be selected with `-DNN3D_FOREST_VIEW=/absolute/path`
+when configuring a fresh build.
 
-See [asset sources and regeneration](assets/README.md).
+See [environment and KITE](assets/README.md), [surface scans](assets/materials/README.md),
+[decorative robots](droids/README.md) and [foreground art](view/README.md).

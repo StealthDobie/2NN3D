@@ -16,33 +16,40 @@ enum {
     HISTORY = 2, JITTER = 8, CAPTURE_FRAME = 12, CHANNELS = 4,
     MAX_VERTICES = 4000000, MAX_INDICES = 18000000,
     ARG_PATH = 2, ARG_VIEW, WALK_FRAMES = 42,
-    LEAVES = 0, FINISH, SUN, COLOR, DEPTH, PREVIOUS
+    SUPER_DIVISOR = 2, SHADER_ROOM = 32768, FILTER_LEVEL = 8,
+    LEAVES = 0, FINISH, SUN, COLOR, DEPTH, PREVIOUS, MATERIAL, DETAIL
 };
 static const float offsets[JITTER][2] = {
     {0,-.167f}, {-.25f,.167f}, {.25f,-.389f}, {-.375f,-.056f},
     {.125f,.278f}, {-.125f,-.278f}, {.375f,.056f}, {-.4375f,.389f}
 };
+static const float bob_rate = 2.6f, response = 9;
 static const float walk_step = 1.0f/60, test_pan = 2;
-static const float overlook = -14, overlook_yaw = -.57f, gate = -26;
-static const float slope = .064f, frequency = .115f, bend = 4, drift = .34f;
+static const float overlook = -14, overlook_yaw = -.38f, gate = -26;
+static const float slope = .064f, frequency = .28f, bend = 2, drift = .34f;
+static const float uphill_start = 5, uphill_radius = 6, uphill_rate = .148f;
+static const float station_span = 4, approach = .06f;
 static const float start = 6.5f, eye_height = 1.56f, speed = 3.6f, sprint = 6.4f;
 static const float turn = .0021f, limit = 1.46f, pitch = -.093f, yaw = .084f;
 static const float ndc_span = 2;
 static const float max_step = .075f, seconds = 1e-9f, edge = 2.75f, west = -2.58f;
 static const float min_z = -38, max_z = 15, near_plane = .08f, far_plane = 230, fov = .96f;
-static const float turn_delay = 1.8f, patrol_start = 2;
-static const float range = 36, span = 85, center = -9, stride = 8, pace = .17f;
+static const float survey_x = -.43f, survey_z = 4.18f;
+static const float service_yaw = .71f, service_x = 1.49f, service_z = 10;
+static const float turn_delay = 2.4f, patrol_start = 2.45f;
+static const float range = 36, span = 85, center = -9, stride = 6.7f, pace = .149f;
+static const float robot_lane = -.29f, sole = .01f, skew = .9f;
 static const vec3_t sunlight = {.48f, .76f, -.56f};
 
 struct game {
     window_t *window;
     input_t input;
-    mesh_t valley, scout, triangle;
-    texture_t leaves, finish;
+    mesh_t valley, scout, triangle, hands;
+    texture_t leaves, finish, material, detail, fabric;
     shader_t depth, light, resolve;
     surface_t sun, scene, history[HISTORY];
     mat4_t previous, shadow;
-    float x, z, yaw, pitch, time;
+    float x, z, yaw, pitch, time, bob, amount;
     uint64_t ticks;
     unsigned frame;
     bool scripted, reached, finished;
@@ -88,6 +95,14 @@ game_status_t game_create(game_t **out, int argc, char **argv)
             g->x = road(g->z);
             g->yaw = overlook_yaw;
             g->pitch = 0;
+        } else if (!strcmp(view, "team")) {
+            g->z = survey_z;
+            g->x = survey_x;
+            g->yaw = MAT_PI;
+        } else if (!strcmp(view, "service")) {
+            g->z = service_z;
+            g->x = service_x;
+            g->yaw = service_yaw;
         } else if (!strcmp(view, "reverse")) {
             g->z = -start;
             g->x = road(g->z);
@@ -144,8 +159,16 @@ static bool load(mesh_t *mesh, const char *name)
 static bool program(shader_t *shader, const char *vertex, const char *fragment)
 {
     char v[PATH_SIZE], f[PATH_SIZE];
-    return asset(v, vertex) && asset(f, fragment) &&
-           shader_build_files(shader, v, f) == SHADER_OK;
+    size_t n = 0;
+    char *vs = calloc(SHADER_ROOM, 1);
+    char *fs = calloc(SHADER_ROOM, 1);
+    bool ok = vs && fs && asset(v, vertex) && asset(f, fragment) &&
+              host_read_file(vs, &n, SHADER_ROOM-1, v) == HOST_OK &&
+              host_read_file(fs, &n, SHADER_ROOM-1, f) == HOST_OK &&
+              shader_build(shader, vs, fs) == SHADER_OK;
+    free(vs);
+    free(fs);
+    return ok;
 }
 
 static bool prepare(game_t *g)
@@ -163,10 +186,19 @@ static bool prepare(game_t *g)
     return program(&g->depth, "world.vert", "sun.frag") &&
            program(&g->light, "world.vert", "light.frag") &&
            program(&g->resolve, "screen.vert", "resolve.frag") &&
+           asset(path, "material.png") &&
+           texture_load_2d(&g->material, path, TEXTURE_LINEAR) == TEXTURE_OK &&
+           asset(path, "detail.png") &&
+           texture_load_2d(&g->detail, path, TEXTURE_LINEAR) == TEXTURE_OK &&
+           texture_set_anisotropy(g->material, FILTER_LEVEL) == TEXTURE_OK &&
+           texture_set_anisotropy(g->detail, FILTER_LEVEL) == TEXTURE_OK &&
            asset(path, "leaves.png") &&
            texture_load_2d(&g->leaves, path, TEXTURE_LINEAR) == TEXTURE_OK &&
            asset(path, "finish.png") &&
            texture_load_2d(&g->finish, path, TEXTURE_LINEAR) == TEXTURE_OK &&
+           asset(path, "hands.jpg") &&
+           texture_load_2d(&g->fabric, path, TEXTURE_LINEAR) == TEXTURE_OK &&
+           load(&g->hands, "hands.bin") &&
            load(&g->valley, "valley.bin") && load(&g->scout, "scout.bin") &&
            mesh_upload(&g->triangle, &tri) == MESH_OK &&
            surface_init(&g->sun, SHADOW_SIZE, SHADOW_SIZE) == SURFACE_OK;
@@ -181,6 +213,14 @@ static bool resize(game_t *g, int width, int height)
             return false;
     }
     g->frame = 0;
+    /* Keep the temporal buffers at drawable size. The higher-resolution
+     * coverage pass reduces crawling edges on thin foliage and moving silhouettes. */
+#ifndef __EMSCRIPTEN__
+    if (width <= WIDTH && height <= HEIGHT) {
+        width += width/SUPER_DIVISOR;
+        height += height/SUPER_DIVISOR;
+    }
+#endif
     return surface_init(&g->scene, width, height) == SURFACE_OK;
 }
 
@@ -191,7 +231,10 @@ input_t *game_input(game_t *g)
 
 static float road(float z)
 {
-    return bend*sinf(z*frequency) - drift*z;
+    float arc = fmaxf(0, z-uphill_start)*uphill_rate;
+    if (z > 0)
+        return approach*z + uphill_radius*(1-cosf(arc));
+    return -drift*z - bend*(1-cosf(z*frequency));
 }
 
 static void walk(game_t *g)
@@ -214,11 +257,14 @@ static void walk(game_t *g)
     float a = (float)(key[INPUT_KEY_W] - key[INPUT_KEY_S]);
     float b = (float)(key[INPUT_KEY_D] - key[INPUT_KEY_A]);
     float step = dt*(key[INPUT_KEY_LSHIFT] ? sprint : speed)/fmaxf(1, hypotf(a, b));
+    float movement = fminf(1, hypotf(a, b));
+    g->amount += (movement-g->amount)*fminf(1, response*dt);
+    g->bob += step*movement*bob_rate;
     float c = cosf(g->yaw), s = sinf(g->yaw);
     g->z = fminf(max_z, fmaxf(min_z, g->z - step*(a*c + b*s)));
     float lane = road(g->z);
     float left = lane - edge;
-    if (fabsf(g->z) < bend)
+    if (fabsf(g->z) < station_span)
         left = fmaxf(left, west);
     g->x = fmaxf(left, fminf(lane + edge, g->x + step*(b*c - a*s)));
     if (!g->reached && g->z <= gate) {
@@ -232,7 +278,7 @@ static void walk(game_t *g)
     if (key[INPUT_KEY_R]) {
         g->reached = g->finished = false;
         window_set_title(g->window, "Northfall   /   Station 07");
-        g->x = g->time = 0;
+        g->x = g->time = g->amount = g->bob = 0;
         g->z = start;
         g->pitch = pitch;
         g->yaw = yaw;
@@ -245,8 +291,12 @@ static void geometry(game_t *g, shader_t shader, mat4_t clip)
     float t = fmaxf(0, g->time-turn_delay);
     float z = center + (patrol_start-center)*cosf(t*pace);
     surface_matrix(shader, "clip", clip);
-    surface_vector(shader, "patrol", vec_make(road(z)+1, slope*z, z));
-    surface_vector(shader, "motion", vec_make(t*stride, t*pace, 0));
+    surface_vector(shader, "clockSec", vec_make(g->time, 0, 0));
+    float x = road(z) + robot_lane;
+    float gait = (patrol_start-z)*stride;
+    float swing = fminf(1, skew*fabsf(sinf(t*pace))*bend);
+    surface_vector(shader, "patrol", vec_make(x, slope*z+sole, z));
+    surface_vector(shader, "motion", vec_make(gait, t*pace, swing));
     surface_sampler(shader, "leaves", LEAVES, g->leaves.id);
     mesh_draw(g->valley);
     mesh_draw(g->scout);
@@ -260,7 +310,8 @@ game_status_t game_frame(game_t *g)
     window_drawable_size(g->window, &width, &height);
     if (width < 1 || height < 1)
         return GAME_OK;
-    if ((width != g->scene.width || height != g->scene.height) && !resize(g, width, height))
+    bool resized = width != g->history[0].width || height != g->history[0].height;
+    if (resized && !resize(g, width, height))
         return GAME_ERR;
     walk(g);
     vec3_t eye = vec_make(g->x, slope*g->z + eye_height, g->z);
@@ -282,7 +333,13 @@ game_status_t game_frame(game_t *g)
     surface_vector(g->light, "sun", sunlight);
     surface_sampler(g->light, "sunMap", SUN, g->sun.depth);
     surface_sampler(g->light, "finishMap", FINISH, g->finish.id);
+    surface_sampler(g->light, "albedoAO", MATERIAL, g->material.id);
+    surface_sampler(g->light, "normalRough", DETAIL, g->detail.id);
+    surface_matrix(g->light, "camera", camera);
+    surface_vector(g->light, "walk", vec_make(g->bob, g->amount, g->time));
+    surface_sampler(g->light, "fabric", COLOR, g->fabric.id);
     geometry(g, g->light, clip);
+    mesh_draw(g->hands);
     unsigned index = g->frame % HISTORY;
     shader_t r = g->resolve;
     surface_begin(g->history[index], r, false);
@@ -292,6 +349,8 @@ game_status_t game_frame(game_t *g)
     surface_vector(r, "eye", eye);
     surface_vector(r, "sun", sunlight);
     surface_vector(r, "phase", vec_make((float)(g->frame % JITTER), g->frame ? 1 : 0, 0));
+    float route = g->reached ? (g->z-gate)/(-gate) : (start-g->z)/(start-gate);
+    surface_vector(r, "survey", vec_make(route, g->reached ? 1 : 0, g->finished ? 1 : 0));
     surface_sampler(r, "sunMap", SUN, g->sun.depth);
     surface_sampler(r, "imageMap", COLOR, g->scene.color);
     surface_sampler(r, "depthMap", DEPTH, g->scene.depth);
@@ -344,6 +403,10 @@ void game_destroy(game_t *g)
         mesh_deinit(&g->valley);
         mesh_deinit(&g->scout);
         mesh_deinit(&g->triangle);
+        mesh_deinit(&g->hands);
+        texture_deinit(&g->fabric);
+        texture_deinit(&g->material);
+        texture_deinit(&g->detail);
         texture_deinit(&g->leaves);
         texture_deinit(&g->finish);
         window_destroy(g->window);

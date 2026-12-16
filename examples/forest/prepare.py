@@ -51,28 +51,44 @@ def place(key, location, scale, kind, tint, angle=0):
 
 
 def road(z):
-    return 4 * np.sin(z * .115) - .34 * z
+    up = np.maximum(0, z-5)
+    down = np.minimum(z, 0)
+    return (.06*np.maximum(z, 0) + 6*(1-np.cos(.148*up))
+            - .34*down - 2*(1-np.cos(.28*down)))
 
 
 def height(x, z):
     d = np.abs(x - road(z))
-    bank = np.clip((d - 2.55) / 5, 0, 1)
+    apron = np.clip((x+10)/1.4,0,1)*np.clip((-x-1.65)/.92,0,1)
+    apron *= np.clip((6.1-np.abs(z))/1.55,0,1)
+    bank = np.clip((d - 2.86) / 3.15, 0, 1) * (1-apron)
+    ditch = d - 2.89 + .12*np.sin(z*1.34+x*.4) + .06*np.cos(3.6*z)
+    shoulder = np.clip((d - 2.19)*2, 0, 1)
+    wear = np.exp(-((d - 1.07 + .06*np.sin(z*.9)) / .26)**2)
     hills = np.maximum(d - 11, 0)
     # Stagger crests across the sight line. Let the swales fill with mist.
     ridges = sum((high + amp*np.sin(x*.061+phase) + 1.3*np.sin(x*.173+phase))
                  * np.exp(-((z+depth+5*np.sin(.04*x+phase))/spread)**2)
                  for depth, high, amp, phase, spread in
-                 [(74, 6, 3, 1.9, 10), (104, 14, 6, 4.8, 14), (147, 38, 9, 2.7, 19)])
-    return (.064 * z + bank * (1.17 + .52 * np.sin(x + z * .52) + .38 * np.cos(2 * x))
+                 [(74, 4, 2, 1.9, 10), (104, 10, 5, 4.8, 14), (147, 29, 6, 2.7, 19)])
+    # Narrow rocky spine exposed above the mist. Layered height bands break
+    # the ridge into escarpments instead of a smooth sinusoidal hill.
+    crest = np.exp(-((z+103+6*np.sin(.062*x))/12)**2)
+    fault = 3.1*np.sin(x*.161)+1.8*np.sin(x*.39)+.74*np.cos(x*.87+z*.59)
+    cliff = crest*(7.3 + fault + 1.7*np.sin(.093*x+2))
+    return (cliff + .064 * z + .055*np.maximum(0, z-11) + bank * (1.43 + .35*np.sin(x*.65 + z*.54) + .19*np.cos(1.38*x))
             + ridges + hills * np.clip((z+67)/25, 0, 1)
             * (.14 + .09 * np.sin(z * .124) + .045 * np.cos(x * .24))
-            + .027 * np.sin(x * 8 + z) * np.cos(z * 3)
-            - .20 * np.exp(-((d - 2.9) / .45) ** 2)
-            - .05 * np.exp(-((d - 1.12) / .29) ** 2))
+            + .013*np.sin(8*x+z)*np.cos(3*z)
+            + (1-apron)*shoulder*(.045*np.cos(x*5 + z*3) + .028*np.sin(z*9 + x*4))
+            - .34*np.exp(-(ditch/.47)**2)*(1-.92*np.exp(-((x+3)/.95)**2-(z/4)**4))
+            - .064*wear)
 
 
 # Closely spaced samples in the walking corridor, wider intervals on distant slopes.
-axis = np.r_[np.arange(-160, -50, 2), np.arange(-50, 50, .24), np.arange(50, 161, 2)]
+axis = np.r_[np.arange(-160, -115, 2), np.arange(-115, -80, .86),
+             np.arange(-80, -50, 2), np.arange(-50, -12, .34), np.arange(-12, 18, .115),
+             np.arange(18, 50, .35), np.arange(50, 161, 2)]
 x, z = np.meshgrid(axis, axis)
 n = len(axis)
 i = np.arange(n*n).reshape(n, n)[:-1, :-1].reshape(-1, 1)
@@ -88,24 +104,44 @@ cement, iron = (172, 162, 138), (41, 46, 44)
 block((-5.25, .35, 0), (4.6, 2.45, 6), cement)
 block((-5.25, 2.16, 0), (4.45, 1.22, 5.84), (41, 64, 65), 2)
 block((-5.25, 2.95, 0), (4.6, .45, 6), cement)
-block((-5.25, 3.29, 0), (5.85, .25, 7.32), iron)
+block((-5.25, 3.23, 0), (5.65, .17, 7.12), iron)
+block((-5.25, 3.355, 0), (5.81, .09, 7.26), (62, 65, 58))
+block((-5.25, 3.416, 0), (5.71, .035, 7.16), (37, 41, 36))
+block((-5.25, 1.49, 0), (4.65, .05, 6.09), (78, 79, 72))
 block((-5.25, 1.58, 0), (4.8, .1, 6.16), iron)
-for j in range(7):
-    block((-5.25, 2.14, j-3), (4.6, 1.2, .11), iron)
+for z in (-2.96, -1.75, -.04, .74, 2.17, 2.96):
+    block((-5.25, 2.14, z), (4.6, 1.2, .082), iron)
+    block((-5.25, 2.14, z), (4.63, 1.15, .036), (60, 65, 60))
 for j in range(5):
     block((-7.4+j, 2.14, 0), (.085, 1.2, 6), iron)
-block((-2.93, .7, 1.98), (.11, 1.6, 1.72), (205, 141, 33))
+block((-2.947, .68, 1.98), (.012, 1.64, 1.45), (205, 141, 33), 14)
 for dz, y, w, h in [(0, 1.14, .57, .11), (.21, .81, .11, .72)]:
     if dz:
         # The diagonal numeral uses the same unit block rotated onto the wall.
-        p = library["block"] * (.022, h, w)
+        p = library["block"] * (.006, h, w)
         p[:, 2] -= .48*p[:, 1]
-        add(p + (-2.86, y, 1.98-dz*.4), library["block_faces"], 1, (.97, .96, .88))
+        add(p + (-2.938, y, 1.98-dz*.4), library["block_faces"], 1, (.97, .96, .88))
     else:
-        block((-2.86, y, 1.98), (.02, h, w), (252, 248, 218))
-for j in range(3):
-    block((-2.18, .13, j*2-2), (.12, 1.48, .12), iron)
-    block((-2.18, .78, j*2-2), (.13, .18, .13), (247, 177, 44))
+        block((-2.938, y, 1.98), (.006, h, w), (252, 248, 218))
+# Steel corner guards, exposed service conduits and clips.
+for z in (-2.94, 2.94):
+    block((-2.92, .54, z), (.1, 1.31, .12), iron)
+    block((-2.911, 2.09, z), (.047, 1.84, .065), (69, 73, 65))
+for y in (2.83, 2.925):
+    block((-5.1, y, 3.061), (3.64, .028, .027), iron)
+    block((-2.914, y, 0), (.03, .025, 5.87), iron)
+    for z in (-2.57, -.81, .81, 2.57):
+        block((-2.91, y, z), (.04, .068, .026), (118, 116, 104))
+block((-5.55, 1.07, 3.05), (.34, 2.45, .03), (205, 141, 33), 14)
+block((-6.48, 1.45, 3.15), (.59, .96, .21), iron)
+block((-6.48, 1.45, 3.26), (.53, .89, .04), (89, 91, 81))
+for x in (-6.61, -6.41):
+    block((x, 2.38, 3.09), (.03, 1.02, .05), iron)
+    block((x, .62, 3.09), (.03, .8, .05), iron)
+for y in (2.1, 2.31, 2.52):
+    block((-6.48, y, 3.11), (.34, .024, .04), iron)
+for y in (.68, 1.33, 1.96):
+    block((-5.077, y, 3.16), (.055, .15, .06), (102, 99, 87))
 
 
 # Fixtures on the service side, built from the same stock blocks.
@@ -214,7 +250,12 @@ def conifer(x, y, z, h, width, tint, sapling=False):
     bark = np.array([.73, .695, .61] if pale else [.36, .225, .156])*uniform(.78, 1.22)
     radius = uniform(.32, .61)*h
     p = trunk*[radius, h, radius]
-    add(p + base + p[:, 1:2]*lean, trunk_faces, 6, bark)
+    trunk_normals = trunk.copy()
+    trunk_normals[:, 1] = 0
+    trunk_normals /= np.linalg.norm(trunk_normals, axis=1, keepdims=True)
+    add(p + base + p[:, 1:2]*lean, trunk_faces, 6, bark, normals=trunk_normals)
+    # Reuse the generator's stem sections for visible wood beneath the sprays.
+    # Place them along the existing branch axes after pruning.
     # Lift the live crown on older trees. Random thinning varies the openings
     # between the generator's whorls without replacing their branch pattern.
     lift = uniform(-.12, .04) if sapling else uniform(.04, .38)
@@ -231,6 +272,15 @@ def conifer(x, y, z, h, width, tint, sapling=False):
     a = a@rotation + base + a[:, 1:2]*lean
     b = b@rotation + base + b[:, 1:2]*lean
     d = b-a
+    if not sapling and abs(x-road(z)) < 11:
+        for root, branch in zip(a[::3], d[::3]):
+            across = np.array([-branch[2], 0, branch[0]])
+            across /= np.linalg.norm(across)
+            up = np.cross(across, branch)
+            up /= np.linalg.norm(up)
+            radius = .13*min(1.,np.linalg.norm(branch))
+            stem = trunk@np.stack([radius*across, branch, radius*up])
+            add(stem+root, trunk_faces, 6, bark*.78, normals=trunk_normals)
     cross = np.column_stack((-d[:, 2], np.zeros(len(d)), d[:, 0]))
     down = np.zeros_like(cross)
     down[:, 1] = np.linalg.norm(d, axis=1)
@@ -256,7 +306,7 @@ for j in range(4700):
     x, z = uniform(-125, 125), uniform(-155, 74)
     if j < 118:
         x, z = uniform(-26, 26), uniform(-52, 24)
-    if (abs(x-road(z)) < 4.6 and z > -49) or (-10 < x < -1 and abs(z) < 5):
+    if (abs(x-road(z)) < 4.6 and -49 < z < 41) or (-10 < x < -1 and abs(z) < 5):
         continue
     if -54 < z < -10 and -.13*(5-z) < x < .66*(5-z):
         continue
@@ -276,47 +326,77 @@ for j in range(5300):
     x, z = uniform(-86, 121), uniform(-156, -54)
     h = uniform(2.6, 7.1)
     tint = np.array([.19, .28, .21])*uniform(.59, 1.16)
+    h *= .19 if -103 < z < -89 and math.sin(x*.16+z*.07) > -.32 else .89
     cards(x, height(x, z)-.53, z, h*uniform(.4, .68), h, 3, tint)
 
 # Break the transition from closed canopy to the lookout with scattered stands.
 for x, z, h in [(6, -4, 16), (8, -6, 19), (-5.7, -8, 13), (7, -12, 11),
-                (-1.5, -23, 14), (3, -27, 12), (4, -33, 10), (26, -34, 13),
+                (-5.6, -23, 12), (-4, -27, 7), (12, -33, 8), (26, -34, 13),
                 (25, -31, 9), (29, -37, 16), (8, -42, 14), (28, -42, 9)]:
     conifer(x, height(x, z)-.3, z, h, h*.92, np.array([.22, .315, .19]))
 
 for j in range(18700):
-    z = uniform(-49, 19)
+    z = uniform(-49, 26)
     x = road(z) + rng.choice([-1, 1])*uniform(2.26, 12)
     if -8 < x < -2 and abs(z) < 3.3:
         continue
     y = height(x, z)
-    h = uniform(.14, .48) * (1.32 if j%4 == 0 else 1)
-    if j >= 209 and math.sin(x*2+z)+math.cos(x-z*2) > .88:
+    patch = .5+.25*math.sin(x*1.4-z*.61)+.25*math.cos(z*2+x)
+    h = uniform(.09, .49)*(.58+patch)*(1.26 if j%4 == 0 else 1)
+    if j >= 209 and (patch < .23 or math.sin(x*2+z)+math.cos(x-z*2) > .94):
         continue
     if j < 118:
         r = uniform(.14, 1.07)
         place("stone", (x, y, z), (r, r, r), 8, (.34, .33, .3), x)
     elif j < 209:
-        h = uniform(.64, 2.85)
-        tint = np.array([.224, .312, .169])*uniform(.73, 1.18)
+        h = uniform(.48, 2.25)*(.6+patch)
+        tint = np.array([.173+.09*patch, .291, .148+.12*patch])*uniform(.64, 1.28)
         conifer(x, y-.1, z, h, h*uniform(.96, 1.74), tint, True)
     else:
-        cards(x, y-.08, z, h*1.6, h, 4 if j % 4 else 5,
-              np.array([.35, .404, .21])*uniform(.48, 1.32))
-for j in range(2800):
+        hue = np.array([.29+patch*.11, .315+patch*.1, .184+.081*patch])
+        if j%8 == 1:
+            hue *= [1.44, .93, .84]
+        cards(x, y-.065, z, h*(1.22+patch), h, 4 if j%4 else 5, hue*uniform(.48, 1.21))
+# Shoals of loose stone on the outer edges, fewer in the packed tracks.
+for j in range(5700):
     z = uniform(-32, 13)
-    x = road(z)+uniform(-2.65, 2.65)
-    r = uniform(.012, .064)
-    place("stone", (x, height(x, z), z), (r, r*.43, r), 12, (.44, .39, .32), z)
+    lateral = uniform(-2.71, 2.71)
+    if j%3 == 0:
+        lateral = math.copysign(1.81+.29*math.sin(z*2.2)+uniform(-.46,.45), lateral)
+    x = road(z)+lateral
+    r = uniform(.006, .05)*(.61 if abs(lateral)<1.36 else 1.15)
+    color = rng.choice([(.29,.28,.27), (.54,.51,.48), (.4,.4,.39), (.73,.71,.66),
+                        (.21,.2,.19), (.45,.33,.25), (.35,.36,.37)])
+    place("stone", (x, height(x, z), z), (r, r*.62, r*.77), 12, color, z)
 # Clumps of ferns in the moister ditch floor.
 for _ in range(740):
     z = uniform(-36, 12)
     x = road(z) + rng.choice([-1, 1])*uniform(2.85, 4.5)
     if -8 < x < -2 and abs(z) < 3.3:
         continue
-    h = uniform(.32, .77)
+    h = uniform(.22, .68)*(.79+.33*math.sin(x+z*.73))
     cards(x, height(x, z)-.055, z, h*1.62, h, 5,
           np.array([.32, .446, .194])*uniform(.7, 1.24))
+# The same stock fir trunk lies across the uphill bank, half buried.
+for x, z in [(5.4,-5), (-4.9,-14), (11.5,-23), (-4.4,9)]:
+    y = height(x,z)
+    length = 4.6
+    rise = height(x+.56,z-length)-y
+    log = trunk @ np.array([[9,0,0],[.56,rise,-length],[0,9,0]])
+    add(log + (x,y+.14,z),trunk_faces,6,(.32,.231,.16))
+# A staggered stand follows the inside of the upper switchback.
+for x, z, h in [(-1,12,17), (.8,15,22), (1.3,18,14), (-2.8,17,19), (5,22,16)]:
+    conifer(x, height(x,z)-.41, z, h, h*.77, np.array([.187,.244,.155]))
+# Decorative survey team at the approach to the service entrance.
+for name, kind, x, z, width, lift in [("crawler", 15, -.86, 8.27, .43, .007),
+                                       ("hover", 16, .55, 9.18, .41, 1.47)]:
+    model = np.load(assets.parent / "droids" / (name+".npz"))
+    turn = np.array([[-1.,0.,0.],[0.,1.,0.],[0.,0.,-1.]])
+    if kind == 15:
+        turn = np.array([[-.68,0.,.733],[0.,1.,0.],[-.733,0.,-.68]])
+    point = model["points"] @ turn * width
+    point += [x, height(x,z)+lift, z]
+    add(point,model["faces"],kind,model["color"],normals=model["normals"]@turn)
 save("valley.bin")
 
 # Only the known, tightly packed Blender export is read here.

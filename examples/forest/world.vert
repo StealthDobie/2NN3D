@@ -1,9 +1,10 @@
 in vec3 a_position, a_normal;
 in vec2 a_uv;
 in vec4 a_tangent;
-uniform mat4 clip;
+uniform mat4 clip, camera;
+uniform vec3 walk, clockSec;
 uniform vec3 patrol, motion;
-out vec3 pos, normal, tint;
+out vec3 pos, normal, tint, local;
 out vec2 uv;
 flat out int kind;
 
@@ -11,6 +12,7 @@ void main(){
     kind = int(a_tangent.w+.5);
     tint = a_tangent.xyz;
     pos = a_position;
+    local = a_position;
     normal = a_normal;
     uv = a_uv;
     if(kind >= 3 && kind <= 5){
@@ -22,15 +24,30 @@ void main(){
     if(kind>=9 && kind<=11){
         float leg = sign(pos.x)*sin(motion.x);
         float weight = 1.-smoothstep(.03,.71,pos.y);
-        pos.z += weight*leg*.19;
-        pos.y += weight*max(0.,sign(pos.x)*cos(motion.x))*.09*smoothstep(0.,.4,motion.x);
-        pos.y += (1.-weight)*.021*cos(2.*motion.x);
+        float direction=tanh(20.*sin(motion.y));
+        float lift=max(0.,sign(pos.x)*cos(motion.x))*motion.z;
+        pos.z += weight*leg*.215*direction;
+        pos.y += weight*.106*lift;
+        pos.z += .072*lift*smoothstep(.05,.32,pos.y)*(1.-smoothstep(.34,.7,pos.y));
+        pos.y += (1.-weight)*.019*cos(2.*motion.x)*motion.z;
+        pos.x += .026*sin(motion.x)*(1.-weight)*motion.z;
         float angle = 1.57+1.57*tanh(13.*sin(motion.y-.11));
-        angle -= .34-.46*cos(patrol.z*.115);
+        angle += patrol.z>0. ? .06 : -.34-.56*sin(.28*patrol.z);
         mat2 spin = mat2(cos(angle),-sin(angle),sin(angle),cos(angle));
         pos.xz = spin*pos.xz;
         normal.xz = spin*normal.xz;
+        pos.y+=weight*pos.z*.064;
         pos += patrol;
+    }
+    if(kind==16){
+        pos.y+=.084*sin(clockSec.x*2.67);
+        pos.x+=.28*sin(clockSec.x*.62);
+    }
+    if(kind>=20){
+        pos.xy+=vec2(.021,-.004)+walk.y*vec2(.009*sin(walk.x),.006*cos(walk.x*2.));
+        pos.y+=.0022*sin(walk.z*1.9);
+        pos=(camera*vec4(pos,1.)).xyz;
+        normal=mat3(camera)*normal;
     }
     uv.y = 1.-uv.y;
     gl_Position = clip*vec4(pos,1.);
