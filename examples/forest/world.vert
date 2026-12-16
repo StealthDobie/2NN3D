@@ -15,9 +15,10 @@ void main(){
     uv = a_uv;
     if(kind >= 3 && kind <= 5){
         uv = uv*.994+.003;
-        uv.x = uv.x*.5 + (kind==3 ? 0. : .5);
+        uv.x = uv.x*.25 + (kind==3 ? 0. : .25);
         if(kind!=3) uv.y = uv.y*.5 + (kind==4 ? .5 : 0.);
     }
+    if(kind==7) uv.x = .502+.496*uv.x;
     if(kind>=9 && kind<=11){
         float leg = sign(pos.x)*sin(motion.x);
         float weight = 1.-smoothstep(.03,.71,pos.y);

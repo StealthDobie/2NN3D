@@ -57,10 +57,17 @@ def road(z):
 def height(x, z):
     d = np.abs(x - road(z))
     bank = np.clip((d - 2.55) / 5, 0, 1)
-    hills = np.maximum(d - 11, 0) + np.maximum(abs(z) - 55, 0)
+    hills = np.maximum(d - 11, 0)
+    # Stagger crests across the sight line. Let the swales fill with mist.
+    ridges = sum((high + amp*np.sin(x*.061+phase) + 1.3*np.sin(x*.173+phase))
+                 * np.exp(-((z+depth+5*np.sin(.04*x+phase))/spread)**2)
+                 for depth, high, amp, phase, spread in
+                 [(74, 6, 3, 1.9, 10), (104, 14, 6, 4.8, 14), (147, 38, 9, 2.7, 19)])
     return (.064 * z + bank * (1.17 + .52 * np.sin(x + z * .52) + .38 * np.cos(2 * x))
-            + hills * (.24 + .14 * np.sin(z * .124) + .08 * np.cos(x * .24))
+            + ridges + hills * np.clip((z+67)/25, 0, 1)
+            * (.14 + .09 * np.sin(z * .124) + .045 * np.cos(x * .24))
             + .027 * np.sin(x * 8 + z) * np.cos(z * 3)
+            - .20 * np.exp(-((d - 2.9) / .45) ** 2)
             - .05 * np.exp(-((d - 1.12) / .29) ** 2))
 
 
@@ -118,23 +125,57 @@ for side in (-1, 1):
     block((x, -1.15, -26), (.16, 1.36, .16), iron)
     block((x, -.54, -26), (.17, .26, .17), (247, 177, 44))
 
-# Cutout atlas. Project the generator's crown, with fine sprays at the branch tips.
-atlas = Image.new("RGBA", (1024, 1024))
-draw = ImageDraw.Draw(atlas)
+# Use the generator's tapered trunk and the actual centre lines of its main
+# boughs. Replace the solid filler cones with a pair of cutouts per bough.
 fir = library["fir"]
-for face in library["fir_faces"]:
-    tri = fir[face]
-    if tri[:, 1].max() < .16:
-        continue
-    coords = [(256 + 1220*x, 1020 - 1010*y) for x, y, _ in tri]
-    shade = int(uniform(96, 204) * (1 + tri[0, 2]))
-    draw.polygon(coords, (shade, shade, shade, 255))
-    x, y = coords[0]
-    if abs(x - 256) > 14:
-        for _ in range(4):
-            dx = uniform(-6, 20) * np.sign(x-256)
-            draw.line((x, y, x+dx, y+uniform(1, 22)), (shade,)*3 + (255,), 2)
-draw.line((256, 1023, 256, 115), (100,)*3+(255,), 11)
+trunk = fir[:18]
+trunk_faces = library["fir_faces"][np.max(library["fir_faces"], axis=1) < len(trunk)]
+# 9- and 8-sided stem sections, followed by 15 tiers of 12 branch sprays.
+tiers = fir[34:].reshape(15, 20+12*52, 3)
+sprays = tiers[:, 20:].reshape(180, 52, 3)
+roots = sprays[:, :6].mean(1)
+tips = sprays[:, 6:12].mean(1)
+atlas = Image.new("RGBA", (2048, 1024))
+draw = ImageDraw.Draw(atlas)
+
+
+def needles(canvas, start, end, width):
+    """Paint a twig with drooping, forked secondary sprays and sparse tips."""
+    x, y = start
+    dx, dy = end[0]-x, end[1]-y
+    canvas.line((*start, *end), (65, 65, 65, 255), max(1, int(width*.04)))
+    for j in range(44):
+        t = uniform(.03, 1)
+        ax, ay = x+t*dx, y+t*dy
+        side = (-1 if j%2 else 1)
+        length = width*uniform(.3, 1.13)*(1-t**3)
+        bx = ax+dx*uniform(.015, .12)
+        by = ay+length*side
+        light = rng.randint(95, 175) + (41 if side < 0 else 0)
+        canvas.line((ax, ay, bx, by), (light,)*3+(255,), max(1, int(width*.047)))
+        for k in range(17):
+            f = uniform(.05, 1)
+            px, py = ax+(bx-ax)*f, ay+(by-ay)*f
+            vx = uniform(-.16, .22)*width
+            vy = side*uniform(.04, .32)*width
+            tone = min(255, light+rng.randint(-40, 39))
+            canvas.line((px, py, px+vx, py+vy), (tone,)*3+(255,), max(1, int(width*.024)))
+
+
+# The left half holds the distant crown, grasses and ferns. The right half
+# holds four independent needle textures for close branches.
+draw.polygon([(251, 1023), (261, 1023), (256, 1)], (92,)*3+(255,))
+for root, tip in zip(roots, tips):
+    x, y = 256+1190*tip[0], 1016-1008*tip[1]
+    needles(draw, (256, 1016-1008*root[1]), (x, y), 5+19*(1-tip[1]))
+for row in range(4):
+    mid = 128+256*row
+    needles(draw, (1030, mid), (1950, mid+uniform(-28, 28)), 72)
+    for k in range(25):
+        t = uniform(.12, .91)
+        x = 1030+920*t
+        needles(draw, (x, mid), (x+uniform(48, 134), mid+uniform(-86, 86)), 17)
+
 for j in range(96):
     x, y = uniform(560, 976), uniform(560, 998)
     w = uniform(1, 3)
@@ -162,47 +203,120 @@ def cards(x, y, z, w, h, kind, tint):
             [0, 1, 2, 0, 2, 3], kind, tint, [(0, 1), (1, 1), (1, 0), (0, 0)])
 
 
-for j in range(3700):
-    x, z = uniform(-108, 108), uniform(-135, 78)
-    if j < 295:
-        x, z = uniform(-25, 25), uniform(-52, 24)
-    if abs(x-road(z)) < 4.9 or (-10 < x < -1 and abs(z) < 5):
+def conifer(x, y, z, h, width, tint, sapling=False):
+    angle = uniform(0, math.tau)
+    c, s = math.cos(angle), math.sin(angle)
+    rotation = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    lean = np.array([uniform(-.055, .055), 0, uniform(-.055, .055)])
+    scale = np.array([width, h, width])
+    base = np.array([x, y, z])
+    pale = not sapling and (rng.random() < .19 or (x, z) in {(6, -4), (-5.7, -8)})
+    bark = np.array([.73, .695, .61] if pale else [.36, .225, .156])*uniform(.78, 1.22)
+    radius = uniform(.32, .61)*h
+    p = trunk*[radius, h, radius]
+    add(p + base + p[:, 1:2]*lean, trunk_faces, 6, bark)
+    # Lift the live crown on older trees. Random thinning varies the openings
+    # between the generator's whorls without replacing their branch pattern.
+    lift = uniform(-.12, .04) if sapling else uniform(.04, .38)
+    density = uniform(.42, .79) if not sapling else uniform(.58, .83)
+    keep = np.array([rng.random() < density for _ in roots])
+    if sapling:
+        keep[-36:] = True
+    a, b = roots[keep]*scale, tips[keep]*scale
+    a[:, 1] += (h-a[:, 1])*lift
+    b[:, 1] += (h-b[:, 1])*lift
+    b[:, 1] += np.array([uniform(-.023, .032)*h for _ in b])
+    # Shorter tips point upwards and keep the leader attached to its stem.
+    b[:, 1] += np.maximum(0, roots[keep, 1]-.89)*h*.26
+    a = a@rotation + base + a[:, 1:2]*lean
+    b = b@rotation + base + b[:, 1:2]*lean
+    d = b-a
+    cross = np.column_stack((-d[:, 2], np.zeros(len(d)), d[:, 0]))
+    down = np.zeros_like(cross)
+    down[:, 1] = np.linalg.norm(d, axis=1)
+    for across in (.41*cross+.07*down, .32*down-.08*cross):
+        p = np.stack((a-across, b-across, b+across, a+across), 1).reshape(-1, 3)
+        uv = np.tile([[0, 1], [1, 1], [1, 0], [0, 0]], (len(a), 1)).astype(float)
+        uv[:, 1] = (uv[:, 1]*.98+.01+np.repeat([rng.randrange(4) for _ in a], 4))/4
+        colors = np.repeat([uniform(.67, 1.25)*tint for _ in a], 4, axis=0)
+        ids = np.arange(len(a))[:, None]*4 + [0, 1, 2, 0, 2, 3]
+        add(p, ids, 7, colors, uv)
+        # Fan out the uppermost whorls around their original trunk attachments.
+        top = roots[keep, 1] > .76
+        for shift in (-1, 1):
+            branch = (p.reshape(-1, 4, 3)[top]-a[top, None])
+            branch = branch @ [[.76, 0, .72*shift], [0, .77, 0], [-.72*shift, 0, .76]]
+            branch += a[top, None]
+            branch[:, :, 1] += shift*.008*h
+            select = np.repeat(top, 4)
+            add(branch.reshape(-1, 3), ids[:len(branch)], 7, colors[select], uv[select])
+
+
+for j in range(4700):
+    x, z = uniform(-125, 125), uniform(-155, 74)
+    if j < 118:
+        x, z = uniform(-26, 26), uniform(-52, 24)
+    if (abs(x-road(z)) < 4.6 and z > -49) or (-10 < x < -1 and abs(z) < 5):
         continue
-    if -90 < z < -12 and -7 < x < 15 and abs(x-road(z)) < 11:
+    if -54 < z < -10 and -.13*(5-z) < x < .66*(5-z):
         continue
     if 4 < x < 17 and -11 < z < 5 and x+.8*z < 12:
         continue
-    y = height(x, z) - .68
-    h = uniform(10, 22)
-    tint = np.array([.22, .33, .19])*uniform(.65, 1.36)
-    cards(x, y, z, .42*h, h, 3, tint)
-    if abs(x) < 17 and abs(z) < 36:
-        pale = rng.random() < .24
-        bark = (.76, .72, .62) if pale else (.29, .21, .15)
-        place("block", (x, y+h*.3, z), (h*.016, h*.66, h*.016), 6, bark, x)
-        if abs(x) < 9 and abs(z) < 10:
-            place("fir", (x, y, z), (h*.78, h, h*.78), 7, tint, x)
-for j in range(14700):
-    z = uniform(-42, 19)
+    y = height(x, z) - .41
+    h = uniform(11, 24) if z > -53 else uniform(3, 7)
+    tint = np.array([uniform(.17, .26), .302, uniform(.17, .24)])*uniform(.69, 1.22)
+    width = h*uniform(.62, 1.18)
+    if abs(x-road(z)) < 16 and -46 < z < 20:
+        conifer(x, y, z, h, width, tint)
+    else:
+        cards(x, y, z, .43*width, h, 3, tint)
+
+# Seed the far slopes separately so the foreground need not be overdrawn.
+for j in range(5300):
+    x, z = uniform(-86, 121), uniform(-156, -54)
+    h = uniform(2.6, 7.1)
+    tint = np.array([.19, .28, .21])*uniform(.59, 1.16)
+    cards(x, height(x, z)-.53, z, h*uniform(.4, .68), h, 3, tint)
+
+# Break the transition from closed canopy to the lookout with scattered stands.
+for x, z, h in [(6, -4, 16), (8, -6, 19), (-5.7, -8, 13), (7, -12, 11),
+                (-1.5, -23, 14), (3, -27, 12), (4, -33, 10), (26, -34, 13),
+                (25, -31, 9), (29, -37, 16), (8, -42, 14), (28, -42, 9)]:
+    conifer(x, height(x, z)-.3, z, h, h*.92, np.array([.22, .315, .19]))
+
+for j in range(18700):
+    z = uniform(-49, 19)
     x = road(z) + rng.choice([-1, 1])*uniform(2.26, 12)
     if -8 < x < -2 and abs(z) < 3.3:
         continue
     y = height(x, z)
-    h = uniform(.18, .65)
-    if j < 255:
+    h = uniform(.14, .48) * (1.32 if j%4 == 0 else 1)
+    if j >= 209 and math.sin(x*2+z)+math.cos(x-z*2) > .88:
+        continue
+    if j < 118:
         r = uniform(.14, 1.07)
         place("stone", (x, y, z), (r, r, r), 8, (.34, .33, .3), x)
-    elif j < 362:
+    elif j < 209:
         h = uniform(.64, 2.85)
-        cards(x, y-.14, z, .54*h, h, 3, (.245, .375, .164))
+        tint = np.array([.224, .312, .169])*uniform(.73, 1.18)
+        conifer(x, y-.1, z, h, h*uniform(.96, 1.74), tint, True)
     else:
         cards(x, y-.08, z, h*1.6, h, 4 if j % 4 else 5,
-              np.array([.41, .51, .17])*uniform(.54, 1.37))
+              np.array([.35, .404, .21])*uniform(.48, 1.32))
 for j in range(2800):
     z = uniform(-32, 13)
     x = road(z)+uniform(-2.65, 2.65)
     r = uniform(.012, .064)
     place("stone", (x, height(x, z), z), (r, r*.43, r), 12, (.44, .39, .32), z)
+# Clumps of ferns in the moister ditch floor.
+for _ in range(740):
+    z = uniform(-36, 12)
+    x = road(z) + rng.choice([-1, 1])*uniform(2.85, 4.5)
+    if -8 < x < -2 and abs(z) < 3.3:
+        continue
+    h = uniform(.32, .77)
+    cards(x, height(x, z)-.055, z, h*1.62, h, 5,
+          np.array([.32, .446, .194])*uniform(.7, 1.24))
 save("valley.bin")
 
 # Only the known, tightly packed Blender export is read here.

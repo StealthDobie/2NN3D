@@ -22,14 +22,15 @@ void main(){
     vec3 ray=normalize(pos-eye);
     float distanceM=length(pos-eye);
     float forwardLight=max(0.,dot(ray,normalize(sun)));
-    vec3 horizon=vec3(.79,.844,.85);
+    vec3 horizon=vec3(.69,.747,.78);
     vec3 raw=texture(imageMap,uv).rgb;
     if(depth>=1.){
         vec2 sky=ray.xz/max(.04,ray.y+.09);
-        float cloud=noise(sky*1.9)*.64+noise(sky*4.6)*.26+noise(sky*13.)*.1;
-        raw=mix(vec3(.39,.61,.78),vec3(.99,.965,.9),smoothstep(.31,.67,cloud));
-        raw=mix(horizon,raw,smoothstep(0.,.46,ray.y));
-        raw+=vec3(1.,.85,.58)*pow(forwardLight,48.)*.68;
+        float cloud=noise(sky*1.9)*.48+noise(sky*4.6)*.26+noise(sky*13.)*.13
+                   +noise(sky*28.)*.08+noise(sky*65.)*.05;
+        raw=mix(vec3(.48,.565,.62),vec3(.856,.857,.852),smoothstep(.24,.74,cloud));
+        raw=mix(horizon,raw,smoothstep(.02,.31,ray.y));
+        raw+=vec3(1.,.85,.58)*pow(forwardLight,48.)*.23;
     }
     // Integrate sun visibility along the camera ray in light space.
     float jitter=hash(gl_FragCoord.xy+phase.x*17.);
@@ -44,10 +45,13 @@ void main(){
         if(max(abs(q.x-.5),abs(q.y-.5))>.5) lit=.5;
         scatter+=lit*exp(-.043*t*reach);
     }
-    scatter*=reach/24.*(.003+.018*pow(forwardLight,5.));
-    float fog=depth>=1. ? 0. : 1.-exp(-.011*distanceM-.00015*distanceM*distanceM);
+    scatter*=reach/24.*(.0012+.009*pow(forwardLight,5.));
+    float low=1.-smoothstep(-4.,9.,pos.y+noise(pos.xz*.038)*4.);
+    float mist=.0072*distanceM+low*smoothstep(20.,80.,distanceM)*1.14;
+    mist+=.52*smoothstep(95.,153.,distanceM);
+    float fog=depth>=1. ? 0. : 1.-exp(-mist);
     vec3 rgb=mix(raw,horizon,fog)+vec3(1.,.846,.58)*scatter;
-    rgb=(rgb-.38)*1.085+.377;
+    rgb=(rgb-.38)*1.032+.37;
     rgb*=1.-.32*dot(uv-.5,uv-.5);
     // Reproject into the previous jittered camera and reject depth discontinuities.
     vec4 old=previous*vec4(pos,1.);

@@ -19,7 +19,7 @@ From the repository root on Linux or macOS run
 
 For WebGL 2 use the same option with emcmake, build the forest target, and serve the
 resulting examples/forest directory over HTTP. Open forest.html and click the canvas.
-The build expands the scene locally. Allow about 44 MB for the web data file.
+The build expands the scene locally. Allow about 60 MB for the web data file.
 
 Run with `--self-test station.ppm` for a settled opening frame. Append `reverse`, `valley`
 or `walk` to change the camera. The walk check feeds forward motion and horizontal look
@@ -31,7 +31,7 @@ A directional depth map supplies filtered surface shadows and 24 visibility samp
 camera ray for mist. Eight subpixel projection offsets feed temporal antialiasing with
 camera reprojection, depth rejection and local colour bounds. Moving objects have no
 velocity buffer, so KITE may leave short trails. The sky, glass reflections, ambient fill,
-contact darkening and wet ground are shader approximations. Plant cutouts share a projected
-fir atlas. KITE's two legs use height-weighted vertex displacement without a skeleton.
+contact darkening and wet ground are shader approximations. Nearby trees use tapered trunks and crossed needle sprays along the
+generator's branch axes. Distant trees use a projected crown texture. KITE's two legs use height-weighted vertex displacement without a skeleton.
 
 See [asset sources and regeneration](assets/README.md).
