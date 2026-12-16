@@ -1,6 +1,7 @@
 #ifndef NN_MIRROR_H
 #define NN_MIRROR_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "nn3d/reflection.h"
@@ -16,10 +17,19 @@ typedef enum {
 /* One persistent GPU capture per horizontal surface, owned by the game. */
 typedef struct mirror mirror_t;
 
+/* One surface disturbance. Set active at impact, provide its world XZ position
+ * in metres and record the surface clock in seconds. Only visual water uses it. */
+typedef struct {
+    vec3_t position;
+    float time_s;
+    bool active;
+} mirror_tap_t;
+
 /* Borrowed by render_draw. The square lies in XZ at center.y, facing up.
  * Zero-initialized preset selects Quality. half_extent_m must be positive.
  * Advance revision for edits to GPU data in place (textures, meshes, samplers,
- * detail tables). Animated ripples change the receiver only, not the capture. */
+ * detail tables). Visual settings replace preset and ripple_strength when present.
+ * Ripples and displacement animate the receiver around the fixed capture plane. */
 typedef struct {
     mirror_t *resource;
     reflection_preset_t preset;
@@ -28,6 +38,7 @@ typedef struct {
     uint64_t revision;
     float ripple_strength; /* [0, 1]. Zero gives a smooth mirror. */
     float time_s;
+    mirror_tap_t tap;
 } mirror_surface_t;
 
 /* Lifetime counters plus dimensions of the most recent successful capture. */

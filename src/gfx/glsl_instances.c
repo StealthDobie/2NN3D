@@ -1,7 +1,9 @@
 /* Same vertex attributes and samplers on desktop GL and WebGL 2. */
 
 #include "glsl.h"
+#include "glsl_radiance.h"
 #include "glsl_shadow.h"
+#include "glsl_surface.h"
 
 const char GLSL_INSTANCE_VERT[] =
     /* Spectral weights sum to one, preserving the CPU wind displacement bound.
@@ -27,6 +29,8 @@ const char GLSL_INSTANCE_VERT[] =
     "uniform float u_distance;\n"
     "uniform bool u_grass;\n"
     "out vec3 v_normal;\n"
+    "out vec3 v_world;\n"
+    "out vec3 v_surface;\n"
     "out vec2 v_uv;\n"
     "out vec3 v_shadow;\n"
     "flat out vec3 v_tint;\n"
@@ -53,6 +57,8 @@ const char GLSL_INSTANCE_VERT[] =
     "        v_normal = normalize(v_normal + vec3(0.0, NORMAL_UP_BIAS, 0.0));\n"
     "    }\n"
     "    vec4 world = vec4(root + p * scale, 1.0);\n"
+    "    v_world = world.xyz;\n"
+    "    v_surface = a_position;\n"
     "    gl_Position = u_view_proj * world;\n"
     "    v_shadow = (u_shadow_clip * world).xyz * CLIP_HALF + CLIP_HALF;\n"
     "    v_tint = a_scale_tint.yzw;\n"
@@ -62,6 +68,7 @@ const char GLSL_INSTANCE_VERT[] =
 const char GLSL_INSTANCE_FRAG[] =
     "const float DIFFUSE_WRAP = 0.5;\n"
     "in vec3 v_normal;\n"
+    "in vec3 v_world;\n"
     "in vec2 v_uv;\n"
     "in vec3 v_shadow;\n"
     "flat in vec3 v_tint;\n"
@@ -78,19 +85,28 @@ const char GLSL_INSTANCE_FRAG[] =
     "out vec4 f_color;\n"
     GLSL_DAYLIGHT
     GLSL_SHADOW_TEST
+    GLSL_LIGHT_CONSTANTS
+    GLSL_SURFACE
+    GLSL_RADIANCE
     "void main()\n"
     "{\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    vec2 gradient = shadow_gradient();\n"
-    "    if (texel.a < u_cutoff) discard;\n"
     "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
     "    vec3 normal = normalize(v_normal);\n"
+    "    vec3 albedo = texel.rgb * v_tint * u_tint;\n"
+    "    float film = prepare_surface(albedo, normal);\n"
+    "    if (texel.a < u_cutoff) discard;\n"
+    "    int layer = 0;\n"
+    "    float shadow = surface_shadow(shadow_attenuation(gradient, layer));\n"
+    "    albedo = shadow_tint(albedo, layer);\n"
     "    float d = dot(normal, -travel);\n"
     "    float wrapped = (d + DIFFUSE_WRAP) / (1.0 + DIFFUSE_WRAP);\n"
     "    float direct = max(u_grass ? wrapped : d, 0.0);\n"
-    "    int layer = 0;\n"
-    "    direct *= shadow_attenuation(gradient, layer);\n"
-    "    vec3 albedo = shadow_tint(texel.rgb * v_tint * u_tint, layer);\n"
-    "    vec3 lit = albedo * (ambient_light(normal) + u_sun * direct);\n"
+    "    direct *= shadow;\n"
+    "    vec3 lit = albedo * (surface_ambient(normal, travel) + u_sun * direct);\n"
+    "    lit = surface_light(lit, albedo, normal, shadow, film);\n"
+    "    if (u_radiance.z > 0.0)\n"
+    "        lit = cast_reflection(lit, normal, travel, surface_factors(vec2(1,0),film).x);\n"
     "    f_color = vec4(fog_surface(lit), u_coverage ? texel.a : 1.0);\n"
     "}\n";

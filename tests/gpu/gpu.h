@@ -204,6 +204,10 @@ gpu_status_t gpu_check_mirror(game_t *game);
 /* Compare the three optional radiance modes against one borrowed fixture. */
 gpu_status_t gpu_check_radiance(game_t *game);
 
+/* Check a shared visual mix on three receiver types using borrowed scratch frames.
+ * Reject a missing game. Fail on setup, rendering or pixel isolation errors. */
+gpu_status_t gpu_check_visual(game_t *game);
+
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */
 gpu_status_t gpu_check_golden(game_t *game);

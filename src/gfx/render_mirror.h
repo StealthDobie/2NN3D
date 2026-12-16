@@ -11,8 +11,8 @@ render_status_t render_capture(renderer_t *renderer, const render_pass_t *pass, 
  * errors fail the frame. A successful draw counts in the parent renderer's stats. */
 render_status_t mirror_prepare(renderer_t *renderer, const render_pass_t *pass);
 
-/* Submit the prepared surface to the main depth buffer before transparent objects. */
-void mirror_submit(renderer_t *renderer, const mirror_surface_t *surface, mat4_t view_projection);
+/* Draw the prepared water from the required borrowed pass into the active scene target. */
+void mirror_submit(renderer_t *renderer, const render_pass_t *pass, mat4_t view_projection);
 
 /* Move the near clip boundary of the reflected geometry to the waterline. */
 mat4_t mirror_clip(mat4_t view_projection, mat4_t projection, float height_m);

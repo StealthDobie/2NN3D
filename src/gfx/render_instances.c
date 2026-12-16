@@ -5,11 +5,14 @@
 
 #include "gl.h"
 #include "glsl.h"
+#include "glsl_surface.h"
 #include "mesh_layout.h"
+#include "radiance.h"
 #include "render_instances.h"
 #include "render_metrics.h"
 #include "render_shadow.h"
 #include "render_units.h"
+#include "render_visual.h"
 
 enum {
     INSTANCE_ROOT = 6,
@@ -55,7 +58,7 @@ static void render_batch(renderer_t *renderer, render_field_t *field,
 
 /* Bind the borrowed batch's texture, mesh attributes and material for this view. */
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
-                                  bool multisampled);
+                                  const render_field_t *field);
 
 /* Merge adjacent visible spans starting at a known visible cell. */
 static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
@@ -154,6 +157,8 @@ static void render_cache_instances(render_instances_t *state)
     state->coverage = shader_uniform(state->shader, "u_coverage");
     state->fog_density = shader_uniform(state->shader, "u_fog_density");
     state->lighting = render_cache_lighting(state->shader);
+    state->surface = shader_uniform(state->shader, GLSL_SURFACE_LOCATION);
+    state->radiance = radiance_cache(state->shader);
     render_shadow_cache(&state->shadow, state->shader);
 }
 
@@ -217,6 +222,7 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field)
     glUniform1f(state->time, env->wind_time_s);
     glUniformMatrix4fv(state->view_proj, 1, GL_FALSE, clip.m);
     render_bind_lighting(&state->lighting, pass, field->day);
+    render_bind_surfaces(renderer, pass, &state->radiance, state->surface);
     render_shadow_bind(renderer, &state->shadow, env->shadow);
     if (env->shadow.strength > 0)
         glUniformMatrix4fv(state->shadow.clip, 1, GL_FALSE, renderer->shadow_clip.m);
@@ -237,18 +243,20 @@ static void render_batch(renderer_t *renderer, render_field_t *field, const rend
         return;
     if (!field->bound)
         render_batch_view(renderer, field);
-    render_batch_material(renderer, batch, field->multisampled);
+    render_batch_material(renderer, batch, field);
     render_batch_cells(renderer, view, batch, start);
 }
 
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
-                                  bool multisampled)
+                                  const render_field_t *field)
 {
-    assert(renderer && batch);
+    assert(renderer && batch && field);
+    assert(field->pass && field->bound);
+    const render_pass_t *pass = field->pass;
     const render_instances_t *state = &renderer->instances;
     scene_material_t mat = batch->material;
     bool cutout = mat.blend == SCENE_CUTOUT;
-    bool coverage = cutout && multisampled;
+    bool coverage = cutout && field->multisampled;
     if (coverage)
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     else
@@ -261,7 +269,7 @@ static void render_batch_material(renderer_t *renderer, const render_batch_t *ba
     glUniform1i(state->coverage, coverage);
     glUniform1f(state->distance, batch->max_distance_m);
     glUniform1f(state->cutoff, cutout ? mat.cutoff : 0);
-    glUniform1f(state->fog_density, mat.fog_per_m);
+    glUniform1f(state->fog_density, visual_fog(pass->visual, mat.fog_per_m));
     glUniform3f(state->tint, mat.tint.x, mat.tint.y, mat.tint.z);
     render_bind_texture(renderer, GL_TEXTURE_2D, batch->texture.id);
     glBindBuffer(GL_ARRAY_BUFFER, batch->mesh.vbo);

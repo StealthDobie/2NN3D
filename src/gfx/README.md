@@ -36,6 +36,37 @@ ambient occlusion. Green remains roughness and blue remains metallic. The red ch
 only changes indirect diffuse and specular light. glTF uses this path when the occlusion
 and metallic-roughness properties name the same texture and base UV set.
 
+## Visual settings
+
+Set `render_pass_t.visual` to a live `visual_settings_t` from `visual_defaults()`.
+The renderer borrows the settings and derives a temporary pass. A NULL pointer
+keeps the original lighting and material path. Floats use the closed interval
+[0, 1]. Invalid gains, duplicate targets and stale node references return
+`RENDER_ERR_ARG` before a draw.
+
+- The scene surface sets wetness, film, droplets, moss, metal response,
+  roughness, contact shadows, detail, emission, spill and the three light
+  transport gains on meshes and instances. Shadows require a shadow map.
+  Emission scales authored emissive surfaces. Spill uses emissive proxies.
+- To customize one regular or skinned mesh, capture its `nn_ref_t` from
+  the presented scene. Copy the shared surface into a `visual_override_t`,
+  change the desired fields, then pass the array through `overrides` and
+  `override_count`. Refresh this copy when the shared mix changes. Recapture
+  references after rebuilding the scene. An instance batch shares one finish.
+- Sun intensity and direction, sky, fill, rim and haze affect the scene.
+  Exposure multiplies the host exposure by 0.25 to 4. Bloom needs a floating
+  target. The display pass handles the tone curve, colour grade, lens effects
+  and screen-space shafts before the HUD.
+- With a borrowed mirror, the scene settings select its preset, strength,
+  Fresnel response, glints, wind, waves, displacement and tap ripple gain.
+  Update the mirror time in seconds and set its active tap position and time
+  to animate a local disturbance. Zero mirror strength skips the capture.
+  Displacement deforms the visible surface above a flat reflection plane.
+- With a borrowed radiance field, baked light, one live bounce and specular
+  rays use the active surface's gains. Supply scene-specific proxies as
+  described below. Water animation and display grading do not invalidate
+  still reflections. Changing a reflected object's finish does.
+
 ## Planar mirrors
 
 Create a `mirror_t` once with `mirror_create`. Supply it in a `mirror_surface_t` with

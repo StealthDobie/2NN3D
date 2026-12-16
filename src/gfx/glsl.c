@@ -3,10 +3,9 @@
 #include "glsl.h"
 #include "glsl_radiance.h"
 #include "glsl_shadow.h"
+#include "glsl_surface.h"
 #include "nn3d/light.h"
 
-#define GLSL_TEXT_IMPL(value) #value
-#define GLSL_TEXT(value) GLSL_TEXT_IMPL(value)
 #define GLSL_LOCAL_PREFIX "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
@@ -32,6 +31,7 @@ const char GLSL_MESH_VERT[] =
     "in vec4 a_tangent;\n"
     "uniform mat4 u_model;\n"
     "out vec3 v_world;\n"
+    "out vec3 v_surface;\n"
     "out vec4 v_tangent;\n"
     "uniform mat4 u_mvp;\n"
     "uniform mat4 u_shadow_clip;\n"
@@ -43,6 +43,7 @@ const char GLSL_MESH_VERT[] =
     "{\n"
     "    vec4 position = vec4(a_position, 1.0);\n"
     "    vec3 normal = a_normal;\n"
+    "    v_surface = a_position;\n"
     "    mat3 tangent_basis = mat3(1.0);\n"
     "    if (u_skinned) {\n"
     "        mat4 skin = skin_matrix();\n"
@@ -123,9 +124,9 @@ const char GLSL_LOCAL_FRAG[] =
     /* The sun's units are normalized to a white Lambert receiver at normal incidence.
      * Multiply the BRDF by pi to preserve that convention. The two square roots in
      * visibility are the height-correlated Smith masking and shadowing terms. */
-    "const float PI = 3.14159265;\n"
     "const float MIN_ROUGHNESS = 0.089;\n"
-    "const float EPS = 1e-7;\n"
+    GLSL_LIGHT_CONSTANTS
+    GLSL_SURFACE
     GLSL_RADIANCE
     "vec3 material_emission()\n"
     "{\n"
@@ -209,13 +210,12 @@ const char GLSL_LOCAL_FRAG[] =
     "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
     "    vec2 gradient = shadow_gradient();\n"
     "    int layer = 0;\n"
-    "    float shadow = shadow_attenuation(gradient, layer);\n"
+    "    float shadow = surface_shadow(shadow_attenuation(gradient, layer));\n"
     "    if (u_ggx) normal = mapped_normal(normal);\n"
-    "    vec3 ambient = ambient_light(normal);\n"
-    "    if (u_radiance.x > 0.0 || u_radiance.y > 0.0)\n"
-    "        ambient = indirect_light(ambient, normal, travel);\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    vec3 base = shadow_tint(texel.rgb * u_tint, layer);\n"
+    "    float film = prepare_surface(base, normal);\n"
+    "    vec3 ambient = surface_ambient(normal, travel);\n"
     "    Surface surface = Surface(base, vec3(0.0), vec3(0.0), 1.0);\n"
     "    vec3 lit;\n"
     "    if (u_ggx) {\n"
@@ -227,6 +227,7 @@ const char GLSL_LOCAL_FRAG[] =
     "            factors *= orm.gb;\n"
     "            occlusion = mix(1.0, orm.r, u_occlusion_strength);\n"
     "        }\n"
+    "        factors = surface_factors(factors, film);\n"
     "        float rough = max(factors.x, MIN_ROUGHNESS);\n"
     "        float alpha = rough * rough;\n"
     "        surface.a2 = alpha * alpha;\n"
@@ -236,7 +237,7 @@ const char GLSL_LOCAL_FRAG[] =
     "        surface.v = eye / max(length(eye), EPS);\n"
     "        vec3 specular = reflected_sky(surface.v, normal, rough, ambient);\n"
     "        lit = (surface.diffuse * ambient + surface.f0 * specular) * occlusion;\n"
-    "        lit += material_emission();\n"
+    "        lit += material_emission() * (surface_enabled() ? 2.0*u_surface[2].x : 1.0);\n"
     "        lit += direct_light(surface, normal, -travel, u_sun, shadow);\n"
     "    } else {\n"
     "        float ndotl = max(dot(normal, -travel), 0.0) * shadow;\n"
@@ -247,8 +248,11 @@ const char GLSL_LOCAL_FRAG[] =
     "#ifdef LOCAL_LIGHTS\n"
     "    lit += local_lights(surface, normal);\n"
     "#endif\n"
-    "    if (u_radiance.z > 0.0)\n"
-    "        lit = cast_reflection(lit, normal, travel, sqrt(sqrt(surface.a2)));\n"
+    "    lit = surface_light(lit, base, normal, shadow, film);\n"
+    "    if (u_radiance.z > 0.0) {\n"
+    "        float rough = u_ggx ? sqrt(sqrt(surface.a2)) : surface_factors(vec2(1,0),film).x;\n"
+    "        lit = cast_reflection(lit, normal, travel, rough);\n"
+    "    }\n"
     "    f_color = vec4(fog_surface(lit), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";

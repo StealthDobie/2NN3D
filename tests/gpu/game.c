@@ -81,7 +81,8 @@ static game_status_t gpu_regression_checks(game_t *game)
     gpu_status_t instances = gpu_check_instances(game);
     gpu_status_t mirror = gpu_check_mirror(game);
     gpu_status_t radiance = gpu_check_radiance(game);
-    bool checks = switches == GPU_OK && queue == GPU_OK && field == GPU_OK &&
+    gpu_status_t visual = gpu_check_visual(game);
+    bool checks = visual == GPU_OK && switches == GPU_OK && queue == GPU_OK && field == GPU_OK &&
                   instances == GPU_OK && mirror == GPU_OK && radiance == GPU_OK;
     if (game->write_golden && !checks) {
         fprintf(stderr, "FAIL refusing to record a scene with failed renderer checks\n");
@@ -90,8 +91,9 @@ static game_status_t gpu_regression_checks(game_t *game)
     gpu_status_t golden = gpu_check_golden(game);
     bool passed = checks && golden == GPU_OK;
     printf("%s scene checks (switches %d, queue %d, field %d, instances %d, "
-           "mirror %d, radiance %d, golden %d)\n",
-           passed ? "PASS" : "FAIL", switches, queue, field, instances, mirror, radiance, golden);
+           "mirror %d, radiance %d, visual %d, golden %d)\n",
+           passed ? "PASS" : "FAIL", switches, queue, field, instances, mirror, radiance,
+           visual, golden);
     return passed ? GAME_OK : GAME_ERR;
 }
 

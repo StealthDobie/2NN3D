@@ -137,6 +137,12 @@ static const char ROVER_GRAYSCALE[] =
     "    f_color = vec4(vec3(luminance), scene.a);\n"
     "}\n";
 
+/* One draw borrows the live crate reference through settings.overrides. */
+typedef struct {
+    visual_settings_t settings;
+    visual_override_t crate;
+} rover_visual_t;
+
 typedef struct {
     physics_segment_hit_t hit;
     size_t nearby;
@@ -150,6 +156,9 @@ typedef struct {
 
 /* Interpolate the presentation scene before checking chase camera clearance. */
 static rover_status_t rover_prepare_view(rover_t *rover);
+
+/* Prepare a per-draw mix in out for a live rover. A stale crate returns ROVER_ERR_DRAW. */
+static rover_status_t rover_prepare_visuals(const rover_t *rover, rover_visual_t *out);
 
 /* Create the field on first use and borrow it until this frame is drawn. */
 static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass);
@@ -272,6 +281,9 @@ static void rover_disable_water(mirror_surface_t *water);
 
 /* Advance the active pool once per unpaused frame. Setup failures return ROVER_ERR_DRAW. */
 static rover_status_t rover_update_water(rover_t *rover, float elapsed_s);
+
+/* Start a ripple at the live player. Invalid scene positions return ROVER_ERR_STEP. */
+static rover_status_t rover_start_ripple(rover_t *rover);
 
 /* Move the live rover to its next preview mode. Report a failed first allocation. */
 static rover_status_t rover_cycle_water(rover_t *rover);
@@ -463,6 +475,11 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
 
     ROVER_TRY(rover_prepare_view(rover));
     render_pass_t pass = rover_prepare_pass(rover, colliders);
+    rover_visual_t visual = {0};
+    if (rover->show_visuals) {
+        ROVER_TRY(rover_prepare_visuals(rover, &visual));
+        pass.visual = &visual.settings;
+    }
     if (rover->demo.show_grass)
         ROVER_TRY(rover_apply_turf(rover, &pass));
     pennant_status_t flag = pennant_present(&rover->demo.pennant, &pass, rover->render_alpha);
@@ -527,6 +544,33 @@ static rover_status_t rover_prepare_view(rover_t *rover)
     camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
     if (camera != CAMERA_OK)
         return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    return ROVER_OK;
+}
+
+static rover_status_t rover_prepare_visuals(const rover_t *rover, rover_visual_t *out)
+{
+    assert(rover && out && rover->show_visuals);
+    assert(rover->demo.course.prop_count <= COURSE_MAX_PROPS);
+    out->settings = rover->visual;
+    out->settings.preset = rover->water.preset;
+    if (rover->quality.level == QUALITY_LOW || rover->demo.bloom == DEMO_BLOOM_OFF)
+        out->settings.bloom = 0;
+
+    /* Course rebuilds replace node generations, even at the same slot. */
+    size_t index = rover->demo.course.push_prop;
+    if (index >= rover->demo.course.prop_count)
+        return ROVER_OK;
+    size_t slot = rover->demo.props[index].node;
+    scene_status_t saved = scene_capture_ref(&rover->presentation, &out->crate.node, slot);
+    if (saved != SCENE_OK)
+        return ROVER_ERR_DRAW;
+    out->crate.surface = out->settings.surface;
+    out->crate.surface.wet = 0;
+    out->crate.surface.moss = 0;
+    out->crate.surface.metal = 0;
+    out->crate.surface.roughness = 1;
+    out->settings.overrides = &out->crate;
+    out->settings.override_count = 1;
     return ROVER_OK;
 }
 
@@ -1187,9 +1231,24 @@ static rover_status_t rover_update_water(rover_t *rover, float elapsed_s)
     if (!water->resource)
         return ROVER_OK;
     water->time_s += elapsed_s;
+    if (rover->show_visuals && input_is_pressed(input, DEMO_ACTION_JUMP))
+        ROVER_TRY(rover_start_ripple(rover));
     /* Anisotropy can change in place without replacing the texture handle. */
     if (input_is_pressed(input, DEMO_ACTION_FILTER))
         ++water->revision;
+    return ROVER_OK;
+}
+
+static rover_status_t rover_start_ripple(rover_t *rover)
+{
+    assert(rover && rover->show_visuals);
+    assert(rover->water.resource);
+    vec3_t player = vec_zero();
+    scene_status_t status = scene_world_position(&rover->scene, &player, rover->demo.player.node);
+    if (status != SCENE_OK)
+        return ROVER_ERR_STEP;
+    mirror_surface_t *water = &rover->water;
+    water->tap = (mirror_tap_t){.active = true, .position = player, .time_s = water->time_s};
     return ROVER_OK;
 }
 

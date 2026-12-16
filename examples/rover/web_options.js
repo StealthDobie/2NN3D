@@ -6,7 +6,7 @@ if (typeof window !== 'undefined') {
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
     if (query.get('grayscale') === '1') args.push('--grayscale');
-    for (const name of ['baked-light', 'realtime-gi', 'ray-reflections']) {
+    for (const name of ['visuals', 'baked-light', 'realtime-gi', 'ray-reflections']) {
         if (query.get(name) === '1') args.push('--' + name);
     }
     const preset = query.get('lod');

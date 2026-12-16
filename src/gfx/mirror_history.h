@@ -39,6 +39,13 @@ typedef struct {
     float baked;
     float realtime;
     float traced;
+    bool has_visual;
+    float fill;
+    float rim;
+    float haze;
+    visual_surface_t surface;
+    size_t override_count;
+    visual_override_t overrides[SCENE_MAX_NODES];
     render_env_t env;
     bool has_daylight;
     daylight_t daylight;

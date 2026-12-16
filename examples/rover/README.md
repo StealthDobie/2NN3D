@@ -91,6 +91,30 @@ To save a native frame at spawn, run the following from the repository root.
 ./build/examples/rover/rover --reflections --self-test pool.ppm
 ```
 
+## Scene and object controls
+
+Launch with `--visuals` or open the browser build with `?visuals=1`. The preview
+applies one set of lighting, surface and camera settings across the course.
+The movable crate ahead has a separate dry, rough wood finish. It still shares
+the scene lighting. Press **G** to include instanced grass, **M** to change
+the rover material or **H** to move the sun. Jump with **Space** to send a
+ripple outward from the rover. Press **P** to cycle water modes. Bloom starts
+enabled unless the quality controller selects low. **F8** cycles its modes.
+
+The preview starts with the Quality pool and all three light layers.
+Rover sets Fresnel to 0.48, bloom to 0.10 and contrast to 0.57 to keep the
+chase reflection visible. The course uses 0.08 moss, 0.20 metal, 0.32 detail
+and 0.38 local ray reflections. These values apply only to the demo.
+
+`--reflections=performance` or `--reflections=ultra` changes the starting
+pool preset. A separate layer flag raises that layer to full strength.
+Compare both views at the same camera from the repository root.
+
+```sh
+./build/examples/rover/rover --reflections --self-test pool.ppm
+./build/examples/rover/rover --visuals --self-test visuals.ppm
+```
+
 ## Baked light, real-time GI and ray reflections
 
 Each lighting preview starts off. Enable one or combine them. To compare the

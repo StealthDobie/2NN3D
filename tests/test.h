@@ -37,6 +37,8 @@ void test_mixer_run(void);
 void test_perf_run(void);
 void test_quality_run(void);
 void test_reflection_run(void);
+/* Check visual gain validation, scene inheritance and lifetime-safe overrides. */
+void test_visual_run(void);
 void test_hud_run(void);
 void test_menu_run(void);
 void test_shadow_run(void);

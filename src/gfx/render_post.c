@@ -1,6 +1,7 @@
 /* render_post.c: owns the scaled target pool, HDR bloom and display-stage chain. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 
 #ifdef __EMSCRIPTEN__
@@ -14,7 +15,15 @@
 #include "render_post.h"
 #include "render_units.h"
 
-enum { RENDER_POST_TRIANGLE_VERTICES = 3 };
+enum {
+    RENDER_POST_TRIANGLE_VERTICES = 3,
+    RENDER_VISUAL_ROWS = 5,
+    RENDER_VISUAL_COMPONENTS = 4,
+    RENDER_VISUAL_FLOATS = RENDER_VISUAL_ROWS * RENDER_VISUAL_COMPONENTS,
+    RENDER_WEIGHT_X = MAT_ORDER - 1,
+    RENDER_WEIGHT_Y = RENDER_WEIGHT_X + MAT_ORDER,
+    RENDER_WEIGHT_Z = RENDER_WEIGHT_Y + MAT_ORDER
+};
 
 /* The oversized triangle covers the viewport without an internal diagonal. */
 static const char RENDER_POST_VERTEX[] =
@@ -34,6 +43,80 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "uniform float u_exposure;\n"
     "uniform int u_tone;\n"
     "out vec4 f_color;\n"
+    /* The four control rows precede the projected sun. Explicit sampling keeps
+     * derivatives out of the radial gather's per-pixel screen bounds check. */
+    "uniform vec4 u_visual[5];\n"
+    "const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);\n"
+    "vec3 sample_offset(vec2 offset)\n"
+    "{\n"
+    "    return textureLod(u_scene, v_uv + offset, 0.0).rgb;\n"
+    "}\n"
+    "vec3 streak(vec2 step_uv)\n"
+    "{\n"
+    "    vec3 pair = sample_offset(step_uv) + sample_offset(-step_uv);\n"
+    "    return pair * smoothstep(0.4, 2.0, dot(pair, LUMA));\n"
+    "}\n"
+    "vec3 sun_scatter()\n"
+    "{\n"
+    "    vec4 sun = u_visual[4];\n"
+    "    if (sun.z <= 0.001 || sun.w <= 0.0) return vec3(0.0);\n"
+    "    vec2 delta = sun.xy * (0.5 / sun.z) + 0.5 - v_uv;\n"
+    "    const int steps = 8;\n"
+    "    vec2 stride = delta / (float(steps) * max(1.0, length(delta)));\n"
+    "    float energy = 0.0;\n"
+    "    for (int i = 1; i <= steps; ++i) {\n"
+    "        vec2 offset = stride * float(i);\n"
+    "        vec2 extent = abs(v_uv + offset - 0.5);\n"
+    "        if (max(extent.x, extent.y) > 0.5) break;\n"
+    "        float level = dot(sample_offset(offset), LUMA);\n"
+    "        energy += smoothstep(0.12, 1.0, level);\n"
+    "    }\n"
+    "    float gain = min(1.0, sun.w) * smoothstep(0.0, 0.2, sun.z);\n"
+    "    return vec3(0.20, 0.17, 0.12) * gain * energy / float(steps);\n"
+    "}\n"
+    "vec3 lens(vec3 light)\n"
+    "{\n"
+    "    vec2 pixel = 1.0 / vec2(textureSize(u_scene, 0));\n"
+    "    vec4 optics = u_visual[2];\n"
+    "    if (optics.w > 0.0) {\n"
+    "        vec2 radial = v_uv * 2.0 - 1.0;\n"
+    "        vec2 offset = 2.0 * pixel * radial * dot(radial, radial) * optics.w;\n"
+    "        light.r = sample_offset(offset).r;\n"
+    "        light.b = sample_offset(-offset).b;\n"
+    "    }\n"
+    "    if (optics.y + optics.z > 0.0) {\n"
+    "        vec3 blur = (sample_offset(pixel) + sample_offset(-pixel)\n"
+    "                   + sample_offset(vec2(pixel.x, -pixel.y))\n"
+    "                   + sample_offset(vec2(-pixel.x, pixel.y))) * 0.25;\n"
+    "        float glow = max(0.0, dot(blur - light, LUMA));\n"
+    "        glow *= smoothstep(0.12, 0.82, dot(blur, LUMA));\n"
+    "        light += optics.y * 0.45 * (light - blur);\n"
+    "        light += optics.z * vec3(0.8, 0.18, 0.04) * glow;\n"
+    "    }\n"
+    "    if (u_visual[3].z > 0.0) {\n"
+    "        vec2 axis = vec2(pixel.x, 0.0);\n"
+    "        vec3 rays = streak(axis * 3.0) + 0.6 * streak(axis * 9.0);\n"
+    "        light += u_visual[3].z * rays * 0.09;\n"
+    "    }\n"
+    "    if (u_visual[3].w > 0.0) light += u_visual[3].w * sun_scatter();\n"
+    "    float temperature = u_visual[0].z - 0.5;\n"
+    "    float tint = u_visual[0].w - 0.5;\n"
+    "    vec3 balance = vec3(temperature + 0.35*tint, -0.75*tint, 0.35*tint - temperature);\n"
+    "    return light * exp2(balance + (u_visual[0].y - 0.5) * 4.0);\n"
+    "}\n"
+    "vec3 grade(vec3 color, float noise)\n"
+    "{\n"
+    "    vec4 curve = u_visual[1];\n"
+    "    float y = dot(color, LUMA);\n"
+    "    float stops = (curve.x - 0.5) * smoothstep(0.5, 1.0, y)\n"
+    "                + (curve.y - 0.5) * (1.0 - smoothstep(0.0, 0.5, y));\n"
+    "    color *= exp2(stops);\n"
+    "    color = 0.45 * pow(color / 0.45, vec3(exp2(curve.z - 0.5)));\n"
+    "    color = mix(vec3(dot(color, LUMA)), color, 2.0 * curve.w);\n"
+    "    vec2 radial = v_uv * 2.0 - 1.0;\n"
+    "    color *= 1.0 - 0.85 * u_visual[3].y * smoothstep(0.15, 2.0, dot(radial, radial));\n"
+    "    return color + noise * u_visual[3].x * 0.24 * clamp(y * (1.0-y), 0.0, 1.0);\n"
+    "}\n"
     "vec3 agx(vec3 x)\n"
     "{\n"
     "    const mat3 inset = mat3(0.84248, 0.04233, 0.04238,\n"
@@ -48,15 +131,21 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "}\n"
     "void main()\n"
     "{\n"
-    "    vec3 x = clamp(texture(u_scene, v_uv).rgb * u_exposure, 0.0, 65504.0);\n"
-    "    if (u_tone == 0)\n"
+    "    bool active_grade = u_visual[0].x > 0.0;\n"
+    "    vec3 light = texture(u_scene, v_uv).rgb;\n"
+    "    if (active_grade) light = lens(light);\n"
+    "    vec3 x = clamp(light * u_exposure, 0.0, 65504.0);\n"
+    "    vec3 linear = min(x, vec3(1.0));\n"
+    "    if (u_tone == 0 || (active_grade && u_tone != 1))\n"
     "        x = x * (2.51*x + 0.03) / (x * (2.43*x + 0.59) + 0.14);\n"
     "    else if (u_tone == 1)\n"
     "        x = agx(x);\n"
+    "    if (active_grade) x = mix(linear, x, u_visual[2].x);\n"
     "    x = mix(1.055 * pow(x, vec3(1.0/2.4)) - 0.055, 12.92*x,\n"
     "            lessThanEqual(x, vec3(0.0031308)));\n"
     "    float phase = dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715));\n"
     "    float noise = fract(52.9829189 * fract(phase)) - 0.5;\n"
+    "    if (active_grade) x = grade(x, noise);\n"
     "    f_color = vec4(x + noise * (0.98 / 255.0), 1.0);\n"
     "}\n";
 
@@ -76,6 +165,14 @@ typedef struct {
     uint32_t source;
     const render_target_t *target;
 } render_link_t;
+
+/* Final linear texture, caller framebuffer and view used to project the light. */
+typedef struct {
+    GLuint source;
+    GLuint destination;
+    size_t stage_count;
+    mat4_t view_projection;
+} render_display_t;
 
 /* Keep the previous float scene available if both replacement formats fail. */
 static render_status_t render_post_prepare_scene(renderer_t *renderer, const render_pass_t *pass);
@@ -145,9 +242,19 @@ static bool render_begin_group(renderer_t *renderer, perf_post_group_t group);
 /* Reconstruct the linear scene from the five levels into the last bloom target. */
 static GLuint render_draw_bloom(renderer_t *renderer, float strength);
 
-/* Submit the display transform with FXAA before any game stage. */
+/* Submit the timed output group with a borrowed valid renderer/pass. Cannot fail. */
+static void render_draw_output(renderer_t *renderer, const render_pass_t *pass,
+                               render_display_t display, size_t next);
+
+/* Map linear colour for a borrowed renderer with a valid pass. Cannot fail. */
 static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
-                                GLuint scene, GLuint destination);
+                                render_display_t display);
+
+/* Set the optional final grade for a borrowed valid pass. Cannot fail. */
+static void render_bind_visual(int32_t location, const render_pass_t *pass, mat4_t clip);
+
+/* Return homogeneous screen coordinates (x, y, w) toward the sun. Pure. */
+static vec3_t render_project_sun(mat4_t clip, vec3_t incoming);
 
 /* Submit game effects in order, starting after the active bloom targets. */
 static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
@@ -175,6 +282,7 @@ render_status_t render_output_init(renderer_t *renderer)
     glGetIntegerv(GL_MAX_SAMPLES, &renderer->max_samples);
     renderer->output_exposure = shader_uniform(output->shader, "u_exposure");
     renderer->output_tone = shader_uniform(output->shader, "u_tone");
+    renderer->output_visual = shader_uniform(output->shader, "u_visual[0]");
 #ifdef __EMSCRIPTEN__
     renderer->float_supported = emscripten_webgl_enable_extension(
         emscripten_webgl_get_current_context(), "EXT_color_buffer_float");
@@ -229,7 +337,7 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
 }
 
 void render_post_present(renderer_t *renderer, const render_pass_t *pass,
-                         int32_t destination)
+                         int32_t destination, mat4_t view_projection)
 {
     assert(renderer != NULL && pass != NULL && renderer->scene_target.color != 0);
     render_aa_resolve(renderer);
@@ -238,31 +346,24 @@ void render_post_present(renderer_t *renderer, const render_pass_t *pass,
     /* Every fullscreen draw uses gl_VertexID. A core context still needs one live VAO. */
     glBindVertexArray(renderer->line_vao);
     renderer->stats.stages_requested = pass->measure_stages;
-    GLuint scene = renderer->scene_target.color;
+    render_display_t display = {
+        .source = renderer->scene_target.color,
+        .destination = (GLuint)destination,
+        .stage_count = render_count_stages(pass),
+        .view_projection = view_projection
+    };
     size_t next = 0;
     /* Only a complete bloom pyramid puts float targets first in the active chain. */
     renderer->stats.bloom_active = renderer->pool_used && renderer->pool[0].floating;
     if (renderer->stats.bloom_active) {
-        scene = render_draw_bloom(renderer, pass->env.bloom_strength);
+        display.source = render_draw_bloom(renderer, pass->env.bloom_strength);
         next = RENDER_BLOOM_STAGES;
     }
 
-    size_t count = render_count_stages(pass);
-    bool timing = render_begin_group(renderer, PERF_OUTPUT);
-    render_draw_display(renderer, pass, scene, (GLuint)destination);
-    if (pass->fxaa) {
-        render_link_t filter = {
-            .program = &renderer->fxaa,
-            .source = renderer->post_target.color,
-            .target = count ? &renderer->pool[next] : NULL
-        };
-        render_draw_link(renderer, pass, filter, (GLuint)destination);
+    render_draw_output(renderer, pass, display, next);
+    if (display.stage_count > 0) {
+        render_draw_stages(renderer, pass, display.destination, next);
     }
-    if (timing)
-        render_timer_end(&renderer->stage_timers[PERF_OUTPUT]);
-
-    if (count > 0)
-        render_draw_stages(renderer, pass, (GLuint)destination, next);
     render_bind_texture(renderer, GL_TEXTURE_2D, 0);
     glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
@@ -561,17 +662,72 @@ static void render_draw_link(renderer_t *renderer, const render_pass_t *pass,
     render_post_draw_triangle(renderer, link.program, link.source);
 }
 
-static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
-                                GLuint scene, GLuint destination)
+static void render_draw_output(renderer_t *renderer, const render_pass_t *pass,
+                               render_display_t display, size_t next)
 {
-    assert(renderer != NULL && pass != NULL && scene != 0);
-    bool intermediate = pass->fxaa || render_count_stages(pass) != 0;
-    GLuint target = intermediate ? renderer->post_target.framebuffer : destination;
+    assert(renderer != NULL && pass != NULL);
+    assert(next <= RENDER_BLOOM_STAGES);
+    bool timing = render_begin_group(renderer, PERF_OUTPUT);
+    render_draw_display(renderer, pass, display);
+    if (pass->fxaa) {
+        render_link_t filter = {
+            .program = &renderer->fxaa,
+            .source = renderer->post_target.color,
+            .target = display.stage_count ? &renderer->pool[next] : NULL
+        };
+        render_draw_link(renderer, pass, filter, display.destination);
+    }
+    if (timing) {
+        render_timer_end(&renderer->stage_timers[PERF_OUTPUT]);
+    }
+}
+
+static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
+                                render_display_t display)
+{
+    assert(renderer != NULL && pass != NULL);
+    assert(display.source != 0);
+    bool intermediate = pass->fxaa || display.stage_count != 0;
+    GLuint target = intermediate ? renderer->post_target.framebuffer : display.destination;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
     render_bind_program(renderer, renderer->output.shader);
     glUniform1f(renderer->output_exposure, pass->env.exposure);
     glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
-    render_post_draw_triangle(renderer, &renderer->output, scene);
+    render_bind_visual(renderer->output_visual, pass, display.view_projection);
+    render_post_draw_triangle(renderer, &renderer->output, display.source);
+}
+
+static void render_bind_visual(int32_t location, const render_pass_t *pass, mat4_t clip)
+{
+    assert(pass != NULL);
+    assert(location >= 0);
+    const visual_settings_t *visual = pass->visual;
+    if (visual == NULL) {
+        /* Clear the enable flag even after a graded frame used this program. */
+        glUniform4f(location, 0, 0, 0, 0);
+        return;
+    }
+    vec3_t sun = render_project_sun(clip, pass->env.light_dir);
+    vec3_t power = vec_scale(pass->env.sun_color, pass->env.sun_intensity);
+    float peak = fmaxf(power.x, fmaxf(power.y, power.z));
+    const float controls[] = {
+        1, visual->exposure, visual->temperature, visual->tint,
+        visual->highlights, visual->shadows, visual->contrast, visual->saturation,
+        visual->filmic, visual->sharpen, visual->halation, visual->aberration,
+        visual->grain, visual->vignette, visual->glare, visual->shafts,
+        sun.x, sun.y, sun.z, peak
+    };
+    _Static_assert(sizeof(controls) == RENDER_VISUAL_FLOATS * sizeof(float), "grade layout");
+    glUniform4fv(location, RENDER_VISUAL_ROWS, controls);
+}
+
+static vec3_t render_project_sun(mat4_t clip, vec3_t incoming)
+{
+    vec3_t toward = vec_scale(vec_normalize(incoming), -1);
+    vec3_t projected = mat_mul_dir(clip, toward);
+    vec3_t weight = vec_make(clip.m[RENDER_WEIGHT_X], clip.m[RENDER_WEIGHT_Y],
+                             clip.m[RENDER_WEIGHT_Z]);
+    return vec_make(projected.x, projected.y, vec_dot(weight, toward));
 }
 
 static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,

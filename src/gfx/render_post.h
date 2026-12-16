@@ -11,9 +11,10 @@ render_status_t render_output_init(renderer_t *renderer);
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
                                     const render_pass_t *pass);
 
-/* Present to the saved destination, optionally through the caller's display-space effect. */
+/* Present a borrowed renderer's scene using the validated pass and camera transform.
+ * The caller owns the saved framebuffer. No resources are allocated here. */
 void render_post_present(renderer_t *renderer, const render_pass_t *pass,
-                         int32_t destination);
+                         int32_t destination, mat4_t view_projection);
 
 /* Releases the programs, timers and targets owned by the stage chain. */
 void render_output_deinit(renderer_t *renderer);

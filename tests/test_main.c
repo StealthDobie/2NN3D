@@ -71,6 +71,7 @@ int main(int argc, char **argv)
     test_perf_run();
     test_quality_run();
     test_reflection_run();
+    test_visual_run();
     test_hud_run();
     test_menu_run();
     test_shadow_run();

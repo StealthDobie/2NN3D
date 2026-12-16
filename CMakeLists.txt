@@ -56,6 +56,7 @@ add_library(nn3d_core STATIC
     src/core/vec.c
     src/core/color.c
     src/core/reflection.c
+    src/core/visual.c
     src/core/render_samples.c
     src/core/daylight.c
     src/core/ease.c
@@ -161,6 +162,7 @@ add_library(nn3d STATIC
     src/gfx/mirror_history.c
     src/gfx/radiance.c
     src/gfx/render_mirror.c
+    src/gfx/render_visual.c
     src/gfx/render.c
     src/gfx/render_post.c
     src/gfx/render_aa.c

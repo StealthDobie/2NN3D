@@ -12,6 +12,17 @@ _Static_assert(sizeof(mat4_t) == MAT_FLOATS * sizeof(float),
 /* Reject unbounded instance data or borrowed arrays outside our fixed budgets. */
 static bool mirror_history_can_track(const render_pass_t *pass);
 
+/* Compare only settings used to shade the reflected scene. The mix may be absent. */
+static bool mirror_history_has_visual(const mirror_history_t *history,
+                                      const visual_settings_t *visual);
+
+/* Compare the shader gains of two required surfaces. */
+static bool mirror_history_has_surface(const visual_surface_t *a, const visual_surface_t *b);
+
+/* Store the optional mix by value in the required snapshot. */
+static void mirror_history_store_visual(mirror_history_t *history,
+                                        const visual_settings_t *visual);
+
 /* Compare the sky, probe, environment and optional daylight of a borrowed pass. */
 static bool mirror_history_has_sky(const mirror_history_t *history, const render_pass_t *pass);
 
@@ -78,7 +89,8 @@ bool mirror_history_matches(const mirror_history_t *history, const render_pass_t
     if (light && (history->baked != light->baked || history->realtime != light->realtime ||
                   history->traced != light->traced))
         return false;
-    return mirror_history_has_sky(history, pass) &&
+    return mirror_history_has_visual(history, pass->visual) &&
+           mirror_history_has_sky(history, pass) &&
            mirror_history_has_lights(history, pass->local_lights) &&
            mirror_history_has_scene(history, pass->scene) &&
            mirror_history_has_skins(history, pass);
@@ -100,6 +112,7 @@ void mirror_history_store(mirror_history_t *history, const render_pass_t *pass)
         history->realtime = light->realtime;
         history->traced = light->traced;
     }
+    mirror_history_store_visual(history, pass->visual);
     history->env = pass->env;
     history->has_daylight = pass->daylight != NULL;
     if (pass->daylight)
@@ -134,6 +147,56 @@ static bool mirror_history_can_track(const render_pass_t *pass)
             return false;
     }
     return true;
+}
+
+static bool mirror_history_has_visual(const mirror_history_t *history,
+                                      const visual_settings_t *visual)
+{
+    assert(history);
+    if (!visual)
+        return !history->has_visual;
+    assert(visual->override_count <= SCENE_MAX_NODES);
+    if (!history->has_visual || history->fill != visual->fill || history->rim != visual->rim ||
+        history->haze != visual->haze || history->override_count != visual->override_count ||
+        !mirror_history_has_surface(&history->surface, &visual->surface))
+        return false;
+    for (size_t i = 0; i < history->override_count; ++i) {
+        const visual_override_t *saved = &history->overrides[i];
+        const visual_override_t *current = &visual->overrides[i];
+        if (saved->node.slot != current->node.slot ||
+            saved->node.generation != current->node.generation ||
+            !mirror_history_has_surface(&saved->surface, &current->surface))
+            return false;
+    }
+    return true;
+}
+
+static bool mirror_history_has_surface(const visual_surface_t *a, const visual_surface_t *b)
+{
+    assert(a && b);
+    return a->wet == b->wet && a->sheen == b->sheen && a->beads == b->beads &&
+           a->moss == b->moss && a->metal == b->metal && a->roughness == b->roughness &&
+           a->shadow == b->shadow && a->detail == b->detail && a->emission == b->emission &&
+           a->spill == b->spill && a->baked == b->baked && a->realtime == b->realtime &&
+           a->traced == b->traced;
+}
+
+static void mirror_history_store_visual(mirror_history_t *history,
+                                        const visual_settings_t *visual)
+{
+    assert(history);
+    history->has_visual = visual != NULL;
+    if (!visual)
+        return;
+    assert(visual->override_count <= SCENE_MAX_NODES);
+    history->surface = visual->surface;
+    history->fill = visual->fill;
+    history->rim = visual->rim;
+    history->haze = visual->haze;
+    history->override_count = visual->override_count;
+    for (size_t i = 0; i < visual->override_count; ++i) {
+        history->overrides[i] = visual->overrides[i];
+    }
 }
 
 static bool mirror_history_has_sky(const mirror_history_t *history, const render_pass_t *pass)

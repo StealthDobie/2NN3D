@@ -13,6 +13,7 @@
 #include "nn3d/radiance.h"
 #include "nn3d/render.h"
 #include "nn3d/timestep.h"
+#include "nn3d/visual.h"
 #include "nn3d/window.h"
 #include "turf.h"
 
@@ -97,6 +98,8 @@ typedef struct {
     mirror_surface_t water; /* Owns the mirror only while the preview is enabled. */
     radiance_field_t field;
     radiance_pass_t radiance; /* Borrows field until teardown. */
+    bool show_visuals;
+    visual_settings_t visual; /* Scene mix. The crate override lives only for a draw. */
     turf_t *turf; /* Lazy grass preview. */
     render_post_t vignette;
     render_post_t grayscale; /* Built on demand by the game. */

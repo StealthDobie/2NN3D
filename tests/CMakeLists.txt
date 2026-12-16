@@ -14,6 +14,7 @@ add_executable(nn3d_core_test
     test_perf.c
     test_quality.c
     test_reflection.c
+    test_visual.c
     test_hud.c
     test_menu.c
     test_shadow.c

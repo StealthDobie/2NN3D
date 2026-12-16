@@ -24,6 +24,7 @@ static const scene_material_t GPU_MIRROR_ABOVE = {.tint = {.x = 1}};
 static const scene_material_t GPU_MIRROR_BELOW = {.tint = {.y = 1}};
 /* At the fixture lens and capture size this moves a corner by about half a texel. */
 static const float GPU_MIRROR_TURN_RAD = 0.0045f;
+static const float GPU_MIRROR_TAP_AGE_S = 0.45f;
 
 /* Place a green blocker across the reflected eye's ray to the red quad. */
 static gpu_status_t gpu_mirror_populate(gpu_quad_t *quad, texture_t white);
@@ -35,6 +36,9 @@ static gpu_status_t gpu_mirror_run(game_t *game, gpu_quad_t *quad);
 static gpu_status_t gpu_mirror_check_image(game_t *game, render_pass_t pass,
                                            mirror_surface_t *surface);
 
+/* At startup, a required mirror with zero reflection must shade without a capture. */
+static gpu_status_t gpu_mirror_check_cold(game_t *game, render_pass_t pass);
+
 /* A moving mesh must vacate its reflected footprint even if the camera is stationary. */
 static gpu_status_t gpu_mirror_check_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 
@@ -45,6 +49,13 @@ static gpu_status_t gpu_mirror_check_presets(game_t *game, gpu_quad_t *quad,
 /* Exercise explicit resource revision, changed light and target resize. */
 static gpu_status_t gpu_mirror_check_changes(game_t *game, render_pass_t pass,
                                              mirror_surface_t *surface);
+
+/* Check that a changed override refreshes the reflection of a borrowed quad. */
+static gpu_status_t gpu_mirror_check_surface(game_t *game, render_pass_t pass,
+                                             const gpu_quad_t *quad);
+
+/* Animate only the water in the required pass. Reject stale pixels or a new capture. */
+static gpu_status_t gpu_mirror_check_water(game_t *game, render_pass_t pass);
 
 /* Capture a frame into borrowed storage. A counter mismatch fails the check. */
 static gpu_status_t gpu_mirror_frame(game_t *game, gpu_frame_t *out, const render_pass_t *pass,
@@ -107,6 +118,8 @@ static gpu_status_t gpu_mirror_run(game_t *game, gpu_quad_t *quad)
         status = gpu_mirror_check_presets(game, quad, pass, &surface);
     if (status == GPU_OK)
         status = gpu_mirror_check_changes(game, pass, &surface);
+    if (status == GPU_OK)
+        status = gpu_mirror_check_surface(game, pass, quad);
     mirror_destroy(surface.resource);
     if (status != GPU_OK)
         return status;
@@ -131,7 +144,10 @@ static gpu_status_t gpu_mirror_check_image(game_t *game, render_pass_t pass,
     if (invalid != RENDER_ERR_ARG || mirror_stats(surface->resource).draws)
         return GPU_ERR_RUN;
     surface->half_extent_m = GPU_MIRROR_HALF_M;
-    gpu_status_t status = gpu_mirror_frame(game, &game->baseline, &pass, true);
+    gpu_status_t status = gpu_mirror_check_cold(game, pass);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_mirror_frame(game, &game->baseline, &pass, true);
     if (status != GPU_OK)
         return status;
     const uint8_t *patch = game->baseline.pixels[GPU_MIRROR_PATCH];
@@ -143,6 +159,24 @@ static gpu_status_t gpu_mirror_check_image(game_t *game, render_pass_t pass,
         return status;
     bool same = memcmp(&game->candidate, &game->baseline, sizeof(game->candidate)) == 0;
     return same ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_mirror_check_cold(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.mirror);
+    const mirror_surface_t *surface = pass.mirror;
+    assert(surface->resource);
+    visual_settings_t visual = visual_defaults();
+    visual.reflection = 0;
+    pass.visual = &visual;
+    gpu_status_t status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    mirror_stats_t stats = mirror_stats(surface->resource);
+    if (stats.draws || stats.reuses)
+        return GPU_ERR_RUN;
+    uint8_t green = game->candidate.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_GREEN];
+    return green > 1 ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_mirror_check_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass)
@@ -221,6 +255,55 @@ static gpu_status_t gpu_mirror_check_changes(game_t *game, render_pass_t pass,
     mirror_stats_t half = mirror_stats(surface->resource);
     bool smaller = half.width_px < full.width_px && half.height_px < full.height_px;
     return smaller && half.width_px > 0 && half.height_px > 0 ? GPU_OK : GPU_ERR_RUN;
+}
+
+static gpu_status_t gpu_mirror_check_surface(game_t *game, render_pass_t pass,
+                                             const gpu_quad_t *quad)
+{
+    assert(game && pass.mirror);
+    assert(quad && pass.scene == &quad->scene);
+    visual_settings_t visual = visual_defaults();
+    visual_override_t edit = {.surface = visual.surface};
+    if (scene_capture_ref(&quad->scene, &edit.node, quad->surface) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    visual.overrides = &edit;
+    visual.override_count = 1;
+    visual.grain = 0;
+    visual.fresnel = 0;
+    visual.displacement = 0;
+    pass.visual = &visual;
+    gpu_status_t status = gpu_mirror_frame(game, &game->baseline, &pass, true);
+    if (status != GPU_OK)
+        return status;
+
+    /* Editing the borrowed override in place must invalidate a stationary capture. */
+    edit.surface.wet = 0;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, true);
+    if (status != GPU_OK)
+        return status;
+    uint8_t before = game->baseline.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_RED];
+    uint8_t after = game->candidate.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_RED];
+    if (before == after)
+        return GPU_ERR_PICTURE;
+    return gpu_mirror_check_water(game, pass);
+}
+
+static gpu_status_t gpu_mirror_check_water(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.mirror);
+    assert(pass.visual);
+    mirror_surface_t surface = *pass.mirror;
+    surface.time_s = GPU_MIRROR_TAP_AGE_S;
+    pass.mirror = &surface;
+    gpu_status_t status = gpu_mirror_frame(game, &game->baseline, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    surface.tap = (mirror_tap_t){.active = true, .position = surface.center};
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    bool changed = memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0;
+    return changed ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_mirror_frame(game_t *game, gpu_frame_t *out, const render_pass_t *pass,

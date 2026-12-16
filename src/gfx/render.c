@@ -8,6 +8,7 @@
 
 #include "gl.h"
 #include "glsl.h"
+#include "glsl_surface.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
 #include "radiance.h"
@@ -19,6 +20,7 @@
 #include "render_shadow.h"
 #include "render_skin.h"
 #include "render_units.h"
+#include "render_visual.h"
 
 enum {
     RENDER_ATTRIB_POSITION = 0,
@@ -32,9 +34,9 @@ enum {
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
     RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4,
     RENDER_RADIANCE_VECTORS = 3 + 2 * RADIANCE_MAX_SPHERES,
-    RENDER_SPARE_VECTORS = 4,
+    RENDER_SPARE_VECTORS = 1,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_RADIANCE_VECTORS +
-                              1 + RENDER_SPARE_VECTORS,
+                              GLSL_SURFACE_VECTORS + 1 + RENDER_SPARE_VECTORS,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
     /* Mesh vertex shader: three mat4 transforms, a mat3 normal matrix and the skin flag. */
@@ -79,6 +81,7 @@ typedef enum {
 typedef struct {
     const render_pass_t *pass;
     const render_mesh_program_t *mesh;
+    const visual_surface_t *surface; /* Borrowed settings currently on the active program. */
     render_bindings_t bindings;
     bool blending;
     size_t uploaded;
@@ -126,6 +129,10 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
  * with no post chain. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass,
                                    const float *clip_height_m);
+
+/* Draw geometry in depth order using the borrowed, possibly clipped batch. */
+static void render_geometry(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
+                            const render_day_view_t *day);
 
 /* Gather the selected program's draws once for the shadow and colour passes. */
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,
@@ -238,8 +245,15 @@ static void render_identity_normal(float *out_normal);
 /* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
 
-/* Send one node's material factors and optional maps to the mesh program. */
-static void render_apply_material(renderer_t *renderer, const render_mesh_program_t *mesh,
+/* Write controls on the active program. A missing visual disables surface modulation. */
+static void render_upload_surface(int32_t location, const visual_settings_t *visual,
+                                  const visual_surface_t *surface);
+
+/* Update the borrowed mesh batch on transitions between visual targets. */
+static void render_select_surface(render_mesh_batch_t *batch, nn_ref_t node);
+
+/* Send one borrowed material to the active mesh program. */
+static void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batch,
                                   const scene_material_t *material);
 
 /* Pack one emitter into three vec4 uniforms in position, radiance and axis order. */
@@ -359,6 +373,13 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         sampled = *pass;
         RENDER_TRY(render_day_environment(&sampled));
         pass = &sampled;
+    }
+    visual_frame_t storage = {0};
+    render_pass_t adjusted = {0};
+    if (pass->visual) {
+        RENDER_TRY(render_visual_pass(&adjusted, pass, &storage));
+        RENDER_TRY(render_validate(&adjusted));
+        pass = &adjusted;
     }
     bool measure = pass->measure_gpu && !pass->measure_stages;
     if (!measure && renderer->timer.pending)
@@ -480,18 +501,27 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     mat4_t view_proj = mat_mul(projection, view);
     if (clip_height_m)
         view_proj = mirror_clip(view_proj, projection, *clip_height_m);
+    render_geometry(renderer, &batch, view_proj, &day);
+    if (!clip_height_m)
+        render_post_present(renderer, pass, destination, view_proj);
+    return RENDER_OK;
+}
+
+static void render_geometry(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
+                            const render_day_view_t *day)
+{
+    assert(renderer && batch && day);
+    assert(batch->pass);
+    const render_pass_t *pass = batch->pass;
     if (pass->mirror)
-        mirror_submit(renderer, pass->mirror, view_proj);
+        mirror_submit(renderer, pass, view_proj);
     if (pass->batch_count)
-        render_instances_draw(renderer, pass, view_proj, &day);
-    render_scene(renderer, &batch, view_proj, &day);
+        render_instances_draw(renderer, pass, view_proj, day);
+    render_scene(renderer, batch, view_proj, day);
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
         render_flush_lines(renderer, view_proj, pass->env.line_color);
     }
-    if (!clip_height_m)
-        render_post_present(renderer, pass, destination);
-    return RENDER_OK;
 }
 
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,
@@ -666,6 +696,7 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->model = shader_uniform(mesh->shader, "u_model");
     mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
     mesh->radiance = radiance_cache(mesh->shader);
+    mesh->surface = shader_uniform(mesh->shader, GLSL_SURFACE_LOCATION);
     mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
     mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
     mesh->reflection_intensity = shader_uniform(mesh->shader, "u_reflection_intensity");
@@ -991,6 +1022,18 @@ void render_bind_lighting(const render_lighting_t *light, const render_pass_t *p
     render_vec3(light->sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
 }
 
+void render_bind_surfaces(renderer_t *renderer, const render_pass_t *pass,
+                          const radiance_uniforms_t *radiance, int32_t location)
+{
+    assert(renderer && pass && radiance);
+    assert(location >= 0);
+    radiance_bind(radiance, pass->radiance);
+    if (pass->radiance)
+        renderer->stats.texture_binds++;
+    const visual_settings_t *visual = pass->visual;
+    render_upload_surface(location, visual, visual ? &visual->surface : NULL);
+}
+
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                          const render_day_view_t *day)
 {
@@ -1002,9 +1045,10 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     render_bind_lighting(&mesh->lighting, batch->pass, day);
     render_vec3(mesh->sky_ambient, batch->pass->env.sky_ambient);
     render_bind_reflection(renderer, batch);
-    radiance_bind(&mesh->radiance, batch->pass->radiance);
-    if (batch->pass->radiance)
-        renderer->stats.texture_binds++;
+    const render_pass_t *pass = batch->pass;
+    const visual_settings_t *visual = pass->visual;
+    batch->surface = visual ? &visual->surface : NULL;
+    render_bind_surfaces(renderer, pass, &mesh->radiance, mesh->surface);
     render_sampler(mesh->albedo, RENDER_UNIT_ALBEDO);
     /* WebGL checks every sampler. Start on a live unit once per pass. Each map
      * bound below stays live across subsequent draws, even when unused. */
@@ -1129,12 +1173,55 @@ static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, in
     return 1;
 }
 
-static void render_apply_material(renderer_t *renderer, const render_mesh_program_t *mesh,
+static void render_upload_surface(int32_t location, const visual_settings_t *visual,
+                                  const visual_surface_t *surface)
+{
+    assert(location >= 0);
+    assert((surface == NULL) == (visual == NULL));
+    if (!surface) {
+        /* Negative wetness selects the original authored material. */
+        glUniform4f(location, -1, 0, 0, 0);
+        return;
+    }
+    const float rows[GLSL_SURFACE_VECTORS * RENDER_VECTOR_FLOATS] = {
+        surface->wet, surface->sheen, surface->beads, surface->moss,
+        surface->metal, surface->roughness, surface->shadow, surface->detail,
+        surface->emission, surface->spill, visual->fill, visual->rim
+    };
+    glUniform4fv(location, GLSL_SURFACE_VECTORS, rows);
+}
+
+static void render_select_surface(render_mesh_batch_t *batch, nn_ref_t node)
+{
+    assert(batch && batch->pass && batch->mesh);
+    const render_pass_t *pass = batch->pass;
+    const visual_settings_t *visual = pass->visual;
+    if (!visual || !visual->override_count)
+        return;
+    const visual_surface_t *surface = visual_surface_for(visual, node);
+    assert(surface);
+    if (surface == batch->surface)
+        return;
+    batch->surface = surface;
+    const render_mesh_program_t *mesh = batch->mesh;
+    render_upload_surface(mesh->surface, visual, surface);
+    const radiance_pass_t *light = pass->radiance;
+    if (light) {
+        const radiance_field_t *field = light->field;
+        glUniform4f(mesh->radiance.controls, surface->baked, surface->realtime,
+                    surface->traced, (float)field->cfg.count);
+    }
+}
+
+static void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batch,
                                   const scene_material_t *material)
 {
-    assert(renderer != NULL && mesh != NULL && material != NULL);
+    assert(renderer && batch && material);
+    assert(batch->mesh && batch->pass);
+    const render_mesh_program_t *mesh = batch->mesh;
+    const render_pass_t *pass = batch->pass;
     render_vec3(mesh->tint, material->tint);
-    render_scalar(mesh->fog_density, material->fog_per_m);
+    render_scalar(mesh->fog_density, visual_fog(pass->visual, material->fog_per_m));
     float cutoff = material->blend == SCENE_CUTOUT ? material->cutoff : 0;
     float opacity = material->blend == SCENE_BLENDED ? material->opacity : -1;
     render_scalar(mesh->cutoff, cutoff);
@@ -1234,7 +1321,9 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     if (pass->env.shadow.strength > 0)
         render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(mesh->normal, normal);
-    render_apply_material(renderer, mesh, &node->material);
+    nn_ref_t reference = {.slot = entry->node, .generation = node->generation};
+    render_select_surface(batch, reference);
+    render_apply_material(renderer, batch, &node->material);
     render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
 }
 

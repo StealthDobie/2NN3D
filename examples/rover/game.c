@@ -10,6 +10,7 @@
 #include "nn3d/game.h"
 #include "nn3d/radiance.h"
 #include "nn3d/reflection.h"
+#include "nn3d/visual.h"
 #include "rollback.h"
 #include "rover.h"
 #include "selftest.h"
@@ -42,10 +43,20 @@ static const char GAME_RUN_FLAG[] = "--lod-run";
 static const char GAME_HOLD_FLAG[] = "--lod-frame=";
 static const char GAME_QUALITY_FLAG[] = "--quality=";
 static const char GAME_REFLECTIONS_FLAG[] = "--reflections";
+static const char GAME_VISUALS_FLAG[] = "--visuals";
 static const char GAME_BAKED_FLAG[] = "--baked-light";
 static const char GAME_GI_FLAG[] = "--realtime-gi";
 static const char GAME_RAYS_FLAG[] = "--ray-reflections";
 static const char GAME_QUALITY_CHECK_FLAG[] = "--quality-check";
+
+/* Keep the chase reflection legible without washing out the timber or grassy banks. */
+static const float GAME_POOL_FRESNEL = 0.48f;
+static const float GAME_COURSE_BLOOM = 0.1f;
+static const float GAME_COURSE_CONTRAST = 0.57f;
+static const float GAME_COURSE_MOSS = 0.08f;
+static const float GAME_COURSE_METAL = 0.2f;
+static const float GAME_COURSE_DETAIL = 0.32f;
+static const float GAME_COURSE_RAYS = 0.38f;
 
 typedef enum {
     GAME_QUALITY_HIGH = 0,
@@ -83,6 +94,7 @@ static const struct {
 typedef struct {
     game_quality_t quality;
     bool has_quality;
+    bool visuals;
     bool has_reflections;
     bool invalid_reflections;
     reflection_preset_t reflections;
@@ -133,6 +145,12 @@ static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode);
 
 /* Enable requested presentation options on a fresh game. Reports failed setup. */
 static game_status_t game_start(game_t *game);
+
+/* Resolve the requested scene preview on a fresh, non-null game. Cannot fail. */
+static void game_select_visuals(game_t *game);
+
+/* Tune the default view for this course. A selected layer goes to full strength. */
+static visual_settings_t game_course_mix(radiance_pass_t layers);
 
 /* Present one frame of a live camera tour. Translate completion or failure for the host. */
 static game_status_t game_tour(lod_t *tour);
@@ -252,6 +270,8 @@ static void game_parse_option(game_args_t *args, const char *arg)
     const size_t prefix = sizeof(GAME_REFLECTIONS_FLAG) - 1;
     if (strncmp(arg, GAME_REFLECTIONS_FLAG, prefix) == 0)
         game_parse_reflections(args, arg + prefix);
+    else if (strcmp(arg, GAME_VISUALS_FLAG) == 0)
+        args->visuals = true;
     else if (strcmp(arg, GAME_BAKED_FLAG) == 0)
         args->radiance.baked = 1;
     else if (strcmp(arg, GAME_GI_FLAG) == 0)
@@ -390,6 +410,8 @@ static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode)
 static game_status_t game_start(game_t *game)
 {
     assert(game);
+    if (game->args.visuals)
+        game_select_visuals(game);
     rover_status_t status = ROVER_OK;
     if (game->args.multiplayer)
         status = rover_enable_multiplayer(&game->rover);
@@ -413,6 +435,43 @@ static game_status_t game_start(game_t *game)
         }
     }
     return GAME_OK;
+}
+
+static void game_select_visuals(game_t *game)
+{
+    assert(game && game->args.visuals);
+    assert(game->rover.renderer_ready);
+    game_args_t *args = &game->args;
+    rover_t *rover = &game->rover;
+    rover->show_visuals = true;
+    rover->visual = game_course_mix(args->radiance);
+    rover->demo.bloom = DEMO_BLOOM_ON;
+    if (!args->has_reflections)
+        args->reflections = rover->visual.preset;
+    args->has_reflections = true;
+
+    const visual_surface_t *surface = &rover->visual.surface;
+    args->radiance = (radiance_pass_t){
+        .baked = surface->baked, .realtime = surface->realtime, .traced = surface->traced
+    };
+}
+
+static visual_settings_t game_course_mix(radiance_pass_t layers)
+{
+    assert(!layers.field);
+    visual_settings_t mix = visual_defaults();
+    mix.fresnel = GAME_POOL_FRESNEL;
+    mix.bloom = GAME_COURSE_BLOOM;
+    mix.contrast = GAME_COURSE_CONTRAST;
+    mix.surface.moss = GAME_COURSE_MOSS;
+    mix.surface.metal = GAME_COURSE_METAL;
+    mix.surface.detail = GAME_COURSE_DETAIL;
+    mix.surface.traced = layers.traced > 0 ? 1 : GAME_COURSE_RAYS;
+    if (layers.baked > 0)
+        mix.surface.baked = 1;
+    if (layers.realtime > 0)
+        mix.surface.realtime = 1;
+    return mix;
 }
 
 static game_status_t game_tour(lod_t *tour)

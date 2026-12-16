@@ -19,6 +19,7 @@
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
+#include "nn3d/visual.h"
 
 enum {
     RENDER_MSAA_OBJECTS = 3, /* One framebuffer plus colour and depth renderbuffers. */
@@ -177,7 +178,7 @@ typedef struct {
      * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
     /* Borrowed for render_draw. Zero count bypasses all local lighting.
-     * Instanced batches receive sun, sky and fog only. */
+     * Instanced batches omit local point lights. */
     light_list_t local_lights;
     const render_batch_t *batches;
     size_t batch_count;
@@ -187,8 +188,10 @@ typedef struct {
     size_t skin_count;
     /* Optional borrowed horizontal mirror. NULL incurs no extra rendering. */
     const mirror_surface_t *mirror;
-    /* Borrowed lighting field for regular meshes. NULL leaves authored lighting unchanged. */
+    /* Borrowed lighting field for meshes and instance batches. NULL leaves authored lighting unchanged. */
     const radiance_pass_t *radiance;
+    /* Optional borrowed scene settings. NULL preserves authored rendering. */
+    const visual_settings_t *visual;
 } render_pass_t;
 
 /* Private uniform locations for one program that samples the shadow atlas. */
@@ -239,6 +242,7 @@ typedef struct {
     render_lighting_t lighting;
     int32_t sky_ambient;
     radiance_uniforms_t radiance;
+    int32_t surface;
     int32_t reflection_probe;
     int32_t reflection_strength;
     int32_t reflection_intensity;
@@ -277,6 +281,8 @@ typedef struct {
     int32_t fog_density;
     render_receiver_t shadow;
     render_lighting_t lighting;
+    radiance_uniforms_t radiance;
+    int32_t surface;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;
@@ -318,6 +324,7 @@ typedef struct {
     render_post_t output;
     int32_t output_exposure;
     int32_t output_tone;
+    int32_t output_visual;
     bool float_supported;
     bool fallback_logged;
     render_mesh_program_t mesh;

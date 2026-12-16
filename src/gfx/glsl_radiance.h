@@ -3,6 +3,14 @@
 
 #include "nn3d/radiance.h"
 
+#define GLSL_TEXT_IMPL(value) #value
+#define GLSL_TEXT(value) GLSL_TEXT_IMPL(value)
+
+/* Both shader paths share these thresholds in world-space light calculations. */
+#define GLSL_LIGHT_CONSTANTS \
+    "const float PI = 3.14159265;\n"                                                             \
+    "const float EPS = 1e-7;\n"
+
 /* Horizontal slices are packed vertically in a linear RGBA8 atlas. The diffuse
  * form factor uses the projected disk area and Lambert sphere phase at the
  * current sun angle. Specular rays keep only the nearest positive entry. */
@@ -31,7 +39,9 @@
     "        vec4 field = static_field(cell);\n"                                                 \
     "        ambient = mix(ambient, field.rgb + ambient * field.a, fade * u_radiance.x);\n"      \
     "    }\n"                                                                                    \
-    "    if (u_radiance.y <= 0.0) return ambient;\n"                                             \
+    "    float spill = surface_enabled() ? u_surface[2].y : 0.0;\n"                              \
+    "    if (u_radiance.y <= 0.0 && spill <= 0.0) return ambient;\n"                             \
+    "    vec3 emitted = vec3(0.0);\n"                                                            \
     "    vec3 bounce = vec3(0.0);\n"                                                             \
     "    for (int i = 0; i < int(u_radiance.w); ++i) {\n"                                        \
     "        vec4 proxy = u_radiance_centers[i];\n"                                              \
@@ -45,9 +55,16 @@
     "        float phase = sqrt(1.0 - cosine*cosine) + (PI - acos(cosine))*cosine;\n"            \
     "        float gain = dot(travel, travel) > 0.0 ? phase * 2.0 / (3.0 * PI) : 0.0;\n"         \
     "        vec3 incoming = finish.rgb * (u_sun * gain + finish.w);\n"                          \
-    "        bounce += incoming * (disk * disk * facing);\n"                                     \
+    "        float solid_angle = disk * disk * facing;\n"                                        \
+    "        bounce += incoming * solid_angle;\n"                                                \
+    "        emitted += finish.rgb * finish.w * solid_angle;\n"                                  \
     "    }\n"                                                                                    \
-    "    return ambient + bounce * u_radiance.y;\n"                                              \
+    "    return ambient + bounce * u_radiance.y + emitted * spill;\n"                            \
+    "}\n"                                                                                        \
+    "vec3 surface_ambient(vec3 normal, vec3 travel) {\n"                                         \
+    "    vec3 ambient = ambient_light(normal);\n"                                                \
+    "    if (u_radiance.w <= 0.0) return ambient;\n"                                             \
+    "    return indirect_light(ambient, normal, travel);\n"                                      \
     "}\n"                                                                                        \
     "vec3 cast_reflection(vec3 lit, vec3 n, vec3 travel, float rough) {\n"                       \
     "    vec3 eye = u_eye - v_world;\n"                                                          \

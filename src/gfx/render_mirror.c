@@ -7,6 +7,7 @@
 
 #include "gl.h"
 #include "mirror_history.h"
+#include "nn3d/texture.h"
 #include "render_metrics.h"
 #include "render_mirror.h"
 #include "render_units.h"
@@ -15,44 +16,100 @@ enum {
     MIRROR_DIVISOR = 3,
     MIRROR_ROUNDING = 2,
     MIRROR_MAX_PX = 640,
-    MIRROR_VERTICES = 4,
-    MIRROR_TRIANGLES = 2,
+    MIRROR_STRIP_SIDES = 2,
+    MIRROR_STRIP_LEAD = 2,
+    MIRROR_DISPLACED_CELLS = 64,
     MIRROR_ROW_DEPTH = 2,
     MIRROR_ROW_WEIGHT = 3,
     MIRROR_FOCAL_Y = 5,
     MIRROR_COLUMN_WEIGHT = 12
 };
 
-/* The water receives linear light in the scene target. Tone mapping, bloom,
- * anti-aliasing and any game stages run exactly once, on the main view. */
+static const float MIRROR_WIND_SCALE = 2;
+static const float MIRROR_TAP_DURATION_S = 3;
+
+/* Alternate strip direction at each shared edge to stitch the grid with degenerate
+ * triangles. Zero displacement uses the original single quad. The capture plane
+ * remains flat while the low-frequency swells move the visible shoreline. */
 static const char MIRROR_VERTEX[] =
     "uniform mat4 u_view;\n"
     "uniform mat4 u_capture;\n"
     "uniform vec4 u_plane;\n"
+    "uniform vec4 u_wave;\n"
+    "uniform int u_cells;\n"
     "out vec4 v_projected;\n"
-    "out vec2 v_surface;\n"
+    "out vec3 v_point;\n"
+    "out vec2 v_slope;\n"
     "void main() {\n"
-    "    vec2 corner = 2.0 * vec2(gl_VertexID & 1, gl_VertexID >> 1) - 1.0;\n"
+    "    int stride = 2 * (u_cells + 1);\n"
+    "    int row = gl_VertexID / stride;\n"
+    "    int col = (gl_VertexID % stride) / 2;\n"
+    "    if ((row & 1) != 0) col = u_cells - col;\n"
+    "    vec2 grid = vec2(row + (gl_VertexID & 1), col);\n"
+    "    vec2 corner = grid * (2.0 / float(u_cells)) - 1.0;\n"
     "    vec4 point = vec4(u_plane.xyz, 1.0);\n"
     "    point.xz += corner * u_plane.w;\n"
-    "    v_surface = point.xz;\n"
+    "    v_slope = vec2(0.0);\n"
+    "    if (u_wave.w > 0.0) {\n"
+    "        float t = u_wave.y * u_wave.z;\n"
+    "        vec2 a = vec2(0.63, 1.14), b = vec2(-1.61, 0.77);\n"
+    "        vec2 phase = vec2(dot(point.xz, a), dot(point.xz, b)) + t * vec2(2.3, 2.65);\n"
+    "        vec2 amplitude = vec2(0.048, 0.023) * u_wave.w;\n"
+    "        point.y += dot(amplitude, sin(phase));\n"
+    "        vec2 change = amplitude * cos(phase);\n"
+    "        v_slope = a * change.x + b * change.y;\n"
+    "    }\n"
+    "    v_point = point.xyz;\n"
     "    v_projected = u_capture * point;\n"
     "    gl_Position = u_view * point;\n"
     "}\n";
 
+/* Small ripples alter the reflected ray independently of the mesh resolution.
+ * The receiver shades in linear light, before the main view's display effects. */
 static const char MIRROR_FRAGMENT[] =
     "uniform sampler2D u_mirror;\n"
-    "uniform vec2 u_wave;\n"
+    "uniform vec4 u_wave, u_optics, u_tap;\n"
+    "uniform vec3 u_eye, u_to_sun, u_sun;\n"
     "in vec4 v_projected;\n"
-    "in vec2 v_surface;\n"
+    "in vec3 v_point;\n"
+    "in vec2 v_slope;\n"
     "out vec4 color;\n"
+    "const vec3 deep = vec3(0.008, 0.043, 0.066);\n"
+    "vec2 disturbance() {\n"
+    "    if (u_tap.w <= 0.0) return vec2(0.0);\n"
+    "    vec2 offset = v_point.xz - u_tap.xy;\n"
+    "    float radius = length(offset);\n"
+    "    float front = radius - 1.8 * u_tap.z;\n"
+    "    float ring = 0.21 * u_tap.w * exp(-9.0 * front * front) * sin(19.0 * front);\n"
+    "    return ring * offset / max(0.025, radius);\n"
+    "}\n"
+    "float glint(vec3 normal, vec3 eye) {\n"
+    "    vec3 halfway = u_to_sun + eye;\n"
+    "    float facing = clamp(dot(normal, halfway) / max(length(halfway), 1e-5), 0.0, 1.0);\n"
+    "    float width = 0.012 + 0.028 * u_wave.x;\n"
+    "    float d = 1.0 + facing * facing * (width - 1.0);\n"
+    "    return u_optics.z * max(dot(normal, u_to_sun), 0.0) * 0.08 * width / (d * d);\n"
+    "}\n"
     "void main() {\n"
     "    vec2 uv = 0.5 + 0.5 * v_projected.xy / max(v_projected.w, 0.00001);\n"
-    "    float t = u_wave.y;\n"
-    "    vec2 wave = vec2(sin(dot(v_surface, vec2(3.0, 12.0)) + 1.6*t),\n"
-    "                     cos(dot(v_surface, vec2(-5.0, 19.0)) - 2.0*t));\n"
-    "    vec3 light = texture(u_mirror, uv + 0.003 * u_wave.x * wave).rgb;\n"
-    "    vec3 water = mix(light, vec3(0.008, 0.043, 0.066), 0.28 * u_wave.x);\n"
+    "    float t = u_wave.y * u_wave.z;\n"
+    "    vec2 wave = vec2(sin(dot(v_point.xz, vec2(3.0, 12.0)) + 1.6*t),\n"
+    "                     cos(dot(v_point.xz, vec2(-5.0, 19.0)) - 2.0*t));\n"
+    "    if (u_optics.w == 0.0) {\n"
+    "        vec3 light = texture(u_mirror, uv + 0.003 * u_wave.x * wave).rgb;\n"
+    "        color = vec4(mix(light, deep, 0.28 * u_wave.x), 1.0);\n"
+    "        return;\n"
+    "    }\n"
+    "    vec2 slope = v_slope + wave * u_wave.x * (0.035 + 0.028 * u_wave.z);\n"
+    "    slope += disturbance();\n"
+    "    vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));\n"
+    "    vec3 eye = normalize(u_eye - v_point);\n"
+    "    float grazing = 1.0 - clamp(dot(eye, normal), 0.0, 1.0);\n"
+    "    float fresnel = 0.0204 + 0.9796 * pow(grazing, 5.0);\n"
+    "    float strength = u_optics.x * mix(1.0, fresnel, u_optics.y);\n"
+    "    vec3 light = texture(u_mirror, uv + 0.064 * slope).rgb;\n"
+    "    vec3 body = deep * (0.48 + 0.52 * max(dot(normal, u_to_sun), 0.0) * u_sun);\n"
+    "    vec3 water = mix(body, light, strength) + u_sun * glint(normal, eye);\n"
     "    color = vec4(water, 1.0);\n"
     "}\n";
 
@@ -65,27 +122,39 @@ struct mirror {
     reflection_view_t captured;
     mirror_stats_t stats;
     mat4_t projected;
+    vec3_t eye;
     bool ready;
     bool above;
+    texture_t fallback;
     shader_t shader;
     GLint view;
     GLint source;
     GLint plane;
     GLint wave;
+    GLint optics;
+    GLint tap;
+    GLint cells;
+    GLint observer;
+    GLint to_sun;
+    GLint sun;
     GLint sampler;
 };
 
 /* Initialize the borrowed mirror's surface shader, returning MIRROR_ERR_SHADER on failure. */
 static mirror_status_t mirror_load_shader(mirror_t *mirror);
 
-/* Check the required horizontal surface parameters before touching GPU state. */
-static bool mirror_is_valid(const mirror_surface_t *surface);
+/* Check the required borrowed pass's active water inputs before touching GPU state. */
+static bool mirror_is_valid(const render_pass_t *pass);
 
 /* Build a camera key in capture pixels. A bad binding or lens returns RENDER_ERR_CAMERA. */
 static render_status_t mirror_make_view(reflection_view_t *out, const render_pass_t *pass);
 
 /* Choose a single scale independent of the refresh policy. */
 static int32_t mirror_dimension(int32_t pixels, int32_t longest);
+
+/* Ensure a complete sampler before the first capture. Allocation failure returns
+ * RENDER_ERR_GL. The required mirror owns the fallback until destruction. */
+static render_status_t mirror_prepare_fallback(mirror_t *mirror);
 
 /* Project the mirrored eye with the up axis flipped back to preserve winding. */
 static mat4_t mirror_camera(const reflection_view_t *view);
@@ -100,6 +169,19 @@ static render_status_t mirror_refresh(mirror_t *mirror, const render_pass_t *mai
 
 /* Include the second view's actual submissions in the parent draw. */
 static void mirror_count_pass(renderer_t *renderer, const perf_render_t *stats);
+
+/* Bind the prepared surface in the required borrowed pass to the active shader. */
+static void mirror_bind_surface(const mirror_t *mirror, const render_pass_t *pass,
+                                mat4_t view_projection);
+
+/* Set optical inputs from the required visual pass on the active mirror shader. */
+static void mirror_bind_water(const mirror_t *mirror, const render_pass_t *pass);
+
+/* Set the fading ring from the borrowed surface's latest impact, if active. */
+static void mirror_bind_tap(const mirror_t *mirror, const mirror_surface_t *surface, float gain);
+
+/* Draw the active shader's regular grid. Both renderer and mirror are required. */
+static void mirror_draw_grid(renderer_t *renderer, const mirror_t *mirror, int32_t cells);
 
 mirror_status_t mirror_create(mirror_t **out)
 {
@@ -132,6 +214,7 @@ void mirror_destroy(mirror_t *mirror)
 {
     if (!mirror)
         return;
+    texture_deinit(&mirror->fallback);
     shader_deinit(&mirror->shader);
     render_deinit(&mirror->renderer);
     free(mirror);
@@ -141,7 +224,7 @@ render_status_t mirror_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer && pass && pass->mirror);
     const mirror_surface_t *surface = pass->mirror;
-    if (!mirror_is_valid(surface))
+    if (!mirror_is_valid(pass))
         return RENDER_ERR_ARG;
     reflection_view_t current = {0};
     render_status_t status = mirror_make_view(&current, pass);
@@ -149,43 +232,38 @@ render_status_t mirror_prepare(renderer_t *renderer, const render_pass_t *pass)
         return status;
 
     mirror_t *mirror = surface->resource;
-    mirror->above = mat_translation(current.camera_world).y > current.height_m;
+    mirror->eye = mat_translation(current.camera_world);
+    mirror->above = mirror->eye.y > current.height_m;
     if (!mirror->above)
         return RENDER_OK;
+    const visual_settings_t *visual = pass->visual;
+    if (visual && visual->reflection == 0)
+        return mirror_prepare_fallback(mirror);
     if (mirror->ready && reflection_can_reuse(&mirror->captured, &current) &&
         mirror_history_matches(&mirror->history, pass)) {
         mirror->stats.reuses++;
         return RENDER_OK;
     }
     status = mirror_refresh(mirror, pass, &current);
-    if (status == RENDER_OK)
+    if (status == RENDER_OK) {
         mirror_count_pass(renderer, &mirror->renderer.stats);
+    }
     return status;
 }
 
-void mirror_submit(renderer_t *renderer, const mirror_surface_t *surface, mat4_t view_projection)
+void mirror_submit(renderer_t *renderer, const render_pass_t *pass, mat4_t view_projection)
 {
-    assert(renderer && surface && surface->resource);
+    assert(renderer && pass && pass->mirror);
+    const mirror_surface_t *surface = pass->mirror;
+    assert(surface->resource);
     const mirror_t *mirror = surface->resource;
     if (!mirror->above)
         return;
-    assert(mirror->ready && mirror->renderer.scene_target.color);
     render_bind_program(renderer, mirror->shader);
-    glUniformMatrix4fv(mirror->view, 1, GL_FALSE, view_projection.m);
-    glUniformMatrix4fv(mirror->source, 1, GL_FALSE, mirror->projected.m);
-    vec3_t center = surface->center;
-    glUniform4f(mirror->plane, center.x, center.y, center.z, surface->half_extent_m);
-    glUniform2f(mirror->wave, surface->ripple_strength, surface->time_s);
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
-    render_bind_texture(renderer, GL_TEXTURE_2D, mirror->renderer.scene_target.color);
-    glUniform1i(mirror->sampler, RENDER_UNIT_ALBEDO);
-    glBindVertexArray(renderer->line_vao);
-    glDisable(GL_CULL_FACE);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, MIRROR_VERTICES);
-    glEnable(GL_CULL_FACE);
-    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
-    renderer->stats.draw_calls++;
-    renderer->stats.triangles += MIRROR_TRIANGLES;
+    mirror_bind_surface(mirror, pass, view_projection);
+    const visual_settings_t *visual = pass->visual;
+    bool displaced = visual && visual->displacement > 0;
+    mirror_draw_grid(renderer, mirror, displaced ? MIRROR_DISPLACED_CELLS : 1);
 }
 
 mat4_t mirror_clip(mat4_t view_projection, mat4_t projection, float height_m)
@@ -215,20 +293,34 @@ static mirror_status_t mirror_load_shader(mirror_t *mirror)
     mirror->source = shader_uniform(mirror->shader, "u_capture");
     mirror->plane = shader_uniform(mirror->shader, "u_plane");
     mirror->wave = shader_uniform(mirror->shader, "u_wave");
+    mirror->optics = shader_uniform(mirror->shader, "u_optics");
+    mirror->tap = shader_uniform(mirror->shader, "u_tap");
+    mirror->cells = shader_uniform(mirror->shader, "u_cells");
+    mirror->observer = shader_uniform(mirror->shader, "u_eye");
+    mirror->to_sun = shader_uniform(mirror->shader, "u_to_sun");
+    mirror->sun = shader_uniform(mirror->shader, "u_sun");
     mirror->sampler = shader_uniform(mirror->shader, "u_mirror");
     return MIRROR_OK;
 }
 
-static bool mirror_is_valid(const mirror_surface_t *surface)
+static bool mirror_is_valid(const render_pass_t *pass)
 {
-    assert(surface);
+    assert(pass && pass->mirror);
+    const mirror_surface_t *surface = pass->mirror;
     vec3_t center = surface->center;
     float extent = surface->half_extent_m;
-    return surface->resource && reflection_is_valid_preset(surface->preset) &&
-           isfinite(extent) && extent > 0 && isfinite(center.y + center.y) &&
-           fabsf(center.x) <= FLT_MAX - extent && fabsf(center.z) <= FLT_MAX - extent &&
-           surface->ripple_strength >= 0 && surface->ripple_strength <= 1 &&
-           isfinite(surface->time_s);
+    if (!surface->resource || !reflection_is_valid_preset(surface->preset))
+        return false;
+    if (!isfinite(extent) || extent <= 0 || !isfinite(center.y + center.y) ||
+        !isfinite(surface->time_s))
+        return false;
+    if (!(fabsf(center.x) <= FLT_MAX - extent && fabsf(center.z) <= FLT_MAX - extent))
+        return false;
+    if (!pass->visual)
+        return surface->ripple_strength >= 0 && surface->ripple_strength <= 1;
+    const mirror_tap_t *tap = &surface->tap;
+    return !tap->active || (isfinite(tap->time_s) && isfinite(tap->position.x) &&
+                            isfinite(tap->position.z));
 }
 
 static render_status_t mirror_make_view(reflection_view_t *out, const render_pass_t *pass)
@@ -264,6 +356,19 @@ static int32_t mirror_dimension(int32_t pixels, int32_t longest)
     int64_t rounded = (int64_t)pixels * edge + longest / MIRROR_ROUNDING;
     int32_t size = (int32_t)(rounded / longest);
     return size > 0 ? size : 1;
+}
+
+static render_status_t mirror_prepare_fallback(mirror_t *mirror)
+{
+    assert(mirror && mirror->above);
+    if (mirror->ready || texture_is_live(mirror->fallback))
+        return RENDER_OK;
+    const uint8_t black[TEXTURE_CHANNELS] = {0};
+    texture_rgba8_t image = {
+        .pixels = black, .bytes = sizeof(black), .width_px = 1, .height_px = 1
+    };
+    texture_status_t status = texture_upload_rgba(&mirror->fallback, image, TEXTURE_LINEAR);
+    return status == TEXTURE_OK ? RENDER_OK : RENDER_ERR_GL;
 }
 
 static mat4_t mirror_camera(const reflection_view_t *view)
@@ -328,4 +433,73 @@ static void mirror_count_pass(renderer_t *renderer, const perf_render_t *stats)
     renderer->stats.texture_binds += stats->texture_binds;
     renderer->stats.instances_drawn += stats->instances_drawn;
     renderer->stats.cells_visible += stats->cells_visible;
+}
+
+static void mirror_bind_surface(const mirror_t *mirror, const render_pass_t *pass,
+                                mat4_t view_projection)
+{
+    assert(mirror && pass && pass->mirror);
+    const mirror_surface_t *surface = pass->mirror;
+    assert(mirror == surface->resource);
+    glUniformMatrix4fv(mirror->view, 1, GL_FALSE, view_projection.m);
+    glUniformMatrix4fv(mirror->source, 1, GL_FALSE, mirror->projected.m);
+    vec3_t center = surface->center;
+    glUniform4f(mirror->plane, center.x, center.y, center.z, surface->half_extent_m);
+    if (pass->visual) {
+        mirror_bind_water(mirror, pass);
+        return;
+    }
+    glUniform4f(mirror->wave, surface->ripple_strength, surface->time_s, 1, 0);
+    glUniform4f(mirror->optics, 0, 0, 0, 0);
+}
+
+static void mirror_bind_water(const mirror_t *mirror, const render_pass_t *pass)
+{
+    assert(mirror && pass && pass->visual);
+    const mirror_surface_t *surface = pass->mirror;
+    assert(surface && surface->resource == mirror);
+    const visual_settings_t *visual = pass->visual;
+    float speed = visual->wind * MIRROR_WIND_SCALE;
+    glUniform4f(mirror->wave, visual->waves, surface->time_s, speed, visual->displacement);
+    glUniform4f(mirror->optics, visual->reflection, visual->fresnel, visual->glint, 1);
+    glUniform3f(mirror->observer, mirror->eye.x, mirror->eye.y, mirror->eye.z);
+    vec3_t incoming = vec_normalize(pass->env.light_dir);
+    glUniform3f(mirror->to_sun, -incoming.x, -incoming.y, -incoming.z);
+    vec3_t light = vec_scale(pass->env.sun_color, pass->env.sun_intensity);
+    glUniform3f(mirror->sun, light.x, light.y, light.z);
+    mirror_bind_tap(mirror, surface, visual->ripple);
+}
+
+static void mirror_bind_tap(const mirror_t *mirror, const mirror_surface_t *surface, float gain)
+{
+    assert(mirror && surface);
+    assert(gain >= 0 && gain <= 1);
+    const mirror_tap_t *tap = &surface->tap;
+    double age = tap->active ? (double)surface->time_s - tap->time_s : -1;
+    if (age < 0 || age >= MIRROR_TAP_DURATION_S) {
+        glUniform4f(mirror->tap, 0, 0, 0, 0);
+        return;
+    }
+    float fade = 1 - (float)age / MIRROR_TAP_DURATION_S;
+    glUniform4f(mirror->tap, tap->position.x, tap->position.z, (float)age, gain * fade);
+}
+
+static void mirror_draw_grid(renderer_t *renderer, const mirror_t *mirror, int32_t cells)
+{
+    assert(renderer && mirror);
+    assert(cells > 0 && cells <= MIRROR_DISPLACED_CELLS);
+    GLuint capture = mirror->ready ? mirror->renderer.scene_target.color : mirror->fallback.id;
+    assert(capture != 0);
+    glUniform1i(mirror->cells, cells);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
+    render_bind_texture(renderer, GL_TEXTURE_2D, capture);
+    glUniform1i(mirror->sampler, RENDER_UNIT_ALBEDO);
+    glBindVertexArray(renderer->line_vao);
+    glDisable(GL_CULL_FACE);
+    int32_t vertices = MIRROR_STRIP_SIDES * (cells + 1) * cells;
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, vertices);
+    glEnable(GL_CULL_FACE);
+    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+    renderer->stats.draw_calls++;
+    renderer->stats.triangles += (uint64_t)(vertices - MIRROR_STRIP_LEAD);
 }
