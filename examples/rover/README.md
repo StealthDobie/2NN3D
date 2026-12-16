@@ -115,6 +115,46 @@ Compare both views at the same camera from the repository root.
 ./build/examples/rover/rover --visuals --self-test visuals.ppm
 ```
 
+## Alpine lighting and exposure
+
+Run the same view under three lighting conditions. All profiles enable
+the visual mix and the pool. Quality remains the default mirror preset.
+
+| Native argument | Browser query | What to look for |
+| --- | --- | --- |
+| `--environment=sunset` | `?environment=sunset` | Warm low sun, bright streak on the water, dry crate |
+| `--environment=mist` | `?environment=mist` | Morning light, thicker height fog and damp granite |
+| `--environment=overcast` | `?environment=overcast` | Soft skylight, weak direct sun and windier water |
+| `--environment=sunset --meter` | `?environment=sunset&meter=1` | Exposed luminance before the display curve |
+
+Press **H** to run or pause the clock from the current profile. **F7** changes
+the output transform. **P** cycles the reflection preset. The profile holds
+the weather constant while the sun moves. The sky shader projects two noise
+layers from the view ray, so the mirror sees the same cloud pattern. These
+clouds are static and cast no individual shadows. The weather model attenuates
+direct sunlight as overall cloud cover increases.
+
+Use [weather_blend and weather_apply](../../include/nn3d/weather.h) to blend
+forecasts in a game. Apply once per frame to fresh copies of your sampled
+daylight and visual settings before drawing. A clear forecast can retain wet
+surfaces. Per-object overrides remain unchanged. `visual_settings_t.shoulder`
+compresses linear peaks above 0.5 with a common scale across RGB. Zero bypasses
+the adjustment.
+
+`--meter` sets `visual_settings_t.false_color`. Bands measure stops relative to
+0.18 luminance after exposure. Violet is below −4, blue starts at −4, cyan
+at −2, green at −0.5, yellow at +0.5, orange at +2 and red at +4. The overlay
+bypasses bloom, lens effects, colour grading, FXAA and game post stages. HUD
+text keeps its own colours. The RGBA8 fallback clips light above 1 before
+metering. Use a floating-point target to inspect bright highlights.
+
+The [shoreline generator](tools/README.md) produces three draw groups, opaque
+fir trees, granite and distant ridges. The alternate ground colour follows the
+course height map. These decorations add no collision geometry. For web builds
+serve `assets/meshes/shoreline.glb` and `assets/textures/alpine.png` beside the
+existing build using those relative paths. Only an environment request loads
+these two files. A missing or truncated file produces a visible startup error.
+
 ## Baked light, real-time GI and ray reflections
 
 Each lighting preview starts off. Enable one or combine them. To compare the

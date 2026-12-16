@@ -10,6 +10,7 @@
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
+#include "nn3d/weather.h"
 
 #include "demo_actions.h"
 #include "course.h"
@@ -101,6 +102,7 @@ typedef struct {
     control_t *control;
     input_t *input;
     const char *asset_root;
+    bool shoreline; /* Load optional scenery only for the environment preview. */
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
 } demo_host_t;
 
@@ -121,6 +123,9 @@ typedef struct {
     render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;
     gltf_gpu_t *marker_gpu;
+    gltf_asset_t *shore;
+    gltf_gpu_t *shore_gpu;
+    weather_t weather;
     mesh_t rover_mesh;
     mesh_t crate_mesh;
     mesh_t crate_trim;

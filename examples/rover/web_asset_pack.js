@@ -1,4 +1,4 @@
-// Stage only the terrain shard before C opens it through stdio.
+// Stage each requested shard before C opens it through stdio.
 async function roverStageAsset(path, expectedBytes) {
     try {
         const url = Module['locateFile'] ? Module['locateFile'](path, scriptDirectory)
@@ -53,10 +53,13 @@ function roverReportAssetFailure(error) {
 }
 
 Module['preRun'] = [...(Module['preRun'] || []), function () {
-    const path = 'assets/textures/terrain.pack';
-    const dependency = 'rover-terrain-pack';
+    const shore = (Module['arguments'] || []).some(arg => arg.startsWith('--environment='));
+    const files = shore ? [...roverShoreFiles] : [];
+    if (roverTerrainBytes && !shore) files.push(['assets/textures/terrain.pack', roverTerrainBytes]);
+    if (!files.length) return;
+    const dependency = 'rover-scene-assets';
     addRunDependency(dependency);
-    roverStageAsset(path, roverTerrainBytes)
+    Promise.all(files.map(([path, size]) => roverStageAsset(path, size)))
         .then(() => removeRunDependency(dependency))
         .catch(roverReportAssetFailure);
 }];

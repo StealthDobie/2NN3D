@@ -680,6 +680,7 @@ static void render_cache(renderer_t *renderer)
     renderer->day_sky = render_day_cache(renderer->day);
     renderer->day_sun = shader_uniform(renderer->day, "u_sun");
     renderer->day_light = shader_uniform(renderer->day, "u_light_dir");
+    renderer->day_cloud_cover = shader_uniform(renderer->day, "u_cloud_cover");
     renderer->sky_intensity = shader_uniform(renderer->sky, "u_sky_intensity");
     renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
     renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
@@ -957,6 +958,8 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     glDepthMask(GL_FALSE);
     render_bind_program(renderer, renderer->day);
     render_day_bind(renderer->day_sky, pass, view);
+    const daylight_t *day = pass->daylight;
+    render_scalar(renderer->day_cloud_cover, day->cloud_cover);
     render_vec3(renderer->day_light, pass->env.light_dir);
     render_vec3(renderer->day_sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
     glBindVertexArray(renderer->line_vao);

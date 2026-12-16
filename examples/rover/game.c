@@ -44,6 +44,8 @@ static const char GAME_HOLD_FLAG[] = "--lod-frame=";
 static const char GAME_QUALITY_FLAG[] = "--quality=";
 static const char GAME_REFLECTIONS_FLAG[] = "--reflections";
 static const char GAME_VISUALS_FLAG[] = "--visuals";
+static const char GAME_METER_FLAG[] = "--meter";
+static const char GAME_WEATHER_FLAG[] = "--environment=";
 static const char GAME_BAKED_FLAG[] = "--baked-light";
 static const char GAME_GI_FLAG[] = "--realtime-gi";
 static const char GAME_RAYS_FLAG[] = "--ray-reflections";
@@ -57,6 +59,11 @@ static const float GAME_COURSE_MOSS = 0.08f;
 static const float GAME_COURSE_METAL = 0.2f;
 static const float GAME_COURSE_DETAIL = 0.32f;
 static const float GAME_COURSE_RAYS = 0.38f;
+static const float GAME_SHORE_CONTRAST = 0.78f;
+static const float GAME_SHORE_SATURATION = 0.72f;
+static const float GAME_SHORE_SHADOWS = 0.24f;
+static const float GAME_SHORE_FILL = 0.25f;
+static const float GAME_SHORE_RIM = 0.26f;
 
 typedef enum {
     GAME_QUALITY_HIGH = 0,
@@ -89,12 +96,35 @@ static const struct {
     }}
 };
 
+/* The weather fields are independent so a clearing sky can leave a wet shore. */
+typedef struct {
+    const char *name;
+    float hour;
+    float azimuth;
+    float exposure;
+    float shoulder;
+    weather_t weather;
+} game_environment_t;
+
+static const game_environment_t GAME_ENVIRONMENTS[] = {
+    {"sunset", 17.17f, 0.316f, 0.30f, 0.125f,
+        {.cloud_cover = 0.47f, .mist = 0.22f, .wetness = 0.48f, .wind = 0.18f}},
+    {"mist", 7.04f, 0.69f, 0.39f, 0.28f,
+        {.cloud_cover = 0.64f, .mist = 0.88f, .wetness = 0.78f, .wind = 0.08f}},
+    {"overcast", 13.0f, 0.38f, 0.30f, 0.38f,
+        {.cloud_cover = 0.88f, .mist = 0.48f, .wetness = 0.96f, .wind = 0.80f}}
+};
+static const size_t GAME_SKY_COUNT = sizeof(GAME_ENVIRONMENTS) / sizeof(GAME_ENVIRONMENTS[0]);
+
 /* The command line: play, or run the scripted check and exit.
  * frame_path is the optional picture the check writes, or NULL. */
 typedef struct {
     game_quality_t quality;
     bool has_quality;
     bool visuals;
+    bool meter;
+    bool invalid_environment;
+    const game_environment_t *environment;
     bool has_reflections;
     bool invalid_reflections;
     reflection_preset_t reflections;
@@ -125,6 +155,9 @@ static game_args_t game_parse_args(int argc, char **argv);
 /* Record a lighting or mirror option, forwarding other flags to the game. */
 static void game_parse_option(game_args_t *args, const char *arg);
 
+/* Require exactly one known profile when the environment flag is supplied. */
+static void game_parse_environment(game_args_t *args, const char *name);
+
 /* Record one optional mirror preset. Duplicate or unknown choices mark args invalid. */
 static void game_parse_reflections(game_args_t *args, const char *suffix);
 
@@ -148,6 +181,9 @@ static game_status_t game_start(game_t *game);
 
 /* Resolve the requested scene preview on a fresh, non-null game. Cannot fail. */
 static void game_select_visuals(game_t *game);
+
+/* Initialise a loaded shore with a fixed light rig before the first draw. */
+static void game_set_shore(rover_t *rover, const game_environment_t *profile);
 
 /* Tune the default view for this course. A selected layer goes to full strength. */
 static visual_settings_t game_course_mix(radiance_pass_t layers);
@@ -179,6 +215,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     bool interactive = !args.self_test && !args.run && !args.rewind;
     rover_options_t options = {
         .interactive = interactive,
+        .shoreline = args.environment != NULL,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
     rover_status_t opened = rover_init(&game->rover, options);
@@ -260,6 +297,7 @@ static game_args_t game_parse_args(int argc, char **argv)
         if (arg)
             game_parse_option(&args, arg);
     }
+    args.visuals = args.visuals || args.meter || args.environment;
     assert(args.frame_path == NULL || args.self_test);
     return args;
 }
@@ -270,6 +308,10 @@ static void game_parse_option(game_args_t *args, const char *arg)
     const size_t prefix = sizeof(GAME_REFLECTIONS_FLAG) - 1;
     if (strncmp(arg, GAME_REFLECTIONS_FLAG, prefix) == 0)
         game_parse_reflections(args, arg + prefix);
+    else if (strncmp(arg, GAME_WEATHER_FLAG, sizeof(GAME_WEATHER_FLAG) - 1) == 0)
+        game_parse_environment(args, arg + sizeof(GAME_WEATHER_FLAG) - 1);
+    else if (strcmp(arg, GAME_METER_FLAG) == 0)
+        args->meter = true;
     else if (strcmp(arg, GAME_VISUALS_FLAG) == 0)
         args->visuals = true;
     else if (strcmp(arg, GAME_BAKED_FLAG) == 0)
@@ -280,6 +322,22 @@ static void game_parse_option(game_args_t *args, const char *arg)
         args->radiance.traced = 1;
     else
         game_parse_flag(args, arg);
+}
+
+static void game_parse_environment(game_args_t *args, const char *name)
+{
+    assert(args && name);
+    if (args->environment || args->invalid_environment) {
+        args->invalid_environment = true;
+        return;
+    }
+    for (size_t i = 0; i < GAME_SKY_COUNT; ++i) {
+        if (strcmp(name, GAME_ENVIRONMENTS[i].name) == 0) {
+            args->environment = &GAME_ENVIRONMENTS[i];
+            return;
+        }
+    }
+    args->invalid_environment = true;
 }
 
 static void game_parse_reflections(game_args_t *args, const char *suffix)
@@ -360,6 +418,10 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.invalid_environment) {
+        fprintf(stderr, "rover: choose one environment (sunset, mist or overcast)\n");
+        return GAME_ERR;
+    }
     if (args.invalid_reflections) {
         fprintf(stderr, "rover: choose one reflection preset (performance, quality or ultra)\n");
         return GAME_ERR;
@@ -445,6 +507,9 @@ static void game_select_visuals(game_t *game)
     rover_t *rover = &game->rover;
     rover->show_visuals = true;
     rover->visual = game_course_mix(args->radiance);
+    rover->visual.false_color = args->meter;
+    if (args->environment)
+        game_set_shore(rover, args->environment);
     rover->demo.bloom = DEMO_BLOOM_ON;
     if (!args->has_reflections)
         args->reflections = rover->visual.preset;
@@ -454,6 +519,23 @@ static void game_select_visuals(game_t *game)
     args->radiance = (radiance_pass_t){
         .baked = surface->baked, .realtime = surface->realtime, .traced = surface->traced
     };
+}
+
+static void game_set_shore(rover_t *rover, const game_environment_t *profile)
+{
+    assert(rover && rover->demo.host.shoreline && profile);
+    rover->demo.sky_hour = profile->hour;
+    rover->demo.weather = profile->weather;
+    rover->demo.output = DEMO_OUTPUT_AGX;
+    rover->visual.azimuth = profile->azimuth;
+    rover->visual.exposure = profile->exposure;
+    rover->visual.shoulder = profile->shoulder;
+    rover->visual.filmic = 1;
+    rover->visual.contrast = GAME_SHORE_CONTRAST;
+    rover->visual.saturation = GAME_SHORE_SATURATION;
+    rover->visual.shadows = GAME_SHORE_SHADOWS;
+    rover->visual.fill = GAME_SHORE_FILL;
+    rover->visual.rim = GAME_SHORE_RIM;
 }
 
 static visual_settings_t game_course_mix(radiance_pass_t layers)

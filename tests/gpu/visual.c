@@ -18,6 +18,9 @@ enum {
     GPU_VISUAL_FRAME = GPU_VISUAL_SOLIDS | GPU_VISUAL_SKY,
     GPU_VISUAL_CENTER = GPU_HEIGHT / 2 * GPU_WIDTH + GPU_WIDTH / 2,
     GPU_VISUAL_OFFSET_PX = 70,
+    GPU_VISUAL_WATER_ROW = GPU_HEIGHT / 7,
+    GPU_VISUAL_CLOUD_ROW = GPU_HEIGHT - 1 - GPU_VISUAL_WATER_ROW,
+    GPU_VISUAL_CLOUD_MIN_PX = GPU_WIDTH / 5,
     GPU_VISUAL_MARGIN = 2
 };
 
@@ -61,6 +64,15 @@ static gpu_status_t gpu_visual_place(gpu_visual_t *test, texture_t white);
 
 /* Compare an unmodified pass before and after the controls on the required game fixture. */
 static gpu_status_t gpu_visual_run(gpu_visual_t *test, game_t *game);
+
+/* Give the borrowed fixture a still horizontal mirror. Propagate capture failures. */
+static gpu_status_t gpu_visual_clouds(game_t *game, render_pass_t pass);
+
+/* Verify in-place changes to sky cover reach the borrowed mirror only once. */
+static gpu_status_t gpu_visual_weather(game_t *game, render_pass_t pass);
+
+/* Check one unobstructed sky or reflection row in the two borrowed frames. */
+static bool gpu_visual_has_clouds(const game_t *game, size_t row);
 
 /* Check the required fixture's override boundaries. Return GPU_ERR_RUN on validation failure. */
 static gpu_status_t gpu_visual_controls(game_t *game, render_pass_t pass, nn_ref_t left);
@@ -151,7 +163,70 @@ static gpu_status_t gpu_visual_run(gpu_visual_t *test, game_t *game)
     if (status != GPU_OK)
         return status;
     bool restored = memcmp(&game->candidate, &test->original, sizeof(test->original)) == 0;
+    return restored ? gpu_visual_clouds(game, pass) : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_visual_clouds(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.camera);
+    assert(!pass.mirror && !pass.daylight);
+    mirror_surface_t surface = {.center = {.y = -1, .z = -5}, .half_extent_m = 4};
+    if (mirror_create(&surface.resource) != MIRROR_OK)
+        return GPU_ERR_RENDER;
+    pass.mirror = &surface;
+    /* Untracked batches invalidate every capture. Isolate the daylight changes. */
+    pass.batches = NULL;
+    pass.batch_count = 0;
+    gpu_status_t status = gpu_visual_weather(game, pass);
+    mirror_destroy(surface.resource);
+    return status;
+}
+
+static gpu_status_t gpu_visual_weather(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.mirror);
+    const mirror_surface_t *surface = pass.mirror;
+    assert(surface->resource);
+    daylight_t day = {
+        .direction = {.y = 0.6f, .z = -0.8f},
+        .colors = {.horizon = {0.25f, 0.3f, 0.4f}, .zenith = {0.05f, 0.11f, 0.35f},
+                   .sun = {1, 0.8f, 0.6f}, .intensity = 1}
+    };
+    pass.daylight = &day;
+    gpu_status_t status = gpu_read_pass(&game->renderer, &game->baseline, &pass);
+    if (status != GPU_OK)
+        return status;
+    day.cloud_cover = 1;
+    status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    if (!gpu_visual_has_clouds(game, GPU_VISUAL_CLOUD_ROW) ||
+        !gpu_visual_has_clouds(game, GPU_VISUAL_WATER_ROW))
+        return GPU_ERR_PICTURE;
+    status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    mirror_stats_t counts = mirror_stats(surface->resource);
+    if (counts.draws != 2 || counts.reuses != 1)
+        return GPU_ERR_RUN;
+    day.cloud_cover = 0;
+    status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    bool restored = memcmp(&game->candidate, &game->baseline, sizeof(game->candidate)) == 0;
     return restored ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_visual_has_clouds(const game_t *game, size_t row)
+{
+    assert(game);
+    assert(row < GPU_HEIGHT);
+    size_t changed = 0;
+    for (size_t x = 0; x < GPU_WIDTH; ++x) {
+        if (gpu_visual_has_change(game, row * GPU_WIDTH + x))
+            ++changed;
+    }
+    return changed >= GPU_VISUAL_CLOUD_MIN_PX;
 }
 
 static gpu_status_t gpu_visual_controls(game_t *game, render_pass_t pass, nn_ref_t left)

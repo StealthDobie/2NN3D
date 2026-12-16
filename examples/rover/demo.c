@@ -140,6 +140,10 @@ static const camera_cfg_t DEMO_CAMERA = {
     }
 };
 
+/* Frame the treeline above the chase vehicle without moving the spawn. */
+static const float DEMO_SHORE_LOOK_M = 2.14f;
+static const float DEMO_SHORE_BOOM_RAD = 0.06f;
+
 static const camera_motion_cfg_t DEMO_MOTION = {
     .motion_scale = 1, .decay_s = 0.5f, .shake_hz = 9, .shake_rad = 0.025f,
     .shake_m = 0.05f, .seed = 23,
@@ -273,8 +277,9 @@ static demo_status_t demo_set_metal(demo_t *demo, bool enabled);
 /* Upload a cutout texture with gaps between boards. The caller owns the GPU handle. */
 static demo_status_t demo_upload_slats(texture_t *out);
 
-/* Keeps the uploaded trail marker across course rebuilds. */
-static demo_status_t demo_load_marker(demo_t *demo);
+/* Load a static glTF into empty demo storage. demo_deinit owns partial uploads. */
+static demo_status_t demo_load_model(const demo_t *demo, gltf_asset_t **asset,
+                                     gltf_gpu_t **gpu, const char *tail);
 
 /* Loads the heightfield, its colour, and its mesh. */
 static demo_status_t demo_load_terrain(demo_t *demo);
@@ -293,6 +298,10 @@ static demo_status_t demo_add_terrain(demo_t *demo);
 
 /* Anchors the marker just beyond the practice step. */
 static demo_status_t demo_add_marker(demo_t *demo);
+
+/* Append one uploaded model, preserving the scene on failure. */
+static demo_status_t demo_place_model(scene_t *scene, const gltf_asset_t *asset,
+                                      const gltf_gpu_t *gpu, size_t parent);
 
 /* Spawns one crate-mesh body from the prop table. */
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
@@ -499,6 +508,10 @@ void demo_deinit(demo_t *demo)
     demo->breeze = NULL;
     audio_sound_destroy(demo->gust);
     demo->gust = NULL;
+    gltf_gpu_destroy(demo->shore_gpu);
+    demo->shore_gpu = NULL;
+    gltf_asset_destroy(demo->shore);
+    demo->shore = NULL;
     gltf_gpu_destroy(demo->marker_gpu);
     demo->marker_gpu = NULL;
     gltf_asset_destroy(demo->marker);
@@ -696,6 +709,10 @@ static demo_status_t demo_init_rig(demo_t *demo)
     };
 
     camera_cfg_t camera = DEMO_CAMERA;
+    if (demo->host.shoreline) {
+        camera.chase.look_height_m = DEMO_SHORE_LOOK_M;
+        camera.chase.boom_min_rad = DEMO_SHORE_BOOM_RAD;
+    }
     if (demo->host.camera_motion) {
         camera.motion = DEMO_MOTION;
         camera.motion.full_speed_mps = control.tuning.max_speed_mps;
@@ -726,7 +743,9 @@ static demo_status_t demo_load(demo_t *demo)
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_finish(demo));
-    DEMO_TRY(demo_load_marker(demo));
+    DEMO_TRY(demo_load_model(demo, &demo->marker, &demo->marker_gpu, "meshes/marker.glb"));
+    if (demo->host.shoreline)
+        DEMO_TRY(demo_load_model(demo, &demo->shore, &demo->shore_gpu, "meshes/shoreline.glb"));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
 }
@@ -831,14 +850,15 @@ static demo_status_t demo_upload_slats(texture_t *out)
     return loaded == TEXTURE_OK ? DEMO_OK : DEMO_ERR_IO;
 }
 
-static demo_status_t demo_load_marker(demo_t *demo)
+static demo_status_t demo_load_model(const demo_t *demo, gltf_asset_t **asset,
+                                     gltf_gpu_t **gpu, const char *tail)
 {
-    assert(demo && !demo->marker && !demo->marker_gpu);
+    assert(demo && asset && !*asset && gpu && !*gpu && tail);
     char path[PATH_BYTES] = {0};
-    DEMO_TRY(demo_path(demo, path, "meshes/marker.glb"));
-    gltf_status_t status = gltf_asset_create(&demo->marker, path);
+    DEMO_TRY(demo_path(demo, path, tail));
+    gltf_status_t status = gltf_asset_create(asset, path);
     if (status == GLTF_OK)
-        status = gltf_gpu_create(&demo->marker_gpu, demo->marker);
+        status = gltf_gpu_create(gpu, *asset);
     if (status != GLTF_OK) {
         fprintf(stderr, "%s failed to load (glTF status %d)\n", path, status);
         return DEMO_ERR_IO;
@@ -870,6 +890,8 @@ static demo_status_t demo_load_terrain_color(const demo_t *demo, texture_t *text
 {
     assert(demo && texture);
     char path[PATH_BYTES] = {0};
+    if (demo->host.shoreline)
+        return demo_load_texture(demo, texture, "textures/alpine.png", TEXTURE_SRGB);
     if (demo_path(demo, path, "textures/terrain.pack") != DEMO_OK)
         return DEMO_ERR_IO;
     asset_pack_t *pack = NULL;
@@ -914,6 +936,8 @@ static demo_status_t demo_build(demo_t *demo)
 
     DEMO_TRY(demo_add_terrain(demo));
     DEMO_TRY(demo_add_marker(demo));
+    if (demo->host.shoreline)
+        DEMO_TRY(demo_place_model(scene, demo->shore, demo->shore_gpu, NN_NONE));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
@@ -943,9 +967,16 @@ static demo_status_t demo_add_marker(demo_t *demo)
     DEMO_TRY(demo_from_scene(scene_add(scene, &anchor, NN_NONE)));
     vec3_t base = demo_rest(demo, DEMO_MARKER_X_M, DEMO_MARKER_Z_M, 0);
     DEMO_TRY(demo_from_scene(scene_set_position(scene, anchor, base)));
-    gltf_placement_t place = { .parent = anchor, .gpu = demo->marker_gpu };
+    return demo_place_model(scene, demo->marker, demo->marker_gpu, anchor);
+}
+
+static demo_status_t demo_place_model(scene_t *scene, const gltf_asset_t *asset,
+                                      const gltf_gpu_t *gpu, size_t parent)
+{
+    assert(scene && asset && gpu);
+    gltf_placement_t place = { .parent = parent, .gpu = gpu };
     size_t needed = 0;
-    gltf_status_t status = gltf_scene_add(scene, &needed, demo->marker, place);
+    gltf_status_t status = gltf_scene_add(scene, &needed, asset, place);
     if (status == GLTF_ERR_CAPACITY)
         return DEMO_ERR_LIMIT;
     return status == GLTF_OK ? DEMO_OK : DEMO_ERR_SCENE;
@@ -1156,7 +1187,8 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         demo->lights = !demo->lights;
     if (input_is_pressed(in, DEMO_ACTION_DAYLIGHT)) {
         demo->daylight_active = !demo->daylight_active;
-        demo->sky_hour = DEMO_NOON_H;
+        if (!demo->host.shoreline)
+            demo->sky_hour = DEMO_NOON_H;
     }
     if (input_is_pressed(in, DEMO_ACTION_RESET))
         return demo_reset(demo);

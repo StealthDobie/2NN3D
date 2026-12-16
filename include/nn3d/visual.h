@@ -69,6 +69,12 @@ typedef struct {
     float aberration;
     float grain;
     float vignette;
+
+    /* Roll off exposed peaks above 0.5 before the tone curve. Zero disables it.
+     * False colour meters stops from 18% grey in the exposed linear scene.
+     * It bypasses bloom, lens, grading, FXAA and game post stages for this view. */
+    float shoulder;
+    bool false_color;
 } visual_settings_t;
 
 /* Return a complete starting mix with Quality reflections, no node overrides. */

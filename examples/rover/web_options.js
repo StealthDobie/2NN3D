@@ -9,6 +9,11 @@ if (typeof window !== 'undefined') {
     for (const name of ['visuals', 'baked-light', 'realtime-gi', 'ray-reflections']) {
         if (query.get(name) === '1') args.push('--' + name);
     }
+    const environment = query.get('environment');
+    if (['sunset', 'mist', 'overcast'].includes(environment)) {
+        args.push('--environment=' + environment);
+    }
+    if (query.get('meter') === '1') args.push('--meter');
     const preset = query.get('lod');
     if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');

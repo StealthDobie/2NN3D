@@ -45,6 +45,7 @@ typedef struct {
 typedef struct {
     daylight_colors_t colors;
     vec3_t direction;
+    float cloud_cover; /* [0, 1] high clouds. Zero keeps the clear sky and flat horizon. */
 } daylight_t;
 
 /* Unit direction towards the sun, rising at +X and setting at -X twelve hours later.
@@ -54,10 +55,11 @@ vec3_t daylight_sun(float hour, float sunrise_hour, float tilt_rad);
 
 /* Interpolate a sorted table of finite, nonnegative samples across midnight. Key hours
  * must be unique in [0, 24). The caller owns the clock and table. A single key is constant.
+ * The new sample starts with a clear sky. Apply weather after sampling.
  * Returns DAYLIGHT_ERR_ARG on invalid input and leaves the destination untouched. */
 daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, float hour);
 
-/* Checks a manually supplied sample for a unit sun direction and valid colour parameters. */
+/* Checks unit sun direction, colour parameters and cloud cover on a borrowed sample. */
 bool daylight_is_valid(const daylight_t *day);
 
 /* Shared sun and shadow factor for a borrowed sample. Ramps linearly from zero at

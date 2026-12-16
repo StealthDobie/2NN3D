@@ -77,7 +77,8 @@ daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, fl
 
 bool daylight_is_valid(const daylight_t *day)
 {
-    return day != NULL && daylight_has_valid_colors(day->colors) &&
+    return day != NULL && day->cloud_cover >= 0 && day->cloud_cover <= 1 &&
+           daylight_has_valid_colors(day->colors) &&
            fabsf(vec_dot(day->direction, day->direction) - 1) <= DAYLIGHT_DIRECTION_EPS;
 }
 

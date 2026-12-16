@@ -14,6 +14,7 @@ from pennant import write_pennant
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parents[1] / "tools"))
 from asset_pack import write_pack
+from shoreline import write_shoreline
 
 MESHES = ROOT / "assets" / "meshes"
 TEXTURES = ROOT / "assets" / "textures"
@@ -190,6 +191,20 @@ def albedo_color(x, y, width, height):
         return 176, 168, 92
     shade = int(max(0.0, min(1.0, meters / HEIGHT_SCALE_M)) * 80.0)
     return 48 + shade // 3, 120 + shade, 46
+
+
+def alpine_color(x, y, width, height):
+    """Match the height grid with mineral banks, moss and gravel at three scales."""
+    east = x / (width - 1) * 2 * TERRAIN_HALF_M - TERRAIN_HALF_M
+    south = TERRAIN_HALF_M - y / (height - 1) * 2 * TERRAIN_HALF_M
+    elevation = terrain_height_m(east, south)
+    grain = ((x * 15823 ^ y * 104729 ^ (x + 37) * (y + 83) * 71) % 157) / 156
+    seam = math.sin(4 * east + math.cos(3 * south)) + math.cos(1.7 * south + 2 * east)
+    patch = math.sin(east + 0.27 * seam) * math.cos(south * 0.7)
+    gravel = elevation + 0.38 * patch + 0.12 * seam + 0.28 * grain < 2.0
+    base = (119, 105, 85) if gravel else (77, 90, 53)
+    shade = 0.68 + 0.51 * grain + 0.16 * patch + 0.1 * seam
+    return tuple(int(channel * shade) for channel in base)
 
 
 def crate_color(x, y, width, height):
@@ -386,6 +401,7 @@ def main():
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
     write_pennant(MESHES / "pennant.gltf")
+    write_shoreline(MESHES / "shoreline.glb", terrain_height_m)
     write_wind("breeze.wav", 17, 24)
     write_wind("gust.wav", 51, 12)
 
@@ -402,6 +418,7 @@ def main():
     write_obj(MESHES / "rover.obj", *rover)
     shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)
+    (TEXTURES / "alpine.png").write_bytes(rgb_png(384, 384, alpine_color))
     terrain_color = rgb_png(GRID, GRID, albedo_color)
     write_pack(TEXTURES / "terrain.pack", {"terrain_color.png": terrain_color})
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)

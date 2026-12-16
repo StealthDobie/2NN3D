@@ -16,6 +16,8 @@ enum {
     SELFTEST_LANE_TICKS = 120,
     SELFTEST_LIVE_FRAMES = 3,
     SELFTEST_TOP_BLUE = 100,
+    SELFTEST_METER_MID_GREEN = 190,
+    SELFTEST_METER_HULL_BLUE = 215,
     SELFTEST_VIEW_SLICE = 8,
     SELFTEST_RGBA = 4,
     SELFTEST_RGB = 3,
@@ -49,6 +51,8 @@ static const float SELFTEST_SLOPE_LIMIT_M = 8.0f;
 typedef struct {
     bool grayscale;
     bool water;
+    bool shoreline;
+    bool meter;
     float hud_scale;
     uint8_t *pixels;
     int32_t width_px;
@@ -123,6 +127,9 @@ static selftest_status_t selftest_judge(const selftest_frame_t *frame, const cha
 
 /* Samples the dark panel and first white stroke in logical window units. */
 static bool selftest_has_hud(const selftest_frame_t *frame);
+
+/* Check warm or cool daylight over a shaded foreground, or meter bands. */
+static bool selftest_has_environment(const selftest_frame_t *frame);
 
 /* True when the upper centre pixel is sky blue. */
 static bool selftest_has_sky(const selftest_frame_t *frame);
@@ -483,6 +490,8 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
         return SELFTEST_ERR_RUN;
     out_frame->grayscale = render_post_is_live(&rover->grayscale);
     out_frame->water = rover->water.resource != NULL;
+    out_frame->shoreline = rover->demo.host.shoreline;
+    out_frame->meter = rover->show_visuals && rover->visual.false_color;
     out_frame->hud_scale = window_display_scale(rover->window);
     out_frame->width_px = width_px;
     out_frame->height_px = height_px;
@@ -495,8 +504,12 @@ static selftest_status_t selftest_judge(const selftest_frame_t *frame, const cha
 {
     if (!selftest_has_hud(frame))
         return SELFTEST_ERR_PICTURE;
-    if (!selftest_has_sky(frame) || !selftest_has_ground(frame))
+    if (frame->shoreline || frame->meter) {
+        if (!selftest_has_environment(frame))
+            return SELFTEST_ERR_PICTURE;
+    } else if (!selftest_has_sky(frame) || !selftest_has_ground(frame)) {
         return SELFTEST_ERR_PICTURE;
+    }
     if (frame_path == NULL)
         return SELFTEST_OK;
     return selftest_write_ppm(frame, frame_path);
@@ -525,6 +538,30 @@ static bool selftest_has_hud(const selftest_frame_t *frame)
     return panel[SELFTEST_BLUE] > panel[SELFTEST_RED] &&
            panel[SELFTEST_RED] < SELFTEST_PANEL_RED_MAX &&
            stroke[SELFTEST_RED] > SELFTEST_STROKE_RED_MIN;
+}
+
+static bool selftest_has_environment(const selftest_frame_t *frame)
+{
+    assert(frame && frame->pixels);
+    int32_t x = frame->width_px / SELFTEST_CENTER_DIV;
+    int32_t y = frame->height_px / SELFTEST_VIEW_SLICE;
+    const uint8_t *sky = selftest_pixel(frame, x, frame->height_px - 1 - y);
+    const uint8_t *hull = selftest_pixel(frame, x, y);
+    selftest_log_pixel("sky", sky);
+    selftest_log_pixel("hull", hull);
+    if (frame->meter) {
+        /* The exposed sky is green through yellow. The blue checkered hull in
+         * the shore view meters lower, even at the overcast preset. */
+        bool cool = hull[SELFTEST_BLUE] > hull[SELFTEST_RED];
+        bool deep = !frame->shoreline || hull[SELFTEST_BLUE] >= SELFTEST_METER_HULL_BLUE;
+        return sky[SELFTEST_GREEN] >= SELFTEST_METER_MID_GREEN && cool && deep;
+    }
+    if (sky[SELFTEST_GREEN] <= SELFTEST_TOP_BLUE || sky[SELFTEST_GREEN] <= hull[SELFTEST_GREEN])
+        return false;
+    if (frame->grayscale)
+        return sky[SELFTEST_GREEN] == sky[SELFTEST_RED] &&
+               hull[SELFTEST_BLUE] == hull[SELFTEST_RED];
+    return hull[SELFTEST_BLUE] > hull[SELFTEST_RED];
 }
 
 static bool selftest_has_sky(const selftest_frame_t *frame)

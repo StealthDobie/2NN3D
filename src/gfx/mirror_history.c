@@ -256,7 +256,7 @@ static bool mirror_history_has_daylight(const daylight_t *a, const daylight_t *b
     assert(a && b);
     const daylight_colors_t *left = &a->colors;
     const daylight_colors_t *right = &b->colors;
-    return vec_near(a->direction, b->direction, 0) &&
+    return a->cloud_cover == b->cloud_cover && vec_near(a->direction, b->direction, 0) &&
            vec_near(left->zenith, right->zenith, 0) && vec_near(left->horizon, right->horizon, 0) &&
            vec_near(left->ground, right->ground, 0) && vec_near(left->sun, right->sun, 0) &&
            left->intensity == right->intensity && left->falloff_per_m == right->falloff_per_m;

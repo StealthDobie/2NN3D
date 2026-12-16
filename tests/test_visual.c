@@ -24,6 +24,7 @@ void test_visual_run(void)
     visual_settings_t visual = visual_defaults();
     test_check(visual_is_valid(&visual, &scene), "default visual mix is valid");
     test_check(visual.preset == REFLECTION_QUALITY, "visual default reflection mode");
+    test_check(visual.shoulder == 0 && !visual.false_color, "opt-in highlight tools");
     test_check(!visual_is_valid(NULL, &scene), "missing visual mix");
     test_check(visual_surface_for(NULL, NN_REF_NONE) == NULL, "disabled visual surface");
     test_visual_ranges(&scene, visual);
@@ -49,6 +50,11 @@ static void test_visual_ranges(const scene_t *scene, visual_settings_t visual)
     visual_settings_t invalid = visual;
     invalid.glare = NAN;
     test_check(!visual_is_valid(&invalid, scene), "reject undefined camera glare");
+    invalid = visual;
+    invalid.shoulder = NAN;
+    test_check(!visual_is_valid(&invalid, scene), "reject undefined shoulder");
+    invalid.shoulder = 2;
+    test_check(!visual_is_valid(&invalid, scene), "reject excessive shoulder");
     invalid = visual;
     invalid.ripple = INFINITY;
     test_check(!visual_is_valid(&invalid, scene), "reject infinite ripple amplitude");

@@ -56,6 +56,21 @@ static const daylight_key_t ROVER_SKY[] = {
                             .intensity = 1, .falloff_per_m = 0.12f}}
 };
 
+/* The lower sun clears the ridge from the chase view. */
+static const daylight_key_t ROVER_ALPINE_SKY[] = {
+    {.hour = 0, .colors = {.zenith = {0.002f, 0.008f, 0.024f}, .horizon = {0.02f, 0.03f, 0.07f},
+                           .ground = {0.004f, 0.004f, 0.006f}, .falloff_per_m = 0.15f}},
+    {.hour = 6, .colors = {.zenith = {0.055f, 0.16f, 0.34f}, .horizon = {0.48f, 0.31f, 0.24f},
+                           .ground = {0.04f, 0.04f, 0.06f}, .sun = {1, 0.58f, 0.33f},
+                           .intensity = 1.3f, .falloff_per_m = 0.12f}},
+    {.hour = 12, .colors = {.zenith = {0.08f, 0.19f, 0.38f}, .horizon = {0.48f, 0.62f, 0.8f},
+                            .ground = {0.05f, 0.06f, 0.065f}, .sun = {1, 0.95f, 0.9f},
+                            .intensity = 1.3f, .falloff_per_m = 0.08f}},
+    {.hour = 18, .colors = {.zenith = {0.04f, 0.09f, 0.32f}, .horizon = {0.85f, 0.18f, 0.035f},
+                            .ground = {0.035f, 0.024f, 0.04f}, .sun = {1, 0.31f, 0.07f},
+                            .intensity = 1.7f, .falloff_per_m = 0.12f}}
+};
+
 static const daylight_cfg_t ROVER_DAY = {
     .keys = ROVER_SKY, .count = sizeof(ROVER_SKY) / sizeof(ROVER_SKY[0]),
     .sunrise_hour = 6, .tilt_rad = 0.5f
@@ -271,7 +286,7 @@ static rover_status_t rover_boot_engine(rover_t *rover);
 
 /* Loads the demo from the assets directory beside the program. The path
  * is kept in the rover because the demo borrows it. */
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion);
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options);
 
 /* Prints what failed and its status code, then returns status. */
 static rover_status_t rover_report(rover_status_t status, const char *what, int code);
@@ -488,6 +503,11 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
     daylight_t day = {0};
     ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));
+    if (rover->demo.host.shoreline) {
+        weather_status_t status = weather_apply(&day, &visual.settings, rover->demo.weather);
+        if (status != WEATHER_OK)
+            return rover_report(ROVER_ERR_DRAW, "weather", (int)status);
+    }
     render_stage_t stage = {0};
     ROVER_TRY(rover_prepare_bloom(rover, &pass, &stage));
     ROVER_TRY(rover_draw_scene(rover, &pass));
@@ -659,14 +679,19 @@ static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
                                            render_pass_t *pass)
 {
     assert(demo && out && pass && !pass->daylight);
-    if (!demo->daylight_active) {
+    if (!demo->daylight_active && !demo->host.shoreline) {
         if (demo->metal) {
             pass->reflection_probe = &demo->sky;
             pass->env.reflection_strength = ROVER_FINISH_REFLECTION;
         }
         return ROVER_OK;
     }
-    daylight_status_t status = daylight_sample(&ROVER_DAY, out, demo->sky_hour);
+    daylight_cfg_t palette = ROVER_DAY;
+    if (demo->host.shoreline) {
+        palette.keys = ROVER_ALPINE_SKY;
+        palette.count = sizeof(ROVER_ALPINE_SKY) / sizeof(ROVER_ALPINE_SKY[0]);
+    }
+    daylight_status_t status = daylight_sample(&palette, out, demo->sky_hour);
     if (status != DAYLIGHT_OK)
         return rover_report(ROVER_ERR_DRAW, "sky", (int)status);
     /* F7 scales the selected sky and its authored sun together. */
@@ -1084,7 +1109,7 @@ static rover_status_t rover_boot(rover_t *rover, rover_options_t options)
 {
     rover->render_alpha = 1;
     ROVER_TRY(rover_boot_engine(rover));
-    ROVER_TRY(rover_boot_demo(rover, options.camera_motion));
+    ROVER_TRY(rover_boot_demo(rover, options));
     if (options.interactive) {
         rover_status_t status = rover_load_settings(rover);
         if (status == ROVER_ERR_SETTINGS)
@@ -1184,7 +1209,7 @@ static rover_status_t rover_boot_engine(rover_t *rover)
     return ROVER_OK;
 }
 
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
 {
     char *assets = rover->asset_root;
 
@@ -1198,7 +1223,8 @@ static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
         .control = &rover->control,
         .input = &rover->input,
         .asset_root = assets,
-        .camera_motion = camera_motion
+        .camera_motion = options.camera_motion,
+        .shoreline = options.shoreline
     };
     demo_status_t loaded = demo_init(&rover->demo, host);
     if (loaded != DEMO_OK) {

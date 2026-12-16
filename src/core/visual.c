@@ -68,7 +68,7 @@ static bool visual_has_valid_globals(const visual_settings_t *visual)
         visual->ripple, visual->fresnel, visual->glint, visual->displacement, visual->exposure,
         visual->temperature, visual->tint, visual->highlights, visual->shadows, visual->contrast,
         visual->saturation, visual->filmic, visual->sharpen, visual->glare, visual->halation,
-        visual->aberration, visual->grain, visual->vignette
+        visual->aberration, visual->grain, visual->vignette, visual->shoulder
     };
     for (size_t i = 0; i < sizeof(gains) / sizeof(gains[0]); ++i) {
         if (!visual_is_unit(gains[i]))

@@ -7,6 +7,8 @@ target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/pennant.gltf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/shoreline.glb"
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/alpine.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
 
 # The rover loads assets/ from the directory it runs in.
@@ -17,6 +19,7 @@ if(EMSCRIPTEN)
         target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj")
     endif()
     option(NN3D_ROVER_SPLIT_ASSETS "Serve the terrain shard beside the Rover web preload" OFF)
+    set(terrain_bytes 0)
     if(NN3D_ROVER_SPLIT_ASSETS)
         set(terrain_pack "${CMAKE_CURRENT_SOURCE_DIR}/assets/textures/terrain.pack")
         file(SIZE "${terrain_pack}" terrain_bytes)
@@ -26,12 +29,7 @@ if(EMSCRIPTEN)
             message(FATAL_ERROR "Rover practice terrain pack exceeds its byte budget")
         endif()
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${terrain_pack}")
-        set(web_manifest "${CMAKE_CURRENT_BINARY_DIR}/web_asset_manifest.js")
-        file(WRITE "${web_manifest}" "const roverTerrainBytes = ${terrain_bytes};\n")
-        set(web_pack "${CMAKE_CURRENT_SOURCE_DIR}/web_asset_pack.js")
-        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_manifest}" "${web_pack}")
-        target_link_options(rover PRIVATE "--pre-js=${web_manifest}" "--pre-js=${web_pack}"
-            "--exclude-file=*terrain.pack")
+        target_link_options(rover PRIVATE "--exclude-file=*terrain.pack")
         add_custom_command(TARGET rover POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E make_directory
                 "$<TARGET_FILE_DIR:rover>/assets/textures"
@@ -39,6 +37,29 @@ if(EMSCRIPTEN)
                 "${terrain_pack}" "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
             VERBATIM)
     endif()
+    # Stage optional scenery before C starts, only for an environment URL.
+    set(shore_files "meshes/shoreline.glb" "textures/alpine.png")
+    set(web_manifest "${CMAKE_CURRENT_BINARY_DIR}/web_asset_manifest.js")
+    file(WRITE "${web_manifest}" "const roverTerrainBytes = ${terrain_bytes};\n"
+                                "const roverShoreFiles = [\n")
+    foreach(relative IN LISTS shore_files)
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/assets/${relative}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        file(SIZE "${source}" size)
+        file(APPEND "${web_manifest}" "    ['assets/${relative}', ${size}],\n")
+        get_filename_component(folder "${relative}" DIRECTORY)
+        get_filename_component(name "${relative}" NAME)
+        target_link_options(rover PRIVATE "--exclude-file=*${name}")
+        add_custom_command(TARGET rover POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:rover>/assets/${folder}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${source}" "$<TARGET_FILE_DIR:rover>/assets/${relative}"
+            VERBATIM)
+    endforeach()
+    file(APPEND "${web_manifest}" "];\n")
+    set(web_pack "${CMAKE_CURRENT_SOURCE_DIR}/web_asset_pack.js")
+    set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_manifest}" "${web_pack}")
+    target_link_options(rover PRIVATE "--pre-js=${web_manifest}" "--pre-js=${web_pack}")
     set_target_properties(rover PROPERTIES SUFFIX ".html")
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")
     set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_options}")
@@ -57,12 +78,15 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_water_test COMMAND rover --reflections --self-test)
+    add_test(NAME rover_shore_test COMMAND rover --environment=sunset --self-test)
+    add_test(NAME rover_meter_test COMMAND rover --environment=overcast --meter --self-test)
     add_test(NAME rover_adaptive_quality_test
         COMMAND rover --quality=auto60 --quality-check --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
     set_tests_properties(rover_self_test rover_low_quality_test rover_water_test
+                         rover_shore_test rover_meter_test
                          rover_grayscale_test rover_adaptive_quality_test rover_multiplayer_test
                          rover_rewind_test PROPERTIES LABELS gpu)
 endif()

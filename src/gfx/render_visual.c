@@ -18,6 +18,9 @@ static vec3_t visual_rotate(vec3_t direction, float azimuth);
 /* Preserve the original resources while substituting the current view's gains. */
 static void visual_borrow(render_pass_t *pass, visual_frame_t *storage);
 
+/* Keep metering independent of post effects on the required local pass. Cannot fail. */
+static void visual_bypass_effects(render_pass_t *pass);
+
 /* Reject overflow in angular transforms or scaled colour channels. */
 static bool visual_is_finite(const render_pass_t *pass);
 
@@ -33,6 +36,9 @@ render_status_t render_visual_pass(render_pass_t *out, const render_pass_t *inpu
     *out = *input;
     visual_light(&out->env, input->visual);
     visual_borrow(out, storage);
+    const visual_settings_t *visual = input->visual;
+    if (visual->false_color)
+        visual_bypass_effects(out);
     return visual_is_finite(out) ? RENDER_OK : RENDER_ERR_ARG;
 }
 
@@ -85,6 +91,17 @@ static void visual_borrow(render_pass_t *pass, visual_frame_t *storage)
         storage->radiance.traced = visual->surface.traced;
         pass->radiance = &storage->radiance;
     }
+}
+
+static void visual_bypass_effects(render_pass_t *pass)
+{
+    assert(pass);
+    assert(pass->visual);
+    pass->env.bloom_strength = 0;
+    pass->fxaa = false;
+    pass->post = NULL;
+    pass->stages = NULL;
+    pass->stage_count = 0;
 }
 
 static bool visual_is_finite(const render_pass_t *pass)

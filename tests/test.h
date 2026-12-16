@@ -46,6 +46,7 @@ void test_shadow_run(void);
 void test_render_samples_run(void);
 void test_color_run(void);
 void test_daylight_run(void);
+void test_weather_run(void);
 void test_light_run(void);
 void test_frame_run(void);
 void test_interpolation_run(void);

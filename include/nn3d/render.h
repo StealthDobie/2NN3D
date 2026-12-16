@@ -342,6 +342,7 @@ typedef struct {
     render_day_uniforms_t day_sky;
     int32_t day_sun;
     int32_t day_light;
+    int32_t day_cloud_cover;
     shader_t line;
     size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
     int32_t line_skinned;

@@ -56,6 +56,14 @@ typedef struct {
     float ambient;
 } gpu_output_light_t;
 
+/* Meter rows use 18% grey plus one camera stop. Shoulder rows use a warm 4:2:1 patch. */
+typedef struct {
+    bool meter;
+    float exposure;
+    float shoulder;
+    uint8_t expected[GPU_RGB];
+} gpu_output_patch_t;
+
 static const gpu_output_light_t GPU_OUTPUT_LIGHTS[GPU_OUTPUT_COUNT] = {
     [GPU_OUTPUT_MID] = {.tone = RENDER_TONE_NONE, .sun = 1, .exposure = 1},
     [GPU_OUTPUT_DATA] = {.tone = RENDER_TONE_NONE, .sun = 1, .exposure = 1},
@@ -94,6 +102,12 @@ static texture_t gpu_output_texture(const game_t *game, const gpu_output_fixture
 
 /* Confirm that the scene and target switches give the expected display codes. */
 static bool gpu_output_matches(const uint8_t *samples, bool floating);
+
+/* Exercise the exposure controls on the live fixture. Propagate render or pixel errors. */
+static gpu_status_t gpu_output_exposure(game_t *game, render_pass_t pass);
+
+/* Read one display patch on the borrowed game. Return GPU_ERR_PICTURE on a mismatch. */
+static gpu_status_t gpu_output_patch(game_t *game, render_pass_t pass, gpu_output_patch_t patch);
 
 /* Check a coloured sun against two sky levels on a live fixture. Propagate capture errors. */
 static gpu_status_t gpu_output_lighting(game_t *game, const gpu_output_fixture_t *fixture,
@@ -195,6 +209,9 @@ static gpu_status_t gpu_output_check(game_t *game, const gpu_output_fixture_t *f
     bool codes = gpu_output_matches(samples, floating);
     if (!format || !codes)
         return GPU_ERR_PICTURE;
+    gpu_status_t exposure = gpu_output_exposure(game, pass);
+    if (exposure != GPU_OK)
+        return exposure;
     gpu_status_t lighting = gpu_output_lighting(game, fixture, pass);
     if (lighting != GPU_OK)
         return lighting;
@@ -278,6 +295,62 @@ static bool gpu_output_matches(const uint8_t *samples, bool floating)
            passed ? "PASS" : "FAIL", floating ? "RGBA16F" : "RGBA8", mid, linear, brighter,
            black, base, high, ambient, agx);
     return passed;
+}
+
+static gpu_status_t gpu_output_exposure(game_t *game, render_pass_t pass)
+{
+    assert(game && !pass.sky);
+    assert(pass.scene == &game->scene);
+    static const gpu_output_patch_t patches[] = {
+        {.exposure = 0.25f, .shoulder = 1, .expected = {137, 99, 71}},
+        {.exposure = 2, .expected = {255, 255, 188}},
+        {.exposure = 2, .shoulder = 0.5f, .expected = {255, 196, 143}},
+        {.exposure = 2, .shoulder = 1, .expected = {240, 177, 129}},
+        {.meter = true, .exposure = 0, .expected = {115, 20, 178}},
+        {.meter = true, .exposure = 0.0625f, .expected = {20, 76, 245}},
+        {.meter = true, .exposure = 0.25f, .expected = {13, 209, 242}},
+        {.meter = true, .exposure = 0.5f, .expected = {41, 199, 89}},
+        {.meter = true, .exposure = 1, .expected = {250, 227, 54}},
+        {.meter = true, .exposure = 4, .expected = {255, 133, 10}},
+        {.meter = true, .exposure = 16, .shoulder = 1, .expected = {242, 15, 10}}
+    };
+    for (size_t i = 0; i < sizeof(patches) / sizeof(patches[0]); i++) {
+        gpu_status_t status = gpu_output_patch(game, pass, patches[i]);
+        if (status != GPU_OK)
+            return status;
+    }
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_output_patch(game_t *game, render_pass_t pass, gpu_output_patch_t patch)
+{
+    assert(game && !pass.sky);
+    assert(pass.scene == &game->scene);
+    visual_settings_t visual = {
+        .sky = 1, .shoulder = patch.shoulder, .false_color = patch.meter,
+        .exposure = patch.meter ? 0.75f : 0.5f, .temperature = 0.5f, .tint = 0.5f,
+        .highlights = 0.5f, .shadows = 0.5f, .contrast = 0.5f, .saturation = 0.5f
+    };
+    pass.visual = &visual;
+    pass.env.exposure = patch.exposure;
+    pass.env.clear_color = vec_make(1, 0.5f, 0.25f);
+    if (patch.meter) {
+        /* The meter must ignore bloom, a monochrome grade and a grayscale game stage. */
+        pass.env.clear_color = vec_make(0.18f, 0.18f, 0.18f);
+        pass.post = &game->post;
+        pass.fxaa = true;
+        visual.saturation = 0;
+        visual.bloom = 1;
+    }
+    gpu_status_t status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    const uint8_t *pixel = game->candidate.pixels[GPU_OUTPUT_SKY];
+    for (size_t i = 0; i < GPU_RGB; i++) {
+        if (abs(pixel[i] - patch.expected[i]) > 2)
+            return GPU_ERR_PICTURE;
+    }
+    return game->renderer.stats.bloom_active ? GPU_ERR_PICTURE : GPU_OK;
 }
 
 static gpu_status_t gpu_output_lighting(game_t *game, const gpu_output_fixture_t *fixture,

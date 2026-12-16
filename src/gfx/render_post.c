@@ -17,7 +17,7 @@
 
 enum {
     RENDER_POST_TRIANGLE_VERTICES = 3,
-    RENDER_VISUAL_ROWS = 5,
+    RENDER_VISUAL_ROWS = 6,
     RENDER_VISUAL_COMPONENTS = 4,
     RENDER_VISUAL_FLOATS = RENDER_VISUAL_ROWS * RENDER_VISUAL_COMPONENTS,
     RENDER_WEIGHT_X = MAT_ORDER - 1,
@@ -43,9 +43,9 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "uniform float u_exposure;\n"
     "uniform int u_tone;\n"
     "out vec4 f_color;\n"
-    /* The four control rows precede the projected sun. Explicit sampling keeps
+    /* Four grade rows precede the projected sun and meter. Explicit sampling keeps
      * derivatives out of the radial gather's per-pixel screen bounds check. */
-    "uniform vec4 u_visual[5];\n"
+    "uniform vec4 u_visual[6];\n"
     "const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec3 sample_offset(vec2 offset)\n"
     "{\n"
@@ -73,6 +73,30 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "    }\n"
     "    float gain = min(1.0, sun.w) * smoothstep(0.0, 0.2, sun.z);\n"
     "    return vec3(0.20, 0.17, 0.12) * gain * energy / float(steps);\n"
+    "}\n"
+    "float exposure_stops() { return (u_visual[0].y - 0.5) * 4.0; }\n"
+    /* Display-space colours. Mid-grey gets a one-stop band centred at zero. */
+    "vec3 meter(vec3 light)\n"
+    "{\n"
+    "    float luminance = dot(max(light, vec3(0.0)), LUMA) * u_exposure;\n"
+    "    float stops = log2(max(1e-8, luminance) / 0.18) + exposure_stops();\n"
+    "    if (stops < -4.0) return vec3(0.45, 0.08, 0.70);\n"
+    "    if (stops < -2.0) return vec3(0.08, 0.30, 0.96);\n"
+    "    if (stops < -0.5) return vec3(0.05, 0.82, 0.95);\n"
+    "    if (stops <  0.5) return vec3(0.16, 0.78, 0.35);\n"
+    "    if (stops <  2.0) return vec3(0.98, 0.89, 0.21);\n"
+    "    if (stops <  4.0) return vec3(1.00, 0.52, 0.04);\n"
+    "    return vec3(0.95, 0.06, 0.04);\n"
+    "}\n"
+    /* Unit slope at the knee. One peak-based scale preserves linear RGB ratios. */
+    "vec3 roll_highlights(vec3 color, float amount)\n"
+    "{\n"
+    "    const float knee = 0.5;\n"
+    "    float peak = max(color.r, max(color.g, color.b));\n"
+    "    if (peak <= knee) return color;\n"
+    "    float tail = peak - knee;\n"
+    "    float mapped = knee + tail / (1.0 + amount * tail / (1.0 - knee));\n"
+    "    return color * (mapped / peak);\n"
     "}\n"
     "vec3 lens(vec3 light)\n"
     "{\n"
@@ -102,7 +126,7 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "    float temperature = u_visual[0].z - 0.5;\n"
     "    float tint = u_visual[0].w - 0.5;\n"
     "    vec3 balance = vec3(temperature + 0.35*tint, -0.75*tint, 0.35*tint - temperature);\n"
-    "    return light * exp2(balance + (u_visual[0].y - 0.5) * 4.0);\n"
+    "    return light * exp2(balance + exposure_stops());\n"
     "}\n"
     "vec3 grade(vec3 color, float noise)\n"
     "{\n"
@@ -133,8 +157,13 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "{\n"
     "    bool active_grade = u_visual[0].x > 0.0;\n"
     "    vec3 light = texture(u_scene, v_uv).rgb;\n"
+    "    if (active_grade && u_visual[5].y > 0.0) {\n"
+    "        f_color = vec4(meter(light), 1.0);\n"
+    "        return;\n"
+    "    }\n"
     "    if (active_grade) light = lens(light);\n"
     "    vec3 x = clamp(light * u_exposure, 0.0, 65504.0);\n"
+    "    if (active_grade && u_visual[5].x > 0.0) x = roll_highlights(x, u_visual[5].x);\n"
     "    vec3 linear = min(x, vec3(1.0));\n"
     "    if (u_tone == 0 || (active_grade && u_tone != 1))\n"
     "        x = x * (2.51*x + 0.03) / (x * (2.43*x + 0.59) + 0.14);\n"
@@ -715,7 +744,8 @@ static void render_bind_visual(int32_t location, const render_pass_t *pass, mat4
         visual->highlights, visual->shadows, visual->contrast, visual->saturation,
         visual->filmic, visual->sharpen, visual->halation, visual->aberration,
         visual->grain, visual->vignette, visual->glare, visual->shafts,
-        sun.x, sun.y, sun.z, peak
+        sun.x, sun.y, sun.z, peak,
+        visual->shoulder, visual->false_color ? 1 : 0, 0, 0
     };
     _Static_assert(sizeof(controls) == RENDER_VISUAL_FLOATS * sizeof(float), "grade layout");
     glUniform4fv(location, RENDER_VISUAL_ROWS, controls);
