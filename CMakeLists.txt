@@ -158,6 +158,7 @@ add_library(nn3d STATIC
     src/gfx/skybox.c
     src/gfx/render_metrics.c
     src/gfx/render.c
+    src/gfx/surface.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
     src/gfx/render_shadow.c
@@ -180,4 +181,5 @@ endif()
 
 if(NN3D_BUILD_EXAMPLES)
     add_subdirectory(examples/rover)
+    add_subdirectory(examples/forest)
 endif()

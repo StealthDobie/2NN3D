@@ -1,0 +1,37 @@
+# Northfall • Station 07
+
+Walk down the road past KITE 07. Cross the yellow stripe between the two posts, then
+return to the station. The desktop window title tracks the survey.
+
+Use W A S D to walk, the mouse to look, left Shift to run, R to restart and Escape to quit.
+Movement stays in the road corridor. KITE patrols independently.
+
+## Build
+
+Install the engine's normal build dependencies plus Python 3.10 or later with NumPy and Pillow.
+From the repository root on Linux or macOS run
+
+    python3 -m pip install numpy pillow
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN3D_BUILD_FOREST=ON
+    cmake --build build --target forest
+    ./build/examples/forest/forest
+    ctest --test-dir build -R forest_walk --output-on-failure
+
+For WebGL 2 use the same option with emcmake, build the forest target, and serve the
+resulting examples/forest directory over HTTP. Open forest.html and click the canvas.
+The build expands the scene locally. Allow about 44 MB for the web data file.
+
+Run with `--self-test station.ppm` for a settled opening frame. Append `reverse`, `valley`
+or `walk` to change the camera. The walk check feeds forward motion and horizontal look
+at a fixed frame interval and checks movement, GL status and image readback.
+
+## Rendering
+
+A directional depth map supplies filtered surface shadows and 24 visibility samples per
+camera ray for mist. Eight subpixel projection offsets feed temporal antialiasing with
+camera reprojection, depth rejection and local colour bounds. Moving objects have no
+velocity buffer, so KITE may leave short trails. The sky, glass reflections, ambient fill,
+contact darkening and wet ground are shader approximations. Plant cutouts share a projected
+fir atlas. KITE's two legs use height-weighted vertex displacement without a skeleton.
+
+See [asset sources and regeneration](assets/README.md).
