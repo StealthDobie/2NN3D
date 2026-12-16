@@ -10,8 +10,10 @@
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/light.h"
+#include "nn3d/mirror.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
+#include "nn3d/radiance.h"
 #include "nn3d/render_samples.h"
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
@@ -183,6 +185,10 @@ typedef struct {
      * to draw the mesh in bind pose. */
     const render_skin_t *skins;
     size_t skin_count;
+    /* Optional borrowed horizontal mirror. NULL incurs no extra rendering. */
+    const mirror_surface_t *mirror;
+    /* Borrowed lighting field for regular meshes. NULL leaves authored lighting unchanged. */
+    const radiance_pass_t *radiance;
 } render_pass_t;
 
 /* Private uniform locations for one program that samples the shadow atlas. */
@@ -232,6 +238,7 @@ typedef struct {
     render_receiver_t shadow;
     render_lighting_t lighting;
     int32_t sky_ambient;
+    radiance_uniforms_t radiance;
     int32_t reflection_probe;
     int32_t reflection_strength;
     int32_t reflection_intensity;

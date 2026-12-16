@@ -198,6 +198,12 @@ gpu_status_t gpu_check_field(game_t *game);
 /* Check a single quad in opaque and grass batches using the fixture's scratch frames. */
 gpu_status_t gpu_check_instances(game_t *game);
 
+/* Check mirror capture, clipping, preset decisions and teardown on the borrowed fixture. */
+gpu_status_t gpu_check_mirror(game_t *game);
+
+/* Compare the three optional radiance modes against one borrowed fixture. */
+gpu_status_t gpu_check_radiance(game_t *game);
+
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */
 gpu_status_t gpu_check_golden(game_t *game);

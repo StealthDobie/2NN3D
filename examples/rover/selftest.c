@@ -48,6 +48,7 @@ static const float SELFTEST_SLOPE_LIMIT_M = 8.0f;
  * bottom-left origin. */
 typedef struct {
     bool grayscale;
+    bool water;
     float hud_scale;
     uint8_t *pixels;
     int32_t width_px;
@@ -79,6 +80,9 @@ static selftest_status_t selftest_push(rover_t *rover);
 
 /* Checks the course's F3 binding through the environment submitted by Rover. */
 static selftest_status_t selftest_shadow_toggle(rover_t *rover);
+
+/* Exercise the course key from Quality. A lost binding or wrong mode fails the run. */
+static selftest_status_t selftest_water_key(rover_t *rover);
 
 /* Check that the requested low preset draws fewer casters than high in the same pose. */
 static selftest_status_t selftest_low_quality(rover_t *rover);
@@ -123,7 +127,7 @@ static bool selftest_has_hud(const selftest_frame_t *frame);
 /* True when the upper centre pixel is sky blue. */
 static bool selftest_has_sky(const selftest_frame_t *frame);
 
-/* True when the lower centre pixel is not sky. */
+/* Match the lower centre pixel to the dry course or its optional pool. */
 static bool selftest_has_ground(const selftest_frame_t *frame);
 
 /* Prints a labelled pixel's red, green, and blue. */
@@ -150,10 +154,14 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     SELFTEST_TRY(selftest_jump_binding(rover));
     SELFTEST_TRY(selftest_practice_lane(rover));
     SELFTEST_TRY(selftest_push(rover));
+    if (rover->water.resource)
+        SELFTEST_TRY(selftest_reset(rover));
     if (rover_draw(rover, true) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
+    if (rover->water.resource && rover->water.preset == REFLECTION_QUALITY)
+        SELFTEST_TRY(selftest_water_key(rover));
     if (rover->quality.level == QUALITY_LOW)
         SELFTEST_TRY(selftest_low_quality(rover));
     return selftest_live_frames(rover);
@@ -194,6 +202,34 @@ selftest_status_t selftest_picture(rover_t *rover, const char *frame_path)
     free(frame.pixels);
     window_swap(rover->window);
     return status;
+}
+
+static selftest_status_t selftest_water_key(rover_t *rover)
+{
+    assert(rover && rover->water.resource);
+    assert(rover->water.preset == REFLECTION_QUALITY);
+    static const struct {
+        bool active;
+        reflection_preset_t preset;
+    } cycle[] = {
+        {.active = true, .preset = REFLECTION_PERFORMANCE},
+        {.active = true, .preset = REFLECTION_ULTRA},
+        {.active = false},
+        {.active = true, .preset = REFLECTION_QUALITY}
+    };
+    input_t *input = &rover->input;
+    input_script_enable(input, false);
+    for (size_t i = 0; i < sizeof(cycle) / sizeof(cycle[0]); ++i) {
+        input_feed_key(input, INPUT_KEY_P, true);
+        rover_status_t status = rover_tick(rover);
+        input_feed_key(input, INPUT_KEY_P, false);
+        input_end_frame(input);
+        bool active = rover->water.resource != NULL;
+        if (status != ROVER_OK || active != cycle[i].active ||
+            (active && rover->water.preset != cycle[i].preset))
+            return SELFTEST_ERR_RUN;
+    }
+    return SELFTEST_OK;
 }
 
 static selftest_status_t selftest_low_quality(rover_t *rover)
@@ -446,6 +482,7 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
     if (out_frame->pixels == NULL)
         return SELFTEST_ERR_RUN;
     out_frame->grayscale = render_post_is_live(&rover->grayscale);
+    out_frame->water = rover->water.resource != NULL;
     out_frame->hud_scale = window_display_scale(rover->window);
     out_frame->width_px = width_px;
     out_frame->height_px = height_px;
@@ -514,6 +551,8 @@ static bool selftest_has_ground(const selftest_frame_t *frame)
         return px[SELFTEST_RED] > 0 && px[SELFTEST_RED] < sky[SELFTEST_RED] &&
                px[SELFTEST_RED] == px[SELFTEST_GREEN] && px[SELFTEST_RED] == px[SELFTEST_BLUE];
     }
+    if (frame->water)
+        return px[SELFTEST_BLUE] > px[SELFTEST_RED];
     return px[SELFTEST_BLUE] < px[SELFTEST_RED] || px[SELFTEST_BLUE] < px[SELFTEST_GREEN];
 }
 

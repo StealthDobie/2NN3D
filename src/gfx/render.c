@@ -10,9 +10,11 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "radiance.h"
 #include "render_day.h"
 #include "render_instances.h"
 #include "render_metrics.h"
+#include "render_mirror.h"
 #include "render_post.h"
 #include "render_shadow.h"
 #include "render_skin.h"
@@ -29,8 +31,10 @@ enum {
      * Effects add the probe sampler, blend, gain and packed occlusion strength.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
     RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4,
-    RENDER_SPARE_VECTORS = 15,
-    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
+    RENDER_RADIANCE_VECTORS = 3 + 2 * RADIANCE_MAX_SPHERES,
+    RENDER_SPARE_VECTORS = 4,
+    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_RADIANCE_VECTORS +
+                              1 + RENDER_SPARE_VECTORS,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
     /* Mesh vertex shader: three mat4 transforms, a mat3 normal matrix and the skin flag. */
@@ -118,8 +122,10 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
             return render_try_s_;               \
     } while (0)
 
-/* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
-static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
+/* Issue a validated view. A clip height selects an offscreen linear mirror capture
+ * with no post chain. The caller owns the optional elapsed-time scope. */
+static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass,
+                                   const float *clip_height_m);
 
 /* Gather the selected program's draws once for the shadow and colour passes. */
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,
@@ -358,7 +364,9 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
     bool timing = measure && render_timer_begin(renderer);
-    render_status_t status = render_view(renderer, pass);
+    render_status_t status = pass->mirror ? mirror_prepare(renderer, pass) : RENDER_OK;
+    if (status == RENDER_OK)
+        status = render_view(renderer, pass, NULL);
     if (timing)
         render_timer_end(&renderer->timer);
     return status;
@@ -430,7 +438,20 @@ void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *sk
         glUniformMatrix4fv(matrices, (GLsizei)skin->count, GL_FALSE, skin->matrices[0].m);
 }
 
-static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
+render_status_t render_capture(renderer_t *renderer, const render_pass_t *pass, float height_m)
+{
+    assert(renderer && pass && !pass->mirror);
+    assert(!pass->samples && !pass->stage_count && !pass->post);
+    GLint destination = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &destination);
+    renderer->stats = (perf_render_t){0};
+    render_status_t status = render_view(renderer, pass, &height_m);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)destination);
+    return status;
+}
+
+static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass,
+                                   const float *clip_height_m)
 {
     float aspect = (float)pass->width_px / (float)pass->height_px;
     mat4_t view = mat_identity();
@@ -457,6 +478,10 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     else if (pass->sky != NULL)
         render_sky(renderer, pass, view, projection);
     mat4_t view_proj = mat_mul(projection, view);
+    if (clip_height_m)
+        view_proj = mirror_clip(view_proj, projection, *clip_height_m);
+    if (pass->mirror)
+        mirror_submit(renderer, pass->mirror, view_proj);
     if (pass->batch_count)
         render_instances_draw(renderer, pass, view_proj, &day);
     render_scene(renderer, &batch, view_proj, &day);
@@ -464,7 +489,8 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
         render_colliders(renderer, pass);
         render_flush_lines(renderer, view_proj, pass->env.line_color);
     }
-    render_post_present(renderer, pass, destination);
+    if (!clip_height_m)
+        render_post_present(renderer, pass, destination);
     return RENDER_OK;
 }
 
@@ -639,6 +665,7 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->opacity = shader_uniform(mesh->shader, "u_opacity");
     mesh->model = shader_uniform(mesh->shader, "u_model");
     mesh->sky_ambient = shader_uniform(mesh->shader, "u_sky_ambient");
+    mesh->radiance = radiance_cache(mesh->shader);
     mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
     mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
     mesh->reflection_intensity = shader_uniform(mesh->shader, "u_reflection_intensity");
@@ -712,6 +739,8 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
+        return RENDER_ERR_ARG;
+    if (!radiance_is_valid(pass->radiance))
         return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
@@ -973,6 +1002,9 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     render_bind_lighting(&mesh->lighting, batch->pass, day);
     render_vec3(mesh->sky_ambient, batch->pass->env.sky_ambient);
     render_bind_reflection(renderer, batch);
+    radiance_bind(&mesh->radiance, batch->pass->radiance);
+    if (batch->pass->radiance)
+        renderer->stats.texture_binds++;
     render_sampler(mesh->albedo, RENDER_UNIT_ALBEDO);
     /* WebGL checks every sampler. Start on a live unit once per pass. Each map
      * bound below stays live across subsequent draws, even when unused. */

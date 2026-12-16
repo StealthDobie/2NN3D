@@ -68,6 +68,14 @@ static const float ROVER_LEAN_PX = 60;
 static const float ROVER_CULL_M = 38;
 static const float ROVER_CULL_PX = 3;
 static const float ROVER_FINISH_REFLECTION = 0.35f;
+static const float ROVER_WATER_BELOW_SPAWN_M = 0.36f;
+static const float ROVER_WATER_HALF_EXTENT_M = 19;
+static const float ROVER_WATER_RIPPLE = 0.5f;
+static const char *const ROVER_WATER_LABELS[] = {
+    [REFLECTION_QUALITY] = "WATER QUALITY",
+    [REFLECTION_PERFORMANCE] = "WATER PERFORMANCE",
+    [REFLECTION_ULTRA] = "WATER ULTRA"
+};
 static const float ROVER_SLAT_CUTOFF = 0.5f;
 static const float ROVER_CRATE_OPACITY = 0.42f;
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
@@ -206,6 +214,9 @@ static rover_status_t rover_draw_notice(rover_t *rover, hud_view_t view, hud_rec
 /* Draw enabled effects below the optional probe. Reports renderer failures. */
 static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view);
 
+/* Size a nonempty panel below any other active HUD rows on the borrowed rover. */
+static hud_rect_t rover_effect_panel(const rover_t *rover, size_t lines);
+
 /* Draw requested stage times at the first clear row below the other labels. */
 static rover_status_t rover_draw_stage_times(rover_t *rover, hud_view_t view, float y);
 
@@ -256,8 +267,17 @@ static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion);
 /* Prints what failed and its status code, then returns status. */
 static rover_status_t rover_report(rover_status_t status, const char *what, int code);
 
+/* Release the optional pool owned by a non-null surface before the window closes. */
+static void rover_disable_water(mirror_surface_t *water);
+
+/* Advance the active pool once per unpaused frame. Setup failures return ROVER_ERR_DRAW. */
+static rover_status_t rover_update_water(rover_t *rover, float elapsed_s);
+
+/* Move the live rover to its next preview mode. Report a failed first allocation. */
+static rover_status_t rover_cycle_water(rover_t *rover);
+
 /* Runs the frame's input pass, the fixed steps that are due, and the
- * camera pass. Fails with ROVER_ERR_STEP. */
+ * camera pass. Reports simulation or mirror setup failures. */
 static rover_status_t rover_simulate(rover_t *rover, float frame_s);
 
 /* Run the selected simulation for one fixed step. Propagate step failures. */
@@ -339,10 +359,51 @@ rover_status_t rover_enable_grayscale(rover_t *rover)
     return ROVER_OK;
 }
 
+rover_status_t rover_enable_water(rover_t *rover, reflection_preset_t preset)
+{
+    if (!rover || !rover->renderer_ready || !reflection_is_valid_preset(preset))
+        return ROVER_ERR_ARG;
+    mirror_surface_t *water = &rover->water;
+    if (water->resource)
+        return ROVER_ERR_ARG;
+
+    mirror_status_t status = mirror_create(&water->resource);
+    if (status != MIRROR_OK)
+        return rover_report(ROVER_ERR_DRAW, "planar reflection", (int)status);
+    water->preset = preset;
+    water->center = rover->demo.player.spawn;
+    water->center.y -= ROVER_WATER_BELOW_SPAWN_M;
+    water->half_extent_m = ROVER_WATER_HALF_EXTENT_M;
+    water->ripple_strength = ROVER_WATER_RIPPLE;
+    return ROVER_OK;
+}
+
+rover_status_t rover_enable_radiance(rover_t *rover, radiance_pass_t lighting)
+{
+    if (!rover || !rover->renderer_ready || rover->radiance.field || lighting.field)
+        return ROVER_ERR_ARG;
+    if (lighting.baked == 0 && lighting.realtime == 0 && lighting.traced == 0)
+        return ROVER_OK;
+    if (!(lighting.baked >= 0 && lighting.baked <= 1 &&
+          lighting.realtime >= 0 && lighting.realtime <= 1 &&
+          lighting.traced >= 0 && lighting.traced <= 1))
+        return ROVER_ERR_ARG;
+    radiance_cfg_t cfg = demo_radiance(&rover->demo);
+    radiance_status_t status = radiance_bake(&rover->field, &cfg);
+    if (status != RADIANCE_OK)
+        return rover_report(ROVER_ERR_DRAW, "radiance bake", (int)status);
+    rover->radiance = lighting;
+    rover->radiance.field = &rover->field;
+    return ROVER_OK;
+}
+
 void rover_deinit(rover_t *rover)
 {
     if (rover == NULL || rover->window == NULL)
         return;
+    rover->radiance = (radiance_pass_t){0};
+    radiance_deinit(&rover->field);
+    rover_disable_water(&rover->water);
     turf_destroy(rover->turf);
     rover->turf = NULL;
     convoy_destroy(rover->convoy);
@@ -388,6 +449,7 @@ rover_status_t rover_tick(rover_t *rover)
 {
     if (rover == NULL)
         return ROVER_ERR_ARG;
+    ROVER_TRY(rover_update_water(rover, ROVER_STEP_S));
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo, ROVER_STEP_S)));
     rover->render_alpha = 1;
     ROVER_TRY(rover_step(rover));
@@ -444,6 +506,8 @@ static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders)
         .scene = &rover->presentation,
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
+        .mirror = rover->water.resource ? &rover->water : NULL,
+        .radiance = rover->radiance.field ? &rover->radiance : NULL,
         .physics = &rover->physics,
         .env = demo_env(&rover->demo),
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
@@ -802,7 +866,8 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
     const char *effects[] = {
         demo_preset(demo->output).label, rover_select_bloom_label(rover),
         rover_select_filter_label(rover), demo->metal ? "METAL" : NULL,
-        demo->lights ? "LIGHTS" : NULL
+        demo->lights ? "LIGHTS" : NULL,
+        rover->water.resource ? ROVER_WATER_LABELS[rover->water.preset] : NULL
     };
     size_t count = sizeof(effects) / sizeof(effects[0]);
     size_t lines = 0;
@@ -810,14 +875,7 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
         lines += effects[i] != NULL;
     if (!lines)
         return ROVER_OK;
-    float offset = 0;
-    if (rover->convoy)
-        offset = ROVER_CONVOY_OFFSET_PX;
-    else if (rover->show_impacts)
-        offset = ROVER_PROBES_HEIGHT_PX + ROVER_PANEL_GAP_PX;
-    hud_rect_t panel = ROVER_EFFECT_PANEL;
-    panel.y += offset;
-    panel.height += (float)(lines - 1) * ROVER_LABEL_STEP;
+    hud_rect_t panel = rover_effect_panel(rover, lines);
     renderer_t *renderer = &rover->renderer;
     render_status_t rect = render_draw_hud_rect(renderer, view, panel, ROVER_HUD_BACKGROUND);
     if (rect != RENDER_OK)
@@ -833,6 +891,22 @@ static rover_status_t rover_draw_effects(rover_t *rover, hud_view_t view)
         return ROVER_OK;
     float next = panel.y + panel.height + (float)ROVER_PANEL_GAP_PX;
     return rover_draw_stage_times(rover, view, next);
+}
+
+static hud_rect_t rover_effect_panel(const rover_t *rover, size_t lines)
+{
+    assert(rover && lines);
+    float offset = 0;
+    if (rover->convoy)
+        offset = ROVER_CONVOY_OFFSET_PX;
+    else if (rover->show_impacts)
+        offset = ROVER_PROBES_HEIGHT_PX + ROVER_PANEL_GAP_PX;
+    hud_rect_t panel = ROVER_EFFECT_PANEL;
+    if (rover->water.resource)
+        panel.width = ROVER_NOTICE_WIDTH;
+    panel.y += offset;
+    panel.height += (float)(lines - 1) * ROVER_LABEL_STEP;
+    return panel;
 }
 
 static rover_status_t rover_draw_stage_times(rover_t *rover, hud_view_t view, float y)
@@ -1096,6 +1170,43 @@ static rover_status_t rover_report(rover_status_t status, const char *what, int 
     return status;
 }
 
+static void rover_disable_water(mirror_surface_t *water)
+{
+    assert(water);
+    mirror_destroy(water->resource);
+    *water = (mirror_surface_t){0};
+}
+
+static rover_status_t rover_update_water(rover_t *rover, float elapsed_s)
+{
+    assert(rover && elapsed_s >= 0);
+    const input_t *input = &rover->input;
+    if (input_is_pressed(input, DEMO_ACTION_WATER))
+        ROVER_TRY(rover_cycle_water(rover));
+    mirror_surface_t *water = &rover->water;
+    if (!water->resource)
+        return ROVER_OK;
+    water->time_s += elapsed_s;
+    /* Anisotropy can change in place without replacing the texture handle. */
+    if (input_is_pressed(input, DEMO_ACTION_FILTER))
+        ++water->revision;
+    return ROVER_OK;
+}
+
+static rover_status_t rover_cycle_water(rover_t *rover)
+{
+    assert(rover && rover->renderer_ready);
+    mirror_surface_t *water = &rover->water;
+    if (!water->resource)
+        return rover_enable_water(rover, REFLECTION_QUALITY);
+    if (water->preset == REFLECTION_ULTRA) {
+        rover_disable_water(water);
+        return ROVER_OK;
+    }
+    water->preset = water->preset == REFLECTION_QUALITY ? REFLECTION_PERFORMANCE : REFLECTION_ULTRA;
+    return ROVER_OK;
+}
+
 static rover_status_t rover_simulate(rover_t *rover, float frame_s)
 {
     size_t steps = 0;
@@ -1105,6 +1216,7 @@ static rover_status_t rover_simulate(rover_t *rover, float frame_s)
     if (timestep_advance(&rover->timestep, &steps, frame_s) != TIMESTEP_OK)
         return rover_report(ROVER_ERR_STEP, "timestep", 0);
     float look_s = fminf(frame_s, ROVER_FRAME_MAX_S);
+    ROVER_TRY(rover_update_water(rover, look_s));
     ROVER_TRY(rover_from_demo(demo_begin_frame(&rover->demo, look_s)));
     rover->render_alpha = timestep_alpha(&rover->timestep);
     for (size_t step = 0; step < steps; step++) {

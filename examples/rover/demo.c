@@ -45,6 +45,13 @@ static const float DEMO_PENNANT_X_M = 2.4f;
 static const float DEMO_PENNANT_Z_M = 13.5f;
 static const float DEMO_MARKER_X_M = -3.9f;
 static const float DEMO_MARKER_Z_M = 14.3f;
+static const float DEMO_MARKER_PANEL_M = 1.47f; /* Foot and panel translations in marker.glb. */
+static const radiance_sphere_t DEMO_MARKER_LIGHT = {
+    .radius_m = 0.95f, .albedo = {1, 0.71f, 0.065f}, .emission = 1
+};
+static const float DEMO_FIELD_HALF_EXTENT_M = 14.0f;
+static const float DEMO_WOOD_RADIUS_SCALE = 0.62f; /* Equal volume sphere for a unit cube. */
+static const vec3_t DEMO_WOOD_ALBEDO = {0.49f, 0.195f, 0.051f}; /* DEMO_WOOD in linear RGB. */
 static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
     [DEMO_FILTER_OFF] = {0},
     [DEMO_FILTER_MSAA] = {
@@ -407,6 +414,37 @@ render_env_t demo_env(const demo_t *demo)
         env.shadow.debug_cascades = demo->shadow_mode == DEMO_SHADOW_TINT;
     }
     return demo_apply_preset(env, demo->output);
+}
+
+radiance_cfg_t demo_radiance(const demo_t *demo)
+{
+    if (!demo)
+        return (radiance_cfg_t){0};
+    render_env_t env = demo_env(demo);
+    radiance_sphere_t marker = DEMO_MARKER_LIGHT;
+    marker.center = demo_rest(demo, DEMO_MARKER_X_M, DEMO_MARKER_Z_M, DEMO_MARKER_PANEL_M);
+    radiance_cfg_t cfg = {
+        .center = demo->player.spawn,
+        .half_extent_m = DEMO_FIELD_HALF_EXTENT_M,
+        .light_dir = env.light_dir,
+        .sun = vec_scale(env.sun_color, env.sun_intensity),
+        .count = 1,
+        .spheres = {marker}
+    };
+    /* Exclude the push crate. Its position can change after baking. */
+    assert(demo->course.prop_count <= COURSE_MAX_PROPS);
+    for (size_t i = 0; i < demo->course.prop_count && cfg.count < RADIANCE_MAX_SPHERES; ++i) {
+        const course_prop_t *prop = &demo->course.props[i];
+        if (prop->dynamic || prop->skin != COURSE_SKIN_CRATE)
+            continue;
+        cfg.spheres[cfg.count] = (radiance_sphere_t){
+            .center = demo->props[i].spawn,
+            .radius_m = prop->size_m.x * DEMO_WOOD_RADIUS_SCALE,
+            .albedo = DEMO_WOOD_ALBEDO
+        };
+        ++cfg.count;
+    }
+    return cfg;
 }
 
 demo_filter_preset_t demo_select_filter(demo_filter_t mode)

@@ -28,6 +28,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
 | M | Toggle a metallic finish on the rover |
+| P | Cycle the starting pool through Quality, Performance, Ultra and off |
 | L | Toggle a warm point light and a cool spotlight over the starting lane |
 | G | Toggle grass and stones |
 | H | Toggle a moving sun, sky and height fog |
@@ -68,6 +69,54 @@ sky cubemap, with rougher surfaces using blurrier mip levels. The reflection
 follows the selected sky intensity. The daylight preview supplies its own
 ambient light. Three amber bars use an emissive map and stay lit in shadow.
 Press **M** again to restore the original finish.
+
+## Water reflections
+
+Press **P** to flood the starting lane. The pool reflects the rover, props and sky.
+Its ripples keep moving even when the camera is still. The HUD names the active
+preset. The pool changes the picture only. Driving and collisions stay the same.
+
+Launch with `--reflections` to start in **Quality**. Choose a different refresh policy
+with `--reflections=performance` or `--reflections=ultra`. The browser build accepts
+`?reflections=quality`, `?reflections=performance` and `?reflections=ultra`.
+
+Quality reuses a capture for camera rotations within 0.35 mirror pixels.
+Performance allows 0.75 pixels. Ultra redraws every frame. All three use the
+same mirror resolution. Moving the camera through the scene refreshes the
+capture. This choice is independent of the `--quality` frame budget.
+
+To save a native frame at spawn, run the following from the repository root.
+
+```sh
+./build/examples/rover/rover --reflections --self-test pool.ppm
+```
+
+## Baked light, real-time GI and ray reflections
+
+Each lighting preview starts off. Enable one or combine them. To compare the
+same camera and water preset, run these from the repository root.
+
+```sh
+rover=./build/examples/rover/rover
+"$rover" --reflections=quality --self-test pool.ppm
+"$rover" --reflections=quality --baked-light --self-test baked.ppm
+"$rover" --reflections=quality --realtime-gi --self-test bounce.ppm
+"$rover" --reflections=quality --ray-reflections --self-test rays.ppm
+"$rover" --reflections=quality --baked-light --realtime-gi --ray-reflections --self-test all.ppm
+```
+
+Rover approximates the amber trail marker, two fixed crates and practice step
+with four colored spheres. The marker acts as a small emitter. Moving objects
+can receive light but do not contribute to this approximation.
+
+- `--baked-light` computes a volume of diffuse light around spawn once at startup.
+- `--realtime-gi` computes diffuse bounce from the current sun. Press **H**
+  during a drive to compare the moving sunlight with the fixed bake.
+- `--ray-reflections` traces a reflected ray against the spheres in the mesh
+  shader. The water still uses its separate planar reflection.
+
+For the browser build, append `?reflections=quality&baked-light=1&realtime-gi=1&ray-reflections=1`
+to the Rover URL. Omit any switch to disable it.
 
 ## Physical controller checks
 

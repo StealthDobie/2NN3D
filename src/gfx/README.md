@@ -36,6 +36,40 @@ ambient occlusion. Green remains roughness and blue remains metallic. The red ch
 only changes indirect diffuse and specular light. glTF uses this path when the occlusion
 and metallic-roughness properties name the same texture and base UV set.
 
+## Planar mirrors
+
+Create a `mirror_t` once with `mirror_create`. Supply it in a `mirror_surface_t` with
+a world-space centre and positive half extent, then set `render_pass_t.mirror`.
+The horizontal square faces up. The reflected view clips geometry below the surface.
+The mirror receives linear scene colour before the main display effects.
+Release it with `mirror_destroy` before closing the graphics context.
+
+The long edge is one third of the viewport's long edge, capped at 640 pixels.
+Quality is the zero-initialised preset. It permits 0.35 pixels of drift from
+the last capture. Performance allows 0.75 pixels. Ultra draws every frame.
+Translation, a new projection or a changed scene triggers a full refresh.
+Increment the surface revision after edits to in-place GPU resources. Ripple time
+can advance without invalidating a capture. Instance batches, more than 32 local
+lights, more than four skins or over 64 joints per skin force a fresh draw.
+Use `mirror_stats` to read the capture dimensions, draw count and reuse count.
+
+## Local indirect lighting
+
+Initialise a `radiance_field_t` to zero. Call `radiance_bake` on the render thread
+with a cubic region, incoming sun direction, linear sun colour and one to four
+spheres approximating nearby surfaces. The field owns a 32 × 1024 atlas
+of 32³ light samples. Rebuild it when the static layout or baked lighting changes.
+A failed rebake preserves the previous field. Call `radiance_deinit` before shutdown.
+
+Pass a borrowed `radiance_pass_t` through `render_pass_t.radiance`. Each gain is
+independent and ranges from zero to one. Baked light samples the stored diffuse
+field. Real-time GI evaluates one diffuse bounce from the spheres under current
+sunlight. Traced reflections use the nearest sphere hit along a reflected camera
+ray and fade the silhouette with material roughness. Thin objects and detailed
+outlines require a more accurate representation. Use a planar mirror for a
+horizontal surface that needs the actual scene. Omit both pass pointers to keep
+the original rendering path.
+
 ## Edge and texture filtering
 
 Set `render_pass_t.samples` to 0 (default), `RENDER_MSAA_2X` or `RENDER_MSAA_4X`.

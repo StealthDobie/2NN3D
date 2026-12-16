@@ -1,6 +1,7 @@
 /* glsl.c: owns the source text of the scene programs. */
 
 #include "glsl.h"
+#include "glsl_radiance.h"
 #include "glsl_shadow.h"
 #include "nn3d/light.h"
 
@@ -125,6 +126,7 @@ const char GLSL_LOCAL_FRAG[] =
     "const float PI = 3.14159265;\n"
     "const float MIN_ROUGHNESS = 0.089;\n"
     "const float EPS = 1e-7;\n"
+    GLSL_RADIANCE
     "vec3 material_emission()\n"
     "{\n"
     "    if (!u_has_emissive) return u_emissive;\n"
@@ -210,6 +212,8 @@ const char GLSL_LOCAL_FRAG[] =
     "    float shadow = shadow_attenuation(gradient, layer);\n"
     "    if (u_ggx) normal = mapped_normal(normal);\n"
     "    vec3 ambient = ambient_light(normal);\n"
+    "    if (u_radiance.x > 0.0 || u_radiance.y > 0.0)\n"
+    "        ambient = indirect_light(ambient, normal, travel);\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    vec3 base = shadow_tint(texel.rgb * u_tint, layer);\n"
     "    Surface surface = Surface(base, vec3(0.0), vec3(0.0), 1.0);\n"
@@ -243,6 +247,8 @@ const char GLSL_LOCAL_FRAG[] =
     "#ifdef LOCAL_LIGHTS\n"
     "    lit += local_lights(surface, normal);\n"
     "#endif\n"
+    "    if (u_radiance.z > 0.0)\n"
+    "        lit = cast_reflection(lit, normal, travel, sqrt(sqrt(surface.a2)));\n"
     "    f_color = vec4(fog_surface(lit), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";

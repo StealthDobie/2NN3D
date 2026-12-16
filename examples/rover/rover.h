@@ -7,9 +7,11 @@
 #include "demo.h"
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
+#include "nn3d/mirror.h"
 #include "nn3d/path.h"
-#include "nn3d/render.h"
 #include "nn3d/quality.h"
+#include "nn3d/radiance.h"
+#include "nn3d/render.h"
 #include "nn3d/timestep.h"
 #include "nn3d/window.h"
 #include "turf.h"
@@ -92,6 +94,9 @@ typedef struct {
     camera_t camera;
     control_t control;
     renderer_t renderer;
+    mirror_surface_t water; /* Owns the mirror only while the preview is enabled. */
+    radiance_field_t field;
+    radiance_pass_t radiance; /* Borrows field until teardown. */
     turf_t *turf; /* Lazy grass preview. */
     render_post_t vignette;
     render_post_t grayscale; /* Built on demand by the game. */
@@ -126,6 +131,15 @@ rover_status_t rover_enable_multiplayer(rover_t *rover);
 /* Enables the optional grayscale scene pass. Requires an initialized rover. */
 rover_status_t rover_enable_grayscale(rover_t *rover);
 
+/* Enable the starting pool. Requires a live rover with no active pool.
+ * A bad preset or rover returns ROVER_ERR_ARG. Setup failures return ROVER_ERR_DRAW. */
+rover_status_t rover_enable_water(rover_t *rover, reflection_preset_t preset);
+
+/* Bake the course once after boot. Pass strengths in [0,1] with no borrowed field.
+ * Zero strengths skip the bake. Invalid inputs return ROVER_ERR_ARG.
+ * Baking failures return ROVER_ERR_DRAW. */
+rover_status_t rover_enable_radiance(rover_t *rover, radiance_pass_t lighting);
+
 /* Releases everything rover_init acquired. Safe on NULL, a zeroed rover,
  * or after a failed init. */
 void rover_deinit(rover_t *rover);
@@ -137,8 +151,8 @@ void rover_deinit(rover_t *rover);
 rover_status_t rover_frame(rover_t *rover, bool *out_quit);
 
 /* Runs exactly one fixed simulation step with the current input and no
- * drawing, so a scripted run is deterministic.
- * Fails with ROVER_ERR_ARG on NULL and ROVER_ERR_STEP when it fails. */
+ * drawing, so a scripted run is deterministic. A NULL rover returns ROVER_ERR_ARG.
+ * Water setup may return ROVER_ERR_DRAW. Simulation failures return ROVER_ERR_STEP. */
 rover_status_t rover_tick(rover_t *rover);
 
 /* Draws the scene to the back buffer without presenting it.

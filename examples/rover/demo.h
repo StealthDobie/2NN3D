@@ -6,6 +6,7 @@
 #include "nn3d/control.h"
 #include "nn3d/gltf.h"
 #include "nn3d/particle.h"
+#include "nn3d/radiance.h"
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
@@ -165,6 +166,9 @@ demo_preset_t demo_preset(demo_output_t output);
 
 /* Return the selected lighting, shadow and output settings, or the defaults for NULL. */
 render_env_t demo_env(const demo_t *demo);
+
+/* Describe static lighting near spawn after demo_init. NULL gives an empty field. */
+radiance_cfg_t demo_radiance(const demo_t *demo);
 
 /* Return the F9 preset, falling back to the unfiltered view for unknown modes. */
 demo_filter_preset_t demo_select_filter(demo_filter_t mode);

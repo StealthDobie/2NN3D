@@ -8,6 +8,8 @@
 #include "convoy.h"
 #include "lod.h"
 #include "nn3d/game.h"
+#include "nn3d/radiance.h"
+#include "nn3d/reflection.h"
 #include "rollback.h"
 #include "rover.h"
 #include "selftest.h"
@@ -39,6 +41,10 @@ static const char GAME_LEAN_FLAG[] = "--lod=lean";
 static const char GAME_RUN_FLAG[] = "--lod-run";
 static const char GAME_HOLD_FLAG[] = "--lod-frame=";
 static const char GAME_QUALITY_FLAG[] = "--quality=";
+static const char GAME_REFLECTIONS_FLAG[] = "--reflections";
+static const char GAME_BAKED_FLAG[] = "--baked-light";
+static const char GAME_GI_FLAG[] = "--realtime-gi";
+static const char GAME_RAYS_FLAG[] = "--ray-reflections";
 static const char GAME_QUALITY_CHECK_FLAG[] = "--quality-check";
 
 typedef enum {
@@ -77,6 +83,10 @@ static const struct {
 typedef struct {
     game_quality_t quality;
     bool has_quality;
+    bool has_reflections;
+    bool invalid_reflections;
+    reflection_preset_t reflections;
+    radiance_pass_t radiance;
     bool quality_check;
     bool self_test;
     bool grayscale;
@@ -99,6 +109,12 @@ struct game {
 
 /* Select play, the fixed LOD tour or the self-test. Unknown arguments are ignored. */
 static game_args_t game_parse_args(int argc, char **argv);
+
+/* Record a lighting or mirror option, forwarding other flags to the game. */
+static void game_parse_option(game_args_t *args, const char *arg);
+
+/* Record one optional mirror preset. Duplicate or unknown choices mark args invalid. */
+static void game_parse_reflections(game_args_t *args, const char *suffix);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
@@ -222,11 +238,42 @@ static game_args_t game_parse_args(int argc, char **argv)
     if (argv == NULL)
         return args;
     for (int idx = GAME_FIRST_ARG; idx < argc; idx++) {
-        if (argv[idx])
-            game_parse_flag(&args, argv[idx]);
+        const char *arg = argv[idx];
+        if (arg)
+            game_parse_option(&args, arg);
     }
     assert(args.frame_path == NULL || args.self_test);
     return args;
+}
+
+static void game_parse_option(game_args_t *args, const char *arg)
+{
+    assert(args && arg);
+    const size_t prefix = sizeof(GAME_REFLECTIONS_FLAG) - 1;
+    if (strncmp(arg, GAME_REFLECTIONS_FLAG, prefix) == 0)
+        game_parse_reflections(args, arg + prefix);
+    else if (strcmp(arg, GAME_BAKED_FLAG) == 0)
+        args->radiance.baked = 1;
+    else if (strcmp(arg, GAME_GI_FLAG) == 0)
+        args->radiance.realtime = 1;
+    else if (strcmp(arg, GAME_RAYS_FLAG) == 0)
+        args->radiance.traced = 1;
+    else
+        game_parse_flag(args, arg);
+}
+
+static void game_parse_reflections(game_args_t *args, const char *suffix)
+{
+    assert(args != NULL && suffix != NULL);
+    if (args->invalid_reflections || args->has_reflections || (*suffix && *suffix != '=')) {
+        args->invalid_reflections = true;
+        return;
+    }
+    args->has_reflections = true;
+    if (*suffix) {
+        reflection_status_t status = reflection_parse_preset(&args->reflections, suffix + 1);
+        args->invalid_reflections = status != REFLECTION_OK;
+    }
 }
 
 static void game_parse_flag(game_args_t *args, const char *arg)
@@ -293,6 +340,10 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.invalid_reflections) {
+        fprintf(stderr, "rover: choose one reflection preset (performance, quality or ultra)\n");
+        return GAME_ERR;
+    }
     if (args.quality == GAME_QUALITY_INVALID) {
         fprintf(stderr, "rover: choose one quality preset: auto120, auto60, low or high\n");
         return GAME_ERR;
@@ -346,6 +397,10 @@ static game_status_t game_start(game_t *game)
         status = rollback_create(&game->rollback, &game->rover);
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
+    if (status == ROVER_OK && game->args.has_reflections)
+        status = rover_enable_water(&game->rover, game->args.reflections);
+    if (status == ROVER_OK)
+        status = rover_enable_radiance(&game->rover, game->args.radiance);
     if (status != ROVER_OK)
         return GAME_ERR;
     game->rover.lean_lod = game->args.lean;

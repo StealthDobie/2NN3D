@@ -376,6 +376,7 @@ edge material m
 edge lights l
 edge daylight h
 edge pennant b
+edge water p
 edge quit escape
 """
 
