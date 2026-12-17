@@ -2,6 +2,8 @@
 
 A C11 game engine and one example game. SDL3 is the platform. Rendering uses the calls shared by OpenGL 3.3 core and OpenGL ES 3.0, so the same code is meant to run on desktop and as WebGL 2. stb_image decodes files. Math, scene, physics, and terrain are in-tree. `examples/rover` is a game built on the engine the way an outside game would be.
 
+Games are built from code and text data rather than in an editor, and every step runs from the command line. [Contributing](CONTRIBUTING.md#how-games-are-made) explains why.
+
 ## Commands
 
 ```
