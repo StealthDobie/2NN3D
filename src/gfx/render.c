@@ -25,7 +25,11 @@
 /* No analytic sky is available when the game supplies a custom environment. */
 static const float RENDER_IMPLICIT_COVER = 0.54f;
 
+/* Both oscillator frequencies in the vertex shader repeat after 20 pi seconds. */
+static const float RENDER_SWAY_PERIOD_S = 62.831853f;
+
 enum {
+    RENDER_POSE_TIME = 3,
     RENDER_ATTRIB_POSITION = 0,
     RENDER_VECTOR_FLOATS = 4,
     RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
@@ -42,7 +46,7 @@ enum {
                               GLSL_SURFACE_VECTORS + 1 + RENDER_SPARE_VECTORS,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
-    /* Mesh vertex shader: three mat4 transforms, a mat3 normal matrix and the skin flag. */
+    /* Mesh vertex shader: three mat4 transforms, a mat3 normal matrix and one pose vector. */
     RENDER_VERTEX_RESERVED_VECTORS = 3 * MAT_ORDER + 3 + 1,
     RENDER_ES_VERTEX_VECTORS = 256,
     RENDER_ES_SKIN_JOINTS = 60,
@@ -136,6 +140,10 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
 /* Draw geometry in depth order using the borrowed, possibly clipped batch. */
 static void render_geometry(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                             const render_day_view_t *day);
+
+/* Resolve borrowed flexible nodes into local displacements and conservative bounds. */
+static render_status_t render_wind(renderer_t *renderer, const render_pass_t *pass,
+                                   float *padding);
 
 /* Gather the selected program's draws once for the shadow and colour passes. */
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,
@@ -444,23 +452,22 @@ void render_deinit(renderer_t *renderer)
     renderer->line_count = 0;
 }
 
-const render_skin_t *render_skin_at(const renderer_t *renderer, const render_pass_t *pass,
-                                    size_t slot)
+void render_bind_pose(const renderer_t *renderer, const render_pass_t *pass, size_t slot,
+                      int32_t deform, int32_t matrices)
 {
     assert(renderer && pass && slot < SCENE_MAX_NODES);
-    if (!pass->skin_count)
-        return NULL;
-    size_t entry = renderer->queue.skin_by_slot[slot];
+    size_t entry = pass->skin_count ? renderer->queue.skin_by_slot[slot] : 0;
     assert(entry <= pass->skin_count);
-    return entry ? &pass->skins[entry - 1] : NULL;
-}
-
-void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *skin)
-{
-    assert(!skin || (skin->matrices && skin->count));
-    glUniform1i(enabled, skin != NULL);
-    if (skin != NULL)
+    if (entry) {
+        const render_skin_t *skin = &pass->skins[entry - 1];
+        assert(skin->matrices && skin->count);
+        glUniform4f(deform, 0, 0, 0, -1);
         glUniformMatrix4fv(matrices, (GLsizei)skin->count, GL_FALSE, skin->matrices[0].m);
+    } else if (pass->wind_node_count) {
+        glUniform4fv(deform, 1, renderer->wind_by_slot[slot]);
+    } else {
+        glUniform4f(deform, 0, 0, 0, 0);
+    }
 }
 
 render_status_t render_capture(renderer_t *renderer, const render_pass_t *pass, float height_m)
@@ -528,6 +535,47 @@ static void render_geometry(renderer_t *renderer, render_mesh_batch_t *batch, ma
     }
 }
 
+static render_status_t render_wind(renderer_t *renderer, const render_pass_t *pass,
+                                   float *padding)
+{
+    assert(renderer && pass && pass->scene && padding);
+    const scene_t *scene = pass->scene;
+    if (!pass->wind_nodes || scene->count > SCENE_MAX_NODES ||
+        pass->wind_node_count > scene->count)
+        return RENDER_ERR_ARG;
+    memset(renderer->wind_by_slot, 0, sizeof(renderer->wind_by_slot));
+    memset(padding, 0, scene->count * sizeof(*padding));
+    const render_env_t *env = &pass->env;
+    vec3_t direction = vec_normalize(vec_make(env->wind_dir.x, 0, env->wind_dir.z));
+    vec3_t wind = vec_scale(direction, env->wind_strength_m);
+    float phase = fmodf(env->wind_time_s, RENDER_SWAY_PERIOD_S);
+    if (phase < 0)
+        phase += RENDER_SWAY_PERIOD_S;
+    for (size_t i = 0; i < pass->wind_node_count; ++i) {
+        size_t slot = NN_NONE;
+        if (scene_resolve_ref(scene, &slot, pass->wind_nodes[i]) != SCENE_OK)
+            return RENDER_ERR_ARG;
+        const scene_node_t *node = &scene->nodes[slot];
+        float *bend = renderer->wind_by_slot[slot];
+        if (bend[RENDER_POSE_TIME] > 0 || node->mesh.skin_vbo)
+            return RENDER_ERR_ARG;
+        bend[RENDER_POSE_TIME] = 1 + phase;
+        if (wind.x == 0 && wind.z == 0)
+            continue;
+        /* Columns of the normal matrix are rows of the inverse linear transform. */
+        float normal[MAT_NORMAL_FLOATS];
+        if (mat_normal(normal, MAT_NORMAL_FLOATS, node->world) != MAT_OK)
+            return RENDER_ERR_ARG;
+        for (size_t axis = 0; axis < RENDER_NORMAL_STRIDE; ++axis) {
+            const float *row = normal + axis * RENDER_NORMAL_STRIDE;
+            bend[axis] = row[RENDER_ROW_X] * wind.x + row[RENDER_ROW_Z] * wind.z;
+        }
+        padding[slot] = vec_length(vec_make(bend[RENDER_ROW_X], bend[RENDER_ROW_Y],
+                                            bend[RENDER_ROW_Z]));
+    }
+    return RENDER_OK;
+}
+
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,
                                       mat4_t view, mat4_t projection)
 {
@@ -538,6 +586,11 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count
     };
+    float padding[SCENE_MAX_NODES];
+    if (pass->wind_node_count) {
+        RENDER_TRY(render_wind(renderer, pass, padding));
+        gather.padding_m = padding;
+    }
     draw_status_t status = draw_collect(&renderer->queue, pass->scene, gather);
     return status == DRAW_OK ? RENDER_OK : RENDER_ERR_ARG;
 }
@@ -636,7 +689,7 @@ static void render_cache_mesh(render_mesh_program_t *mesh)
     render_shadow_cache(&mesh->shadow, mesh->shader);
     mesh->lighting = render_cache_lighting(mesh->shader);
     mesh->mvp = shader_uniform(mesh->shader, "u_mvp");
-    mesh->skinned = shader_uniform(mesh->shader, "u_skinned");
+    mesh->deform = shader_uniform(mesh->shader, "u_deform");
     mesh->skin = shader_uniform(mesh->shader, "u_skin[0]");
     render_cache_material(mesh);
     mesh->normal = shader_uniform(mesh->shader, "u_normal");
@@ -723,9 +776,9 @@ static void render_cache_skin(renderer_t *renderer)
 {
     assert(renderer && renderer->mesh.shader.program && renderer->line.program);
     assert(renderer->cutout_shadow.program);
-    renderer->line_skinned = shader_uniform(renderer->line, "u_skinned");
+    renderer->line_deform = shader_uniform(renderer->line, "u_deform");
     renderer->line_skin = shader_uniform(renderer->line, "u_skin[0]");
-    renderer->cutout_skinned = shader_uniform(renderer->cutout_shadow, "u_skinned");
+    renderer->cutout_deform = shader_uniform(renderer->cutout_shadow, "u_deform");
     renderer->cutout_skin = shader_uniform(renderer->cutout_shadow, "u_skin[0]");
     renderer->cutout_mvp = shader_uniform(renderer->cutout_shadow, "u_mvp");
     renderer->cutout_clamp_near = shader_uniform(renderer->cutout_shadow, "u_clamp_near");
@@ -1339,8 +1392,7 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     float normal[MAT_NORMAL_FLOATS] = {0};
     render_fill_normal(normal, node->world);
     const render_mesh_program_t *mesh = batch->mesh;
-    const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
-    render_bind_skin(mesh->skinned, mesh->skin, skin);
+    render_bind_pose(renderer, pass, entry->node, mesh->deform, mesh->skin);
     render_mat4(mesh->model, node->world);
     render_mat4(mesh->mvp, mvp);
     if (pass->local_lights.count != 0)

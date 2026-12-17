@@ -192,6 +192,12 @@ typedef struct {
     const radiance_pass_t *radiance;
     /* Optional borrowed scene settings. NULL preserves authored rendering. */
     const visual_settings_t *visual;
+    /* Borrowed unique unskinned nodes. For every LOD pack TEXCOORD_0.x as
+     * round(255 * bend) + u, where bend is 0 at anchored roots, 1 at flexible tips
+     * and u lies in [0, 0.9999]. Keep the binding in still air to decode the UV.
+     * wind_strength_m is the peak world displacement at full bend. */
+    const nn_ref_t *wind_nodes;
+    size_t wind_node_count;
 } render_pass_t;
 
 /* Private uniform locations for one program that samples the shadow atlas. */
@@ -260,7 +266,7 @@ typedef struct {
     int32_t normal_scale;
     int32_t packed_map;
     int32_t has_packed;
-    int32_t skinned;
+    int32_t deform;
     int32_t skin;
 } render_mesh_program_t;
 
@@ -333,6 +339,7 @@ typedef struct {
     render_msaa_t msaa;
     render_post_t fxaa;
     draw_queue_t queue;
+    float wind_by_slot[SCENE_MAX_NODES][MAT_ORDER]; /* Local displacement and time flag. */
     render_instances_t instances;
     render_target_t scene_target;
     render_target_t post_target;
@@ -348,7 +355,7 @@ typedef struct {
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
-    int32_t cutout_skinned;
+    int32_t cutout_deform;
     int32_t cutout_skin;
     int32_t cutout_albedo;
     int32_t cutout_threshold;
@@ -361,7 +368,7 @@ typedef struct {
     int32_t day_cloud_cover;
     shader_t line;
     size_t max_skin_joints; /* Derived from the vertex uniform budget at startup. */
-    int32_t line_skinned;
+    int32_t line_deform;
     int32_t line_skin;
     uint32_t shadow_depth;
     uint32_t shadow_framebuffer;

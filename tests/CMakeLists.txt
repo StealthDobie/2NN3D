@@ -57,6 +57,11 @@ endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
 
+add_executable(nn3d_mesh_stream_test mesh_stream.c)
+target_link_libraries(nn3d_mesh_stream_test PRIVATE nn3d_core)
+target_compile_options(nn3d_mesh_stream_test PRIVATE ${NN3D_WARNINGS})
+add_test(NAME nn3d_mesh_stream_test COMMAND nn3d_mesh_stream_test)
+
 # The example's data reader also runs without SDL or a GPU.
 if(NN3D_BUILD_EXAMPLES)
     set(rover_source "${PROJECT_SOURCE_DIR}/examples/rover")

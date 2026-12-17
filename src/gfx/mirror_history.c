@@ -13,6 +13,9 @@ _Static_assert(sizeof(mat4_t) == MAT_FLOATS * sizeof(float),
 /* Reject unbounded instance data or borrowed arrays outside our fixed budgets. */
 static bool mirror_history_can_track(const render_pass_t *pass);
 
+/* A new wind time matters only if bound surfaces can actually move. */
+static bool mirror_history_has_wind(const mirror_history_t *history, const render_pass_t *pass);
+
 /* Compare only settings used to shade the reflected scene. The mix may be absent. */
 static bool mirror_history_has_visual(const mirror_history_t *history,
                                       const visual_settings_t *visual);
@@ -91,6 +94,7 @@ bool mirror_history_matches(const mirror_history_t *history, const render_pass_t
                   history->traced != light->traced))
         return false;
     return history->cloud_phase == visual_cloud_phase(pass) &&
+           mirror_history_has_wind(history, pass) &&
            mirror_history_has_visual(history, pass->visual) &&
            mirror_history_has_sky(history, pass) &&
            mirror_history_has_lights(history, pass->local_lights) &&
@@ -117,6 +121,10 @@ void mirror_history_store(mirror_history_t *history, const render_pass_t *pass)
     history->cloud_phase = visual_cloud_phase(pass);
     mirror_history_store_visual(history, pass->visual);
     history->env = pass->env;
+    history->wind_node_count = pass->wind_node_count;
+    for (size_t i = 0; i < pass->wind_node_count; ++i) {
+        history->wind_nodes[i] = pass->wind_nodes[i];
+    }
     history->has_daylight = pass->daylight != NULL;
     if (pass->daylight)
         history->daylight = *pass->daylight;
@@ -141,6 +149,8 @@ static bool mirror_history_can_track(const render_pass_t *pass)
     light_list_t list = pass->local_lights;
     if (list.count > MIRROR_HISTORY_LIGHTS || (list.count && !list.lights))
         return false;
+    if (pass->wind_node_count > scene->count || (pass->wind_node_count && !pass->wind_nodes))
+        return false;
     if (pass->skin_count > MIRROR_HISTORY_SKINS || pass->skin_count > scene->count ||
         (pass->skin_count && !pass->skins))
         return false;
@@ -150,6 +160,27 @@ static bool mirror_history_can_track(const render_pass_t *pass)
             return false;
     }
     return true;
+}
+
+static bool mirror_history_has_wind(const mirror_history_t *history, const render_pass_t *pass)
+{
+    assert(history && pass);
+    if (history->wind_node_count != pass->wind_node_count)
+        return false;
+    if (!pass->wind_node_count)
+        return true;
+    for (size_t i = 0; i < pass->wind_node_count; ++i) {
+        if (history->wind_nodes[i].slot != pass->wind_nodes[i].slot ||
+            history->wind_nodes[i].generation != pass->wind_nodes[i].generation)
+            return false;
+    }
+    const render_env_t *a = &history->env;
+    const render_env_t *b = &pass->env;
+    if (a->wind_strength_m != b->wind_strength_m || a->wind_dir.x != b->wind_dir.x ||
+        a->wind_dir.z != b->wind_dir.z)
+        return false;
+    return b->wind_strength_m == 0 || (b->wind_dir.x == 0 && b->wind_dir.z == 0) ||
+           a->wind_time_s == b->wind_time_s;
 }
 
 static bool mirror_history_has_visual(const mirror_history_t *history,

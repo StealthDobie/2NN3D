@@ -10,11 +10,25 @@
 #define GLSL_LOCAL_PREFIX "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
+ * u_deform.w selects skin (<0), static (=0) or flexible foliage (>0, time + 1).
+ * Reuse the skin flag vector to fit 60 joints on minimum WebGL2 devices.
  * Attribute locations are shared with the separate stream in mesh_gpu.c. */
 #define GLSL_SKIN                                                                 \
     "layout(location=4) in vec4 a_joints;\n"                                     \
     "layout(location=5) in vec4 a_weights;\n"                                    \
-    "uniform bool u_skinned;\n"                                                 \
+    "in vec2 a_uv;\n"                                                            \
+    "uniform vec4 u_deform;\n"                                                   \
+    "vec2 surface_uv() {\n"                                                      \
+    "    return u_deform.w > 0.0 ? vec2(fract(a_uv.x), a_uv.y) : a_uv;\n"        \
+    "}\n"                                                                        \
+    "vec3 sway(vec3 p) {\n"                                                      \
+    "    if (u_deform.w <= 0.0) return p;\n"                                     \
+    "    float t = u_deform.w - 1.0;\n"                                          \
+    "    float bend = clamp(floor(a_uv.x) / 255.0, 0.0, 1.0);\n"                 \
+    "    float phase = dot(p.xz, vec2(2.7, 1.3));\n"                             \
+    "    float wave = 0.72 * sin(1.7 * t + phase) + 0.28 * sin(3.1 * t + 3.0 * phase);\n"\
+    "    return p + u_deform.xyz * (bend * wave);\n"                             \
+    "}\n"                                                                        \
     "uniform mat4 u_skin[%zu];\n"                                                \
     "mat4 skin_matrix() {\n"                                                    \
     "    ivec4 j = ivec4(a_joints);\n"                                          \
@@ -28,7 +42,6 @@ const char GLSL_MESH_VERT[] =
     /* Singular blended transforms have no inverse. Keep the original normal. */
     "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
     "in vec3 a_normal;\n"
-    "in vec2 a_uv;\n"
     "in vec4 a_tangent;\n"
     "uniform mat4 u_model;\n"
     "out vec3 v_world;\n"
@@ -42,11 +55,11 @@ const char GLSL_MESH_VERT[] =
     "out vec2 v_uv;\n"
     "void main()\n"
     "{\n"
-    "    vec4 position = vec4(a_position, 1.0);\n"
+    "    vec4 position = vec4(sway(a_position), 1.0);\n"
     "    vec3 normal = a_normal;\n"
     "    v_surface = a_position;\n"
     "    mat3 tangent_basis = mat3(1.0);\n"
-    "    if (u_skinned) {\n"
+    "    if (u_deform.w < 0.0) {\n"
     "        mat4 skin = skin_matrix();\n"
     "        position = skin * position;\n"
     "        mat3 basis = mat3(skin);\n"
@@ -61,7 +74,7 @@ const char GLSL_MESH_VERT[] =
     "    mat3 model = mat3(u_model) * tangent_basis;\n"
     "    float handedness = a_tangent.w * sign(determinant(model));\n"
     "    v_tangent = vec4(model * a_tangent.xyz, handedness);\n"
-    "    v_uv = a_uv;\n"
+    "    v_uv = surface_uv();\n"
     "    gl_Position = u_mvp * position;\n"
     "}\n";
 
@@ -278,25 +291,24 @@ const char GLSL_LOCAL_FRAG[] =
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 
-/* Both shadow programs clamp after skinning and projection. Clamping each vertex
+/* Both shadow programs clamp after deformation and projection. Clamping each vertex
  * changes the interpolated depth of a triangle crossing the slice's near plane.
  * Part of its shadow can disappear unless the triangle is split at the plane. */
 #define GLSL_SHADOW_POSITION                                                       \
-    "    vec4 position = vec4(a_position, 1.0);\n"                                \
-    "    if (u_skinned) position = skin_matrix() * position;\n"                   \
+    "    vec4 position = vec4(sway(a_position), 1.0);\n"                         \
+    "    if (u_deform.w < 0.0) position = skin_matrix() * position;\n"           \
     "    gl_Position = u_mvp * position;\n"                                      \
     "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
 
 const char GLSL_CUTOUT_VERT[] =
     GLSL_SKIN
     "in vec3 a_position;\n"
-    "in vec2 a_uv;\n"
     "uniform mat4 u_mvp;\n"
     "uniform bool u_clamp_near;\n"
     "out vec2 v_uv;\n"
     "void main()\n"
     "{\n"
-    "    v_uv = a_uv;\n"
+    "    v_uv = surface_uv();\n"
     GLSL_SHADOW_POSITION
     "}\n";
 

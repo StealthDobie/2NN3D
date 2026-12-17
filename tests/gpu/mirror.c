@@ -1,6 +1,7 @@
 /* mirror.c: test the reflected image and refresh policy through render_draw. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +60,12 @@ static gpu_status_t gpu_mirror_check_water(game_t *game, render_pass_t pass);
 
 /* Replacing, rejecting and clearing a bed must only affect transmitted light. */
 static gpu_status_t gpu_mirror_check_bed(game_t *game, render_pass_t pass);
+
+/* Exercise an anchored lower strip and flexible upper strip in the reflected scene. */
+static gpu_status_t gpu_mirror_wind(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Compare tip, root and reflection motion and check cache invalidation. */
+static gpu_status_t gpu_mirror_sway(game_t *game, render_pass_t pass, nn_ref_t node);
 
 /* Capture a frame into borrowed storage. A counter mismatch fails the check. */
 static gpu_status_t gpu_mirror_frame(game_t *game, gpu_frame_t *out, const render_pass_t *pass,
@@ -125,6 +132,8 @@ static gpu_status_t gpu_mirror_run(game_t *game, gpu_quad_t *quad)
         status = gpu_mirror_check_surface(game, pass, quad);
     if (status == GPU_OK)
         status = gpu_mirror_check_bed(game, pass);
+    if (status == GPU_OK)
+        status = gpu_mirror_wind(game, quad, pass);
     mirror_destroy(surface.resource);
     if (status != GPU_OK)
         return status;
@@ -402,6 +411,86 @@ static gpu_status_t gpu_mirror_check_bed(game_t *game, render_pass_t pass)
         return status;
     bool same = memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)) == 0;
     return same ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_mirror_wind(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad && pass.mirror);
+    mesh_vertex_t vertices[] = {
+        {.px = -1, .py = -0.22f, .pz = -4, .nz = 1},
+        {.px =  1, .py = -0.22f, .pz = -4, .nz = 1, .u = 0.9f},
+        {.px = -1, .pz = -4, .nz = 1, .v = 0.5f},
+        {.px =  1, .pz = -4, .nz = 1, .u = 0.9f, .v = 0.5f},
+        {.px = -1, .py = 0.22f, .pz = -4, .nz = 1, .u = 255, .v = 1},
+        {.px =  1, .py = 0.22f, .pz = -4, .nz = 1, .u = 255.9f, .v = 1}
+    };
+    uint32_t indices[] = {0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .vertex_count = sizeof(vertices) / sizeof(vertices[0]),
+        .indices = indices, .index_count = sizeof(indices) / sizeof(indices[0])
+    };
+    mesh_t mesh = mesh_empty();
+    if (mesh_upload(&mesh, &cpu) != MESH_OK)
+        return GPU_ERR_ASSET;
+    nn_ref_t node = {0};
+    scene_t *scene = &quad->scene;
+    gpu_status_t status = GPU_ERR_SCENE;
+    if (scene_capture_ref(scene, &node, quad->surface) == SCENE_OK &&
+        scene_set_drawable(scene, quad->surface, mesh, game->white) == SCENE_OK)
+        status = gpu_mirror_sway(game, pass, node);
+    if (scene_set_drawable(scene, quad->surface, quad->mesh, game->white) != SCENE_OK)
+        status = GPU_ERR_SCENE;
+    mesh_deinit(&mesh);
+    return status;
+}
+
+static gpu_status_t gpu_mirror_sway(game_t *game, render_pass_t pass, nn_ref_t node)
+{
+    assert(game && pass.mirror);
+    pass.wind_nodes = &node;
+    pass.wind_node_count = 1;
+    pass.env.wind_dir.x = 1;
+    gpu_status_t status = gpu_mirror_frame(game, &game->baseline, &pass, true);
+    if (status != GPU_OK)
+        return status;
+    pass.env.wind_time_s = 1;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    pass.env.wind_strength_m = 0.4f;
+    status = gpu_mirror_frame(game, &game->baseline, &pass, true);
+    if (status != GPU_OK)
+        return status;
+    pass.env.wind_time_s = 2;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, true);
+    if (status != GPU_OK)
+        return status;
+    /* The upright quad straddles the centre row. Its reflection is in the bottom third. */
+    const size_t tip = GPU_PIXELS / 2;
+    const size_t root = tip - GPU_WIDTH * 8;
+    const size_t pixel = sizeof(game->baseline.pixels[0]);
+    const gpu_frame_t *a = &game->baseline;
+    const gpu_frame_t *b = &game->candidate;
+    if (memcmp(a->pixels + tip, b->pixels + tip, tip * pixel) == 0 ||
+        memcmp(a->pixels + root, b->pixels + root, (tip - root) * pixel) != 0 ||
+        memcmp(a->pixels, b->pixels, GPU_PIXELS / 3 * pixel) == 0)
+        return GPU_ERR_PICTURE;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    pass.mirror = NULL;
+    nn_ref_t duplicate[] = {node, node};
+    pass.wind_nodes = duplicate;
+    pass.wind_node_count = 2;
+    if (render_draw(&game->renderer, &pass) != RENDER_ERR_ARG)
+        return GPU_ERR_RUN;
+    pass.wind_node_count = 1;
+    duplicate[0].slot = NN_NONE;
+    if (render_draw(&game->renderer, &pass) != RENDER_ERR_ARG)
+        return GPU_ERR_RUN;
+    pass.wind_nodes = &node;
+    pass.env.wind_time_s = NAN;
+    return render_draw(&game->renderer, &pass) == RENDER_ERR_ARG ? GPU_OK : GPU_ERR_RUN;
 }
 
 static gpu_status_t gpu_mirror_frame(game_t *game, gpu_frame_t *out, const render_pass_t *pass,

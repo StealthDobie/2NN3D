@@ -107,6 +107,12 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
     float focal = view.projection.m[DRAW_FOCAL_Y] * (float)view.height_px * DRAW_HALF;
     if (!isfinite(focal) || focal <= 0)
         return DRAW_ERR_ARG;
+    if (view.padding_m) {
+        for (size_t i = 0; i < scene->count; ++i) {
+            if (!isfinite(view.padding_m[i]) || view.padding_m[i] < 0)
+                return DRAW_ERR_ARG;
+        }
+    }
     draw_status_t indexed = draw_index_skins(queue, scene, &view);
     if (indexed != DRAW_OK)
         return indexed;
@@ -184,6 +190,11 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
     size_t palette = queue->skin_by_slot[index];
     const draw_skin_t *skin = palette ? &frame->view.skins[palette - 1] : NULL;
     float radius = draw_radius(node, skin);
+    if (frame->view.padding_m) {
+        radius += frame->view.padding_m[index];
+        if (!isfinite(radius))
+            return DRAW_ERR_ARG;
+    }
     bool caster = frame->view.shadows && !blend && !node->material.no_shadow;
     bool visible = mat_is_sphere_visible(mat_mul(frame->clip, node->world), radius);
     if (!visible && !caster)

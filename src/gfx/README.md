@@ -67,6 +67,20 @@ keeps the original lighting and material path. Floats use the closed interval
   described below. Water animation and display grading do not invalidate
   still reflections. Changing a reflected object's finish does.
 
+## Wind on authored surfaces
+
+Supply unique scene references in `pass.wind_nodes` and `pass.wind_node_count` for
+unskinned meshes. In each level of detail, compute tangents first. Then pack
+`TEXCOORD_0.x = round(255 * bend) + clamp(u, 0, 0.9999)` in a float attribute.
+Use zero bend at roots and one at flexible tips. V stays unchanged. Ordinary
+meshes outside this list retain their original texture coordinates.
+
+Set `env.wind_dir` in world XZ, `env.wind_strength_m` to peak tip movement in
+metres and `env.wind_time_s` to simulation time. Keep the list bound when calm
+so the shader decodes the UVs. Active movement requires an invertible world
+transform. Colour, shadow and mirror draws share the bend. Changing the wind
+time refreshes an active reflection, while still air allows capture reuse.
+
 ## Environment and camera
 
 All the additional gains below are optional. Zero leaves the operation disabled.

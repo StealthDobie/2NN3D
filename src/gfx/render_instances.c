@@ -104,11 +104,11 @@ render_status_t render_instances_validate(const render_pass_t *pass)
 {
     if (pass == NULL)
         return RENDER_ERR_ARG;
-    if (pass->batch_count == 0)
+    if (!pass->batch_count && !pass->wind_node_count)
         return RENDER_OK;
     if (pass->batch_count > SIZE_MAX / sizeof(render_batch_t))
         return RENDER_ERR_LIMIT;
-    if (pass->batches == NULL || !render_is_finite(pass->env.wind_dir) ||
+    if ((pass->batch_count && !pass->batches) || !render_is_finite(pass->env.wind_dir) ||
         !isfinite(pass->env.wind_time_s) || !isfinite(pass->env.wind_strength_m) ||
         pass->env.wind_strength_m < 0)
         return RENDER_ERR_ARG;

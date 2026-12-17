@@ -392,6 +392,16 @@ static void test_queue_bounds(test_queue_fixture_t *fixture, draw_view_t view)
     test_check(test_queue_mesh(fixture, view, 10) == base, "all levels contribute to the bound");
     scene_detail_t limit = {.min_radius_px = 16};
     test_check(scene_set_detail(scene, 0, &limit) == SCENE_OK, "set shear size limit");
+    float padding[SCENE_MAX_NODES] = {1};
+    test_check(!test_queue_mesh(fixture, view, 10), "undeformed mesh falls below the cutoff");
+    view.padding_m = padding;
+    test_check(test_queue_mesh(fixture, view, 10) == base, "include flexible tips before culling");
+    padding[0] = NAN;
+    test_check(draw_collect(&fixture->queue, scene, view) == DRAW_ERR_ARG, "reject NaN padding");
+    padding[0] = -1;
+    test_check(draw_collect(&fixture->queue, scene, view) == DRAW_ERR_ARG,
+               "reject negative padding");
+    view.padding_m = NULL;
     /* Unit shear projects above 16 px on its major axis. Either column alone is below 15. */
     const size_t shear[] = {4, 8, 9};
     for (size_t i = 0; i < sizeof(shear) / sizeof(shear[0]); ++i) {

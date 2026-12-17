@@ -46,6 +46,8 @@ typedef struct {
     float volumetrics;
     float cloudshadow;
     float cloud_phase;
+    size_t wind_node_count;
+    nn_ref_t wind_nodes[SCENE_MAX_NODES];
     visual_surface_t surface;
     size_t override_count;
     visual_override_t overrides[SCENE_MAX_NODES];

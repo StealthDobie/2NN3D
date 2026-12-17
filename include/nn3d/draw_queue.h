@@ -59,6 +59,8 @@ typedef struct {
     bool shadows;
     const draw_skin_t *skins; /* Optional, with one palette per animated node. */
     size_t skin_count;
+    /* Optional local displacement bounds, one nonnegative radius per scene slot. */
+    const float *padding_m;
 } draw_view_t;
 
 /* Exact major radius of a projected sphere in a perspective view with square pixels.

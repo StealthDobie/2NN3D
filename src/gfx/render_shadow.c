@@ -278,12 +278,13 @@ static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *st
         return;
     bool cutout = node->material.blend == SCENE_CUTOUT;
     render_shadow_select_program(renderer, state, cutout);
-    const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
     if (cutout) {
-        render_bind_skin(renderer->cutout_skinned, renderer->cutout_skin, skin);
+        render_bind_pose(renderer, pass, entry->node, renderer->cutout_deform,
+                         renderer->cutout_skin);
         glUniform1f(renderer->cutout_threshold, node->material.cutoff);
     } else {
-        render_bind_skin(renderer->line_skinned, renderer->line_skin, skin);
+        render_bind_pose(renderer, pass, entry->node, renderer->line_deform,
+                         renderer->line_skin);
     }
     int32_t mvp = cutout ? renderer->cutout_mvp : renderer->line_mvp;
     glUniformMatrix4fv(mvp, 1, GL_FALSE, clip.m);
@@ -315,6 +316,6 @@ static void render_shadow_restore_lines(const renderer_t *renderer,
     assert(renderer != NULL && state != NULL);
     if (state->program != renderer->line.program)
         return;
-    glUniform1i(renderer->line_skinned, GL_FALSE);
+    glUniform4f(renderer->line_deform, 0, 0, 0, 0);
     glUniform1i(renderer->line_clamp_near, GL_FALSE);
 }
