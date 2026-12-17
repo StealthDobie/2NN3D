@@ -68,6 +68,9 @@ static const char MIRROR_VERTEX[] =
  * The receiver shades in linear light, before the main view's display effects. */
 static const char MIRROR_FRAGMENT[] =
     "uniform sampler2D u_mirror;\n"
+    "uniform highp sampler2D u_heights;\n"
+    "uniform sampler2D u_substrate;\n"
+    "uniform vec4 u_bed;\n"
     "uniform vec4 u_wave, u_optics, u_tap;\n"
     "uniform vec3 u_eye, u_to_sun, u_sun;\n"
     "in vec4 v_projected;\n"
@@ -83,10 +86,67 @@ static const char MIRROR_FRAGMENT[] =
     "    float ring = 0.21 * u_tap.w * exp(-9.0 * front * front) * sin(19.0 * front);\n"
     "    return ring * offset / max(0.025, radius);\n"
     "}\n"
+    /* Same 00-11 diagonal and +XZ coordinates as terrain_surface_height.
+     * Return the local slope and the water column above this triangle in metres. */
+    "vec3 bathymetry() {\n"
+    "    int cells = textureSize(u_heights, 0).x - 1;\n"
+    "    vec2 grid = (v_point.xz * u_bed.x + 0.5) * float(cells);\n"
+    "    if (any(lessThan(grid, vec2(0))) || any(greaterThan(grid, vec2(cells))))\n"
+    "        return vec3(0, 0, -1);\n"
+    "    ivec2 cell = min(ivec2(grid), ivec2(cells - 1));\n"
+    "    vec2 xy = grid - vec2(cell);\n"
+    "    float lo = texelFetch(u_heights, cell, 0).r;\n"
+    "    float hi = texelFetch(u_heights, cell + ivec2(1), 0).r;\n"
+    "    bool east = xy.x > xy.y;\n"
+    "    ivec2 corner = east ? ivec2(1,0) : ivec2(0,1);\n"
+    "    float mid = texelFetch(u_heights, cell + corner, 0).r;\n"
+    "    vec2 slope = vec2(mid - lo, hi - mid);\n"
+    "    if (!east) slope = slope.yx;\n"
+    "    float level = lo + dot(slope, xy);\n"
+    "    return vec3(slope * u_bed.y, max(v_point.y - level, 0.0));\n"
+    "}\n"
+    /* Intersect a refracted ray with the current bed triangle's tangent plane.
+     * Bound grazing travel on steep banks. Split extinction across RGB channels. */
+    "vec3 transmit(vec3 body, vec3 eye, vec3 n, vec3 bed) {\n"
+    "    vec3 ray = refract(-eye, n, 1.0/1.333);\n"
+    "    float travel = max(bed.z, 0.0) / max(0.35, dot(bed.xy, ray.xz) - ray.y);\n"
+    "    vec2 uv = 0.5 + (v_point.xz + travel * ray.xz) * u_bed.x;\n"
+    "    vec3 floorColor = texture(u_substrate, clamp(uv, 0.001, 0.999)).rgb;\n"
+    /* Keep implicit texture derivatives defined across the heightfield boundary. */
+    "    if (bed.z < 0.0) return body;\n"
+    "    vec3 up = normalize(vec3(-bed.x, 1.0, -bed.y));\n"
+    "    float cosine = clamp(dot(up, u_to_sun), 0.0, 1.0);\n"
+    "    vec3 tint = floorColor * (vec3(0.19,0.24,0.27) + 0.54*u_sun*cosine);\n"
+    "    vec3 source = mix(body, tint, u_bed.w);\n"
+    "    float path = travel + bed.z / max(0.42, u_to_sun.y);\n"
+    "    vec3 loss = 0.55*u_bed.w + vec3(3.2,1.06,0.54)*u_bed.z;\n"
+    "    vec3 scatter = body * vec3(0.72,1.32,1.13);\n"
+    "    return mix(scatter, source, exp(-path * loss));\n"
+    "}\n"
+    /* Short waves change direction and speed independently. Filter the steepest
+     * band with the world footprint to avoid sparkle at the horizon. */
+    "vec2 wind_slope(vec2 p, float t) {\n"
+    "    vec2 footprint = fwidth(p);\n"
+    "    vec2 q = p + 0.12*sin(p.yx*vec2(1.4,0.74) + vec2(0.6,-0.47)*t);\n"
+    "    vec2 result = vec2(0.0);\n"
+    "    vec2 axis = vec2(0.42,0.9075);\n"
+    "    float rate = 5.3;\n"
+    "    for (int i = 0; i < 10; ++i) {\n"
+    "        vec2 dir = normalize(vec2(axis.x * 0.65, 1.0 + 0.48*axis.y));\n"
+    "        float phase = dot(q,dir)*rate - sqrt(9.81*rate)*t + axis.y*7.0;\n"
+    "        float fade = 1.0-smoothstep(0.7,3.14,dot(footprint,abs(dir))*rate);\n"
+    "        result += dir*cos(phase)*fade;\n"
+    "        rate *= 1.32;\n"
+    "        axis = mat2(-0.7374,0.6755,-0.6755,-0.7374)*axis;\n"
+    "    }\n"
+    "    float gust = sin(p.x*0.71 + p.y*0.36 - 0.52*t);\n"
+    "    return result*(0.49 + 0.17*gust);\n"
+    "}\n"
     "float glint(vec3 normal, vec3 eye) {\n"
     "    vec3 halfway = u_to_sun + eye;\n"
     "    float facing = clamp(dot(normal, halfway) / max(length(halfway), 1e-5), 0.0, 1.0);\n"
     "    float width = 0.012 + 0.028 * u_wave.x;\n"
+    "    if (u_bed.z + u_bed.w > 0.0) width *= 0.072;\n"
     "    float d = 1.0 + facing * facing * (width - 1.0);\n"
     "    return u_optics.z * max(dot(normal, u_to_sun), 0.0) * 0.08 * width / (d * d);\n"
     "}\n"
@@ -100,15 +160,31 @@ static const char MIRROR_FRAGMENT[] =
     "        color = vec4(mix(light, deep, 0.28 * u_wave.x), 1.0);\n"
     "        return;\n"
     "    }\n"
+    "    if (u_bed.z + u_bed.w > 0.0) wave = wind_slope(v_point.xz, t);\n"
     "    vec2 slope = v_slope + wave * u_wave.x * (0.035 + 0.028 * u_wave.z);\n"
     "    slope += disturbance();\n"
+    "    vec3 bed = vec3(0, 0, -1);\n"
+    "    if (u_bed.z + u_bed.w > 0.0) bed = bathymetry();\n"
+    "    if (bed.z >= 0.0 && u_bed.w > 0.0) {\n"
+    "        float contact = u_bed.w * (1.0 - smoothstep(0.015,0.24,bed.z));\n"
+    "        vec2 shore = bed.xy / max(length(bed.xy), 0.1);\n"
+    "        float surge = sin(44.0 * bed.z + t * 3.2 + wave.x);\n"
+    "        slope *= 1.0 - 0.78 * contact;\n"
+    "        slope += 0.065 * shore * contact * surge * u_wave.x;\n"
+    "    }\n"
     "    vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));\n"
     "    vec3 eye = normalize(u_eye - v_point);\n"
     "    float grazing = 1.0 - clamp(dot(eye, normal), 0.0, 1.0);\n"
     "    float fresnel = 0.0204 + 0.9796 * pow(grazing, 5.0);\n"
     "    float strength = u_optics.x * mix(1.0, fresnel, u_optics.y);\n"
-    "    vec3 light = texture(u_mirror, uv + 0.064 * slope).rgb;\n"
+    "    vec2 warp = 0.064 * slope;\n"
+    "    if (u_bed.z + u_bed.w > 0.0) {\n"
+    "        float extent = smoothstep(0.015, 0.8, abs(bed.z));\n"
+    "        warp += vec2(0.12,0.32) * slope * extent;\n"
+    "    }\n"
+    "    vec3 light = texture(u_mirror, clamp(uv + warp, 0.001, 0.999)).rgb;\n"
     "    vec3 body = deep * (0.48 + 0.52 * max(dot(normal, u_to_sun), 0.0) * u_sun);\n"
+    "    if (u_bed.z + u_bed.w > 0.0) body = transmit(body, eye, normal, bed);\n"
     "    vec3 water = mix(body, light, strength) + u_sun * glint(normal, eye);\n"
     "    color = vec4(water, 1.0);\n"
     "}\n";
@@ -126,6 +202,10 @@ struct mirror {
     bool ready;
     bool above;
     texture_t fallback;
+    texture_t heights; /* Owned metre samples, read with texelFetch. */
+    texture_t substrate; /* Borrowed terrain colour. */
+    float inv_cell;
+    float inv_span;
     shader_t shader;
     GLint view;
     GLint source;
@@ -138,6 +218,9 @@ struct mirror {
     GLint to_sun;
     GLint sun;
     GLint sampler;
+    GLint terrain;
+    GLint albedo;
+    GLint bed;
 };
 
 /* Initialize the borrowed mirror's surface shader, returning MIRROR_ERR_SHADER on failure. */
@@ -180,6 +263,10 @@ static void mirror_bind_water(const mirror_t *mirror, const render_pass_t *pass)
 /* Set the fading ring from the borrowed surface's latest impact, if active. */
 static void mirror_bind_tap(const mirror_t *mirror, const mirror_surface_t *surface, float gain);
 
+/* Bind optional height and colour maps on free texture units. Return true if bound. */
+static bool mirror_bind_bed(renderer_t *renderer, const mirror_t *mirror,
+                            const visual_settings_t *visual);
+
 /* Draw the active shader's regular grid. Both renderer and mirror are required. */
 static void mirror_draw_grid(renderer_t *renderer, const mirror_t *mirror, int32_t cells);
 
@@ -205,6 +292,58 @@ mirror_status_t mirror_create(mirror_t **out)
     return MIRROR_OK;
 }
 
+mirror_status_t mirror_set_bed(mirror_t *mirror, const terrain_t *terrain, texture_t albedo)
+{
+    if (!mirror)
+        return MIRROR_ERR_ARG;
+    if (!terrain) {
+        texture_deinit(&mirror->heights);
+        mirror->substrate = texture_empty();
+        return MIRROR_OK;
+    }
+    if (!terrain->height_m || terrain->grid < TERRAIN_MIN_GRID ||
+        terrain->grid > TERRAIN_MAX_GRID || !(terrain->cell_m > 0) ||
+        !isfinite(terrain->cell_m) || !texture_is_live(albedo))
+        return MIRROR_ERR_ARG;
+    float inv_cell = 1 / terrain->cell_m;
+    float inv_span = inv_cell / (float)(terrain->grid - 1);
+    if (!isfinite(inv_cell) || inv_span <= 0)
+        return MIRROR_ERR_ARG;
+    for (size_t i = 0; i < terrain->grid * terrain->grid; ++i) {
+        if (!isfinite(terrain->height_m[i]))
+            return MIRROR_ERR_ARG;
+    }
+
+    /* R32F with nearest filtering is core WebGL 2. Interpolate the actual triangles
+     * in the shader, avoiding the optional floating-point linear filter extension. */
+    GLint binding = 0;
+    GLint alignment = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+    GLsizei size = (GLsizei)terrain->grid;
+    GLuint name = 0;
+    glGenTextures(1, &name);
+    if (!name)
+        return MIRROR_ERR_GL;
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, size, size, 0, GL_RED, GL_FLOAT, terrain->height_m);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)binding);
+    if (glGetError() != GL_NO_ERROR) {
+        glDeleteTextures(1, &name);
+        return MIRROR_ERR_GL;
+    }
+    texture_deinit(&mirror->heights);
+    mirror->heights = (texture_t){.id = name, .width_px = size, .height_px = size};
+    mirror->substrate = albedo;
+    mirror->inv_cell = inv_cell;
+    mirror->inv_span = inv_span;
+    return MIRROR_OK;
+}
+
 mirror_stats_t mirror_stats(const mirror_t *mirror)
 {
     return mirror ? mirror->stats : (mirror_stats_t){0};
@@ -214,6 +353,7 @@ void mirror_destroy(mirror_t *mirror)
 {
     if (!mirror)
         return;
+    texture_deinit(&mirror->heights);
     texture_deinit(&mirror->fallback);
     shader_deinit(&mirror->shader);
     render_deinit(&mirror->renderer);
@@ -263,7 +403,15 @@ void mirror_submit(renderer_t *renderer, const render_pass_t *pass, mat4_t view_
     mirror_bind_surface(mirror, pass, view_projection);
     const visual_settings_t *visual = pass->visual;
     bool displaced = visual && visual->displacement > 0;
+    bool bed = mirror_bind_bed(renderer, mirror, visual);
     mirror_draw_grid(renderer, mirror, displaced ? MIRROR_DISPLACED_CELLS : 1);
+    if (bed) {
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_NORMAL);
+        render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_PACKED);
+        render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
 }
 
 mat4_t mirror_clip(mat4_t view_projection, mat4_t projection, float height_m)
@@ -300,6 +448,9 @@ static mirror_status_t mirror_load_shader(mirror_t *mirror)
     mirror->to_sun = shader_uniform(mirror->shader, "u_to_sun");
     mirror->sun = shader_uniform(mirror->shader, "u_sun");
     mirror->sampler = shader_uniform(mirror->shader, "u_mirror");
+    mirror->terrain = shader_uniform(mirror->shader, "u_heights");
+    mirror->albedo = shader_uniform(mirror->shader, "u_substrate");
+    mirror->bed = shader_uniform(mirror->shader, "u_bed");
     return MIRROR_OK;
 }
 
@@ -482,6 +633,29 @@ static void mirror_bind_tap(const mirror_t *mirror, const mirror_surface_t *surf
     }
     float fade = 1 - (float)age / MIRROR_TAP_DURATION_S;
     glUniform4f(mirror->tap, tap->position.x, tap->position.z, (float)age, gain * fade);
+}
+
+static bool mirror_bind_bed(renderer_t *renderer, const mirror_t *mirror,
+                            const visual_settings_t *visual)
+{
+    assert(renderer && mirror);
+    if (!visual || !texture_is_live(mirror->heights) ||
+        (visual->absorption == 0 && visual->shallows == 0)) {
+        /* WebGL needs complete samplers even when the shading branch is disabled. */
+        glUniform1i(mirror->terrain, RENDER_UNIT_ALBEDO);
+        glUniform1i(mirror->albedo, RENDER_UNIT_ALBEDO);
+        glUniform4f(mirror->bed, 0, 0, 0, 0);
+        return false;
+    }
+    glUniform4f(mirror->bed, mirror->inv_span, mirror->inv_cell, visual->absorption,
+                visual->shallows);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_NORMAL);
+    render_bind_texture(renderer, GL_TEXTURE_2D, mirror->heights.id);
+    glUniform1i(mirror->terrain, RENDER_UNIT_NORMAL);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_PACKED);
+    render_bind_texture(renderer, GL_TEXTURE_2D, mirror->substrate.id);
+    glUniform1i(mirror->albedo, RENDER_UNIT_PACKED);
+    return true;
 }
 
 static void mirror_draw_grid(renderer_t *renderer, const mirror_t *mirror, int32_t cells)

@@ -162,7 +162,7 @@ typedef struct {
     render_env_t env;
     const render_stage_t *stages; /* Borrowed in array order after bloom and display output. */
     size_t stage_count; /* Zero to RENDER_GAME_STAGES inclusive. */
-    float time_s;
+    float time_s; /* Advance for temporal exposure. A zero clock meters the current frame. */
     const render_post_t *post; /* Borrowed final stage, independent of the stage array. */
     bool force_rgba8; /* Exercise the linear 8-bit fallback even on a float-capable device. */
     bool draw_colliders;
@@ -297,6 +297,21 @@ typedef struct {
     bool discard_pending; /* This interval crossed a gap in scene timing. */
 } render_timer_t;
 
+/* Per-view exposure history. A pair of one-pixel targets keeps sampling and writing
+ * separate even without floating point attachments. No borrowed pointer is retained. */
+typedef struct {
+    render_post_t program;
+    render_target_t previous;
+    render_target_t next;
+    int32_t previous_sampler;
+    int32_t elapsed;
+    int32_t output_sampler;
+    uintptr_t scene_id;
+    nn_ref_t camera;
+    float time_s;
+    bool valid;
+} render_meter_t;
+
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.
  * PHYSICS_MAX_BODIES determines its capacity. line_count counts queued collider vertices. */
 typedef struct {
@@ -325,6 +340,7 @@ typedef struct {
     int32_t output_exposure;
     int32_t output_tone;
     int32_t output_visual;
+    render_meter_t meter;
     bool float_supported;
     bool fallback_logged;
     render_mesh_program_t mesh;

@@ -130,9 +130,19 @@ the visual mix and the pool. Quality remains the default mirror preset.
 Press **H** to run or pause the clock from the current profile. **F7** changes
 the output transform. **P** cycles the reflection preset. The profile holds
 the weather constant while the sun moves. The sky shader projects two noise
-layers from the view ray, so the mirror sees the same cloud pattern. These
-clouds are static and cast no individual shadows. The weather model attenuates
-direct sunlight as overall cloud cover increases.
+layers from the view ray, so the mirror sees the same cloud pattern. The
+sky and projected shadows advance at eight steps per second. **H** controls
+the sun independently. Near-field mist collects above the ground, with the
+existing height fog handling distant ridges. The forecast attenuates direct
+sunlight as overall cloud cover increases.
+
+The pool samples the course terrain to find water depth. Look at a sloping
+bank for refraction and shorter ripples, then face the sun to see its reflection
+spread across the moving surface. The three alpine profiles also enable
+surface relief, crevice shading, local bounce, rough reflection probes,
+exposure adaptation and soft lens diffusion. The ordinary course keeps those
+extra controls at zero. [Renderer settings](../../src/gfx/README.md#environment-and-camera)
+describes the required inputs.
 
 Use [weather_blend and weather_apply](../../include/nn3d/weather.h) to blend
 forecasts in a game. Apply once per frame to fresh copies of your sampled
@@ -149,7 +159,7 @@ text keeps its own colours. The RGBA8 fallback clips light above 1 before
 metering. Use a floating-point target to inspect bright highlights.
 
 The [shoreline generator](tools/README.md) produces three draw groups, opaque
-fir trees, granite and distant ridges. The alternate ground colour follows the
+firs with sedges, granite and distant ridges. The alternate ground colour follows the
 course height map. These decorations add no collision geometry. For web builds
 serve `assets/meshes/shoreline.glb` and `assets/textures/alpine.png` beside the
 existing build using those relative paths. Only an environment request loads

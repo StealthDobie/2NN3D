@@ -25,34 +25,82 @@ def png(rows):
             chunk(b"IDAT", zlib.compress(scanlines, 9)) + chunk(b"IEND", b""))
 
 
+def ridged_noise(rng, side):
+    """Build a periodic relief field, from broad lobes to individual grains."""
+    field = [[0.] * side for _ in range(side)]
+    for period, strength in ((4, 1.), (8, .58), (16, .35), (32, .23), (64, .15)):
+        grid = [[rng.uniform(-1, 1) for _ in range(period)] for _ in range(period)]
+        for y, row in enumerate(field):
+            j, t = divmod(y * period, side)
+            t /= side
+            a, b = grid[j], grid[(j + 1) % period]
+            for x in range(side):
+                i, s = divmod(x * period, side)
+                s /= side
+                k = (i + 1) % period
+                row[x] += strength * ((1 - t) * (a[i] + s * (a[k] - a[i])) +
+                                      t * (b[i] + s * (b[k] - b[i])))
+    return field
+
+
 def paint(kind, rng, side=MAP_SIDE):
-    """Paint bark and needles, lichen patches, or alpine strata with a ragged snow line."""
-    color, packed = [], []
+    """Derive colour, roughness, occlusion and relief from the same underlying features."""
+    field = ridged_noise(rng, side)
+    relief, color, packed = [], [], []
     for j in range(side):
-        row, orm = bytearray(), bytearray()
+        row, orm, heights = bytearray(), bytearray(), []
         for i in range(side):
             u, v = i / side, j / side
+            noise = field[j][i]
             grain = rng.uniform(-1, 1)
-            strata = math.sin(43 * u + 7 * v) + math.sin(20 * v - 9 * u)
-            detail = grain + 0.6 * strata
+            strata = math.sin(math.tau * (2 * u + 5 * v) + 2.3 * noise)
             if kind == "Fir":
-                bark = v > 0.8
-                base = (97, 69, 51) if bark else (45 + 28 * u, 80 + 34 * u, 71 - 11 * u)
-                light = 0.7 + 0.14 * detail + 0.6 * v
+                if v > .8:
+                    groove = abs(math.sin(11 * math.tau * u + 1.3 * noise))
+                    h = .62 * groove + .12 * noise + .12 * grain
+                    light = .48 + .78 * h
+                    base = (108, 77, 56)
+                else:
+                    needles = math.sin(137 * v + 65 * abs(u - .5) + noise)
+                    base = (36 + 34 * u, 62 + 45 * u, 52 - 15 * u)
+                    if u > .905:
+                        base = (83 + 80 * v, 102 + 42 * v, 38 + 25 * v)
+                        needles = math.cos(560 * u + .45 * noise)
+                    h = .19 * noise + .1 * needles + .13 * grain
+                    light = .62 + .78 * v + h
+                rough = 202 + 20 * h
             elif kind == "Granite":
-                moss = v + 0.1 * detail + 0.12 * math.sin(12 * u) < 0.3
-                base = (109, 124, 76) if moss else (132, 126, 119)
-                light = 1.06 - 0.47 * v + 0.14 * detail
+                fissure = max(0, 1 - 6 * abs(strata))
+                h = .34 * noise + .13 * grain - .34 * fissure
+                lichen = v + .12 * noise + .06 * grain + .1 * strata < .28
+                base = (102, 112, 61) if lichen else (144, 138, 126)
+                light = 1.13 - .57 * v + .52 * h + .26 * max(0, grain) ** 7
+                rough = (222 if lichen else 180 - 58 * v) + 28 * h
             else:
-                snow = v + 0.057 * detail + 0.06 * math.sin(36 * u + 12 * v) < 0.36
-                base = (217, 225, 229) if snow else (111, 124, 145)
-                light = 1.08 - 0.57 * v + 0.07 * detail
+                snow = v + .14 * noise + .085 * strata + .033 * grain < .32
+                base = (232, 236, 242) if snow else (102, 117, 142)
+                h = .5 * noise + .13 * grain + .17 * strata
+                light = 1.09 - .55 * v + .28 * h
+                rough = 211 + 19 * h
+            heights.append(h)
             row.extend(min(255, max(0, round(c * light))) for c in base)
-            occlusion = min(255, round(190 + 16 * detail + 40 * light))
-            orm.extend((occlusion, round(210 + 16 * detail), 0))
+            occlusion = min(255, round(226 + 54 * h))
+            orm.extend((occlusion, round(rough), 0))
+        relief.append(heights)
         color.append(row)
         packed.append(orm)
-    return png(color), png(packed)
+
+    normal = []
+    for j, heights in enumerate(relief):
+        row = bytearray()
+        for i in range(side):
+            # Positive green faces decreasing image row in glTF tangent space.
+            dx = heights[i - 1] - heights[(i + 1) % side]
+            dy = relief[min(side - 1, j + 1)][i] - relief[max(0, j - 1)][i]
+            scale = 127 / math.sqrt(1 + dx * dx + dy * dy)
+            row.extend((128 + round(dx * scale), 128 + round(dy * scale), 128 + round(scale)))
+        normal.append(row)
+    return png(color), png(packed), png(normal)
 
 
 class Mesh:
@@ -82,31 +130,53 @@ class Mesh:
         return ring
 
 
-def fir(mesh, rng, x, y, z, height, radius):
+def bough(mesh, x, y, z, length, azimuth, droop, tint):
+    """An arched spray, with an asymmetric fork and a thinner trailing tip."""
+    dx, dz = length * math.cos(azimuth), length * math.sin(azimuth)
+
+    def leaf(t, side, lift):
+        return mesh.vertex(x + dx * t - dz * side, y + length * (lift - t * droop),
+                           z + dz * t + dx * side, tint + side * .5, .08 + .64 * t)
+
+    root = leaf(0, 0, 0)
+    spine = leaf(.51, 0, .17)
+    right = leaf(.63, .33, -.12)
+    left = leaf(.48, -.36, -.08)
+    fork = leaf(.86, -.37, -.2)
+    tip = leaf(1, .07, -.17)
+    keel = leaf(.48, .01, -.17)
+    # Closed contours read consistently both from above and from the water.
+    border = [root, right, tip, fork, left, root]
+    for a, b in zip(border, border[1:]):
+        mesh.triangles.extend(((a, b, spine), (b, a, keel)))
+
+
+def fir(mesh, rng, x, y, z, height, radius, close):
     trunk = [(1, 0)] * 5
-    mesh.band(mesh.ring(x, y - 0.4, z, radius * .09, radius * .09, 0, trunk, .97),
-              mesh.ring(x, y + height * .86, z, radius * .01, radius * .01, 0, trunk, .85))
-    layers = rng.randint(7, 10)
+    lean = height * rng.uniform(-.038, .038)
+    mesh.band(mesh.ring(x, y - .28, z, radius * .106, radius * .106, 0, trunk, .97),
+              mesh.ring(x + lean, y + height, z, radius * .01, radius * .01, 0, trunk, .85))
     phase = rng.random() * math.tau
-    lean = height * rng.uniform(-.04, .04)
-    shade = rng.uniform(.28, .98)
+    shade = rng.uniform(.24, .73)
+    if close:
+        # A golden-angle spiral breaks the tier pattern at human viewing distances.
+        for i in range(45):
+            t = (i + .23 * rng.random()) / 45
+            limb = radius * (1.42 - 1.24 * t) * rng.uniform(.72, 1.18)
+            level = .21 + .79 * t
+            bough(mesh, x + level * lean, y + level * height, z, limb, phase + i * 2.4,
+                  .58 - .86 * t + rng.uniform(-.2, .2), shade)
+        # Fill the interior while leaving the ends of the sprays independent.
+        radius *= .78
+    layers = rng.randint(6, 7)
     for i in range(layers):
         t = i / layers
-        limb = radius * (1 - .87 * t) * rng.uniform(.86, 1.12)
-        base = y + height * (.1 + .85 * t)
-        peak = base + height * (1.29 if i == layers - 1 else 1.06) / layers
+        limb = radius * (1 - .92 * t) * rng.uniform(.82, 1.26)
+        base = y + height * (.14 + .84 * t)
+        peak = base + height * 1.09 / layers
         cx = x + t * lean
-        # Whorls alternate long, drooping branch tips with short inner forks.
-        tips = [(rng.uniform(.72, 1.53) if k % 2 else rng.uniform(.14, .44),
-                 limb * rng.uniform(-.36, .18)) for k in range(12)]
-        if z > -9:
-            # Smaller offshoots split the silhouette of the foreground boughs.
-            forks = []
-            for k in range(0, len(tips), 2):
-                inner, outer = tips[k:k + 2]
-                branch = (.58 + inner[0], outer[1] + .31 * limb)
-                forks.extend((inner, branch, outer))
-            tips = forks
+        tips = [(rng.uniform(.8, 1.5) if k % 2 else rng.uniform(.24, .54),
+                 limb * rng.uniform(-.45, .18)) for k in range(8)]
         ring = mesh.ring(cx, base, z, limb, limb, phase + i * 2.4, tips, .74, shade)
         top = mesh.vertex(cx, peak, z, shade * .5, .02)
         under = mesh.vertex(cx, base - limb * .24, z, shade * .5, .03)
@@ -114,14 +184,36 @@ def fir(mesh, rng, x, y, z, height, radius):
             mesh.triangles.extend(((a, top, b), (a, b, under)))
 
 
+def sedge(mesh, rng, ground, x, z, size):
+    """A tuft of bent leaves, each rooted separately on the terrain triangle."""
+    phase = rng.random() * math.tau
+    for j in range(7):
+        angle = j * 2.4 + phase
+        dx, dz = size * math.cos(angle), size * math.sin(angle)
+        px, pz = x + .18 * dx, z + .18 * dz
+        base = ground(px, pz) - .06 * size
+        height = size * rng.uniform(.45, 1.32)
+        tint = .951 if j % 2 else rng.uniform(.45, .79)
+        width = rng.uniform(.02, .056)
+        a = mesh.vertex(px - width * dz, base, pz + width * dx, tint - .033, .05)
+        b = mesh.vertex(px + width * dz, base, pz - width * dx, tint + .033, .05)
+        c = mesh.vertex(px + .22 * dx, base + height * .63, pz + .22 * dz, tint, .51)
+        d = mesh.vertex(px + .66 * dx, base + height, pz + .66 * dz, tint, .75)
+        mesh.triangles.extend(((a, b, c), (a, c, d), (c, b, d)))
+
+
 def boulder(mesh, rng, ground, x, z, scale):
     y = ground(x, z) - .27 * scale
     width, depth = scale * rng.uniform(.7, 1.5), scale * rng.uniform(.6, 1.2)
+    scale *= rng.uniform(.68, 1.08)
     angle = rng.random() * math.tau
-    shape = [rng.uniform(.78, 1.15) for _ in range(9)]
+    shape = [rng.uniform(.69, 1.22) for _ in range(9)]
+    dip = rng.uniform(-.22, .22)
     low = None
     for h, r in [(-.65, .88), (.24, 1), (.69, .83), (.91, .47)]:
-        profile = [(k * rng.uniform(.85, 1.06), scale * rng.uniform(-.1, .1)) for k in shape]
+        profile = [(k * rng.uniform(.89, 1.06),
+                    scale * (rng.uniform(-.11, .11) + dip * math.sin(i * math.tau / 9) * r))
+                   for i, k in enumerate(shape)]
         high = mesh.ring(x + .23 * h * width, y + h * scale, z, r * width, r * depth,
                          angle, profile, min(.98, .68 - .6 * h))
         if low:
@@ -138,47 +230,66 @@ def boulder(mesh, rng, ground, x, z, scale):
 
 def ridge(mesh, rng, distance, profile):
     """Displace several rows of foothills along a jagged, snow-capped silhouette."""
-    rows = [[] for _ in range(7)]
-    for index in range(257):
-        t = index / 256
+    rows = [[] for _ in range(6)]
+    for index in range(193):
+        t = index / 192
         x = 2 * t - 1
         height = max(peak - abs(x - center) * slope for center, peak, slope in profile)
         height += .013 * math.sin(32 * x) + .006 * math.sin(111 * x) + rng.uniform(-.004, .004)
-        fold = rng.uniform(-.005, .005) + .025 * math.cos(22 * x)
+        height += .008 * math.cos(71 * x) + .009 * math.sin(53 * x)
+        fold = .035 * math.cos(22 * x) + .015 * math.cos(91 * x) + rng.uniform(-.005, .005)
         for i, row in enumerate(rows):
             h = i / (len(rows) - 1)
             y = -5 * (1 - h) + .72 * distance * h * (height + rng.uniform(-.009, .009))
             z = distance * (-.45 - .55 * h + fold + rng.uniform(-.01, .01))
-            snow_uv = max(.025, .965 - h * height / .34)
+            # Keep a nonzero UV span even at low passes and tall peaks.
+            snow_uv = .97 - h * max(.12, min(.95, height / .31 - fold))
             row.append(mesh.vertex(distance * (1.34 * x + .04 * h), y, z, t, snow_uv))
     for lo, hi in zip(rows, rows[1:]):
         mesh.band(hi, lo)
 
 
-def landscape(rng, ground, trees, clearance, scale):
+def landscape(rng, ground, trees, clearance, scale, margins=()):
     forest, rocks, mountains = Mesh(), Mesh(), Mesh()
     for side in (-1, 1):
-        for _ in range(trees):
-            # Keep the front of the lane open. Groups thin out towards the water.
-            z = rng.uniform(-29, 14)
+        close = 0
+        for i in range(trees):
+            # Three near stands frame the lane. Beyond them, use cheaper irregular whorls.
+            z = 10 - i * 6 + rng.uniform(-1, 1) if i < 3 else rng.uniform(-29, 14)
             bank = clearance + max(0, z - 3) * .32 + 1.7 * math.cos(.31 * z + side)
-            x = side * rng.uniform(bank, 30)
-            height = rng.uniform(2.4, 5.05) * scale
-            fir(forest, rng, x, ground(x, z), z, height, height * rng.uniform(.11, .18))
+            x = side * (bank + 1 if i < 3 else rng.uniform(bank, 30))
+            height = rng.uniform(3.9 if i < 3 else 2.4, 6.05) * scale
+            near = close < 14 and x * x + (z - 16) ** 2 < 22 ** 2
+            close += near
+            fir(forest, rng, x, ground(x, z), z, height, height * rng.uniform(.11, .18), near)
         for _ in range(24):
             z = rng.uniform(-20, 10)
             patch = .96 * math.cos(.42 * z) + rng.uniform(-.9, 2.5)
             bank = clearance + 2.5 + .4 * max(0, z - 2)
             x = side * (bank + patch)
             boulder(rocks, rng, ground, x, z, scale * rng.uniform(.48, 1.8))
+            for _ in range(2):
+                sedge(forest, rng, ground, x - side * rng.uniform(.4, 1.6),
+                      z + rng.uniform(-1, 1), rng.uniform(.18, .49) * scale)
     for _ in range(trees + trees // 3):
         x, z = rng.uniform(-24, 24), rng.uniform(-31, -16)
         height = rng.uniform(3.3, 6.2) * scale
-        fir(forest, rng, x, ground(x, z), z, height, height * .15)
-    ridge(mountains, rng, 123, [(-.7, .25, .4), (-.41, .255, .42), (-.08, .135, .38),
-                                (.18, .215, .68), (.34, .354, .59), (.71, .235, .53)])
+        fir(forest, rng, x, ground(x, z), z, height, height * .15, False)
+    ridge(mountains, rng, 123, [(-.7, .27, .4), (-.41, .255, .42), (-.08, .135, .38),
+                                (.18, .215, .68), (.34, .382, .66), (.71, .235, .53)])
     ridge(mountains, rng, 76, [(-.66, .185, .32), (-.32, .1, .48), (.1, .05, .18),
                                (.52, .135, .38), (.91, .22, .3)])
+
+    # Hosts may supply sample points along a specific shoreline. The standalone
+    # tool keeps the interior clear because it does not know the water level.
+    for index, (x, z) in enumerate(margins):
+        if index >= 64:
+            raise ValueError("expected at most 64 shoreline patches")
+        if rng.random() < .58:
+            boulder(rocks, rng, ground, x, z, scale * rng.uniform(.23, .67))
+        for _ in range(rng.randint(2, 4)):
+            sedge(forest, rng, ground, x + rng.uniform(-.28, .28), z + rng.uniform(-.5, .5),
+                  scale * rng.uniform(.2, .57))
     return {"Fir": forest, "Granite": rocks, "Ridgeline": mountains}
 
 
@@ -210,7 +321,7 @@ def read_maps(directory, names):
 
     result = {}
     generated = sum(not paths for paths in groups.values())
-    remaining = 64 * 1024 * 1024 - generated * 2 * MAP_SIDE * MAP_SIDE * 4
+    remaining = 64 * 1024 * 1024 - generated * 3 * MAP_SIDE * MAP_SIDE * 4
     for name in names:
         paths = groups[name.lower()]
         if not paths:
@@ -300,13 +411,14 @@ def encode(scene, rng, overrides):
                         0x4E4F534A) + header + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
 
 
-def write_shoreline(path, ground, seed=420, trees=49, clearance=8.5, scale=1, maps=None):
-    """Ground is a callable taking x,z coordinates and returning y in metres."""
-    # Even at ten whorls per tree the merged index stream fits uint16.
+def write_shoreline(path, ground, seed=420, trees=49, clearance=8.5, scale=1,
+                    maps=None, margins=()):
+    """Sample ground(x, z) in metres. Margins are up to 64 pairs of shoreline x,z metres."""
+    # At most 316 trees, 28 nearby, plus bank tufts fit a single uint16 primitive.
     if not (1 <= trees <= 95 and 6 <= clearance <= 20 and .25 <= scale <= 2):
         raise ValueError("expected 1–95 trees per strip, 6–20 m clearance and 0.25–2 scale")
     rng = random.Random(seed)
-    scene = landscape(rng, ground, trees, clearance, scale)
+    scene = landscape(rng, ground, trees, clearance, scale, margins)
     overrides = read_maps(maps, scene) if maps is not None else {}
     Path(path).write_bytes(encode(scene, rng, overrides))
 

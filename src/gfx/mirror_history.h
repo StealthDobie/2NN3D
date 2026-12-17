@@ -43,6 +43,9 @@ typedef struct {
     float fill;
     float rim;
     float haze;
+    float volumetrics;
+    float cloudshadow;
+    float cloud_phase;
     visual_surface_t surface;
     size_t override_count;
     visual_override_t overrides[SCENE_MAX_NODES];

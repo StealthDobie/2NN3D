@@ -1,6 +1,7 @@
 /* glsl.c: owns the source text of the scene programs. */
 
 #include "glsl.h"
+#include "glsl_cloud.h"
 #include "glsl_radiance.h"
 #include "glsl_shadow.h"
 #include "glsl_surface.h"
@@ -73,43 +74,15 @@ const char GLSL_DAY_VERT[] =
 const char GLSL_DAY_FRAG[] =
     "uniform vec3 u_light_dir, u_sun;\n"
     GLSL_DAY_RADIANCE
-    "uniform float u_cloud_cover;\n"
-    /* Hash all four lattice corners together. Full integer precision keeps adjacent
-     * angular cells distinct in the ES shader. */
-    "float cloud_noise(vec2 p) {\n"
-    "    highp ivec2 cell = ivec2(floor(p));\n"
-    "    highp uint seed = uint(cell.x) + 1543u * uint(cell.y);\n"
-    "    highp uvec4 bits = uvec4(seed) + uvec4(0u, 1u, 1543u, 1544u);\n"
-    "    bits = (bits ^ (bits >> 16u)) * 0x7feb352du;\n"
-    "    bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;\n"
-    "    vec4 values = vec4(bits >> 8u) * (1.0 / 16777216.0);\n"
-    "    vec2 uv = smoothstep(vec2(0.0), vec2(1.0), fract(p));\n"
-    "    vec2 rows = mix(values.xz, values.yw, uv.x);\n"
-    "    return mix(rows.x, rows.y, uv.y);\n"
-    "}\n"
-    /* Two sheared layers on a curved sky. Only ray direction enters the projection.
-     * A translated camera or its mirrored eye sees the same distant structures. */
-    "float cloud_density(vec3 ray) {\n"
-    "    vec2 p = ray.xz / (ray.y + 0.18);\n"
-    "    mat2 turn = mat2(1.63, -1.21, 1.21, 1.63);\n"
-    "    vec2 drift = vec2(cloud_noise(1.6*p), cloud_noise(turn*p + 0.31));\n"
-    "    vec2 q = vec2(3.5, 4.8) * (p + 0.36 * drift);\n"
-    "    float bank = 0.45 * cloud_noise(q) + 0.27 * cloud_noise(turn*q);\n"
-    "    vec2 knots = turn*turn*q;\n"
-    "    bank += 0.17 * cloud_noise(knots) + 0.11 * cloud_noise(turn*knots);\n"
-    "    vec2 streak = vec2(8.5, 34.0) * (p + 0.18 * drift);\n"
-    "    float veil = 0.65 * cloud_noise(streak) + 0.35 * cloud_noise(2.13*streak);\n"
-    "    float threshold = 0.84 - 0.62 * u_cloud_cover;\n"
-    "    float body = smoothstep(threshold - 0.09, threshold + 0.20, bank + 0.24*(veil-0.5));\n"
-    "    return mix(body, 1.0, 0.35 * smoothstep(threshold, threshold + 0.32, veil));\n"
-    "}\n"
+    "uniform vec2 u_cloud_cover;\n"
+    GLSL_CLOUD
     "vec3 cloud_sky(vec3 ray, vec3 clear) {\n"
-    "    float density = cloud_density(ray);\n"
+    "    float density = cloud_density(ray, cloud_drift(u_cloud_cover.y), u_cloud_cover.x);\n"
     "    float facing = clamp(dot(ray, -u_light_dir), 0.0, 1.0);\n"
     "    float silver = pow(facing, 32.0);\n"
     "    vec3 shade = mix(u_horizon, u_zenith, 0.77) * (0.87 - 0.42*density);\n"
     "    vec3 scatter = u_sun * (0.44 + 0.86*silver) * (1.0 - 0.80*density);\n"
-    "    float fade = smoothstep(0.0, 0.085, ray.y) * smoothstep(0.0, 0.29, u_cloud_cover);\n"
+    "    float fade = smoothstep(0.0, 0.085, ray.y) * smoothstep(0.0, 0.29, u_cloud_cover.x);\n"
     "    float core = smoothstep(0.99982, 0.999965, facing);\n"
     "    float glow = 1.12 * pow(facing, 124.0) + 28.0 * core;\n"
     "    vec3 halo = u_sun * glow * fade;\n"
@@ -121,7 +94,7 @@ const char GLSL_DAY_FRAG[] =
     "void main() {\n"
     "    vec3 ray = normalize(u_rays * vec3(gl_FragCoord.xy, 1.0));\n"
     "    vec3 sky = sky_radiance(ray);\n"
-    "    if (u_cloud_cover > 0.0 && ray.y > 0.0) sky = cloud_sky(ray, sky);\n"
+    "    if (u_cloud_cover.x > 0.0 && ray.y > 0.0) sky = cloud_sky(ray, sky);\n"
     "    f_color = vec4(sky, 1.0);\n"
     "}\n";
 
@@ -172,6 +145,7 @@ const char GLSL_LOCAL_FRAG[] =
      * visibility are the height-correlated Smith masking and shadowing terms. */
     "const float MIN_ROUGHNESS = 0.089;\n"
     GLSL_LIGHT_CONSTANTS
+    GLSL_CLOUD
     GLSL_SURFACE
     GLSL_RADIANCE
     "vec3 material_emission()\n"
@@ -256,7 +230,8 @@ const char GLSL_LOCAL_FRAG[] =
     "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
     "    vec2 gradient = shadow_gradient();\n"
     "    int layer = 0;\n"
-    "    float shadow = surface_shadow(shadow_attenuation(gradient, layer));\n"
+    "    float sunlight = cloud_visibility(-travel);\n"
+    "    float shadow = surface_shadow(shadow_attenuation(gradient, layer)) * sunlight;\n"
     "    if (u_ggx) normal = mapped_normal(normal);\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    vec3 base = shadow_tint(texel.rgb * u_tint, layer);\n"
@@ -295,11 +270,11 @@ const char GLSL_LOCAL_FRAG[] =
     "    lit += local_lights(surface, normal);\n"
     "#endif\n"
     "    lit = surface_light(lit, base, normal, shadow, film);\n"
-    "    if (u_radiance.z > 0.0) {\n"
+    "    if (use_reflections()) {\n"
     "        float rough = u_ggx ? sqrt(sqrt(surface.a2)) : surface_factors(vec2(1,0),film).x;\n"
     "        lit = cast_reflection(lit, normal, travel, rough);\n"
     "    }\n"
-    "    f_color = vec4(fog_surface(lit), 1.0);\n"
+    "    f_color = vec4(local_mist(fog_surface(lit), sunlight), 1.0);\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 

@@ -28,6 +28,18 @@ void test_visual_run(void)
     test_check(!visual_is_valid(NULL, &scene), "missing visual mix");
     test_check(visual_surface_for(NULL, NN_REF_NONE) == NULL, "disabled visual surface");
     test_visual_ranges(&scene, visual);
+    float *gains[] = {
+        &visual.surface.microrelief, &visual.surface.crevice, &visual.surface.bounce,
+        &visual.surface.probes, &visual.absorption, &visual.shallows, &visual.volumetrics,
+        &visual.cloudshadow, &visual.adaptation, &visual.diffusion
+    };
+    for (size_t i = 0; i < sizeof(gains) / sizeof(gains[0]); ++i) {
+        test_check(*gains[i] == 0, "legacy scenes leave advanced lighting off");
+        *gains[i] = NAN;
+        test_check(!visual_is_valid(&visual, &scene), "reject nonfinite lighting input");
+        *gains[i] = 1;
+        test_check(visual_is_valid(&visual, &scene), "accept maximum lighting gain");
+    }
 
     nn_ref_t nodes[2] = {0};
     for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); ++i) {

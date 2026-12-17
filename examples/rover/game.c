@@ -64,6 +64,16 @@ static const float GAME_SHORE_SATURATION = 0.72f;
 static const float GAME_SHORE_SHADOWS = 0.24f;
 static const float GAME_SHORE_FILL = 0.25f;
 static const float GAME_SHORE_RIM = 0.26f;
+static const float GAME_SHORE_ABSORPTION = 0.68f;
+static const float GAME_SHORE_SHALLOWS = 0.81f;
+static const float GAME_SHORE_RELIEF = 0.65f;
+static const float GAME_SHORE_CREVICE = 0.52f;
+static const float GAME_SHORE_BOUNCE = 0.45f;
+static const float GAME_SHORE_PROBES = 0.5f;
+static const float GAME_SHORE_VOLUMETRICS = 0.48f;
+static const float GAME_SHORE_CLOUD_SHADOW = 0.54f;
+static const float GAME_SHORE_ADAPTATION = 0.4f;
+static const float GAME_SHORE_DIFFUSION = 0.26f;
 
 typedef enum {
     GAME_QUALITY_HIGH = 0,
@@ -536,6 +546,16 @@ static void game_set_shore(rover_t *rover, const game_environment_t *profile)
     rover->visual.shadows = GAME_SHORE_SHADOWS;
     rover->visual.fill = GAME_SHORE_FILL;
     rover->visual.rim = GAME_SHORE_RIM;
+    rover->visual.absorption = GAME_SHORE_ABSORPTION;
+    rover->visual.shallows = GAME_SHORE_SHALLOWS;
+    rover->visual.surface.microrelief = GAME_SHORE_RELIEF;
+    rover->visual.surface.crevice = GAME_SHORE_CREVICE;
+    rover->visual.surface.bounce = GAME_SHORE_BOUNCE;
+    rover->visual.surface.probes = GAME_SHORE_PROBES;
+    rover->visual.volumetrics = GAME_SHORE_VOLUMETRICS;
+    rover->visual.cloudshadow = GAME_SHORE_CLOUD_SHADOW;
+    rover->visual.adaptation = GAME_SHORE_ADAPTATION;
+    rover->visual.diffusion = GAME_SHORE_DIFFUSION;
 }
 
 static visual_settings_t game_course_mix(radiance_pass_t layers)

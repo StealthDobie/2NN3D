@@ -95,6 +95,7 @@ typedef struct {
     camera_t camera;
     control_t control;
     renderer_t renderer;
+    float weather_time_s; /* Continue through mirror toggles while the scene runs. */
     mirror_surface_t water; /* Owns the mirror only while the preview is enabled. */
     radiance_field_t field;
     radiance_pass_t radiance; /* Borrows field until teardown. */

@@ -5,13 +5,16 @@
 #include <stdint.h>
 
 #include "nn3d/reflection.h"
+#include "nn3d/terrain.h"
+#include "nn3d/texture.h"
 
 typedef enum {
     MIRROR_OK = 0,
     MIRROR_ERR_ARG,
     MIRROR_ERR_ALLOC,
     MIRROR_ERR_RENDERER,
-    MIRROR_ERR_SHADER
+    MIRROR_ERR_SHADER,
+    MIRROR_ERR_GL
 } mirror_status_t;
 
 /* One persistent GPU capture per horizontal surface, owned by the game. */
@@ -52,6 +55,13 @@ typedef struct {
 /* Create on the render thread with a current GL context. Rejects a NULL output.
  * Allocation, renderer or shader failure leaves *out NULL. */
 mirror_status_t mirror_create(mirror_t **out);
+
+/* Snapshot a centred terrain's heights for depth absorption and shallow transmission.
+ * Borrow its live 2D albedo until replacement or mirror destruction. The texture must
+ * match terrain_build_mesh UVs. Pass NULL terrain to remove the bed. Call on the render
+ * thread with a current context. Invalid inputs or upload failure leave the old bed intact.
+ * A mirror without a bed keeps its original deep colour at any visual setting. */
+mirror_status_t mirror_set_bed(mirror_t *mirror, const terrain_t *terrain, texture_t albedo);
 
 /* Read the borrowed mirror's counters. NULL returns zeroes. */
 mirror_stats_t mirror_stats(const mirror_t *mirror);

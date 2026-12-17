@@ -22,6 +22,9 @@
 #include "render_units.h"
 #include "render_visual.h"
 
+/* No analytic sky is available when the game supplies a custom environment. */
+static const float RENDER_IMPLICIT_COVER = 0.54f;
+
 enum {
     RENDER_ATTRIB_POSITION = 0,
     RENDER_VECTOR_FLOATS = 4,
@@ -245,9 +248,10 @@ static void render_identity_normal(float *out_normal);
 /* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
 
-/* Write controls on the active program. A missing visual disables surface modulation. */
-static void render_upload_surface(int32_t location, const visual_settings_t *visual,
-                                  const visual_surface_t *surface);
+/* The first upload also supplies the shared weather and diffuse transfers. A missing
+ * visual disables surface modulation. All references are borrowed for this draw. */
+static void render_upload_surface(int32_t location, const render_pass_t *pass,
+                                  const visual_surface_t *surface, bool first);
 
 /* Update the borrowed mesh batch on transitions between visual targets. */
 static void render_select_surface(render_mesh_batch_t *batch, nn_ref_t node);
@@ -491,7 +495,7 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
     int32_t destination = 0;
-    RENDER_TRY(render_target_begin(renderer, &destination, pass));
+    RENDER_TRY(render_target_begin(renderer, &destination, pass, clip_height_m == NULL));
     render_viewport(pass->width_px, pass->height_px);
     render_clear(pass->env.clear_color);
     if (pass->daylight != NULL)
@@ -959,7 +963,7 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     render_bind_program(renderer, renderer->day);
     render_day_bind(renderer->day_sky, pass, view);
     const daylight_t *day = pass->daylight;
-    render_scalar(renderer->day_cloud_cover, day->cloud_cover);
+    glUniform2f(renderer->day_cloud_cover, day->cloud_cover, visual_cloud_phase(pass));
     render_vec3(renderer->day_light, pass->env.light_dir);
     render_vec3(renderer->day_sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
     glBindVertexArray(renderer->line_vao);
@@ -1034,7 +1038,7 @@ void render_bind_surfaces(renderer_t *renderer, const render_pass_t *pass,
     if (pass->radiance)
         renderer->stats.texture_binds++;
     const visual_settings_t *visual = pass->visual;
-    render_upload_surface(location, visual, visual ? &visual->surface : NULL);
+    render_upload_surface(location, pass, visual ? &visual->surface : NULL, true);
 }
 
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
@@ -1176,21 +1180,41 @@ static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, in
     return 1;
 }
 
-static void render_upload_surface(int32_t location, const visual_settings_t *visual,
-                                  const visual_surface_t *surface)
+static void render_upload_surface(int32_t location, const render_pass_t *pass,
+                                  const visual_surface_t *surface, bool first)
 {
     assert(location >= 0);
+    assert(pass);
+    const visual_settings_t *visual = pass->visual;
     assert((surface == NULL) == (visual == NULL));
     if (!surface) {
         /* Negative wetness selects the original authored material. */
         glUniform4f(location, -1, 0, 0, 0);
         return;
     }
-    const float rows[GLSL_SURFACE_VECTORS * RENDER_VECTOR_FLOATS] = {
+    float rows[GLSL_SURFACE_VECTORS * RENDER_VECTOR_FLOATS] = {
         surface->wet, surface->sheen, surface->beads, surface->moss,
         surface->metal, surface->roughness, surface->shadow, surface->detail,
-        surface->emission, surface->spill, visual->fill, visual->rim
+        surface->emission, surface->spill, visual->fill, visual->rim,
+        surface->microrelief, surface->crevice, surface->bounce, surface->probes,
+        visual->volumetrics, visual->cloudshadow, visual_cloud_phase(pass),
+        pass->daylight ? pass->daylight->cloud_cover : RENDER_IMPLICIT_COVER
     };
+    if (!first) {
+        glUniform4fv(location, GLSL_SURFACE_MATERIAL_ROWS, rows);
+        return;
+    }
+    /* The small proxy-to-proxy sum is constant across every fragment in this view. */
+    if (pass->radiance && (surface->bounce > 0 || surface->probes > 0 || visual->override_count)) {
+        const radiance_cfg_t *cfg = &pass->radiance->field->cfg;
+        for (size_t i = 0; i < cfg->count; ++i) {
+            vec3_t light = visual_interreflection(pass, i);
+            float *rgb = &rows[(GLSL_SURFACE_VIEW_ROWS + i) * RENDER_VECTOR_FLOATS];
+            rgb[RENDER_ROW_X] = light.x;
+            rgb[RENDER_ROW_Y] = light.y;
+            rgb[RENDER_ROW_Z] = light.z;
+        }
+    }
     glUniform4fv(location, GLSL_SURFACE_VECTORS, rows);
 }
 
@@ -1207,7 +1231,7 @@ static void render_select_surface(render_mesh_batch_t *batch, nn_ref_t node)
         return;
     batch->surface = surface;
     const render_mesh_program_t *mesh = batch->mesh;
-    render_upload_surface(mesh->surface, visual, surface);
+    render_upload_surface(mesh->surface, pass, surface, false);
     const radiance_pass_t *light = pass->radiance;
     if (light) {
         const radiance_field_t *field = light->field;

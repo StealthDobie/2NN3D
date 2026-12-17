@@ -193,18 +193,67 @@ def albedo_color(x, y, width, height):
     return 48 + shade // 3, 120 + shade, 46
 
 
+def shore_sample(x, z):
+    """Match terrain_triangle_height, including quantisation and the 00 to 11 diagonal."""
+    x = max(-TERRAIN_HALF_M, min(x, TERRAIN_HALF_M))
+    z = max(-TERRAIN_HALF_M, min(z, TERRAIN_HALF_M))
+    i, j = math.floor(x), math.floor(z)
+    u, v = x - i, z - j
+
+    def sample(ix, iz):
+        return round(terrain_height_m(ix, iz) * 255 / HEIGHT_SCALE_M) * HEIGHT_SCALE_M / 255
+
+    a, b = sample(i, j), sample(i + 1, j + 1)
+    c = sample(i + 1, j) if u > v else sample(i, j + 1)
+    elevation = a + min(u, v) * (b - a) + abs(u - v) * (c - a)
+    return elevation, math.hypot(c - a, b - c) / CELL_M
+
+
+def shore_ground(x, z):
+    return shore_sample(x, z)[0]
+
+
+def shore_patches():
+    """Plant the sloping lips of the pool. Leave the step and the crate lane clear."""
+    for side, start, end in [(-1, 6, 11), (1, 6, 18)]:
+        for i in range((end - start) * 3):
+            z = start + i / 3
+            if math.sin(3 * z + side) > .63:
+                continue
+            x = side * (4.45 + .34 * math.sin(z * 4.2) + .42 * math.sin(z * 1.7) ** 2)
+            yield x, z
+    for i in range(10):
+        yield -6.8 + .29 * i, 12.55 + .34 * math.cos(1.54 * i)
+    for side in (-1, 1):
+        for i in range(6):
+            yield side * (2.45 + .28 * i), 4.42 + .25 * math.sin(2.1 * i)
+    for i in range(6):
+        yield -7.19 + .12 * math.sin(1.42 * i), 13 + .44 * i
+
+
+def write_alpine():
+    write_shoreline(MESHES / "shoreline.glb", shore_ground, margins=shore_patches())
+    (TEXTURES / "alpine.png").write_bytes(rgb_png(640, 640, alpine_color))
+
+
 def alpine_color(x, y, width, height):
-    """Match the height grid with mineral banks, moss and gravel at three scales."""
+    """Stratified gravel and moss with fractured quartz seams on the exposed banks."""
     east = x / (width - 1) * 2 * TERRAIN_HALF_M - TERRAIN_HALF_M
     south = TERRAIN_HALF_M - y / (height - 1) * 2 * TERRAIN_HALF_M
-    elevation = terrain_height_m(east, south)
+    elevation, slope = shore_sample(east, south)
     grain = ((x * 15823 ^ y * 104729 ^ (x + 37) * (y + 83) * 71) % 157) / 156
-    seam = math.sin(4 * east + math.cos(3 * south)) + math.cos(1.7 * south + 2 * east)
-    patch = math.sin(east + 0.27 * seam) * math.cos(south * 0.7)
-    gravel = elevation + 0.38 * patch + 0.12 * seam + 0.28 * grain < 2.0
-    base = (119, 105, 85) if gravel else (77, 90, 53)
-    shade = 0.68 + 0.51 * grain + 0.16 * patch + 0.1 * seam
-    return tuple(int(channel * shade) for channel in base)
+    warp = math.sin(east * 2.8 + math.cos(4 * south)) + math.cos(1.7 * south + 2 * east)
+    seam = math.sin(7 * south + 4 * east + .9 * warp + grain)
+    patch = math.sin(east + .53 * warp) * math.cos(south * .7 + .3 * seam)
+    moss_cover = (elevation - 1.7) * 1.7 + patch + .45 * warp + .3 * grain
+    turf = max(0, min(1, moss_cover - max(0, slope - .55) * 1.7))
+    # The grade follows the same pool height and diagonal as the contact geometry.
+    damp = max(0, min(1, (1.59 - elevation) * 2.1 + grain * .16))
+    shade = .63 + .56 * grain + .21 * patch + .1 * warp + .09 * seam
+    shade += .4 * grain ** 10 + .22 * seam ** 13
+    shade = max(.16, shade) * (1 - .26 * damp)
+    gravel, moss = (133, 123, 110), (72, 89, 43)
+    return tuple(min(255, int((a + (b - a) * turf) * shade)) for a, b in zip(gravel, moss))
 
 
 def crate_color(x, y, width, height):
@@ -401,7 +450,7 @@ def main():
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
     write_pennant(MESHES / "pennant.gltf")
-    write_shoreline(MESHES / "shoreline.glb", terrain_height_m)
+    write_alpine()
     write_wind("breeze.wav", 17, 24)
     write_wind("gust.wav", 51, 12)
 
@@ -418,7 +467,6 @@ def main():
     write_obj(MESHES / "rover.obj", *rover)
     shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)
-    (TEXTURES / "alpine.png").write_bytes(rgb_png(384, 384, alpine_color))
     terrain_color = rgb_png(GRID, GRID, albedo_color)
     write_pack(TEXTURES / "terrain.pack", {"terrain_color.png": terrain_color})
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)

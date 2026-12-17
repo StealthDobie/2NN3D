@@ -7,9 +7,10 @@
 render_status_t render_output_init(renderer_t *renderer);
 
 /* Redirects scene colour to a texture of the viewport size. Saves the destination
- * for presentation. On failure the original draw framebuffer remains bound. */
+ * for presentation. A capture skips meter setup and history. On failure the
+ * original draw framebuffer remains bound. */
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
-                                    const render_pass_t *pass);
+                                    const render_pass_t *pass, bool present);
 
 /* Present a borrowed renderer's scene using the validated pass and camera transform.
  * The caller owns the saved framebuffer. No resources are allocated here. */

@@ -1,6 +1,7 @@
 /* Same vertex attributes and samplers on desktop GL and WebGL 2. */
 
 #include "glsl.h"
+#include "glsl_cloud.h"
 #include "glsl_radiance.h"
 #include "glsl_shadow.h"
 #include "glsl_surface.h"
@@ -86,6 +87,7 @@ const char GLSL_INSTANCE_FRAG[] =
     GLSL_DAYLIGHT
     GLSL_SHADOW_TEST
     GLSL_LIGHT_CONSTANTS
+    GLSL_CLOUD
     GLSL_SURFACE
     GLSL_RADIANCE
     "void main()\n"
@@ -98,7 +100,8 @@ const char GLSL_INSTANCE_FRAG[] =
     "    float film = prepare_surface(albedo, normal);\n"
     "    if (texel.a < u_cutoff) discard;\n"
     "    int layer = 0;\n"
-    "    float shadow = surface_shadow(shadow_attenuation(gradient, layer));\n"
+    "    float sunlight = cloud_visibility(-travel);\n"
+    "    float shadow = surface_shadow(shadow_attenuation(gradient, layer)) * sunlight;\n"
     "    albedo = shadow_tint(albedo, layer);\n"
     "    float d = dot(normal, -travel);\n"
     "    float wrapped = (d + DIFFUSE_WRAP) / (1.0 + DIFFUSE_WRAP);\n"
@@ -106,7 +109,7 @@ const char GLSL_INSTANCE_FRAG[] =
     "    direct *= shadow;\n"
     "    vec3 lit = albedo * (surface_ambient(normal, travel) + u_sun * direct);\n"
     "    lit = surface_light(lit, albedo, normal, shadow, film);\n"
-    "    if (u_radiance.z > 0.0)\n"
+    "    if (use_reflections())\n"
     "        lit = cast_reflection(lit, normal, travel, surface_factors(vec2(1,0),film).x);\n"
-    "    f_color = vec4(fog_surface(lit), u_coverage ? texel.a : 1.0);\n"
+    "    f_color = vec4(local_mist(fog_surface(lit), sunlight), u_coverage ? texel.a : 1.0);\n"
     "}\n";

@@ -57,6 +57,9 @@ static gpu_status_t gpu_mirror_check_surface(game_t *game, render_pass_t pass,
 /* Animate only the water in the required pass. Reject stale pixels or a new capture. */
 static gpu_status_t gpu_mirror_check_water(game_t *game, render_pass_t pass);
 
+/* Replacing, rejecting and clearing a bed must only affect transmitted light. */
+static gpu_status_t gpu_mirror_check_bed(game_t *game, render_pass_t pass);
+
 /* Capture a frame into borrowed storage. A counter mismatch fails the check. */
 static gpu_status_t gpu_mirror_frame(game_t *game, gpu_frame_t *out, const render_pass_t *pass,
                                       bool redraw);
@@ -120,6 +123,8 @@ static gpu_status_t gpu_mirror_run(game_t *game, gpu_quad_t *quad)
         status = gpu_mirror_check_changes(game, pass, &surface);
     if (status == GPU_OK)
         status = gpu_mirror_check_surface(game, pass, quad);
+    if (status == GPU_OK)
+        status = gpu_mirror_check_bed(game, pass);
     mirror_destroy(surface.resource);
     if (status != GPU_OK)
         return status;
@@ -285,6 +290,30 @@ static gpu_status_t gpu_mirror_check_surface(game_t *game, render_pass_t pass,
     uint8_t after = game->candidate.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_RED];
     if (before == after)
         return GPU_ERR_PICTURE;
+    /* Only inputs visible in the mirror should discard its history. */
+    visual.absorption = 1;
+    visual.shallows = 1;
+    visual.diffusion = 1;
+    visual.adaptation = 1;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    float *inputs[] = {
+        &edit.surface.microrelief, &edit.surface.crevice, &edit.surface.bounce,
+        &edit.surface.probes, &visual.volumetrics, &visual.cloudshadow
+    };
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+        *inputs[i] = 1;
+        status = gpu_mirror_frame(game, &game->candidate, &pass, true);
+        if (status != GPU_OK)
+            return status;
+    }
+    pass.time_s += 1;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, true);
+    if (status != GPU_OK)
+        return status;
+    visual.adaptation = 0;
+    visual.diffusion = 0;
     return gpu_mirror_check_water(game, pass);
 }
 
@@ -304,6 +333,75 @@ static gpu_status_t gpu_mirror_check_water(game_t *game, render_pass_t pass)
         return status;
     bool changed = memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0;
     return changed ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_mirror_check_bed(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.mirror);
+    mirror_t *mirror = pass.mirror->resource;
+    visual_settings_t visual = visual_defaults();
+    visual.reflection = 0.15f;
+    visual.fresnel = 0;
+    visual.waves = 0;
+    visual.displacement = 0;
+    visual.grain = 0;
+    pass.visual = &visual;
+    gpu_status_t status = gpu_mirror_frame(game, &game->baseline, &pass, true);
+    if (status != GPU_OK)
+        return status;
+
+    /* The floor spans the whole pool, ten centimetres below the y=-0.6 surface. */
+    float heights[] = {-0.7f, -0.7f, -0.7f, -0.7f};
+    terrain_t bed = {.grid = 2, .cell_m = 12, .height_m = heights};
+    if (mirror_set_bed(mirror, &bed, game->white) != MIRROR_OK)
+        return GPU_ERR_RENDER;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    if (memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
+        return GPU_ERR_PICTURE;
+
+    visual.shallows = 1;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    uint8_t shallow = game->candidate.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_GREEN];
+    if (shallow <= game->baseline.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_GREEN])
+        return GPU_ERR_PICTURE;
+
+    /* Mutate the CPU data and reject an invalid replacement. Neither may change the bed. */
+    for (size_t i = 0; i < sizeof(heights) / sizeof(heights[0]); ++i)
+        heights[i] = -2;
+    if (mirror_set_bed(mirror, &bed, texture_empty()) != MIRROR_ERR_ARG)
+        return GPU_ERR_RUN;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    if (game->candidate.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_GREEN] != shallow)
+        return GPU_ERR_PICTURE;
+
+    visual.absorption = 1;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    uint8_t absorbed = game->candidate.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_GREEN];
+    if (absorbed >= shallow)
+        return GPU_ERR_PICTURE;
+    if (mirror_set_bed(mirror, &bed, game->white) != MIRROR_OK)
+        return GPU_ERR_RENDER;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    if (game->candidate.pixels[GPU_MIRROR_PATCH][GPU_MIRROR_GREEN] >= absorbed)
+        return GPU_ERR_PICTURE;
+
+    if (mirror_set_bed(mirror, NULL, texture_empty()) != MIRROR_OK)
+        return GPU_ERR_RENDER;
+    status = gpu_mirror_frame(game, &game->candidate, &pass, false);
+    if (status != GPU_OK)
+        return status;
+    bool same = memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)) == 0;
+    return same ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_mirror_frame(game_t *game, gpu_frame_t *out, const render_pass_t *pass,

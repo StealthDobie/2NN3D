@@ -20,6 +20,11 @@ typedef struct {
     float baked;
     float realtime;
     float traced;
+    /* Receiver-local relief, recess shading, transport and probe gain. */
+    float microrelief;
+    float crevice;
+    float bounce;
+    float probes;
 } visual_surface_t;
 
 /* Copy the scene surface first, then change the desired gains for one live node.
@@ -75,6 +80,15 @@ typedef struct {
      * It bypasses bloom, lens, grading, FXAA and game post stages for this view. */
     float shoulder;
     bool false_color;
+
+    /* The extra water controls require a bed. Only atmosphere affects the
+     * mirrored world. Camera operations run once on the finished view. */
+    float absorption;
+    float shallows;
+    float volumetrics;
+    float cloudshadow;
+    float adaptation;
+    float diffusion;
 } visual_settings_t;
 
 /* Return a complete starting mix with Quality reflections, no node overrides. */

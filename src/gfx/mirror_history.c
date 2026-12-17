@@ -5,6 +5,7 @@
 
 #include "mirror_history.h"
 #include "radiance.h"
+#include "render_visual.h"
 
 _Static_assert(sizeof(mat4_t) == MAT_FLOATS * sizeof(float),
                "Skin palettes must contain contiguous matrix components.");
@@ -89,7 +90,8 @@ bool mirror_history_matches(const mirror_history_t *history, const render_pass_t
     if (light && (history->baked != light->baked || history->realtime != light->realtime ||
                   history->traced != light->traced))
         return false;
-    return mirror_history_has_visual(history, pass->visual) &&
+    return history->cloud_phase == visual_cloud_phase(pass) &&
+           mirror_history_has_visual(history, pass->visual) &&
            mirror_history_has_sky(history, pass) &&
            mirror_history_has_lights(history, pass->local_lights) &&
            mirror_history_has_scene(history, pass->scene) &&
@@ -112,6 +114,7 @@ void mirror_history_store(mirror_history_t *history, const render_pass_t *pass)
         history->realtime = light->realtime;
         history->traced = light->traced;
     }
+    history->cloud_phase = visual_cloud_phase(pass);
     mirror_history_store_visual(history, pass->visual);
     history->env = pass->env;
     history->has_daylight = pass->daylight != NULL;
@@ -157,7 +160,9 @@ static bool mirror_history_has_visual(const mirror_history_t *history,
         return !history->has_visual;
     assert(visual->override_count <= SCENE_MAX_NODES);
     if (!history->has_visual || history->fill != visual->fill || history->rim != visual->rim ||
-        history->haze != visual->haze || history->override_count != visual->override_count ||
+        history->haze != visual->haze || history->volumetrics != visual->volumetrics ||
+        history->cloudshadow != visual->cloudshadow ||
+        history->override_count != visual->override_count ||
         !mirror_history_has_surface(&history->surface, &visual->surface))
         return false;
     for (size_t i = 0; i < history->override_count; ++i) {
@@ -178,7 +183,8 @@ static bool mirror_history_has_surface(const visual_surface_t *a, const visual_s
            a->moss == b->moss && a->metal == b->metal && a->roughness == b->roughness &&
            a->shadow == b->shadow && a->detail == b->detail && a->emission == b->emission &&
            a->spill == b->spill && a->baked == b->baked && a->realtime == b->realtime &&
-           a->traced == b->traced;
+           a->traced == b->traced && a->microrelief == b->microrelief &&
+           a->crevice == b->crevice && a->bounce == b->bounce && a->probes == b->probes;
 }
 
 static void mirror_history_store_visual(mirror_history_t *history,
@@ -193,6 +199,8 @@ static void mirror_history_store_visual(mirror_history_t *history,
     history->fill = visual->fill;
     history->rim = visual->rim;
     history->haze = visual->haze;
+    history->volumetrics = visual->volumetrics;
+    history->cloudshadow = visual->cloudshadow;
     history->override_count = visual->override_count;
     for (size_t i = 0; i < visual->override_count; ++i) {
         history->overrides[i] = visual->overrides[i];

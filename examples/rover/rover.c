@@ -397,6 +397,13 @@ rover_status_t rover_enable_water(rover_t *rover, reflection_preset_t preset)
     mirror_status_t status = mirror_create(&water->resource);
     if (status != MIRROR_OK)
         return rover_report(ROVER_ERR_DRAW, "planar reflection", (int)status);
+    if (rover->show_visuals) {
+        status = mirror_set_bed(water->resource, &rover->demo.terrain, rover->demo.terrain_tex);
+        if (status != MIRROR_OK) {
+            rover_disable_water(water);
+            return rover_report(ROVER_ERR_DRAW, "water bed", (int)status);
+        }
+    }
     water->preset = preset;
     water->center = rover->demo.player.spawn;
     water->center.y -= ROVER_WATER_BELOW_SPAWN_M;
@@ -538,6 +545,7 @@ static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders)
             .lights = ROVER_LIGHTS,
             .count = rover->demo.lights ? sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0]) : 0
         },
+        .time_s = rover->weather_time_s,
         .samples = filter.samples,
         .fxaa = filter.fxaa,
         .scene = &rover->presentation,
@@ -1251,6 +1259,8 @@ static rover_status_t rover_update_water(rover_t *rover, float elapsed_s)
 {
     assert(rover && elapsed_s >= 0);
     const input_t *input = &rover->input;
+    if (rover->demo.host.shoreline)
+        rover->weather_time_s += elapsed_s;
     if (input_is_pressed(input, DEMO_ACTION_WATER))
         ROVER_TRY(rover_cycle_water(rover));
     mirror_surface_t *water = &rover->water;

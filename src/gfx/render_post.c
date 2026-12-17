@@ -25,6 +25,10 @@ enum {
     RENDER_WEIGHT_Z = RENDER_WEIGHT_Y + MAT_ORDER
 };
 
+/* Longer clock gaps represent discontinuities, such as resuming from suspension. */
+static const float RENDER_METER_MAX_GAP_S = 1;
+static const float RENDER_METER_CUT = -1;
+
 /* The oversized triangle covers the viewport without an internal diagonal. */
 static const char RENDER_POST_VERTEX[] =
     "out vec2 v_uv;\n"
@@ -34,18 +38,59 @@ static const char RENDER_POST_VERTEX[] =
     "    gl_Position = vec4(v_uv * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
 
+/* Store a correction of -2 to +2 stops in two base-255 digits. One byte alone
+ * would round away small changes near convergence, especially at high frame rates. */
+#define RENDER_METER_DECODE                                                        \
+    "float meter_ev(vec2 digits) {\n"                                              \
+    "    return 4.0 * (digits.x + digits.y / 255.0) - 2.0;\n"                      \
+    "}\n"
+
+/* One fragment measures linear lighting before bloom and lens effects. Centre weighting,
+ * log luminance and a limited sample range keep tiny hot sources from dominating. */
+static const char RENDER_METER_FRAGMENT[] =
+    "uniform highp sampler2D u_scene;\n"
+    "uniform highp sampler2D u_previous;\n"
+    "uniform float u_elapsed;\n"
+    "out vec4 f_color;\n"
+    RENDER_METER_DECODE
+    "void main() {\n"
+    "    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);\n"
+    "    const ivec2 grid = ivec2(16, 9);\n"
+    "    float sum = 0.0, weights = 0.0;\n"
+    "    for (int y = 0; y < grid.y; ++y) {\n"
+    "        for (int x = 0; x < grid.x; ++x) {\n"
+    "            vec2 uv = (vec2(x,y) + 0.5) / vec2(grid);\n"
+    "            vec2 d = 2.0 * uv - 1.0;\n"
+    "            float w = 1.0 / (1.0 + 3.0 * dot(d,d));\n"
+    "            vec3 rgb = textureLod(u_scene, uv, 0.0).rgb;\n"
+    "            sum += w * log2(clamp(dot(rgb,luma), 0.002, 16.0));\n"
+    "            weights += w;\n"
+    "        }\n"
+    "    }\n"
+    "    float ev = clamp(log2(0.18) - sum / weights, -2.0, 2.0);\n"
+    "    if (u_elapsed >= 0.0) {\n"
+    "        float last = meter_ev(texelFetch(u_previous, ivec2(0), 0).rg);\n"
+    "        float rate = ev < last ? 3.2 : 1.4;\n"
+    "        ev = mix(last, ev, 1.0 - exp(-rate * u_elapsed));\n"
+    "    }\n"
+    "    float code = floor((0.5 + 0.25 * ev) * 65025.0 + 0.5);\n"
+    "    f_color = vec4(floor(code / 255.0) / 255.0, mod(code,255.0) / 255.0, 0.0, 1.0);\n"
+    "}\n";
+
 /* Narkowicz ACES fit and the minimal AgX approximation by Benjamin Wrensch.
  * AgX returns linear values so both operators share the same sRGB transfer.
  * Interleaved gradient noise is deterministic, with amplitude below half a code. */
 static const char RENDER_OUTPUT_FRAGMENT[] =
     "in vec2 v_uv;\n"
     "uniform highp sampler2D u_scene;\n"
+    "uniform highp sampler2D u_meter;\n"
     "uniform float u_exposure;\n"
     "uniform int u_tone;\n"
     "out vec4 f_color;\n"
     /* Four grade rows precede the projected sun and meter. Explicit sampling keeps
      * derivatives out of the radial gather's per-pixel screen bounds check. */
     "uniform vec4 u_visual[6];\n"
+    RENDER_METER_DECODE
     "const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec3 sample_offset(vec2 offset)\n"
     "{\n"
@@ -61,11 +106,14 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "    vec4 sun = u_visual[4];\n"
     "    if (sun.z <= 0.001 || sun.w <= 0.0) return vec3(0.0);\n"
     "    vec2 delta = sun.xy * (0.5 / sun.z) + 0.5 - v_uv;\n"
-    "    const int steps = 8;\n"
+    /* Jitter the ray origin within each interval to avoid repeated bright rings. */
+    "    const int steps = 12;\n"
+    "    float hash = dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715));\n"
+    "    float jitter = fract(52.982*fract(hash));\n"
     "    vec2 stride = delta / (float(steps) * max(1.0, length(delta)));\n"
     "    float energy = 0.0;\n"
     "    for (int i = 1; i <= steps; ++i) {\n"
-    "        vec2 offset = stride * float(i);\n"
+    "        vec2 offset = stride * (float(i) - jitter);\n"
     "        vec2 extent = abs(v_uv + offset - 0.5);\n"
     "        if (max(extent.x, extent.y) > 0.5) break;\n"
     "        float level = dot(sample_offset(offset), LUMA);\n"
@@ -108,7 +156,8 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "        light.r = sample_offset(offset).r;\n"
     "        light.b = sample_offset(-offset).b;\n"
     "    }\n"
-    "    if (optics.y + optics.z > 0.0) {\n"
+    "    float diffusion = u_visual[5].w;\n"
+    "    if (optics.y + optics.z + diffusion > 0.0) {\n"
     "        vec3 blur = (sample_offset(pixel) + sample_offset(-pixel)\n"
     "                   + sample_offset(vec2(pixel.x, -pixel.y))\n"
     "                   + sample_offset(vec2(-pixel.x, pixel.y))) * 0.25;\n"
@@ -116,6 +165,15 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "        glow *= smoothstep(0.12, 0.82, dot(blur, LUMA));\n"
     "        light += optics.y * 0.45 * (light - blur);\n"
     "        light += optics.z * vec3(0.8, 0.18, 0.04) * glow;\n"
+    /* Scatter a fraction of the light over a wider footprint in linear colour.
+     * The two rings have unit combined weight, preserving uniform radiance. */
+    "        if (diffusion > 0.0) {\n"
+    "            vec2 dx = vec2(3.5 * pixel.x, 0.0);\n"
+    "            vec2 dy = vec2(0.0, 3.5 * pixel.y);\n"
+    "            vec3 wide = 0.25 * (sample_offset(dx) + sample_offset(-dx)\n"
+    "                              + sample_offset(dy) + sample_offset(-dy));\n"
+    "            light = mix(light, mix(blur, wide, 0.32), 0.36 * diffusion);\n"
+    "        }\n"
     "    }\n"
     "    if (u_visual[3].z > 0.0) {\n"
     "        vec2 axis = vec2(pixel.x, 0.0);\n"
@@ -126,7 +184,10 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "    float temperature = u_visual[0].z - 0.5;\n"
     "    float tint = u_visual[0].w - 0.5;\n"
     "    vec3 balance = vec3(temperature + 0.35*tint, -0.75*tint, 0.35*tint - temperature);\n"
-    "    return light * exp2(balance + exposure_stops());\n"
+    "    float ev = exposure_stops();\n"
+    "    if (u_visual[5].z > 0.0)\n"
+    "        ev += u_visual[5].z * meter_ev(texelFetch(u_meter, ivec2(0), 0).rg);\n"
+    "    return light * exp2(balance + ev);\n"
     "}\n"
     "vec3 grade(vec3 color, float noise)\n"
     "{\n"
@@ -223,6 +284,18 @@ static size_t render_count_stages(const render_pass_t *pass);
 /* Build bloom programs lazily on the first requested float-capable draw. */
 static render_status_t render_prepare_bloom(renderer_t *renderer);
 
+/* True only for an opt-in presentation with the diagnostic override off. */
+static bool render_meter_enabled(const render_pass_t *pass);
+
+/* Provide the metering program and its two small colour targets on first use. */
+static render_status_t render_prepare_meter(renderer_t *renderer, const render_pass_t *pass);
+
+/* Return seconds since this view was metered, or RENDER_METER_CUT for a new history. */
+static float render_meter_interval(const render_meter_t *meter, const render_pass_t *pass);
+
+/* Update the correction texture. Leave unit DETAIL bound to the result for display. */
+static void render_draw_meter(renderer_t *renderer, const render_pass_t *pass);
+
 /* Prepare all intermediate targets before drawing into the scene. */
 static render_status_t render_prepare_targets(renderer_t *renderer, const render_pass_t *pass);
 
@@ -312,6 +385,7 @@ render_status_t render_output_init(renderer_t *renderer)
     renderer->output_exposure = shader_uniform(output->shader, "u_exposure");
     renderer->output_tone = shader_uniform(output->shader, "u_tone");
     renderer->output_visual = shader_uniform(output->shader, "u_visual[0]");
+    renderer->meter.output_sampler = shader_uniform(output->shader, "u_meter");
 #ifdef __EMSCRIPTEN__
     renderer->float_supported = emscripten_webgl_enable_extension(
         emscripten_webgl_get_current_context(), "EXT_color_buffer_float");
@@ -347,11 +421,13 @@ void render_post_deinit(render_post_t *post)
 }
 
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
-                                    const render_pass_t *pass)
+                                    const render_pass_t *pass, bool present)
 {
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
     render_status_t status = render_post_prepare_scene(renderer, pass);
+    if (status == RENDER_OK && present)
+        status = render_prepare_meter(renderer, pass);
     if (status == RENDER_OK && pass->fxaa)
         status = render_fxaa_prepare(renderer);
     if (status == RENDER_OK)
@@ -409,6 +485,10 @@ void render_output_deinit(renderer_t *renderer)
     render_aa_deinit(renderer);
     render_target_deinit(renderer, &renderer->post_target);
     render_target_deinit(renderer, &renderer->scene_target);
+    render_target_deinit(renderer, &renderer->meter.previous);
+    render_target_deinit(renderer, &renderer->meter.next);
+    render_post_deinit(&renderer->meter.program);
+    renderer->meter.valid = false;
     render_post_deinit(&renderer->downsample);
     render_post_deinit(&renderer->upsample);
     render_post_deinit(&renderer->output);
@@ -451,7 +531,73 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     }
     render_target_deinit(renderer, target);
     *target = replacement;
+    if (scene)
+        renderer->meter.valid = false;
     return RENDER_OK;
+}
+
+static bool render_meter_enabled(const render_pass_t *pass)
+{
+    assert(pass);
+    return pass->visual && pass->visual->adaptation > 0 && !pass->visual->false_color;
+}
+
+static render_status_t render_prepare_meter(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && pass);
+    render_meter_t *meter = &renderer->meter;
+    if (!render_meter_enabled(pass)) {
+        meter->valid = false;
+        return RENDER_OK;
+    }
+    if (!render_post_is_live(&meter->program)) {
+        render_status_t status = render_post_init(&meter->program, RENDER_METER_FRAGMENT);
+        if (status != RENDER_OK)
+            return status;
+        meter->previous_sampler = shader_uniform(meter->program.shader, "u_previous");
+        meter->elapsed = shader_uniform(meter->program.shader, "u_elapsed");
+    }
+    const render_pass_t pixel = {.width_px = 1, .height_px = 1};
+    render_status_t status = render_post_fit(renderer, &meter->previous, &pixel, false);
+    if (status != RENDER_OK)
+        return status;
+    return render_post_fit(renderer, &meter->next, &pixel, false);
+}
+
+static float render_meter_interval(const render_meter_t *meter, const render_pass_t *pass)
+{
+    assert(meter && pass && pass->camera);
+    nn_ref_t camera = pass->camera->node;
+    if (!meter->valid || pass->time_s == 0 || meter->scene_id != (uintptr_t)pass->scene ||
+        meter->camera.slot != camera.slot || meter->camera.generation != camera.generation)
+        return RENDER_METER_CUT;
+    double dt = (double)pass->time_s - meter->time_s;
+    return dt < 0 || dt > RENDER_METER_MAX_GAP_S ? RENDER_METER_CUT : (float)dt;
+}
+
+static void render_draw_meter(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && render_meter_enabled(pass));
+    render_meter_t *meter = &renderer->meter;
+    float dt = render_meter_interval(meter, pass);
+    render_bind_destination(&meter->next);
+    render_bind_program(renderer, meter->program.shader);
+    glUniform1f(meter->elapsed, dt);
+    glUniform1i(meter->previous_sampler, RENDER_UNIT_DETAIL);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
+    render_bind_texture(renderer, GL_TEXTURE_2D, meter->previous.color);
+    render_post_draw_triangle(renderer, &meter->program, renderer->scene_target.color);
+
+    render_target_t saved = meter->previous;
+    meter->previous = meter->next;
+    meter->next = saved;
+    meter->scene_id = (uintptr_t)pass->scene;
+    meter->camera = pass->camera->node;
+    meter->time_s = pass->time_s;
+    meter->valid = true;
+    glViewport(0, 0, pass->width_px, pass->height_px);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
+    render_bind_texture(renderer, GL_TEXTURE_2D, meter->previous.color);
 }
 
 static render_status_t render_prepare_bloom(renderer_t *renderer)
@@ -718,12 +864,21 @@ static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
     assert(display.source != 0);
     bool intermediate = pass->fxaa || display.stage_count != 0;
     GLuint target = intermediate ? renderer->post_target.framebuffer : display.destination;
+    bool adapt = render_meter_enabled(pass);
+    if (adapt)
+        render_draw_meter(renderer, pass);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
     render_bind_program(renderer, renderer->output.shader);
+    glUniform1i(renderer->meter.output_sampler, adapt ? RENDER_UNIT_DETAIL : RENDER_UNIT_SCENE);
     glUniform1f(renderer->output_exposure, pass->env.exposure);
     glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
     render_bind_visual(renderer->output_visual, pass, display.view_projection);
     render_post_draw_triangle(renderer, &renderer->output, display.source);
+    if (adapt) {
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
+        render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
+    }
 }
 
 static void render_bind_visual(int32_t location, const render_pass_t *pass, mat4_t clip)
@@ -745,7 +900,7 @@ static void render_bind_visual(int32_t location, const render_pass_t *pass, mat4
         visual->filmic, visual->sharpen, visual->halation, visual->aberration,
         visual->grain, visual->vignette, visual->glare, visual->shafts,
         sun.x, sun.y, sun.z, peak,
-        visual->shoulder, visual->false_color ? 1 : 0, 0, 0
+        visual->shoulder, visual->false_color ? 1 : 0, visual->adaptation, visual->diffusion
     };
     _Static_assert(sizeof(controls) == RENDER_VISUAL_FLOATS * sizeof(float), "grade layout");
     glUniform4fv(location, RENDER_VISUAL_ROWS, controls);

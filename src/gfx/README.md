@@ -45,8 +45,8 @@ keeps the original lighting and material path. Floats use the closed interval
 `RENDER_ERR_ARG` before a draw.
 
 - The scene surface sets wetness, film, droplets, moss, metal response,
-  roughness, contact shadows, detail, emission, spill and the three light
-  transport gains on meshes and instances. Shadows require a shadow map.
+  roughness, contact shadows, detail, emission, spill, two relief gains and
+  five light transport gains on meshes and instances. Shadows require a shadow map.
   Emission scales authored emissive surfaces. Spill uses emissive proxies.
 - To customize one regular or skinned mesh, capture its `nn_ref_t` from
   the presented scene. Copy the shared surface into a `visual_override_t`,
@@ -66,6 +66,34 @@ keeps the original lighting and material path. Floats use the closed interval
   rays use the active surface's gains. Supply scene-specific proxies as
   described below. Water animation and display grading do not invalidate
   still reflections. Changing a reflected object's finish does.
+
+## Environment and camera
+
+All the additional gains below are optional. Zero leaves the operation disabled.
+
+- `surface.microrelief` perturbs the normal using derivative-filtered detail.
+  `surface.crevice` darkens small cavities. Supply a glTF normal map and
+  metallic-roughness texture for authored material variation.
+- `surface.bounce` adds indirect light exchanged between the live radiance
+  proxies. `surface.probes` spreads specular response over proxy directions
+  with a roughness-dependent lobe. Use a populated `pass.radiance` for both.
+  The sphere approximation can miss thin geometry or indirect occlusion.
+- `volumetrics` integrates six samples of local mist over the nearest 54 m.
+  `cloudshadow` moves the sky field and the shadows it casts. Supply elapsed
+  seconds in `pass.time_s`. The mirror updates for each new cloud phase at
+  8 Hz, including with a stationary camera. A zero shadow gain keeps the
+  phase fixed. A clear analytic sky contributes no cloud shadows.
+- Call `mirror_set_bed(mirror, terrain, albedo)` with the terrain's live
+  colour texture. The mirror copies the height samples and borrows the
+  texture. Refresh the snapshot when the terrain changes. `absorption`
+  controls wavelength-dependent loss along the light path and `shallows`
+  adds refracted bed colour and contact ripples. Passing a null terrain
+  removes the bed. The reflection remains a separate planar capture.
+- `adaptation` weights a centre-weighted automatic correction within two
+  stops. Pass a progressing `time_s` for temporal smoothing. `diffusion`
+  softens bright transitions before tone mapping. `shoulder` compresses
+  peaks above 0.5 while preserving RGB ratios. Use a floating-point target
+  for highlight headroom. False-colour metering skips these camera effects.
 
 ## Planar mirrors
 

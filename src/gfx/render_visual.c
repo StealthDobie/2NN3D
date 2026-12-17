@@ -8,6 +8,14 @@
 static const float VISUAL_FULL_TURN_RAD = 6.2831853f;
 static const float VISUAL_NEUTRAL = 0.5f;
 static const float VISUAL_BASE_HAZE_PER_M = 0.012f;
+/* The projected disk covers one quarter of the sphere's total area. */
+static const float VISUAL_DISK_SHARE = 0.25f;
+static const float VISUAL_LAMBERT = 2.0f / 3.0f;
+static const float VISUAL_DRIFT_HZ = 8;
+static const float VISUAL_DRIFT_WRAP_S = 1048576;
+
+/* Integrate the illuminated portion of a Lambert sphere along the receiver ray. */
+static float visual_lambert_phase(vec3_t toward, vec3_t travel);
 
 /* Apply shared lighting to the local environment. */
 static void visual_light(render_env_t *env, const visual_settings_t *visual);
@@ -40,6 +48,60 @@ render_status_t render_visual_pass(render_pass_t *out, const render_pass_t *inpu
     if (visual->false_color)
         visual_bypass_effects(out);
     return visual_is_finite(out) ? RENDER_OK : RENDER_ERR_ARG;
+}
+
+float visual_cloud_phase(const render_pass_t *pass)
+{
+    assert(pass);
+    if (!pass->visual || pass->visual->cloudshadow == 0)
+        return 0;
+    if (pass->daylight && pass->daylight->cloud_cover == 0)
+        return 0;
+    float seconds = fmodf(pass->time_s, VISUAL_DRIFT_WRAP_S);
+    return floorf(seconds * VISUAL_DRIFT_HZ) / VISUAL_DRIFT_HZ;
+}
+
+vec3_t visual_interreflection(const render_pass_t *pass, size_t receiver)
+{
+    assert(pass && pass->radiance && pass->radiance->field);
+    const radiance_cfg_t *cfg = &pass->radiance->field->cfg;
+    assert(receiver < cfg->count && cfg->count <= RADIANCE_MAX_SPHERES);
+    const render_env_t *env = &pass->env;
+    vec3_t light = vec_make(env->ambient, env->ambient, env->ambient);
+    if (pass->daylight) {
+        const daylight_colors_t *sky = &pass->daylight->colors;
+        light = vec_add(vec_scale(sky->ground, VISUAL_NEUTRAL * env->sky_intensity),
+                        vec_scale(sky->zenith, VISUAL_NEUTRAL * env->sky_intensity));
+    }
+    const radiance_sphere_t *target = &cfg->spheres[receiver];
+    vec3_t sun = vec_scale(env->sun_color, env->sun_intensity);
+    vec3_t travel = vec_normalize(env->light_dir);
+    for (size_t i = 0; i < cfg->count; ++i) {
+        if (i == receiver)
+            continue;
+        const radiance_sphere_t *source = &cfg->spheres[i];
+        vec3_t delta = vec_sub(source->center, target->center);
+        float area = source->radius_m * source->radius_m;
+        float disk = area / fmaxf(vec_dot(delta, delta), area);
+        float phase = visual_lambert_phase(vec_normalize(delta), travel);
+        vec3_t direct = vec_scale(sun, phase);
+        float emit = source->emission;
+        vec3_t rgb = source->albedo;
+        vec3_t reflected = vec_make(rgb.x * (direct.x + emit), rgb.y * (direct.y + emit),
+                                    rgb.z * (direct.z + emit));
+        light = vec_add(light, vec_scale(reflected, disk * VISUAL_DISK_SHARE));
+    }
+    vec3_t tint = target->albedo;
+    return vec_make(light.x * tint.x, light.y * tint.y, light.z * tint.z);
+}
+
+static float visual_lambert_phase(vec3_t toward, vec3_t travel)
+{
+    if (vec_dot(travel, travel) == 0)
+        return 0;
+    float angle = vec_clampf(vec_dot(toward, travel), -1, 1);
+    float integral = sqrtf(1 - angle * angle) + (MAT_PI - acosf(angle)) * angle;
+    return VISUAL_LAMBERT * integral / MAT_PI;
 }
 
 float visual_fog(const visual_settings_t *visual, float authored)

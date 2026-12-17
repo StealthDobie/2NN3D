@@ -68,7 +68,9 @@ static bool visual_has_valid_globals(const visual_settings_t *visual)
         visual->ripple, visual->fresnel, visual->glint, visual->displacement, visual->exposure,
         visual->temperature, visual->tint, visual->highlights, visual->shadows, visual->contrast,
         visual->saturation, visual->filmic, visual->sharpen, visual->glare, visual->halation,
-        visual->aberration, visual->grain, visual->vignette, visual->shoulder
+        visual->aberration, visual->grain, visual->vignette, visual->shoulder,
+        visual->absorption, visual->shallows, visual->volumetrics, visual->cloudshadow,
+        visual->adaptation, visual->diffusion
     };
     for (size_t i = 0; i < sizeof(gains) / sizeof(gains[0]); ++i) {
         if (!visual_is_unit(gains[i]))
@@ -86,7 +88,9 @@ static bool visual_has_valid_surface(const visual_surface_t *surface)
            visual_is_unit(surface->shadow) && visual_is_unit(surface->detail) &&
            visual_is_unit(surface->emission) && visual_is_unit(surface->spill) &&
            visual_is_unit(surface->baked) && visual_is_unit(surface->realtime) &&
-           visual_is_unit(surface->traced);
+           visual_is_unit(surface->traced) && visual_is_unit(surface->microrelief) &&
+           visual_is_unit(surface->crevice) && visual_is_unit(surface->bounce) &&
+           visual_is_unit(surface->probes);
 }
 
 static bool visual_has_valid_targets(const visual_settings_t *visual, const scene_t *scene)

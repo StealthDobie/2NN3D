@@ -21,6 +21,8 @@ enum {
     GPU_VISUAL_WATER_ROW = GPU_HEIGHT / 7,
     GPU_VISUAL_CLOUD_ROW = GPU_HEIGHT - 1 - GPU_VISUAL_WATER_ROW,
     GPU_VISUAL_CLOUD_MIN_PX = GPU_WIDTH / 5,
+    GPU_VISUAL_PATCH_RADIUS = 8,
+    GPU_VISUAL_PATCH_SAMPLES = 16,
     GPU_VISUAL_MARGIN = 2
 };
 
@@ -71,6 +73,9 @@ static gpu_status_t gpu_visual_clouds(game_t *game, render_pass_t pass);
 /* Verify in-place changes to sky cover reach the borrowed mirror only once. */
 static gpu_status_t gpu_visual_weather(game_t *game, render_pass_t pass);
 
+/* Sampling the same cloud phase must reuse the mirror. Drift updates both views. */
+static gpu_status_t gpu_visual_drift(game_t *game, render_pass_t pass);
+
 /* Check one unobstructed sky or reflection row in the two borrowed frames. */
 static bool gpu_visual_has_clouds(const game_t *game, size_t row);
 
@@ -88,6 +93,9 @@ static gpu_status_t gpu_visual_scope(game_t *game, render_pass_t pass, nn_ref_t 
 /* Read one pass, comparing its changed regions to the expected mask. Requires both frames. */
 static gpu_status_t gpu_visual_expect(game_t *game, const render_pass_t *pass,
                                       unsigned expected, const char *label);
+
+/* Require a patch of changed samples for relief, but allow no change on unrelated nodes. */
+static bool gpu_visual_patch(const game_t *game, size_t center, bool active);
 
 /* Count a sample as changed beyond the dither tolerance on any display channel. */
 static bool gpu_visual_has_change(const game_t *game, size_t sample);
@@ -214,7 +222,47 @@ static gpu_status_t gpu_visual_weather(game_t *game, render_pass_t pass)
     if (status != GPU_OK)
         return status;
     bool restored = memcmp(&game->candidate, &game->baseline, sizeof(game->candidate)) == 0;
-    return restored ? GPU_OK : GPU_ERR_PICTURE;
+    return restored ? gpu_visual_drift(game, pass) : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_visual_drift(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.mirror && pass.daylight);
+    daylight_t day = *pass.daylight;
+    day.cloud_cover = 0.67f;
+    visual_settings_t visual = visual_defaults();
+    visual.cloudshadow = 1;
+    /* A flat, fully reflecting plane isolates sky motion from water animation. */
+    visual.reflection = 1;
+    visual.fresnel = 0;
+    visual.waves = 0;
+    visual.displacement = 0;
+    visual.glint = 0;
+    visual.grain = 0;
+    pass.daylight = &day;
+    pass.visual = &visual;
+    gpu_status_t status = gpu_read_pass(&game->renderer, &game->baseline, &pass);
+    if (status != GPU_OK)
+        return status;
+    mirror_stats_t start = mirror_stats(pass.mirror->resource);
+    pass.time_s = 0.03125f;
+    status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    mirror_stats_t held = mirror_stats(pass.mirror->resource);
+    if (held.draws != start.draws || held.reuses != start.reuses + 1)
+        return GPU_ERR_RUN;
+    pass.time_s = 14;
+    status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    mirror_stats_t next = mirror_stats(pass.mirror->resource);
+    if (next.draws != held.draws + 1)
+        return GPU_ERR_RUN;
+    if (!gpu_visual_has_clouds(game, GPU_VISUAL_CLOUD_ROW) ||
+        !gpu_visual_has_clouds(game, GPU_VISUAL_WATER_ROW))
+        return GPU_ERR_PICTURE;
+    return GPU_OK;
 }
 
 static bool gpu_visual_has_clouds(const game_t *game, size_t row)
@@ -226,6 +274,8 @@ static bool gpu_visual_has_clouds(const game_t *game, size_t row)
         if (gpu_visual_has_change(game, row * GPU_WIDTH + x))
             ++changed;
     }
+    if (changed < GPU_VISUAL_CLOUD_MIN_PX)
+        fprintf(stderr, "FAIL visual weather row %zu changed %zu pixels\n", row, changed);
     return changed >= GPU_VISUAL_CLOUD_MIN_PX;
 }
 
@@ -254,7 +304,26 @@ static gpu_status_t gpu_visual_controls(game_t *game, render_pass_t pass, nn_ref
     if (status != GPU_OK)
         return status;
     visual.exposure = 1;
-    return gpu_visual_expect(game, &pass, GPU_VISUAL_FRAME, "camera exposure");
+    status = gpu_visual_expect(game, &pass, GPU_VISUAL_FRAME, "camera exposure");
+    if (status != GPU_OK)
+        return status;
+    /* Face the receivers towards the sun. The two local air effects should affect
+     * those surfaces but leave the clear-colour sample untouched. */
+    visual.exposure = 0.5f;
+    pass.env.light_dir = vec_make(0, -0.8f, -0.6f);
+    /* Over just four metres, use a bright blue source to distinguish a thin volume
+     * from display quantization. Only the scattering intensity changes between draws. */
+    pass.env.fog_color = vec_make(0.1f, 0.3f, 4);
+    status = gpu_read_pass(&game->renderer, &game->baseline, &pass);
+    if (status != GPU_OK)
+        return status;
+    visual.volumetrics = 1;
+    status = gpu_visual_expect(game, &pass, GPU_VISUAL_SOLIDS, "local mist");
+    if (status != GPU_OK)
+        return status;
+    visual.volumetrics = 0;
+    visual.cloudshadow = 1;
+    return gpu_visual_expect(game, &pass, GPU_VISUAL_SOLIDS, "cloud shadows");
 }
 
 static gpu_status_t gpu_visual_layers(game_t *game, render_pass_t pass, nn_ref_t left)
@@ -265,7 +334,11 @@ static gpu_status_t gpu_visual_layers(game_t *game, render_pass_t pass, nn_ref_t
         {.label = "wet", .surface = {.wet = 1}},
         {.label = "baked", .surface = {.baked = 1}},
         {.label = "bounce", .surface = {.realtime = 1}},
-        {.label = "traced", .surface = {.traced = 1}}
+        {.label = "traced", .surface = {.traced = 1}},
+        {.label = "microrelief", .surface = {.microrelief = 1}},
+        {.label = "crevice", .surface = {.crevice = 1}},
+        {.label = "secondary bounce", .surface = {.bounce = 1}},
+        {.label = "local probes", .surface = {.probes = 1}}
     };
     for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); ++i) {
         gpu_status_t status = gpu_visual_scope(game, pass, left, &layers[i]);
@@ -302,11 +375,13 @@ static gpu_status_t gpu_visual_expect(game_t *game, const render_pass_t *pass,
     if (status != GPU_OK)
         return status;
     unsigned mask = 0;
-    if (gpu_visual_has_change(game, GPU_VISUAL_CENTER - GPU_VISUAL_OFFSET_PX))
+    size_t left = GPU_VISUAL_CENTER - GPU_VISUAL_OFFSET_PX;
+    size_t right = GPU_VISUAL_CENTER + GPU_VISUAL_OFFSET_PX;
+    if (gpu_visual_patch(game, left, (expected & GPU_VISUAL_LEFT) != 0))
         mask |= GPU_VISUAL_LEFT;
-    if (gpu_visual_has_change(game, GPU_VISUAL_CENTER))
+    if (gpu_visual_patch(game, GPU_VISUAL_CENTER, (expected & GPU_VISUAL_INSTANCE) != 0))
         mask |= GPU_VISUAL_INSTANCE;
-    if (gpu_visual_has_change(game, GPU_VISUAL_CENTER + GPU_VISUAL_OFFSET_PX))
+    if (gpu_visual_patch(game, right, (expected & GPU_VISUAL_RIGHT) != 0))
         mask |= GPU_VISUAL_RIGHT;
     if (gpu_visual_has_change(game, GPU_WIDTH))
         mask |= GPU_VISUAL_SKY;
@@ -314,6 +389,20 @@ static gpu_status_t gpu_visual_expect(game_t *game, const render_pass_t *pass,
         return GPU_OK;
     fprintf(stderr, "FAIL visual %s changed mask %u, expected %u\n", label, mask, expected);
     return GPU_ERR_PICTURE;
+}
+
+static bool gpu_visual_patch(const game_t *game, size_t center, bool active)
+{
+    assert(game && center < GPU_PIXELS);
+    size_t start = center - GPU_VISUAL_PATCH_RADIUS * (GPU_WIDTH + 1);
+    size_t changed = 0;
+    for (size_t y = 0; y <= 2 * GPU_VISUAL_PATCH_RADIUS; ++y) {
+        for (size_t x = 0; x <= 2 * GPU_VISUAL_PATCH_RADIUS; ++x) {
+            if (gpu_visual_has_change(game, start + y * GPU_WIDTH + x))
+                ++changed;
+        }
+    }
+    return active ? changed >= GPU_VISUAL_PATCH_SAMPLES : changed != 0;
 }
 
 static bool gpu_visual_has_change(const game_t *game, size_t sample)

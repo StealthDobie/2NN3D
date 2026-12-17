@@ -64,6 +64,14 @@ typedef struct {
     uint8_t expected[GPU_RGB];
 } gpu_output_patch_t;
 
+/* Exposure response of a uniform linear patch over a sequence of frames. */
+typedef struct {
+    float time_s;
+    float light;
+    float strength;
+    uint8_t expected;
+} gpu_output_step_t;
+
 static const gpu_output_light_t GPU_OUTPUT_LIGHTS[GPU_OUTPUT_COUNT] = {
     [GPU_OUTPUT_MID] = {.tone = RENDER_TONE_NONE, .sun = 1, .exposure = 1},
     [GPU_OUTPUT_DATA] = {.tone = RENDER_TONE_NONE, .sun = 1, .exposure = 1},
@@ -108,6 +116,12 @@ static gpu_status_t gpu_output_exposure(game_t *game, render_pass_t pass);
 
 /* Read one display patch on the borrowed game. Return GPU_ERR_PICTURE on a mismatch. */
 static gpu_status_t gpu_output_patch(game_t *game, render_pass_t pass, gpu_output_patch_t patch);
+
+/* Compare sharp and diffused edges, then meter a camera-only scene on this colour format. */
+static gpu_status_t gpu_output_lens(game_t *game, render_pass_t pass);
+
+/* Check the temporal response to cuts, reversals and disabling on a clear-only view. */
+static gpu_status_t gpu_output_adapt(game_t *game, render_pass_t pass);
 
 /* Check a coloured sun against two sky levels on a live fixture. Propagate capture errors. */
 static gpu_status_t gpu_output_lighting(game_t *game, const gpu_output_fixture_t *fixture,
@@ -212,6 +226,9 @@ static gpu_status_t gpu_output_check(game_t *game, const gpu_output_fixture_t *f
     gpu_status_t exposure = gpu_output_exposure(game, pass);
     if (exposure != GPU_OK)
         return exposure;
+    gpu_status_t lens = gpu_output_lens(game, pass);
+    if (lens != GPU_OK)
+        return lens;
     gpu_status_t lighting = gpu_output_lighting(game, fixture, pass);
     if (lighting != GPU_OK)
         return lighting;
@@ -341,6 +358,8 @@ static gpu_status_t gpu_output_patch(game_t *game, render_pass_t pass, gpu_outpu
         pass.fxaa = true;
         visual.saturation = 0;
         visual.bloom = 1;
+        visual.adaptation = 1;
+        visual.diffusion = 1;
     }
     gpu_status_t status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
     if (status != GPU_OK)
@@ -350,7 +369,84 @@ static gpu_status_t gpu_output_patch(game_t *game, render_pass_t pass, gpu_outpu
         if (abs(pixel[i] - patch.expected[i]) > 2)
             return GPU_ERR_PICTURE;
     }
-    return game->renderer.stats.bloom_active ? GPU_ERR_PICTURE : GPU_OK;
+    return game->renderer.stats.bloom_active || game->renderer.meter.valid
+               ? GPU_ERR_PICTURE : GPU_OK;
+}
+
+static gpu_status_t gpu_output_lens(game_t *game, render_pass_t pass)
+{
+    assert(game && !pass.sky);
+    visual_settings_t visual = {
+        .sky = 1, .exposure = 0.5f, .temperature = 0.5f, .tint = 0.5f,
+        .highlights = 0.5f, .shadows = 0.5f, .contrast = 0.5f, .saturation = 0.5f
+    };
+    pass.visual = &visual;
+    pass.env = (render_env_t){
+        .tone = RENDER_TONE_NONE, .exposure = 1, .light_dir = GPU_OUTPUT_DOWN, .ambient = 1
+    };
+    gpu_status_t status = gpu_read_pass(&game->renderer, &game->baseline, &pass);
+    if (status != GPU_OK)
+        return status;
+    visual.diffusion = 1;
+    status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    /* The dark side of the ridge should pick up light while distant sky stays black. */
+    size_t lifted = 0;
+    for (size_t i = 0; i < GPU_PIXELS; ++i) {
+        if (game->baseline.pixels[i][0] <= 1 && game->candidate.pixels[i][0] > 5)
+            lifted++;
+    }
+    if (lifted < GPU_OUTPUT_PATCH_PX || game->candidate.pixels[GPU_OUTPUT_SKY][0] > 1)
+        return GPU_ERR_PICTURE;
+    scene_t *empty = calloc(1, sizeof(*empty));
+    if (!empty)
+        return GPU_ERR_ALLOC;
+    camera_t camera = {0};
+    status = gpu_scene_init(empty, &camera, game);
+    if (status == GPU_OK) {
+        scene_update(empty);
+        pass.scene = empty;
+        pass.camera = &camera;
+        status = gpu_output_adapt(game, pass);
+    }
+    free(empty);
+    return status;
+}
+
+static gpu_status_t gpu_output_adapt(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.visual);
+    /* The same 18% reference maps to code 118 at equilibrium. Brightening a
+     * scene should briefly overshoot, darkening it should recover more slowly. */
+    static const gpu_output_step_t steps[] = {
+        {1, 0.09f, 1, 118}, {1.125f, 0.36f, 1, 180}, {1.875f, 0.36f, 1, 122},
+        {2, 0.09f, 1, 69}, {2.75f, 0.09f, 1, 98}, {3.5f, 0.09f, 1, 111},
+        {3.5f, 0.09f, 0, 85}, {3.55f, 0.36f, 1, 118},
+        /* Reverse and gap reset history. These two samples reach opposite EV limits. */
+        {3.4f, 0.02f, 1, 80}, {5, 0.9f, 1, 131},
+        {0, 0.09f, 0.5f, 100}, {0, 0.36f, 1, 118}
+    };
+    visual_settings_t visual = *pass.visual;
+    pass.visual = &visual;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        float light = steps[i].light;
+        pass.env.clear_color = vec_make(light, light, light);
+        pass.time_s = steps[i].time_s;
+        visual.adaptation = steps[i].strength;
+        gpu_status_t status = gpu_read_pass(&game->renderer, &game->candidate, &pass);
+        if (status != GPU_OK)
+            return status;
+        int actual = game->candidate.pixels[GPU_OUTPUT_SKY][0];
+        if (abs(actual - steps[i].expected) > 2) {
+            fprintf(stderr, "FAIL exposure step %zu got %d expected %d\n",
+                    i, actual, steps[i].expected);
+            return GPU_ERR_PICTURE;
+        }
+    }
+    printf("PASS lens diffusion and temporal exposure in %s\n",
+           game->renderer.scene_target.floating ? "RGBA16F" : "RGBA8");
+    return GPU_OK;
 }
 
 static gpu_status_t gpu_output_lighting(game_t *game, const gpu_output_fixture_t *fixture,
