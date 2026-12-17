@@ -386,6 +386,12 @@ in the virtual filesystem during Emscripten's `preRun` before Rover starts. The
 [platform guide](../../src/platform/README.md#shipped-asset-packs) describes both
 packaging modes.
 
+### Incremental build checks
+
+Run `python3 examples/rover/tools/test_assets.py` from the repository root to check native
+staging. With Emscripten active, add `--web` to check the thin preload and separate terrain
+pack. Each run rebuilds a temporary copy of the game after editing, adding and removing assets.
+
 ## Grayscale rendering
 
 Run `rover --grayscale` to render the world in grayscale before drawing the HUD. Use `rover.html?grayscale=1` for the same effect in a browser.

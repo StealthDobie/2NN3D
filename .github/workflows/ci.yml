@@ -24,7 +24,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git cmake gcc make libc6-dev libsdl3-dev libgl-dev \
+            ca-certificates git cmake gcc make python3 libc6-dev libsdl3-dev libgl-dev \
             libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 xvfb xauth
       - uses: actions/checkout@v7
         with:
@@ -38,6 +38,8 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
+      - name: Rebuild after native asset changes
+        run: python3 examples/rover/tools/test_assets.py
       - name: Test with an X11 display
         id: display
         run: xvfb-run -a ctest --test-dir build --verbose
@@ -78,6 +80,10 @@ jobs:
           "$EMSDK_NODE" --version
           emcmake cmake -S . -B build-web -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build-web --parallel
+      - name: Rebuild the thin browser preload and split terrain pack
+        run: |
+          source ./emsdk/emsdk_env.sh
+          python3 examples/rover/tools/test_assets.py --web
       - name: Run the Node suite and require both core and replay results
         run: |
           ctest --test-dir build-web --verbose --timeout 60 --no-tests=error --output-junit results.xml
