@@ -5,7 +5,8 @@ endif()
 
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 set(data "${CMAKE_CURRENT_BINARY_DIR}/station")
-set(shaders world.vert sun.frag light.frag screen.vert resolve.frag)
+set(shaders world.vert sun.frag light.frag screen.vert resolve.frag display.frag)
+configure_file(assets/sky/overcast.jpg station/overcast.jpg COPYONLY)
 set(maps "${CMAKE_CURRENT_SOURCE_DIR}/assets/materials")
 file(GLOB scans CONFIGURE_DEPENDS "${maps}/*.jpg")
 add_custom_command(OUTPUT "${data}/material.png" "${data}/detail.png"
@@ -21,11 +22,11 @@ add_custom_command(OUTPUT "${data}/hands.bin" "${data}/hands.jpg"
 set(files valley.bin scout.bin leaves.png finish.png)
 list(TRANSFORM files PREPEND "${data}/")
 add_custom_command(OUTPUT ${files}
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/prepare.py" "${data}"
-    DEPENDS prepare.py assets/templates.npz assets/Kite07-Lite.glb
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare.py" "${data}"
+    DEPENDS prepare.py vegetation.py assets/templates.npz assets/Kite07-Lite.glb
             droids/crawler.npz droids/hover.npz
     VERBATIM)
-list(APPEND files "${data}/hands.bin" "${data}/hands.jpg"
+list(APPEND files "${data}/overcast.jpg" "${data}/hands.bin" "${data}/hands.jpg"
                   "${data}/material.png" "${data}/detail.png")
 foreach(shader IN LISTS shaders)
     configure_file("${shader}" "station/${shader}" COPYONLY)
@@ -45,6 +46,7 @@ else()
         VERBATIM)
     if(NN3D_BUILD_TESTS)
         add_test(NAME forest_walk COMMAND forest --self-test forest.ppm walk)
-        set_tests_properties(forest_walk PROPERTIES LABELS gpu)
+        add_test(NAME forest_route COMMAND forest --self-test route.ppm route)
+        set_tests_properties(forest_walk forest_route PROPERTIES LABELS gpu)
     endif()
 endif()

@@ -31,12 +31,32 @@ def read_mesh(directory):
     palette = np.asarray(Image.open(directory / 'colormap.png').convert('RGB'))
     pixels = (read(3)[:, ::-1]*512).astype(int)
     vertices[:, 8:11] = palette[pixels[:, 0], pixels[:, 1]] / 255
-    vertices[:, 11] = 21
+    vertices[:, 11] = 22
     mesh = vertices[read(4).flatten()]
-    mesh[:, :3] = mesh[:, :3]*.462 + [.009, -.012, -.046]
+    mesh[:, :3] = mesh[:, :3]*.462 + [.009, -.037, -.057]
     mesh[:, 8:11] = np.where((mesh[:, 8] > .8)[:, None], [.275, .31, .325],
                              np.where((mesh[:, 8] < .28)[:, None], [.165, .16, .15],
                                       mesh[:, 8:11]*[.94, .83, .68]))
+    # A shared planar projection across coplanar triangles keeps wear off internal diagonals.
+    # Keep the coordinates in metres so narrow and broad panels show equal border widths.
+    faces = mesh.reshape(-1, 3, 12)
+    groups = {}
+    for face in faces:
+        n = face[0, 3:6]
+        key = tuple(np.round(np.r_[n, n @ face[0, :3]], 4))
+        groups.setdefault(key, []).append(face)
+    for group in groups.values():
+        n = group[0][0, 3:6]
+        axis = np.eye(3)[np.argmin(abs(n))]
+        u = np.cross(axis, n)
+        u /= np.linalg.norm(u)
+        basis = np.column_stack((u, np.cross(n, u)))
+        coords = np.concatenate(group)[:, :3] @ basis
+        for face in group:
+            face[:, 6:8] = face[:, :3] @ basis - coords.min(0)
+            # Reuse the colour channels for panel dimensions and a palette selector.
+            face[:, 10] = face[:, 9]
+            face[:, 8:10] = np.ptp(coords, axis=0)
     return mesh
 
 
@@ -53,16 +73,17 @@ def bake(city, kit, output):
             chunks.append(part)
     chunks.append(read_mesh(kit))
     vertices = np.concatenate(chunks)
-    a, b, c = .218, -.026, .064
+    a, b, c = .245, -.097, .108
     yaw = np.array([[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]])
     pitch = np.array([[1, 0, 0], [0, np.cos(b), np.sin(b)], [0, -np.sin(b), np.cos(b)]])
     roll = np.array([[np.cos(c), np.sin(c), 0], [-np.sin(c), np.cos(c), 0], [0, 0, 1]])
     rotation = yaw @ pitch @ roll
-    vertices[:, :3] = vertices[:, :3] @ rotation + [.231, -.146, -.598]
+    vertices[:, :3] = vertices[:, :3] @ rotation + [.243, -.148, -.565]
     # The public variant enters from the bottom of the viewport without
     # relying on the optional hand meshes to obscure its lower edge.
     if not city:
-        vertices[:, 1] -= .113
+        vertices[:, 1] -= .054
+        vertices[:, 2] += .037
     vertices[:, 3:6] = vertices[:, 3:6] @ rotation
     unique, indices = np.unique(vertices, axis=0, return_inverse=True)
     np.savez_compressed(output / 'hands.npz', vertices=unique.astype('<f4'),

@@ -1,7 +1,7 @@
 #include "nn3d/surface.h"
 #include "gl.h"
 
-enum { SURFACE_UNITS = 8 };
+enum { SURFACE_UNITS = 16 };
 
 /* Allocate a clamp-to-edge attachment on the bound framebuffer. */
 static void attach_texture(GLuint *texture, bool depth, int32_t width, int32_t height);
@@ -66,6 +66,11 @@ void surface_begin(surface_t target, shader_t program, bool depth_test)
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     shader_use(program);
+}
+
+void surface_viewport(int32_t x, int32_t y, int32_t width, int32_t height)
+{
+    glViewport(x, y, width, height);
 }
 
 void surface_sampler(shader_t program, const char *name, uint32_t unit, uint32_t texture)

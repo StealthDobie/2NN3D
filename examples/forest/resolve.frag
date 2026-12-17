@@ -2,7 +2,8 @@ in vec2 uv;
 out vec4 color;
 uniform highp sampler2D sunMap, imageMap, depthMap, historyMap;
 uniform mat4 clip, previous, shadow;
-uniform vec3 eye, sun, phase, survey;
+uniform vec3 eye, sun, phase;
+uniform highp sampler2D clouds;
 
 float hash(vec2 p){
     vec3 q=fract(p.xyx*.1031);
@@ -41,12 +42,9 @@ void main(){
                     max(texture(depthMap,uv+py).r,texture(depthMap,uv-py).r))>=1.;
     }
     if(skyline){
-        vec2 sky=ray.xz/max(.04,ray.y+.09);
-        float cloud=noise(sky*1.9)*.48+noise(sky*4.6)*.26+noise(sky*13.)*.13
-                   +noise(sky*28.)*.08+noise(sky*65.)*.05;
-        raw=mix(vec3(.47,.525,.601),vec3(.82,.81,.792),smoothstep(.24,.74,cloud));
-        raw=mix(horizon,raw,smoothstep(.02,.31,ray.y));
-        raw+=vec3(1.,.85,.58)*pow(forwardLight,48.)*.23;
+        vec2 sphere=vec2(.345+atan(ray.x,-ray.z)/6.2831853,
+                         clamp(asin(clamp(ray.y,0.,1.))*.63662,.001,.999));
+        raw=textureLod(clouds,sphere,0.).rgb*vec3(.93,.965,1.);
         raw=scene.rgb+raw*(1.-scene.a);
     }
     // Integrate sun visibility along the camera ray in light space.
@@ -63,19 +61,27 @@ void main(){
         scatter+=lit*exp(-.043*t*reach);
     }
     scatter*=reach/24.*(.0012+.009*pow(forwardLight,5.));
-    // Low ribbon of fog in the saddle behind the foreground stand.
-    float fogBank=0.;
-    for(int i=0;i<12;i++){
-        float t=(float(i)+jitter)/12.;
-        vec3 p=eye+ray*t*min(distanceM,115.);
-        float envelope=smoothstep(46.,68.,-p.z)*(1.-smoothstep(74.,91.,-p.z));
-        float drift=noise(p.xz*.041)+.35*noise(p.xz*.13);
-        float y=(p.y-2.2-2.8*drift)/(1.05+.85*drift);
-        fogBank+=envelope*exp(-y*y)*(.12+.96*drift)*(.31+.69*noise(p.xz*.075));
+    // Integrate low, patchy mist only in the section of the ray crossing
+    // the valley. A changing ceiling and thinning base leave holes over ridges.
+    float mist=.00264*distanceM+.34*smoothstep(104.,164.,distanceM);
+    float bank=0.;
+    if(ray.z<-.1 && pos.z< -37.){
+        float start=max(0.,(-37.-eye.z)/ray.z);
+        float reachFog=min(distanceM,(-113.-eye.z)/ray.z)-start;
+        for(int i=0;i<14;i++){
+            float t=start+reachFog*(float(i)+jitter)/14.;
+            vec3 p=eye+t*ray;
+            vec2 flow=p.xz*vec2(.027,.049);
+            float pockets=noise(flow)+.35*noise(flow*2.91+.07*p.y);
+            float level=1.3+pockets*4.3+2.1*sin(p.x*.097+p.z*.063);
+            float top=1.-smoothstep(level-2.8,level+2.4,p.y);
+            float bottom=smoothstep(-6.,-1.,p.y);
+            float fade=smoothstep(37.,58.,-p.z)*(1.-smoothstep(86.,110.,-p.z));
+            bank+=top*bottom*fade*smoothstep(.32,1.03,pockets);
+        }
+        mist+=bank*reachFog*.0023;
+        horizon+=vec3(.096,.093,.078)*smoothstep(.9,4.,bank);
     }
-    float mist=.0034*distanceM+.42*smoothstep(109.,158.,distanceM);
-    mist+=fogBank*min(distanceM,115.)*.0041;
-    horizon+=vec3(.137)*smoothstep(.05,1.4,fogBank);
     float fog=depth>=1. ? 0. : 1.-exp(-mist);
     // Local contact term from depth differences around the receiver.
     float occlusion=0.;
@@ -135,18 +141,5 @@ void main(){
         vec3 prior=clamp(history.rgb,rgb-bounds,rgb+bounds);
         rgb=mix(rgb,prior,response*(1.-smoothstep(.006,.034,delta)));
     }
-    // The route indicator fills on the descent and reverses on the return.
-    vec2 size=screenSize;
-    vec2 p=(uv-vec2(.5,.929))*size*720./size.y;
-    vec3 accent=mix(vec3(.97,.72,.31),vec3(.47,.87,.79),survey.y);
-    float amount=survey.z>.5 ? 1. : clamp(survey.x,0.,1.);
-    float x=survey.y>.5 ? -p.x : p.x;
-    if(abs(x)<85. && abs(p.y)<2.){
-        rgb=mix(rgb,vec3(.044,.06,.066),.62);
-        if(abs(p.y)<1. && x<170.*amount-84.) rgb=accent;
-    }
-    float mark=abs(abs(p.x)-94.)+abs(p.y);
-    if(mark<6.5) rgb=mix(rgb,vec3(.055),.71);
-    if(mark<5. && (x<0. || mark>2.8 || survey.z>.5)) rgb=accent;
     color=vec4(rgb,z);
 }

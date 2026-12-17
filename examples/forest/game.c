@@ -13,18 +13,19 @@
 
 enum {
     WIDTH = 1280, HEIGHT = 720, PATH_SIZE = 2048, SHADOW_SIZE = 3072,
+    PROBE_SIZE = 640, COLUMNS = 3, ROWS = 2,
     HISTORY = 2, JITTER = 8, CAPTURE_FRAME = 12, CHANNELS = 4,
     MAX_VERTICES = 4000000, MAX_INDICES = 18000000,
-    ARG_PATH = 2, ARG_VIEW, WALK_FRAMES = 42,
+    ARG_PATH = 2, ARG_VIEW, WALK_FRAMES = 42, ROUTE_LIMIT = 160,
     SUPER_DIVISOR = 2, SHADER_ROOM = 32768, FILTER_LEVEL = 8,
-    LEAVES = 0, FINISH, SUN, COLOR, DEPTH, PREVIOUS, MATERIAL, DETAIL
+    LEAVES = 0, FINISH, SUN, COLOR, DEPTH, PREVIOUS, MATERIAL, DETAIL, PROBE, SKY
 };
 static const float offsets[JITTER][2] = {
     {0,-.167f}, {-.25f,.167f}, {.25f,-.389f}, {-.375f,-.056f},
     {.125f,.278f}, {-.125f,-.278f}, {.375f,.056f}, {-.4375f,.389f}
 };
 static const float bob_rate = 2.6f, response = 9;
-static const float walk_step = 1.0f/60, test_pan = 2;
+static const float walk_step = 1.0f/60, test_pan = 1.35f, head_start = 3;
 static const float overlook = -14, overlook_yaw = -.38f, gate = -26;
 static const float slope = .064f, frequency = .28f, bend = 2, drift = .34f;
 static const float uphill_start = 5, uphill_radius = 6, uphill_rate = .148f;
@@ -37,22 +38,24 @@ static const float min_z = -38, max_z = 15, near_plane = .08f, far_plane = 230, 
 static const float survey_x = -.43f, survey_z = 4.18f;
 static const float service_yaw = .71f, service_x = 1.49f, service_z = 10;
 static const float turn_delay = 2.4f, patrol_start = 2.45f;
-static const float range = 36, span = 85, center = -9, stride = 6.7f, pace = .149f;
+static const float range = 36, span = 85, center = -9, cycles_per_meter = 1.25f, pace = .149f;
 static const float robot_lane = -.29f, sole = .01f, skew = .9f;
-static const vec3_t sunlight = {.48f, .76f, -.56f};
+static const vec3_t sunlight = {.49f, .8f, -.16f};
+static const vec3_t probe_eye = {-.7f, 1.36f, 1.1f};
+static const float quarter = .5f, close_z = 5.11f, close_yaw = -.034f, close_pitch = -.33f;
 
 struct game {
     window_t *window;
     input_t input;
     mesh_t valley, scout, triangle, hands;
-    texture_t leaves, finish, material, detail, fabric;
-    shader_t depth, light, resolve;
-    surface_t sun, scene, history[HISTORY];
+    texture_t leaves, finish, material, detail, fabric, sky;
+    shader_t depth, light, resolve, display;
+    surface_t sun, scene, history[HISTORY], probe;
     mat4_t previous, shadow;
     float x, z, yaw, pitch, time, bob, amount;
     uint64_t ticks;
     unsigned frame;
-    bool scripted, reached, finished;
+    bool scripted, route_test, reached, finished;
     const char *capture;
 };
 
@@ -72,6 +75,10 @@ static float road(float z);
 static void walk(game_t *g);
 /* Draw the same posed geometry into either light or eye space. */
 static void geometry(game_t *g, shader_t shader, mat4_t clip);
+/* Cache the static surroundings in six square perspective tiles. */
+static void capture_probe(game_t *g);
+/* Bind the shared material and illumination inputs for the current eye. */
+static void lighting(game_t *g, vec3_t eye, bool baking);
 /* Read a diagnostic frame before swapping. */
 static bool capture(const char *path, int width, int height);
 
@@ -88,13 +95,18 @@ game_status_t game_create(game_t **out, int argc, char **argv)
         g->capture = argc > ARG_PATH ? argv[ARG_PATH] : "station.ppm";
         const char *view = argc > ARG_VIEW ? argv[ARG_VIEW] : "";
         g->scripted = !strcmp(view, "walk");
+        g->route_test = !strcmp(view, "route");
         if (g->scripted)
-            g->time = turn_delay + 1;
+            g->time = turn_delay + head_start;
         if (!strcmp(view, "valley")) {
             g->z = overlook;
             g->x = road(g->z);
             g->yaw = overlook_yaw;
             g->pitch = 0;
+        } else if (!strcmp(view, "close")) {
+            g->z = close_z;
+            g->yaw = close_yaw;
+            g->pitch = close_pitch;
         } else if (!strcmp(view, "team")) {
             g->z = survey_z;
             g->x = survey_x;
@@ -186,6 +198,9 @@ static bool prepare(game_t *g)
     return program(&g->depth, "world.vert", "sun.frag") &&
            program(&g->light, "world.vert", "light.frag") &&
            program(&g->resolve, "screen.vert", "resolve.frag") &&
+           program(&g->display, "screen.vert", "display.frag") &&
+           asset(path, "overcast.jpg") &&
+           texture_load_2d(&g->sky, path, TEXTURE_LINEAR) == TEXTURE_OK &&
            asset(path, "material.png") &&
            texture_load_2d(&g->material, path, TEXTURE_LINEAR) == TEXTURE_OK &&
            asset(path, "detail.png") &&
@@ -201,6 +216,7 @@ static bool prepare(game_t *g)
            load(&g->hands, "hands.bin") &&
            load(&g->valley, "valley.bin") && load(&g->scout, "scout.bin") &&
            mesh_upload(&g->triangle, &tri) == MESH_OK &&
+           surface_init(&g->probe, COLUMNS*PROBE_SIZE, ROWS*PROBE_SIZE) == SURFACE_OK &&
            surface_init(&g->sun, SHADOW_SIZE, SHADOW_SIZE) == SURFACE_OK;
 }
 
@@ -242,13 +258,19 @@ static void walk(game_t *g)
     uint64_t now = host_ticks_ns();
     float dt = fminf(max_step, (float)(now - g->ticks)*seconds);
     g->ticks = now;
-    if (g->capture && !g->scripted)
+    if (g->capture && !g->scripted && !g->route_test)
         return;
     if (g->scripted) {
         dt = walk_step;
         g->input.held[INPUT_KEY_W] = true;
         g->input.delta_x = test_pan;
         g->input.delta_y = 0;
+    }
+    if (g->route_test) {
+        dt = max_step;
+        g->input.held[INPUT_KEY_W] = !g->reached;
+        g->input.held[INPUT_KEY_S] = g->reached;
+        g->input.held[INPUT_KEY_LSHIFT] = true;
     }
     g->time += dt;
     g->yaw -= g->input.delta_x*turn;
@@ -293,13 +315,50 @@ static void geometry(game_t *g, shader_t shader, mat4_t clip)
     surface_matrix(shader, "clip", clip);
     surface_vector(shader, "clockSec", vec_make(g->time, 0, 0));
     float x = road(z) + robot_lane;
-    float gait = (patrol_start-z)*stride;
+    float gait = (patrol_start-z)*cycles_per_meter;
     float swing = fminf(1, skew*fabsf(sinf(t*pace))*bend);
     surface_vector(shader, "patrol", vec_make(x, slope*z+sole, z));
     surface_vector(shader, "motion", vec_make(gait, t*pace, swing));
     surface_sampler(shader, "leaves", LEAVES, g->leaves.id);
     mesh_draw(g->valley);
     mesh_draw(g->scout);
+}
+
+static void lighting(game_t *g, vec3_t eye, bool baking)
+{
+    surface_matrix(g->light, "shadow", g->shadow);
+    surface_vector(g->light, "eye", eye);
+    surface_vector(g->light, "sun", sunlight);
+    surface_sampler(g->light, "clouds", SKY, g->sky.id);
+    surface_sampler(g->light, "sunMap", SUN, g->sun.depth);
+    surface_sampler(g->light, "finishMap", FINISH, g->finish.id);
+    surface_sampler(g->light, "albedoAO", MATERIAL, g->material.id);
+    surface_sampler(g->light, "normalRough", DETAIL, g->detail.id);
+    surface_vector(g->light, "bake", vec_make(baking ? 1 : 0, 0, 0));
+    surface_vector(g->light, "origin", probe_eye);
+    surface_sampler(g->light, "environment", PROBE, baking ? g->finish.id : g->probe.color);
+}
+
+static void capture_probe(game_t *g)
+{
+    static const vec3_t axes[] = {
+        {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}
+    };
+    mat4_t projection;
+    mat_perspective_t lens = {MAT_PI*quarter, 1, near_plane, far_plane};
+    mat_perspective(&projection, lens);
+    surface_begin(g->probe, g->light, true);
+    lighting(g, probe_eye, true);
+    surface_sampler(g->light, "leaves", LEAVES, g->leaves.id);
+    for (int i = 0; i < TEXTURE_CUBE_FACES; ++i) {
+        mat4_t world, view;
+        vec3_t up = axes[i].y != 0 ? vec_make(0, 0, -axes[i].y) : vec_up();
+        mat_camera_world(&world, probe_eye, vec_add(probe_eye, axes[i]), up);
+        mat_rigid_inverse(&view, world);
+        surface_viewport((i%COLUMNS)*PROBE_SIZE, (i/COLUMNS)*PROBE_SIZE, PROBE_SIZE, PROBE_SIZE);
+        surface_matrix(g->light, "clip", mat_mul(projection, view));
+        mesh_draw(g->valley);
+    }
 }
 
 game_status_t game_frame(game_t *g)
@@ -327,14 +386,10 @@ game_status_t game_frame(game_t *g)
     mat4_t clip = mat_mul(jitter, mat_mul(projection, view));
     surface_begin(g->sun, g->depth, true);
     geometry(g, g->depth, g->shadow);
+    if (!g->frame)
+        capture_probe(g);
     surface_begin(g->scene, g->light, true);
-    surface_matrix(g->light, "shadow", g->shadow);
-    surface_vector(g->light, "eye", eye);
-    surface_vector(g->light, "sun", sunlight);
-    surface_sampler(g->light, "sunMap", SUN, g->sun.depth);
-    surface_sampler(g->light, "finishMap", FINISH, g->finish.id);
-    surface_sampler(g->light, "albedoAO", MATERIAL, g->material.id);
-    surface_sampler(g->light, "normalRough", DETAIL, g->detail.id);
+    lighting(g, eye, false);
     surface_matrix(g->light, "camera", camera);
     surface_vector(g->light, "walk", vec_make(g->bob, g->amount, g->time));
     surface_sampler(g->light, "fabric", COLOR, g->fabric.id);
@@ -350,17 +405,26 @@ game_status_t game_frame(game_t *g)
     surface_vector(r, "sun", sunlight);
     surface_vector(r, "phase", vec_make((float)(g->frame % JITTER), g->frame ? 1 : 0, 0));
     float route = g->reached ? (g->z-gate)/(-gate) : (start-g->z)/(start-gate);
-    surface_vector(r, "survey", vec_make(route, g->reached ? 1 : 0, g->finished ? 1 : 0));
+    surface_sampler(r, "clouds", SKY, g->sky.id);
     surface_sampler(r, "sunMap", SUN, g->sun.depth);
     surface_sampler(r, "imageMap", COLOR, g->scene.color);
     surface_sampler(r, "depthMap", DEPTH, g->scene.depth);
     surface_sampler(r, "historyMap", PREVIOUS, g->history[1-index].color);
     mesh_draw(g->triangle);
-    surface_present(g->history[index]);
+    surface_t window = {.width = width, .height = height};
+    surface_begin(window, g->display, false);
+    vec3_t state = vec_make(route, g->reached ? 1 : 0, g->finished ? 1 : 0);
+    surface_vector(g->display, "survey", state);
+    surface_sampler(g->display, "imageMap", COLOR, g->history[index].color);
+    mesh_draw(g->triangle);
     g->previous = clip;
     ++g->frame;
-    if (g->capture && g->frame == (g->scripted ? WALK_FRAMES : CAPTURE_FRAME)) {
-        if (g->scripted && (g->z >= start-1 || g->yaw >= yaw || g->time <= turn_delay+1))
+    if (g->route_test && g->frame >= ROUTE_LIMIT)
+        return GAME_ERR;
+    bool snapshot = g->route_test ? g->finished :
+                    g->frame == (g->scripted ? WALK_FRAMES : CAPTURE_FRAME);
+    if (g->capture && snapshot) {
+        if (g->scripted && (g->z >= start-1 || g->yaw >= yaw || g->time <= turn_delay+head_start))
             return GAME_ERR;
         bool ok = render_device_is_ok() && capture(g->capture, width, height);
         return ok ? GAME_DONE : GAME_ERR;
@@ -393,6 +457,7 @@ void game_destroy(game_t *g)
     if (!g)
         return;
     if (g->window) {
+        surface_deinit(&g->probe);
         surface_deinit(&g->sun);
         surface_deinit(&g->scene);
         for (int i = 0; i < HISTORY; ++i)
@@ -400,6 +465,8 @@ void game_destroy(game_t *g)
         shader_deinit(&g->light);
         shader_deinit(&g->depth);
         shader_deinit(&g->resolve);
+        shader_deinit(&g->display);
+        texture_deinit(&g->sky);
         mesh_deinit(&g->valley);
         mesh_deinit(&g->scout);
         mesh_deinit(&g->triangle);
