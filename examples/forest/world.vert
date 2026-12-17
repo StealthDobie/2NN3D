@@ -20,6 +20,13 @@ void main(){
         uv.x = uv.x*.25 + (kind==3 ? 0. : .25);
         if(kind!=3) uv.y = uv.y*.5 + (kind==4 ? .5 : 0.);
     }
+    // Anchor the tips of the cutouts to a slow world-space gust. The shadow
+    // and lighting passes receive the same time and position.
+    if(kind==4 || kind==5 || kind==7){
+        float bend=kind==7 ? a_uv.x : 1.-a_uv.y;
+        float gust=sin(.61*pos.x+.39*pos.z+1.48*clockSec.x);
+        pos.xz+=vec2(.024,.011)*bend*bend*(gust+.47*sin(pos.z*1.6+clockSec.x*2.6));
+    }
     if(kind==7) uv.x = .502+.496*uv.x;
     if(kind>=9 && kind<=11){
         float phase=fract(motion.x+.25+.5*step(0.,pos.x));
@@ -49,7 +56,19 @@ void main(){
         pos.x+=.28*sin(clockSec.x*.62);
     }
     if(kind>=20){
-        pos.xy+=vec2(.021,-.004)+walk.y*vec2(.009*sin(walk.x),.006*cos(walk.x*2.));
+        // Rotate the whole posed assembly together to retain finger contact.
+        float roll=.014*sin(walk.z*1.7)+.033*walk.y*sin(walk.x);
+        float pitch=.011*cos(walk.z*1.9)+.018*walk.y*cos(2.*walk.x);
+        mat2 lean=mat2(cos(roll),sin(roll),-sin(roll),cos(roll));
+        mat2 nod=mat2(cos(pitch),sin(pitch),-sin(pitch),cos(pitch));
+        vec3 pivot=vec3(.26,-.29,-.32);
+        pos-=pivot;
+        pos.xy=lean*pos.xy;
+        pos.yz=nod*pos.yz;
+        normal.xy=lean*normal.xy;
+        normal.yz=nod*normal.yz;
+        pos+=pivot;
+        pos.xy+=vec2(.009,.005)+walk.y*vec2(.009*sin(walk.x),.006*cos(walk.x*2.));
         pos.y+=.0022*sin(walk.z*1.9);
         pos=(camera*vec4(pos,1.)).xyz;
         normal=mat3(camera)*normal;

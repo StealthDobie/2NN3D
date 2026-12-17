@@ -66,15 +66,23 @@ def populate(add, place, library, rng, height, road, assets, out):
         x, y = uniform(560, 976), uniform(560, 998)
         w = uniform(1, 3)
         shade = rng.randint(105, 252)
-        draw.polygon([(x-w, 1024), (x+w, 1024), (x+uniform(-42, 42), y)],
-                     (shade,)*3 + (255,))
+        tip = x+uniform(-42, 42)
+        drift = (x-768)*.17 + 42*math.cos(j*4)
+        for k in range(9):
+            t, f = k/9, (k+1)/9
+            a = x+(tip-x)*t+drift*t*t
+            b = x+(tip-x)*f+drift*f*f
+            value = int(shade*(.48+.52*f))
+            draw.line((a, 1023+(y-1023)*t, b, 1023+(y-1023)*f),
+                      (value,)*3+(255,), max(1, int(3*w*(1-t))))
     for j in range(9):
         angle = uniform(-1.22, 1.22)
         length = uniform(180, 370)
         for k in range(29):
             t = k / 29
-            x, y = 768 + .61*length*t*math.sin(angle), 510-length*t*math.cos(angle)
-            w = (15+17*abs(math.sin(angle)))*math.sin(math.pi*t)**.66
+            x = 768 + .68*length*t*math.sin(angle)
+            y = 510-length*math.sin(1.84*t)*(.88-.38*abs(angle))
+            w = (24+21*abs(math.sin(angle)))*math.sin(math.pi*t)**.66
             for side in (-1, 1):
                 tone = rng.randint(122, 245)
                 reach = w*variation.uniform(.77, 1.19)
@@ -96,10 +104,15 @@ def populate(add, place, library, rng, height, road, assets, out):
         for a in (angle, angle + variation.uniform(1.08, 2.05)):
             u, v = math.cos(a)*w/2, math.sin(a)*w/2
             if kind == 3:
-                lean = h*variation.uniform(-.082, .082)
-                rise = h*variation.uniform(.89, 1.07)
+                # Consume both earlier variation draws to preserve the nearby placements.
+                variation.random()
+                variation.random()
                 spread = variation.uniform(.71, 1.19)
-                color = tint
+                # Keep both planes on one leader. Avoid a forked silhouette above the mist.
+                lean = h*.036*math.sin(2*x+z)*math.cos(a-angle)
+                grove = .5+.23*math.sin(.32*x+.21*z)+.27*math.cos(.148*x-.4*z)
+                rise = h if z > -39 else h*(.35+grove)
+                color = tint if z > -39 else tint*np.array([.66,.68,.71])
             else:
                 lean = h*variation.uniform(-.42, .42)
                 rise = h*variation.uniform(.68, 1.08)
@@ -267,7 +280,7 @@ def populate(add, place, library, rng, height, road, assets, out):
             continue
         if j < 118:
             r = uniform(.14, 1.07)
-            place("stone", (x, y, z), (r, r, r), 8, (.34, .33, .3), x)
+            place("stone", (x, y, z), (r, r*(.81+.28*math.cos(x*7)), r*(1.29+.39*math.sin(z))), 8, (.34, .33, .3), x)
         elif j < 209:
             h = uniform(.48, 2.25)*(.6+patch)
             tint = np.array([.173+.09*patch, .291, .148+.12*patch])*uniform(.64, 1.28)
@@ -276,7 +289,7 @@ def populate(add, place, library, rng, height, road, assets, out):
             hue = np.array([.29+patch*.11, .315+patch*.1, .184+.081*patch])
             if j%8 == 1:
                 hue *= [1.44, .93, .84]
-            cards(x, y-.065, z, h*(1.22+patch), h, 4 if j%4 else 5, hue*uniform(.48, 1.21))
+            cards(x, y-.065, z, h*(.88+patch), h, 4 if j%4 else 5, hue*uniform(.48, 1.21))
     # Shoals of loose stone on the outer edges, fewer in the packed tracks.
     for j in range(5700):
         z = uniform(-32, 13)
@@ -315,7 +328,7 @@ def populate(add, place, library, rng, height, road, assets, out):
         conifer(x, height(x,z)-.41, z, h, h*.77, np.array([.187,.244,.155]))
     # Decorative survey team at the approach to the service entrance.
     for name, kind, x, z, width, lift in [("crawler", 15, -.86, 8.27, .43, .007),
-                                           ("hover", 16, .55, 9.18, .41, 1.47)]:
+                                           ("hover", 16, -.62, 8.81, .41, 1.69)]:
         model = np.load(assets.parent / "droids" / (name+".npz"))
         turn = np.array([[-1.,0.,0.],[0.,1.,0.],[0.,0.,-1.]])
         if kind == 15:

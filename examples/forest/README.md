@@ -38,10 +38,14 @@ temporal resolve. A second density integration places patchy fog in the valley.
 
 The station captures six views of the environment into a single texture at startup.
 Windows and puddles sample this static probe and the [sky panorama](assets/sky/README.md).
-Reflections away from the station, ambient fill and contact darkening are approximate.
-Nearby trees use tapered
-trunks and crossed needle sprays along the generator's branch axes. Distant trees use a
-projected crown texture. KITE's legs use height-weighted vertex displacement.
+For nearby puddles, a screen-space depth search also samples visible objects. It can
+miss thin geometry or surfaces outside the view. The station probe supplies the fallback.
+The panes use a projected blind and warm light behind the glass. A depth-based contact
+pass estimates nearby occlusion. The scene build also samples 32 directions around
+KITE's rest pose to darken recessed surfaces. Wind moves needle and grass tips in both
+the colour and shadow passes. Nearby trees use tapered trunks and crossed needle
+sprays along the generator's branch axes. Distant trees use a projected crown texture.
+KITE's legs use height-weighted vertex displacement.
 The public build includes a decorative prop only. A local artwork directory with
 `hands.npz` and `hands.jpg` can be selected with `-DNN3D_FOREST_VIEW=/absolute/path`
 when configuring a fresh build.

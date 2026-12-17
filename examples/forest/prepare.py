@@ -71,12 +71,12 @@ def height(x, z):
     ridges = sum((high + amp*np.sin(x*.061+phase) + 1.3*np.sin(x*.173+phase))
                  * np.exp(-((z+depth+5*np.sin(.04*x+phase))/spread)**2)
                  for depth, high, amp, phase, spread in
-                 [(74, 4, 2, 1.9, 10), (104, 10, 5, 4.8, 14), (147, 29, 6, 2.7, 19)])
+                 [(74, 3, 3, 1.9, 10), (104, 12, 5, 4.8, 14), (147, 34, 8, 2.7, 19)])
     # Narrow rocky spine exposed above the mist. Layered height bands break
     # the ridge into escarpments instead of a smooth sinusoidal hill.
     crest = np.exp(-((z+99+6*np.sin(.062*x))/8.2)**2)
     fault = 3.1*np.sin(x*.161)+1.8*np.sin(x*.39)+.74*np.cos(x*.87+z*.59)
-    cliff = crest*(9.1 + fault + 2.1*np.sin(.093*x+2) + .87*np.sin(x*1.7+z))
+    cliff = crest*(12.4 + fault + 2.1*np.sin(.093*x+2) + .87*np.sin(x*1.7+z))
     return (cliff + .064 * z + .055*np.maximum(0, z-11) + bank * (1.43 + .35*np.sin(x*.65 + z*.54) + .19*np.cos(1.38*x))
             + ridges + hills * np.clip((z+67)/25, 0, 1)
             * (.14 + .09 * np.sin(z * .124) + .045 * np.cos(x * .24))
@@ -195,4 +195,38 @@ for prim in doc["meshes"][0]["primitives"]:
         kind = 11
     add(read(attr["POSITION"]), read(prim["indices"]), kind, color,
         read(attr["TEXCOORD_0"]) if "TEXCOORD_0" in attr else (0, 0), read(attr["NORMAL"]))
+# Estimate ambient visibility at the rest pose. Project triangle samples
+# along Fibonacci directions and weight occluders by the surface cosine.
+mesh = np.concatenate(vertices)
+triangles = mesh[np.concatenate(indices).reshape(-1, 3), :3]
+samples = [mesh[:, :3]]
+for i in range(4):
+    for j in range(4-i):
+        weights = np.array([i, j, 4-i-j])/4
+        samples.append((triangles*weights[None, :, None]).sum(axis=1))
+cloud = np.concatenate(samples)
+normal = mesh[:, 3:6]
+blocked = np.zeros(count)
+total = np.zeros(count)
+for i in range(32):
+    y = (i+.5)/16-1
+    r = math.sqrt(1-y*y)
+    angle = i*math.pi*(3-math.sqrt(5))
+    axis = np.array([r*math.cos(angle), y, r*math.sin(angle)])
+    side = np.array([-math.sin(angle), 0, math.cos(angle)])
+    image = cloud @ np.stack([side, np.cross(axis, side), axis]).T
+    cells = np.floor((image[:, :2]-image[:, :2].min(axis=0))*76).astype(int)
+    address = cells[:, 0]*(cells[:, 1].max()+1)+cells[:, 1]
+    depth = np.full(address.max()+1, -np.inf)
+    np.maximum.at(depth, address, image[:, 2])
+    weight = np.maximum(0, normal@axis)
+    total += weight
+    blocked += weight*(depth[address[:count]]-image[:count, 2] > .022)
+visibility = 1-.74*blocked/np.maximum(.001, total)
+for v in vertices:
+    if v[0, 11] == 10:
+        v[:, 8:11] = 1
+    if v[0, 11] != 11:
+        v[:, 8:11] *= visibility[:len(v), None]
+    visibility = visibility[len(v):]
 save("scout.bin")

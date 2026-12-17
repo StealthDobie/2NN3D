@@ -18,7 +18,8 @@ float noise(vec2 p){
 }
 void main(){
     float depth=texture(depthMap,uv).r;
-    vec4 world=inverse(clip)*vec4(uv*2.-1.,depth*2.-1.,1.);
+    mat4 unproject=inverse(clip);
+    vec4 world=unproject*vec4(uv*2.-1.,depth*2.-1.,1.);
     vec3 pos=world.xyz/world.w;
     vec3 ray=normalize(pos-eye);
     float distanceM=length(pos-eye);
@@ -44,8 +45,33 @@ void main(){
     if(skyline){
         vec2 sphere=vec2(.345+atan(ray.x,-ray.z)/6.2831853,
                          clamp(asin(clamp(ray.y,0.,1.))*.63662,.001,.999));
-        raw=textureLod(clouds,sphere,0.).rgb*vec3(.93,.965,1.);
+        raw=textureLod(clouds,sphere,0.).rgb*vec3(.995,1.022,1.06);
         raw=scene.rgb+raw*(1.-scene.a);
+    }
+    // Follow the reflected ray in the visible depth buffer. Keep the station
+    // probe on misses and fade to it near the image border.
+    if(scene.a>.71 && scene.a<.91 && distanceM<17. && abs(pos.y-.064*pos.z)<.17){
+        vec3 dir=reflect(ray,normalize(vec3(.006*(noise(pos.xz*33.)-.5),1.,-.034)));
+        vec4 start=clip*vec4(pos,1.), stepRay=clip*vec4(dir,0.);
+        float last=.08;
+        for(int i=1;i<=24;i++){
+            float t=.08+.066*float(i)+.023*float(i*i);
+            vec4 h=start+stepRay*t;
+            vec3 ndc=h.xyz/h.w*.5+.5;
+            float edge=max(abs(ndc.x-.5),abs(ndc.y-.5));
+            if(edge>.497 || h.w<=0.) break;
+            float diff=(ndc.z-textureLod(depthMap,ndc.xy,0.).r)*h.w*h.w/.08;
+            if(diff>.006){
+                if(diff<.25+t-last){
+                    vec4 hit=textureLod(imageMap,ndc.xy,0.);
+                    float validity=smoothstep(.005,.11,.5-edge)*step(.42,hit.a);
+                    float water=clamp((.89-scene.a)/.16,0.,1.);
+                    raw=mix(raw,.034+hit.rgb*.89,validity*water*.78);
+                }
+                break;
+            }
+            last=t;
+        }
     }
     // Integrate sun visibility along the camera ray in light space.
     float jitter=hash(gl_FragCoord.xy+phase.x*17.);
@@ -73,27 +99,33 @@ void main(){
             vec3 p=eye+t*ray;
             vec2 flow=p.xz*vec2(.027,.049);
             float pockets=noise(flow)+.35*noise(flow*2.91+.07*p.y);
-            float level=1.3+pockets*4.3+2.1*sin(p.x*.097+p.z*.063);
+            float level=-.1+pockets*5.3+3.2*sin(p.x*.097+p.z*.063);
             float top=1.-smoothstep(level-2.8,level+2.4,p.y);
             float bottom=smoothstep(-6.,-1.,p.y);
             float fade=smoothstep(37.,58.,-p.z)*(1.-smoothstep(86.,110.,-p.z));
             bank+=top*bottom*fade*smoothstep(.32,1.03,pockets);
         }
-        mist+=bank*reachFog*.0023;
-        horizon+=vec3(.096,.093,.078)*smoothstep(.9,4.,bank);
+        mist+=bank*reachFog*.00212;
+        horizon+=vec3(.06,.055,.038)*smoothstep(.9,4.,bank);
     }
     float fog=depth>=1. ? 0. : 1.-exp(-mist);
     // Local contact term from depth differences around the receiver.
     float occlusion=0.;
+    vec3 face=cross(dFdx(pos),dFdy(pos));
+    face/=max(1.e-10,length(face));
     if(distanceM<28. && depth<1.){
         vec2 pixel=1./vec2(textureSize(depthMap,0));
         vec2 tap=vec2(cos(jitter*6.28),sin(jitter*6.28));
         for(int i=0;i<12;i++){
             tap=mat2(-.737,.675,-.675,-.737)*tap;
-            float radius=min(26.,94./distanceM)*(.14+.072*float(i));
-            float nearDepth=texture(depthMap,uv+pixel*tap*radius).r;
-            float dz=(depth-nearDepth)*distanceM*distanceM/.08;
-            occlusion+=smoothstep(.035,.13,dz)*(1.-smoothstep(.15,.56,dz));
+            float radius=min(49.,154./distanceM)*(.09+.078*float(i));
+            vec2 site=uv+pixel*tap*radius;
+            float nearDepth=texture(depthMap,site).r;
+            vec4 h=unproject*vec4(site*2.-1.,nearDepth*2.-1.,1.);
+            vec3 delta=h.xyz/h.w-pos;
+            float d=max(.0001,length(delta));
+            float cosine=max(0.,dot(face,delta)/d-.085);
+            occlusion+=cosine*(1.-smoothstep(.09,.48,d));
         }
     }
     // Bound high-frequency sharpening so a canopy edge cannot halo the sky.
@@ -112,9 +144,12 @@ void main(){
         float strength=.44*(1.-smoothstep(.042,.16,length(detail)));
         raw+=clamp(detail*strength,vec3(-.049),vec3(.049));
     }
-    raw*=1.-occlusion*(scene.a<.7 ? .013 : .026);
+    raw*=1.-min(occlusion,5.)*(scene.a<.35 ? .097 : .124);
     vec3 rgb=mix(raw,horizon,fog)+vec3(1.,.846,.58)*scatter;
-    rgb=(rgb-.38)*1.066+.383;
+    // Lift soft daylight in the midtones and preserve headroom at the lamp.
+    rgb=(rgb-.38)*1.055+.383;
+    rgb+=vec3(.045,.042,.036)*smoothstep(.06,.42,rgb.g)*(1.-smoothstep(.58,.94,rgb.g));
+    rgb=mix(rgb,vec3(dot(rgb,vec3(.25,.6,.15))),.086);
     rgb+=vec3(.016,.019,.023)*(1.-smoothstep(.0,.36,rgb.g));
     rgb*=1.-.32*dot(uv-.5,uv-.5);
     // Reproject into the previous jittered camera and reject depth discontinuities.
@@ -123,6 +158,8 @@ void main(){
     float z=log2(1.+distanceM)/10.;
     // The foreground moves in camera space, independent of camera translation.
     bool foreground=!skyline && scene.a>.1 && scene.a<.35;
+    // Camera-attached geometry stays near the same pixel even when the
+    // camera moves. Reduce its history weight on a change in colour.
     if(foreground) back=uv;
     if(phase.y>.5 && old.w>0. && all(lessThan(abs(back-.5),vec2(.5)))){
         vec4 history=texture(historyMap,back);
@@ -136,8 +173,13 @@ void main(){
             hi=max(hi,s);
         }
         vec3 bounds=.019+.52*(hi-lo);
-        float response=mix(.83,.57,smoothstep(1.,12.,travel));
-        if(scene.a<.65 && depth<1.) response=foreground ? .68 : .59;
+        float response=mix(.86,.62,smoothstep(1.,12.,travel));
+        float change=length(history.rgb-rgb);
+        if(scene.a<.65 && depth<1.){
+            response=foreground ? .69 : .58;
+            response*=1.-.8*smoothstep(.095,.34,change);
+        }
+        if(scene.a>.71 && scene.a<.91) response*=.85;
         vec3 prior=clamp(history.rgb,rgb-bounds,rgb+bounds);
         rgb=mix(rgb,prior,response*(1.-smoothstep(.006,.034,delta)));
     }
