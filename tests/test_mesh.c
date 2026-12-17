@@ -46,11 +46,14 @@ static const mesh_case_t MESH_TEST_CASE_TABLE[] = {
     { "normals.obj", "f 1//1 2//1 3//1\n", MESH_OK, "normal without UV" },
     { "flat_quad.obj", "f 1 2 3 4\n", MESH_OK, "triangulate position-only quad" },
     { "degenerate.obj", "f 1 1 1\n", MESH_ERR_PARSE, "cannot generate degenerate normal" },
+    { "short_position.obj", "v 1 2\nf 1 2 3\n", MESH_ERR_PARSE, "position needs Z" },
+    { "short_normal.obj", "vn 0 1\nf 1 2 3\n", MESH_ERR_PARSE, "normal needs Z" },
     { "bad_position.obj", "f 1 2 9\n", MESH_ERR_PARSE, "missing position for flat face" },
     { "bad_normal.obj", "f 1//2 2//1 3//1\n", MESH_ERR_PARSE, "missing explicit normal" },
     { "zero_normal.obj", "vn 0 0 0\nf 1//2 2//2 3//2\n", MESH_ERR_PARSE,
       "zero authored normal cannot define a tangent frame" },
     { "bad_uv.obj", "f 1/5 2 3\n", MESH_ERR_PARSE, "missing explicit UV" },
+    { "uv_suffix.obj", "f 1/2x 2 3\n", MESH_ERR_PARSE, "unexpected text after UV index" },
     { "nn3d_test_empty.obj", "", MESH_ERR_PARSE, "a file with no face is rejected" }
 };
 

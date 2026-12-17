@@ -16,7 +16,7 @@ static const char *const CODEC_ORIGINS[] = {SAMPLE_ORIGIN};
 static bool digest_is(const uint8_t *input, size_t size, const char *expected);
 /* Verify singleton rejection with repeated list headers at the field limit. */
 static bool codec_check_headers(void);
-/* Check length-delimited close reasons including embedded zero bytes. */
+/* Check length-delimited reasons and the reserved range of close codes. */
 static bool codec_check_close(void);
 /* Checks the HTTP challenge, origin policy and split headers. */
 static bool codec_check_upgrade(void);
@@ -98,6 +98,7 @@ static bool codec_check_headers(void)
 static bool codec_check_close(void)
 {
     static const uint8_t reason[] = {0x03, 0xe8, 'a', 0, 0xf0, 0x90, 0x80, 0x80};
+    static const uint8_t reserved[] = {0x07, 0xd0}; /* Code 2000 in network order. */
     ws_span_t payload = {.bytes = reason, .size = sizeof(reason)};
     uint8_t frame[WS_FRAME_BYTES] = {0};
     ws_span_t input = {.bytes = frame, .size = ws_write(frame, WS_CLOSE, payload, NULL)};
@@ -107,6 +108,11 @@ static bool codec_check_close(void)
     if (valid != WS_READY || out.size != payload.size || memcmp(out.bytes, reason, out.size))
         return false;
     --payload.size;
+    input.size = ws_write(frame, WS_CLOSE, payload, NULL);
+    ws_status_t truncated = ws_frame(&message, &out, input, false);
+    if (truncated != WS_INVALID)
+        return false;
+    payload = (ws_span_t){.bytes = reserved, .size = sizeof(reserved)};
     input.size = ws_write(frame, WS_CLOSE, payload, NULL);
     return ws_frame(&message, &out, input, false) == WS_INVALID;
 }
@@ -201,6 +207,10 @@ static bool codec_check_fragments(void)
     ++payload.bytes;
     input.size = ws_write(frame, WS_CONTINUE, payload, mask);
     ws_status_t complete = ws_frame(&message, &out, input, true);
-    return complete == WS_READY && out.message && message.size == 2 &&
-           memcmp(message.bytes, bytes, 2) == 0;
+    if (complete != WS_READY || !out.message || message.size != 2 ||
+        memcmp(message.bytes, bytes, 2) != 0)
+        return false;
+    input.size = ws_write(frame, WS_PING, payload, mask);
+    frame[0] = WS_PING; /* Control frames must have FIN set. */
+    return ws_frame(&message, &out, input, true) == WS_INVALID;
 }

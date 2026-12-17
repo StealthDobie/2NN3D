@@ -67,6 +67,7 @@ int main(int argc, char **argv)
 
     test_replay_run(dir);
     test_settings_run();
+    test_utf8_run();
     test_mixer_run();
     test_perf_run();
     test_quality_run();
