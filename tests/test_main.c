@@ -9,6 +9,9 @@ static const float TEST_EPS = 0.02f;
 
 static int test_failed = 0;
 
+/* Exercise the renderer's headless calculations using the shared failure count. */
+static void test_rendering(void);
+
 bool test_check(bool ok, const char *name)
 {
     if (!ok) {
@@ -73,11 +76,7 @@ int main(int argc, char **argv)
     test_quality_run();
     test_hud_run();
     test_menu_run();
-    test_shadow_run();
-    test_render_samples_run();
-    test_color_run();
-    test_daylight_run();
-    test_light_run();
+    test_rendering();
     test_frame_run();
     test_interpolation_run();
     test_scene_run();
@@ -104,4 +103,13 @@ int main(int argc, char **argv)
     }
     printf("ok\n");
     return 0;
+}
+
+static void test_rendering(void)
+{
+    test_shadow_run();
+    test_render_samples_run();
+    test_color_run();
+    test_daylight_run();
+    test_light_run();
 }
