@@ -33,6 +33,8 @@ bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position);
 
 void test_replay_run(const char *dir);
 void test_settings_run(void);
+/* Check the exact byte span used by both settings and the native codec. */
+void test_utf8_run(void);
 void test_mixer_run(void);
 void test_perf_run(void);
 void test_quality_run(void);

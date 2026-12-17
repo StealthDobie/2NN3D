@@ -23,7 +23,7 @@ The build uses `-Wall -Wextra -Werror -Wconversion -Wshadow`. Only the vendored 
 
 ## Done
 
-A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. The engine's `nn3d_gpu_test` and both rover window tests carry the `gpu` label. Use `-LE gpu` without a display. Linux CI runs the headless configuration, then full Release CTest under Xvfb with Mesa llvmpipe. [The test guide](tests/README.md) covers the browser run and golden regeneration. Show before and after images in a PR that changes a golden. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
+A change is done when the build is warning-free and `ctest` passes. Release builds compile asserts out under the same `-Werror`, so a helper or constant used only inside an `assert` fails the build; keep the checked value in a variable. `nn3d_core_test` is headless. The engine's `nn3d_gpu_test` and the Rover window tests carry the `gpu` label. Use `-LE gpu` without a display. Linux CI runs the headless configuration, then full Release CTest under Xvfb with Mesa llvmpipe. [The test guide](tests/README.md) covers the browser run and golden regeneration. Show before and after images in a PR that changes a golden. A behaviour change in `src/core` comes with a check in `tests/`, since that is the only feedback loop that needs no screen.
 
 ## Workflow
 
@@ -75,8 +75,6 @@ Use the newest release of each dependency that still builds under Emscripten. Th
 ## Style
 
 C follows the write-legible-c standard: https://github.com/7etsuo/write-legible-c. The parts that differ most from common habit: every static function has a prototype with a contract comment above the first definition; one status enum per module with OK equal to 0; `MODULE_TRY` only in functions that acquire nothing; `_init`/`_deinit` for caller-owned storage and `_create`/`_destroy` for heap objects (a GPU handle is caller-owned, so `mesh_upload` pairs with `mesh_deinit`); no literals other than 0 and 1 outside named constants and data tables; 100 columns. Tests may state small expected values and indices inline where a name would only repeat the check's label.
-
-Known style gap: the OBJ face parser in `src/core/mesh.c` still advances its token cursor in a loop condition.
 
 ## Assets
 
