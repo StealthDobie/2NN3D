@@ -5,7 +5,8 @@ return to the station. The desktop window title tracks the survey.
 
 Use W A S D to walk, the mouse to look, left Shift to run, R to restart and Escape to quit.
 Movement stays in the road corridor. KITE patrols independently. A gold progress bar
-tracks the descent and turns teal for the return. The small wheeled scout and hovering
+tracks the descent and turns teal for the return. The percentage above it tracks each
+leg separately. COMPLETE confirms a successful round trip. The small wheeled scout and hovering
 robot are decorative. The fictional first-person prop has no interaction or combat controls.
 
 ## Build

@@ -76,8 +76,10 @@ def height(x, z):
     # the ridge into escarpments instead of a smooth sinusoidal hill.
     crest = np.exp(-((z+99+6*np.sin(.062*x))/8.2)**2)
     fault = 3.1*np.sin(x*.161)+1.8*np.sin(x*.39)+.74*np.cos(x*.87+z*.59)
-    cliff = crest*(12.4 + fault + 2.1*np.sin(.093*x+2) + .87*np.sin(x*1.7+z))
-    return (cliff + .064 * z + .055*np.maximum(0, z-11) + bank * (1.43 + .35*np.sin(x*.65 + z*.54) + .19*np.cos(1.38*x))
+    cliff = crest*(9.9 + fault + 2.1*np.sin(.093*x+2) + .87*np.sin(x*1.7+z))
+    verge = (1.43-.97*np.exp(-((z+10)/9)**2) + .35*np.sin(x*.65 + z*.54)
+             + .19*np.cos(1.38*x))
+    return (cliff + .064 * z + .055*np.maximum(0, z-11) + bank * verge
             + ridges + hills * np.clip((z+67)/25, 0, 1)
             * (.14 + .09 * np.sin(z * .124) + .045 * np.cos(x * .24))
             + .013*np.sin(8*x+z)*np.cos(3*z)

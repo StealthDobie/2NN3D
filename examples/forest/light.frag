@@ -103,15 +103,15 @@ void main(){
         float wet=(1.-shoulder)*pool;
         float sand=noise(vec2(p.x*16.+.33*stain,p.y*1.1));
         gravel*=1.02-.14*damp+.15*(grain-.5)+.12*sand;
-        gravel*=mix(vec3(.91,.94,.97),vec3(1.12,1.01,.88),shoal);
-        gravel*=1.-track*(.19+.46*(.5-silt))+.14*(silt-.5);
+        gravel*=mix(vec3(.97,.99,1.03),vec3(1.045,1.01,.965),shoal);
+        gravel*=1.+track*(.09+.31*(silt-.5))+.14*(silt-.5);
         gravel+=.29*(fine.occlusion-.88)*(1.-grit);
-        gravel+=.065*rut*(.65+stain)+.152*(loose.occlusion-.84);
+        gravel+=.084*rut*(.65+stain)+.152*(loose.occlusion-.84);
         float gritNoise=hash(floor(p*89.)+floor(p*16.));
         float stones=smoothstep(.25,.71,gritNoise)*smoothstep(.18,.84,fleck);
         gravel+=.18*(stones-.23)*(1.-.57*rut);
         gravel=mix(gravel,vec3(.157,.131,.095),pool*.69);
-        gravel*=1.-.29*(1.-pool)*smoothstep(.5,.97,damp);
+        gravel*=1.-.15*(1.-pool)*smoothstep(.5,.97,damp);
         float moss=smoothstep(.45,.72,fbm(p*.69)+.21*(fleck-.5));
         base=mix(gravel,soil.color*mix(vec3(.88),vec3(.62,.97,.48),moss),shoulder);
         vec3 bump=mix(mix(fine.bump,loose.bump,grit),soil.bump,shoulder);
@@ -148,7 +148,7 @@ void main(){
             vec2 ledge=vec2(p.x*.36,pos.y*1.65+p.x*.21+.47*noise(p*.39));
             float joint=smoothstep(.49,.72,fbm(ledge));
             float strata=noise(vec2(p.x*.18,pos.y*.94+p.x*.044));
-            vec3 stone=vec3(gray(shale.color))*(.72+.41*strata+.19*noise(p*1.2)-.32*joint);
+            vec3 stone=vec3(gray(shale.color))*(.61+.41*strata+.19*noise(p*1.2)-.32*joint);
             vec3 ridge=mix(vec3(.19,.238,.156)*(.69+.57*stain),stone,escarpment);
             base=mix(base,ridge,smoothstep(41.,58.,-p.y));
         }
@@ -183,7 +183,7 @@ void main(){
             base*=.46+gray(bark.color)*.98+.25*stain-.55*smoothstep(.7,.86,scars);
             base*=1.-.48*smoothstep(.62,.79,grooves);
         }else{
-            base*=bark.color*vec3(2.32,3.23,3.84)*(.55+.46*grooves+.36*scales);
+            base*=bark.color*vec3(2.85,3.69,4.05)*(.55+.46*grooves+.36*scales);
             base*=.55+.45*smoothstep(.25,.55,grooves);
         }
     }else if(kind==7){
@@ -195,7 +195,7 @@ void main(){
         n=normalize(.57*n+vec3(.12,.91,.14));
         ao=.7+.3*spray.r;
     }else if(kind==12){
-        base*=.52+.54*stain+.19*fleck;
+        base*=.63+.54*stain+.26*fleck;
         base*=vec3(.92,.92,.91);
         rough=.54+.21*stain;
     }else if(kind==13){
@@ -211,7 +211,7 @@ void main(){
         float crust=fbm(pos.xz*2.8+pos.y*.61);
         float fault=abs(fract(pos.y*2.63+.42*pos.x+.23*pos.z+.17*stain)-.5);
         float seam=1.-smoothstep(.006,.056,fault);
-        float lichen=smoothstep(.53,.78,.48*n.y+.67*crust+.17*fleck-.12*seam);
+        float lichen=smoothstep(.66,.88,.48*n.y+.67*crust+.17*fleck-.12*seam);
         vec3 slate=vec3(.094,.098,.107)+gray(base)*vec3(.6,.58,.55);
         slate*=.72+.47*stain+.28*(fleck-.5)-.16*seam;
         base=mix(slate,base*vec3(.58,.73,.49),lichen);
@@ -301,7 +301,7 @@ void main(){
             float sky=smoothstep(-.2,.45,env.y+.19*noise(env.xz*12.));
             base+=vec3(.099,.115,.141)*sky*(.32+.68*glancing);
             vec3 glint=surroundings(env,11.);
-            base+=.024*glancing+.072*wear+glint*(.064+.13*wear);
+            base+=.017*glancing+.045*wear+glint*(.064+.13*wear);
             rough=clamp(.49+.26*mottling-.24*wear,.29,.88);
             ao*=.55+.45*smoothstep(.025,.13,contact);
         }else{
@@ -335,7 +335,7 @@ void main(){
     }else{
         n=normalize(normal);
         if(kind==10){
-            base=texture(finishMap,uv).rgb*vec3(.82,.9,.68)*tint;
+            base=texture(finishMap,uv).rgb*vec3(.64,.82,.68)*tint;
             float edge=1.-max(0.,dot(n,v));
             vec2 plate=local.xy+local.z*vec2(.34,.83);
             float wear=noise(62.*plate);
@@ -365,7 +365,7 @@ void main(){
     float bounce=1.-abs(n.y);
     vec3 skylight=mix(vec3(.36,.327,.282),vec3(.696,.78,.889),hemi);
     skylight+=bounce*vec3(.09,.099,.061)*ao;
-    vec3 beam=vec3(1.,.82,.569);
+    vec3 beam=vec3(.918,.839,.719);
     vec3 rgb=base*(skylight*ao+beam*diffuse*direct*.94+glow);
     rgb+=beam*spec*direct*(1.-rough)*.67;
     rgb+=vec3(.64,.77,.87)*fresnel*(1.-rough)*.45;
@@ -373,7 +373,7 @@ void main(){
         vec3 wave=normalize(n+.016*vec3(fleck-.5,0.,stain-.5));
         vec3 reflected=surroundings(reflect(-v,wave),16.);
         float amount=1.-smoothstep(.17,.51,rough);
-        rgb=mix(rgb,reflected,amount*(.38+.54*fresnel))+.017*amount;
+        rgb=mix(rgb,reflected,amount*(.29+.43*fresnel))+.017*amount;
     }
     if(kind==2){
         vec3 warped=normalize(n+vec3(0.,stain-.5,fleck-.5)*.018);
@@ -389,13 +389,14 @@ void main(){
         float room=low*(1.-smoothstep(2.4,2.68,behind.y));
         float tungsten=exp(-pow(abs(u+.95)*1.63,2.))*room;
         vec3 light=vec3(.12,.136,.13)*room+vec3(.35,.199,.073)*tungsten;
-        rgb=base*.52+reflection*vec3(.53,.61,.68)*(.67+.41*fresnel);
+        rgb=base*.38+reflection*vec3(.51,.54,.57)*(.67+.41*fresnel);
         rgb+=light*(.73-.44*shade)*(1.-fresnel);
         rgb+=.11*smoothstep(.56,.76,grime)*stain+.025*grain;
         rgb*=.52+.48*smoothstep(.0,.28,2.79-pos.y);
     }
     if(kind==1 || kind==14){
-        rgb+=base*vec3(.186,.2,.21);
+        rgb+=base*vec3(.211,.231,.247);
+        rgb*=.84+.29*noise((pos.xy+vec2(pos.z,0.))*148.);
         vec2 panel=vec2(pos.x+pos.z,pos.y);
         float runoff=fbm(panel*vec2(26.,1.72));
         float streak=smoothstep(.46,.71,runoff+.18*stain);
@@ -421,7 +422,7 @@ void main(){
         rgb+=vec3(.48,.51,.54)*metal*pow(max(0.,dot(n,normalize(v+vec3(-.52,1.,.4)))),36.);
         rgb*=.73+.27*smoothstep(.01,.39,local.y);
     }
-    if(kind==10) rgb*=vec3(1.16,1.09,1.04);
+    if(kind==10) rgb*=vec3(1.05,1.10,1.06);
     if(kind>=20){
         float rim=pow(1.-abs(dot(n,v)),3.);
         rgb*=mix(.81,1.,ao);

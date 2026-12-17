@@ -51,9 +51,14 @@ def populate(add, place, library, rng, height, road, assets, out):
     # The left half holds the distant crown, grasses and ferns. The right half
     # holds four independent needle textures for close branches.
     draw.polygon([(251, 1023), (261, 1023), (256, 1)], (92,)*3+(255,))
+    crown_rng = random.Random(771)
     for root, tip in zip(roots, tips):
         x, y = 256+1190*tip[0], 1016-1008*tip[1]
-        needles(draw, (256, 1016-1008*root[1]), (x, y), 5+19*(1-tip[1]))
+        # Vary the elevation and splay of the generator's original whorls.
+        shift = crown_rng.uniform(-44, 44)*(1-tip[1])
+        x = 256+(x-256)*crown_rng.uniform(.74, 1.15)
+        y += shift + crown_rng.uniform(-17, 29)
+        needles(draw, (256, 1016-1008*root[1]+shift), (x, y), 7+21*(1-tip[1]))
     for row in range(4):
         mid = 128+256*row
         needles(draw, (1030, mid), (1950, mid+uniform(-28, 28)), 72)
@@ -154,6 +159,8 @@ def populate(add, place, library, rng, height, road, assets, out):
         lift *= variation.uniform(.16, .84)
         if sapling:
             lift = variation.uniform(-.16, -.023)
+        if not sapling and z > -24 and x > 4:
+            lift = max(lift, .24+.17*math.sin(x+z))
         a, b = roots[keep]*scale, tips[keep]*scale
         a[:, 1] += (h-a[:, 1])*lift
         b[:, 1] += (h-b[:, 1])*lift
@@ -186,6 +193,18 @@ def populate(add, place, library, rng, height, road, assets, out):
                 stem = trunk@np.stack([radius*across, branch, radius*up])
                 normals = trunk_normals @ np.stack([across, branch, up])
                 add(stem+root, trunk_faces, 6, bark*.78, normals=normals)
+            # Scatter wood along the lower stem where the canopy thins.
+            if x > 4 and -24 < z < 0:
+                for k in range(21):
+                    theta = k*2.4+x
+                    f = .13+.008*k+.016*math.sin(theta*3)
+                    axis = np.array([math.cos(theta), .14*math.sin(k*17), math.sin(theta)])
+                    side = np.array([-axis[2], 0, axis[0]])
+                    run = h*(.029+.024*math.cos(k*13+x))
+                    basis = np.stack([side, axis, np.cross(side, axis)])
+                    wood = trunk @ basis
+                    add(wood*run+base+h*f*(lean+[0,1,0]), trunk_faces, 6, bark*.69,
+                        normals=trunk_normals @ basis)
             # Retain dry branch bases below the living crown on mature trunks.
             for i in range(10):
                 t = variation.uniform(.071, (.219+.781*lift))
@@ -264,8 +283,8 @@ def populate(add, place, library, rng, height, road, assets, out):
 
     # Break the transition from closed canopy to the lookout with scattered stands.
     for x, z, h in [(6, -4, 16), (8, -6, 19), (-5.7, -8, 13), (7, -12, 11),
-                    (-5.6, -23, 12), (-4, -27, 7), (12, -33, 8), (26, -34, 13),
-                    (25, -31, 9), (29, -37, 16), (8, -42, 14), (28, -42, 9)]:
+                    (-5.6, -23, 12), (-4, -27, 7), (16, -33, 4), (26, -34, 13),
+                    (25, -31, 9), (29, -37, 16), (2, -42, 10), (28, -42, 9)]:
         conifer(x, height(x, z)-.3, z, h, h*.92, np.array([.22, .315, .19]))
 
     for j in range(18700):
@@ -283,6 +302,8 @@ def populate(add, place, library, rng, height, road, assets, out):
             place("stone", (x, y, z), (r, r*(.81+.28*math.cos(x*7)), r*(1.29+.39*math.sin(z))), 8, (.34, .33, .3), x)
         elif j < 209:
             h = uniform(.48, 2.25)*(.6+patch)
+            if -25 < z < 1 and abs(x-road(z)) < 6.3:
+                h *= .44
             tint = np.array([.173+.09*patch, .291, .148+.12*patch])*uniform(.64, 1.28)
             conifer(x, y-.1, z, h, h*uniform(.96, 1.74), tint, True)
         else:
@@ -326,6 +347,21 @@ def populate(add, place, library, rng, height, road, assets, out):
     # A staggered stand follows the inside of the upper switchback.
     for x, z, h in [(-1,12,17), (.8,15,22), (1.3,18,14), (-2.8,17,19), (5,22,16)]:
         conifer(x, height(x,z)-.41, z, h, h*.77, np.array([.187,.244,.155]))
+    # Mature, high-crowned stands on the outside of the bend.
+    for x, z, h in [(5.4, -1.9, 19), (8.7, -3.8, 16), (6.3, -7.6, 17),
+                    (9.9, -9.6, 14), (11.6, -13, 22), (9.8, -15, 21),
+                    (12.4, -17, 18), (14, -22, 19), (-6.8, -17, 21)]:
+        conifer(x, height(x, z)-.4, z, h, h*.54, np.array([.174, .233, .14]))
+    # A broken forest edge on the lower ridge separates the wet slope
+    # from the exposed rock. Keep the survey corridor free of trunks.
+    for _ in range(570):
+        x = variation.uniform(-55, 82)
+        z = variation.uniform(-84, -55)
+        grove = .5+.28*math.sin(x*.32)+.21*math.cos(z*.51+x*.17)
+        if grove > .26:
+            h = variation.uniform(3.2, 7.3)*(.33+grove)
+            hue = np.array([.183, .248, .183])*variation.uniform(.76, 1.17)
+            cards(x, height(x, z)-.24, z, h*.52, h, 3, hue)
     # Decorative survey team at the approach to the service entrance.
     for name, kind, x, z, width, lift in [("crawler", 15, -.86, 8.27, .43, .007),
                                            ("hover", 16, -.62, 8.81, .41, 1.69)]:

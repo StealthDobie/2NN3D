@@ -24,7 +24,7 @@ void main(){
     vec3 ray=normalize(pos-eye);
     float distanceM=length(pos-eye);
     float forwardLight=max(0.,dot(ray,normalize(sun)));
-    vec3 horizon=vec3(.69,.747,.78);
+    vec3 horizon=vec3(.653,.713,.753);
     vec2 screenSize=vec2(textureSize(historyMap,0));
     vec4 scene=texture(imageMap,uv);
     if(float(textureSize(imageMap,0).x)>screenSize.x){
@@ -45,7 +45,7 @@ void main(){
     if(skyline){
         vec2 sphere=vec2(.345+atan(ray.x,-ray.z)/6.2831853,
                          clamp(asin(clamp(ray.y,0.,1.))*.63662,.001,.999));
-        raw=textureLod(clouds,sphere,0.).rgb*vec3(.995,1.022,1.06);
+        raw=textureLod(clouds,sphere,0.).rgb*vec3(1.01,1.062,1.115);
         raw=scene.rgb+raw*(1.-scene.a);
     }
     // Follow the reflected ray in the visible depth buffer. Keep the station
@@ -66,7 +66,7 @@ void main(){
                     vec4 hit=textureLod(imageMap,ndc.xy,0.);
                     float validity=smoothstep(.005,.11,.5-edge)*step(.42,hit.a);
                     float water=clamp((.89-scene.a)/.16,0.,1.);
-                    raw=mix(raw,.034+hit.rgb*.89,validity*water*.78);
+                    raw=mix(raw,.034+hit.rgb*.89,validity*water*.52);
                 }
                 break;
             }
@@ -99,7 +99,7 @@ void main(){
             vec3 p=eye+t*ray;
             vec2 flow=p.xz*vec2(.027,.049);
             float pockets=noise(flow)+.35*noise(flow*2.91+.07*p.y);
-            float level=-.1+pockets*5.3+3.2*sin(p.x*.097+p.z*.063);
+            float level=-.55+pockets*5.6+2.87*sin(p.x*.097+p.z*.063);
             float top=1.-smoothstep(level-2.8,level+2.4,p.y);
             float bottom=smoothstep(-6.,-1.,p.y);
             float fade=smoothstep(37.,58.,-p.z)*(1.-smoothstep(86.,110.,-p.z));
@@ -109,6 +109,20 @@ void main(){
         horizon+=vec3(.06,.055,.038)*smoothstep(.9,4.,bank);
     }
     float fog=depth>=1. ? 0. : 1.-exp(-mist);
+    // At a supersampled cutout edge, the resolved colour spans both the
+    // branch and the landscape. Blend fog towards the neighbouring depth.
+    if(distanceM>7. && pixelSize.x*screenSize.x<.95){
+        float sum=0.;
+        for(int j=0;j<4;j++){
+            vec2 p=uv+pixelSize*vec2(j%2==0 ? -.61 : .61,j<2 ? -.61 : .61);
+            float d=textureLod(depthMap,p,0.).r;
+            vec4 h=unproject*vec4(p*2.-1.,d*2.-1.,1.);
+            float range=length(h.xyz/h.w-eye);
+            sum+=d>=1. ? 0. : 1.-exp(-.0049*range);
+        }
+        float transition=smoothstep(.08,.28,abs(fog-sum*.25));
+        fog=mix(fog,sum*.25,.34*transition);
+    }
     // Local contact term from depth differences around the receiver.
     float occlusion=0.;
     vec3 face=cross(dFdx(pos),dFdy(pos));
