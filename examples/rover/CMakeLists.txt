@@ -31,6 +31,7 @@ add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c paus
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 
+# The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
     # Emscripten packages the asset directory at link time. Track membership as well as bytes.
     file(GLOB_RECURSE rover_files CONFIGURE_DEPENDS "${rover_asset_dir}/*")
@@ -75,8 +76,8 @@ else()
     nn3d_stage_assets(rover rover_assets)
 endif()
 
+# Window tests require a display. The audio check uses SDL's dummy driver.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
-    # Window tests require a display. The audio check uses SDL's dummy driver.
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test
