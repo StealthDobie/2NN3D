@@ -12,6 +12,24 @@ For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 
 [write-legible-c skill]: https://github.com/7etsuo/write-legible-c/blob/main/plugins/write-legible-c/skills/write-legible-c/SKILL.md
 
+## Checking C sources
+
+From the repository root, use Python 3.11 or newer in a virtual environment.
+
+```sh
+python3 -m venv build/checks
+build/checks/bin/python -m pip install -r tools/requirements.txt
+build/checks/bin/python -B tools/test_check_c.py
+build/checks/bin/python tools/check_c.py
+```
+
+CI checks project C files and headers, including tests and examples. It flags tabs, lines over
+100 columns, functions over 40 lines including the signature and braces, and more than four
+parameters. Each static function needs a prototype before the first definition with a contract
+comment directly above it. The checker reads conditional branches before preprocessing and
+checks include ownership and example names against the [engine boundaries](AGENTS.md#boundaries).
+The compiler checks types. Reviewers still check contract accuracy, ownership and decomposition.
+
 ## How games are made
 
 nn3d has no editor, and it isn't heading towards one. A game is C code plus text data. Worlds,
