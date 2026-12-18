@@ -125,6 +125,12 @@ target, smooth its vertical motion or widen the field of view at speed. Call
 shake and lens changes while keeping the springs. A zeroed motion configuration
 keeps the original rigid boom.
 
+For a horizontal orbit, set `camera_cfg_t.chase.yaw_per_px` and pass horizontal
+look pixels to `camera_add_yaw` before `camera_step_chase`. Positive input turns
+the view right without turning the target. Set `recentre_rad_s` for a gradual
+return behind a moving target at or above `recentre_min_mps`. A zero rate holds
+the chosen angle.
+
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
 ## Moving sounds
