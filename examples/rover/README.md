@@ -206,6 +206,15 @@ Press **Escape** to cancel a key change, return to the previous page or resume p
 
 These changes last until the game exits.
 
+## Planar reflection
+
+Run `rover --planar` to drive over a reflective panel on the starting lane.
+Look for the rover, sky and push crate in the panel. The panel has no collision body.
+The Quality preset reprojects rotations up to 0.35 pixels. Use `--planar=performance`
+for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
+Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
+All three use a full-size target. Leave the option out for the ordinary course.
+
 ## Adaptive graphics
 
 Use `--quality=auto120` or `--quality=auto60` for automatic limits during play.
