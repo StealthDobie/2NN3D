@@ -21,6 +21,14 @@ static const char COURSE_RAIL[] =
     "v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n"
     "f 4 3 2 1\nf 5 6 7 8\nf 1 5 8 4\nf 2 3 7 6\nf 1 2 6 5\nf 4 8 7 3\n";
 
+typedef struct {
+    mesh_t mesh;
+    texture_t texture;
+    vec3_t position;
+    vec3_t scale;
+    scene_material_t material;
+} course_mesh_t;
+
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
@@ -31,8 +39,7 @@ static bool course_upload(mesh_t *mesh, const char *obj, size_t bytes);
 static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, vec3_t center);
 
 /* Create one visible root node with the supplied local transform and material. */
-static bool course_add_mesh(scene_t *scene, size_t *node, mesh_t mesh, texture_t texture,
-                            vec3_t position, vec3_t scale, scene_material_t material);
+static bool course_add_mesh(scene_t *scene, size_t *node, const course_mesh_t *part);
 
 bool spaceship_course_init(spaceship_course_t *course)
 {
@@ -54,20 +61,24 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
     static const float band_glow = 0.35f;
     assert(course && scene);
     course->wind = (windsock_t){0};
-    scene_material_t hull = scene_material_default();
-    hull.tint = vec_make(0.02f, 0.42f, 0.72f);
-    hull.emissive = vec_make(0.01f, 0.12f, 0.26f);
-    hull.emissive_strength = 1;
-    if (!course_add_mesh(scene, &course->ship, course->hull, course->white,
-                         vec_make(0, 0, 0), unit_scale, hull))
+    course_mesh_t hull = {
+        .mesh = course->hull, .texture = course->white,
+        .scale = unit_scale, .material = scene_material_default()
+    };
+    hull.material.tint = vec_make(0.02f, 0.42f, 0.72f);
+    hull.material.emissive = vec_make(0.01f, 0.12f, 0.26f);
+    hull.material.emissive_strength = 1;
+    if (!course_add_mesh(scene, &course->ship, &hull))
         return false;
-    scene_material_t band = scene_material_default();
-    band.emissive_strength = 1;
+    course_mesh_t band = {
+        .mesh = course->rail, .texture = course->white,
+        .scale = unit_scale, .material = scene_material_default()
+    };
+    band.material.emissive_strength = 1;
     for (size_t i = 0; i < WINDSOCK_BANDS; ++i) {
-        band.tint = i == 1 ? unit_scale : band_orange;
-        band.emissive = vec_scale(band.tint, band_glow);
-        if (!course_add_mesh(scene, &course->bands[i], course->rail, course->white,
-                             vec_make(0, 0, 0), unit_scale, band) ||
+        band.material.tint = i == 1 ? unit_scale : band_orange;
+        band.material.emissive = vec_scale(band.material.tint, band_glow);
+        if (!course_add_mesh(scene, &course->bands[i], &band) ||
             scene_set_parent(scene, course->bands[i], course->ship) != SCENE_OK)
             return false;
     }
@@ -140,27 +151,28 @@ static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, ve
     material.emissive_strength = 1;
     float apothem_m = SPACESHIP_GATE_RADIUS_M * cosf(side_rad / 2);
     float half_side_m = SPACESHIP_GATE_RADIUS_M * sinf(side_rad / 2);
-    vec3_t scale = vec_make(half_side_m, rail_width_m, rail_width_m);
+    course_mesh_t rail = {
+        .mesh = course->rail, .texture = course->white,
+        .scale = vec_make(half_side_m, rail_width_m, rail_width_m), .material = material
+    };
     for (size_t side = 0; side < COURSE_GATE_SIDES; ++side) {
         size_t node = NN_NONE;
         float angle = (float)side * side_rad;
         vec3_t offset = vec_make(apothem_m * cosf(angle), apothem_m * sinf(angle), 0);
-        vec3_t position = vec_add(center, offset);
-        if (!course_add_mesh(scene, &node, course->rail, course->white, position, scale,
-                             material) ||
+        rail.position = vec_add(center, offset);
+        if (!course_add_mesh(scene, &node, &rail) ||
             scene_set_euler(scene, node, vec_make(0, 0, angle + tangent_rad)) != SCENE_OK)
             return false;
     }
     return true;
 }
 
-static bool course_add_mesh(scene_t *scene, size_t *node, mesh_t mesh, texture_t texture,
-                            vec3_t position, vec3_t scale, scene_material_t material)
+static bool course_add_mesh(scene_t *scene, size_t *node, const course_mesh_t *part)
 {
-    assert(scene && node);
+    assert(scene && node && part);
     return scene_add(scene, node, NN_NONE) == SCENE_OK &&
-           scene_set_drawable(scene, *node, mesh, texture) == SCENE_OK &&
-           scene_set_position(scene, *node, position) == SCENE_OK &&
-           scene_set_scale(scene, *node, scale) == SCENE_OK &&
-           scene_set_material(scene, *node, material) == SCENE_OK;
+           scene_set_drawable(scene, *node, part->mesh, part->texture) == SCENE_OK &&
+           scene_set_position(scene, *node, part->position) == SCENE_OK &&
+           scene_set_scale(scene, *node, part->scale) == SCENE_OK &&
+           scene_set_material(scene, *node, part->material) == SCENE_OK;
 }

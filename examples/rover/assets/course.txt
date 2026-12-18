@@ -1,0 +1,48 @@
+player 0 16 0 0 0 1
+rock -16 -10 1.4 0 0 1 0 1
+rock 16 -6 1.1 0 0 0 0 1
+rock -18 28 1.6 0 0 0 0 1
+rock 20 18 0.9 0 0 0 0 1
+push-crate 0 10 1 1 0 0 0 1
+crate -7 6 1 0 0 0 0 1
+crate 7 6 1 0 0 0 0 1
+step -3 16 2.4 0.2
+
+axis forward keys w s
+axis forward keys up down
+axis strafe keys d a
+axis strafe keys right left
+axis rise keys space lctrl
+axis jump keys space none
+axis look-x mouse-x
+axis look-y mouse-y
+axis forward pad-forward
+axis strafe pad-left-x
+axis look-x pad-right-x
+axis look-y pad-right-y
+axis jump keys pad-south none
+edge jump space
+edge jump pad-south
+edge rumble pad-west
+edge rumble 9
+edge stop-rumble pad-east
+edge stop-rumble 0
+edge sample enter
+edge toggle c
+edge reset r
+edge grass g
+edge queue y
+edge debug f1
+edge gust f2
+edge shadows f3
+edge impacts f4
+edge cascades f5
+edge cascades v
+edge output f7
+edge bloom f8
+edge filter f9
+edge material m
+edge lights l
+edge daylight h
+edge pennant b
+edge quit escape

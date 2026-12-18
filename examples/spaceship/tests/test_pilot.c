@@ -38,8 +38,9 @@ int main(void)
 static void run_frames(spaceship_pilot_t *pilot, input_t *input, const vec3_t *gates,
                        size_t frames)
 {
+    spaceship_controls_t controls = {.input = input};
     for (size_t frame = 0; frame < frames; ++frame) {
-        spaceship_pilot_step(pilot, input, gates, TICK_S, (spaceship_axes_t){0});
+        spaceship_pilot_step(pilot, controls, gates, TICK_S);
         input_end_frame(input);
     }
 }
@@ -79,7 +80,8 @@ static bool check_brake_transition(void)
     spaceship_pilot_reset(&pilot);
     pilot.speed_mps = 0.9f;
     input_feed_key(&input, INPUT_KEY_S, true);
-    spaceship_pilot_step(&pilot, &input, STRAIGHT_GATES, 0.1f, (spaceship_axes_t){0});
+    spaceship_controls_t controls = {.input = &input};
+    spaceship_pilot_step(&pilot, controls, STRAIGHT_GATES, 0.1f);
     return pilot.speed_mps > -4 && pilot.speed_mps < -3;
 }
 

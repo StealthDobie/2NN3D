@@ -325,7 +325,8 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
         .thrust = -input_axis(input, FLIGHT_PAD_THRUST),
         .brake = input_axis(input, FLIGHT_PAD_BRAKE) > FLIGHT_TRIGGER_PRESS
     };
-    spaceship_pilot_step(&game->pilot, input, game->course.route.gates, elapsed, axes);
+    spaceship_controls_t controls = {.input = input, .axes = axes};
+    spaceship_pilot_step(&game->pilot, controls, game->course.route.gates, elapsed);
     if (input->pressed[INPUT_KEY_F3])
         game->filtered = !game->filtered;
     if (input->pressed[INPUT_KEY_R] || input->pressed[INPUT_PAD_EAST])

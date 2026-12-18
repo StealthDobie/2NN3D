@@ -9,13 +9,14 @@ fixtures below are original [nn3d assets](https://github.com/StealthDobie/2NN3D/
 by the nn3d contributors under the [MIT licence](../../../LICENSE). The post and panel
 form a hierarchy with two nodes, two meshes, seven triangle primitives and four materials.
 
-Re-export with Blender 5.3.1 from the repository root.
+Re-export with Blender 5.3.1 from the repository root, then copy the result into the game.
 
 ```sh
 blender -b tests/assets/gltf/marker.blend --python-exit-code 1 --python tests/assets/gltf/export_marker.py
+python3 examples/rover/tools/gen_assets.py
 ```
 
-[make_fixtures.py](make_fixtures.py) generates three scenes.
+[make_fixtures.py](make_fixtures.py) generates the small geometry and material fixtures.
 
 - [pair.gltf](pair.gltf) loads `pair.bin` and [four texels.png](four%20texels.png) by relative
   path. Its mirrored UVs produce a right-handed tangent frame on the first primitive. The
@@ -23,6 +24,9 @@ blender -b tests/assets/gltf/marker.blend --python-exit-code 1 --python tests/as
 - [triangle.gltf](../../fuzz/corpus/gltf/triangle.gltf) embeds its data in URIs. Both
   triangle fixtures use one PNG as base colour, emission, normal and packed material
   data to exercise the two texture encodings.
+- [occlusion-no-index.gltf](occlusion-no-index.gltf) omits the occlusion texture index
+  and keeps the metallic-roughness map. [occlusion-no-maps.gltf](occlusion-no-maps.gltf)
+  omits both texture references. Both exercise the importer's handling of incomplete views.
 - [block.glb](block.glb) packages the [GPU occluder](../../gpu/assets/block.obj) and the
   same four texels in one file.
 

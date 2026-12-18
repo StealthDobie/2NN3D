@@ -14,7 +14,7 @@ enum {
     STEP_HZ = 60
 };
 
-static const float STEP_S = 1.0f / STEP_HZ;
+static const float STEP_S = 1.0f / (float)STEP_HZ;
 static const float EPSILON_M = 0.0001f;
 static const vec3_t DRIFT_M = {.x = 0.36f};
 
@@ -106,7 +106,8 @@ static bool flight_advance(flight_rewind_t *run, spaceship_axes_t axes, bool rep
 {
     assert(run && run->gates);
     vec3_t start = run->pilot.position;
-    spaceship_pilot_step(&run->pilot, &run->input, run->gates, STEP_S, axes);
+    spaceship_controls_t controls = {.input = &run->input, .axes = axes};
+    spaceship_pilot_step(&run->pilot, controls, run->gates, STEP_S);
     vec3_t velocity = vec_scale(vec_sub(run->pilot.position, start), STEP_HZ);
     if (scene_snapshot(&run->scene) != SCENE_OK ||
         physics_set_velocity(&run->world, run->control.body.slot, velocity) != PHYSICS_OK)

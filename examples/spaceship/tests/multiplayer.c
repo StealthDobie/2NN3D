@@ -180,8 +180,11 @@ static uint64_t flight_cookie(void *context, net_peer_t peer, uint64_t nonce, ui
 
 static void flight_move(void *state, const prediction_command_t *command, const void *context)
 {
-    spaceship_axes_t axes = {.thrust = (float)command->forward / (float)PREDICTION_AXIS_MAX};
-    spaceship_pilot_step(state, &(input_t){0}, context, FLIGHT_STEP_S, axes);
+    spaceship_controls_t controls = {
+        .input = &(input_t){0},
+        .axes = {.thrust = (float)command->forward / (float)PREDICTION_AXIS_MAX}
+    };
+    spaceship_pilot_step(state, controls, context, FLIGHT_STEP_S);
 }
 
 static double flight_error(const uint8_t *saved, const void *authority, const void *context)
@@ -310,7 +313,8 @@ static bool flight_receive(flight_seat_t *seat, const net_event_t *event)
         return false;
     uint32_t tick = 0;
     const uint8_t *rows = snapshot_latest(&seat->history, &tick);
-    double rtt = (double)seat->link.rtt_ms * SPACESHIP_PILOT_HZ / PACKET_BUDGET_MS;
+    double rtt = (double)seat->link.rtt_ms * (double)SPACESHIP_PILOT_HZ /
+                 (double)PACKET_BUDGET_MS;
     if (!rows || replica_observe(&seat->clock, tick, rtt) != REPLICA_OK)
         return false;
     for (size_t i = 0; i < FLIGHT_SEATS; i++)
@@ -328,7 +332,7 @@ static bool flight_record(flight_seat_t *seat, const uint8_t *row)
     snapshot_view_t record = {.bytes = row, .size = seat->history.layout.stride};
     if (replica_read(&FLIGHT_SCHEMA, output, record) != REPLICA_OK ||
         op != REPLICA_UPDATE || !id || id > FLIGHT_SEATS ||
-        sample.gate < 0 || sample.gate > SPACESHIP_GATE_COUNT)
+        sample.gate < 0 || sample.gate > (float)SPACESHIP_GATE_COUNT)
         return false;
     size_t gate = (size_t)lroundf(sample.gate);
     if (id == seat->index + 1) {
@@ -354,7 +358,7 @@ static bool flight_input(flight_t *flight, flight_seat_t *seat)
     if (seat->index == flight->active)
         thrust = flight->input.held[INPUT_KEY_W] ? 1 : 0;
     prediction_command_t command = {.tick = (uint16_t)flight->tick};
-    command.forward = (int32_t)lroundf(thrust * PREDICTION_AXIS_MAX);
+    command.forward = (int32_t)lroundf(thrust * (float)PREDICTION_AXIS_MAX);
     /* Force a real correction and replay regardless of which datagrams were lost. */
     if (flight->tick == FLIGHT_DRIFT_TICK)
         seat->local.position.x += FLIGHT_DRIFT_M;
@@ -383,12 +387,13 @@ static bool flight_view(const flight_t *flight, spaceship_pilot_t *local,
     remote->speed_mps = -pose.velocity.z;
     remote->gate = seat->remote_gate;
     remote->elapsed_s = (float)(estimate - FLIGHT_PLAYBACK.delay_ticks) * FLIGHT_STEP_S;
-    spaceship_pilot_step(remote, &(input_t){0}, flight->gates, 0, (spaceship_axes_t){0});
+    spaceship_controls_t controls = {.input = &(input_t){0}};
+    spaceship_pilot_step(remote, controls, flight->gates, 0);
     /* Prediction runs ahead of authority. The wingman trails its authority by
      * a bounded interval even after the two seats swap presentation roles. */
     float lead = seat->authority.position.z - local->position.z;
     float lag = remote->position.z - flight->seats[1 - flight->active].authority.position.z;
-    float limit_s = FLIGHT_MAX_LAG_TICKS * FLIGHT_STEP_S;
+    float limit_s = (float)FLIGHT_MAX_LAG_TICKS * FLIGHT_STEP_S;
     return lead > 0 && lead < limit_s * local->speed_mps &&
            lag > 0 && lag < limit_s * remote->speed_mps &&
            fabsf(local->position.x - FLIGHT_LANE_M[flight->active]) < FLIGHT_THRESHOLD_M &&

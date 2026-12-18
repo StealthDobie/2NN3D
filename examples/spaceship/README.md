@@ -1,8 +1,7 @@
 # Spaceship
 
-[Play the full 2NN3D Spaceship Demo](https://nn3d-spaceship-test.splitdawig.chatgpt.site)
-in a browser. The local example uses the same flight controls and six gate centers, with
-procedural geometry sized for a small, repeatable engine check.
+Fly the six-gate course on desktop or in a browser. Hold W to cross the first gate,
+then steer right and climb toward the second. Press R for a fresh start.
 
 ## Run from this checkout
 
@@ -53,5 +52,5 @@ cmake --build build
 ctest --test-dir build --output-on-failure -R '^spaceship_'
 ```
 
-The [test guide](../../tests/README.md#spaceship-application-checks) describes each check
-and a separate signed-out test of the hosted demo.
+The [test guide](../../tests/README.md#spaceship-application-checks) covers these checks
+and the browser test of the local WebAssembly build.

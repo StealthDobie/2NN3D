@@ -34,12 +34,17 @@ typedef struct {
     bool brake;
 } spaceship_axes_t;
 
+/* Borrow the buttons and mouse for one step alongside the normalized controller axes. */
+typedef struct {
+    const input_t *input;
+    spaceship_axes_t axes;
+} spaceship_controls_t;
+
 /* Restore the original flight demo's launch pose and clear course progress. */
 void spaceship_pilot_reset(spaceship_pilot_t *pilot);
 
 /* Advance one frame. Axes are normalized; gates are XY discs in course order. */
-void spaceship_pilot_step(spaceship_pilot_t *pilot, const input_t *input,
-                          const vec3_t gates[SPACESHIP_GATE_COUNT], float elapsed_s,
-                          spaceship_axes_t axes);
+void spaceship_pilot_step(spaceship_pilot_t *pilot, spaceship_controls_t controls,
+                          const vec3_t gates[SPACESHIP_GATE_COUNT], float elapsed_s);
 
 #endif

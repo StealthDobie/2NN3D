@@ -5,8 +5,11 @@
 [route.txt](route.txt) lists six gate centers in meters for the local example. Use one
 `gate x y z` record per line, in decreasing Z order from the launch at Z = 0. Blank lines
 and `#` comments are allowed. Each line may contain up to 191 bytes before its newline.
-The renderer and the pilot read the same route. The coordinates come from the
-[Spaceship example](../README.md) and are covered by the [project licence](../../../LICENSE).
+The renderer and the pilot read the same route.
+
+The six gate positions and the inline hull and rail meshes in [course.c](../course.c)
+come from [splitdaai's original Spaceship example](https://github.com/splitdaai/2NN3D/blob/46819b86c1324f5e4cf8b1601e62fb745bc74967/examples/spaceship/course.c#L8-L24).
+They use the [project MIT licence](../../../LICENSE).
 
 ## Camera cue
 

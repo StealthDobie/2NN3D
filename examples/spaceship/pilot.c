@@ -75,10 +75,10 @@ void spaceship_pilot_reset(spaceship_pilot_t *pilot)
     pilot_chase(pilot);
 }
 
-void spaceship_pilot_step(spaceship_pilot_t *pilot, const input_t *input,
-                          const vec3_t gates[SPACESHIP_GATE_COUNT], float elapsed_s,
-                          spaceship_axes_t axes)
+void spaceship_pilot_step(spaceship_pilot_t *pilot, spaceship_controls_t controls,
+                          const vec3_t gates[SPACESHIP_GATE_COUNT], float elapsed_s)
 {
+    const input_t *input = controls.input;
     assert(pilot && input && gates && isfinite(elapsed_s));
     if (input->pressed[INPUT_KEY_R] || input->pressed[INPUT_PAD_EAST]) {
         spaceship_pilot_reset(pilot);
@@ -87,7 +87,7 @@ void spaceship_pilot_step(spaceship_pilot_t *pilot, const input_t *input,
     if (input->pressed[INPUT_KEY_C] || input->pressed[INPUT_PAD_WEST])
         pilot->wide = !pilot->wide;
     float dt = vec_clampf(elapsed_s, 0, PILOT_MAX_FRAME_S);
-    pilot_command_t command = pilot_command(pilot, input, axes, dt);
+    pilot_command_t command = pilot_command(pilot, input, controls.axes, dt);
     size_t steps = (size_t)ceilf(dt * (float)SPACESHIP_PILOT_HZ);
     if (steps == 0)
         steps = 1;
