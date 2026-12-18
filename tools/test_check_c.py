@@ -39,6 +39,76 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("contract", errors("int a; // trailing\n" + prototype)[0][1])
         self.assertIn("before the first", errors("void f(void) {}\n" + documented)[0][1])
 
+    def test_platform_stubs_before_native_prototypes(self):
+        source = """\
+#ifdef __EMSCRIPTEN__
+void run(void) {}
+#else
+/* Read the next input. */
+static int read_input(void);
+static int read_input(void) { return 0; }
+void run(void) { read_input(); }
+#endif
+"""
+        self.assertEqual(errors(source), [])
+
+    def test_nested_alternatives(self):
+        source = """\
+#ifndef DISABLED
+#if FIRST
+void run(void) {}
+#elif SECOND
+/* Read the fallback input. */
+static int read_input(void);
+static int read_input(void) { return 0; }
+#elif THIRD
+void run(void) {}
+#else
+/* Read the default input. */
+static int read_input(void);
+static int read_input(void) { return 1; }
+#endif
+#else
+/* Report that input is disabled. */
+static int read_input(void);
+static int read_input(void) { return 0; }
+#endif
+"""
+        self.assertEqual(errors(source), [])
+
+    def test_late_prototypes_on_compatible_paths(self):
+        definition = "void run(void) {}\n"
+        prototype = "/* Read the input. */\nstatic int read_input(void);\n"
+        for before, between, after in (
+            ("#if A\n", "", "#endif\n"),
+            ("", "#if A\n", "#endif\n"),
+            ("#if A\n", "#endif\n", ""),
+            ("#if A\n", "#endif\n#if B\n", "#endif\n"),
+            ("#if A\n", "#if B\n", "#endif\n#endif\n"),
+            ("#if A\n#elif B\n", "", "#else\n#endif\n"),
+            ("#if A\n#if B\n", "#endif\n", "#else\n#endif\n"),
+        ):
+            with self.subTest(before=before, between=between, after=after):
+                prefix = before + definition + between
+                message = "move the read_input prototype before the first definition"
+                self.assertEqual(errors(prefix + prototype + after),
+                                 [(prefix.count("\n") + 2, message)])
+
+    def test_prototypes_cannot_cross_alternatives(self):
+        prototype = "/* Read the input. */\nstatic int read_input(void);\n"
+        definition = "static int read_input(void) { return 0; }\n"
+        split = "#if A\n" + prototype + "#else\n" + definition + "#endif\n"
+        self.assertEqual(errors(split), [(5, "missing static prototype for read_input")])
+        shared = prototype + "#if A\n" + definition + "#else\n" + definition + "#endif\n"
+        self.assertEqual(errors(shared), [])
+
+    def test_other_rules_still_apply_in_alternatives(self):
+        source = "#if A\nvoid run(void) {}\n#else\nstatic int f(int,int,int,int,int);\n#endif\n"
+        self.assertEqual(errors(source), [
+            (4, "add a contract comment above the f prototype"),
+            (4, "f has 5 parameters (maximum 4)"),
+        ])
+
     def test_header_owners(self):
         for header, owner in (
             ("SDL3/SDL.h", "src/platform/app.c"),
