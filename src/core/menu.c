@@ -15,11 +15,17 @@ enum {
 
 static const float MENU_HALF = 0.5f;
 
-static const input_key_t MENU_DIRECTIONS[] = {
-    [MENU_UP] = INPUT_KEY_UP,
-    [MENU_DOWN] = INPUT_KEY_DOWN,
-    [MENU_LEFT] = INPUT_KEY_LEFT,
-    [MENU_RIGHT] = INPUT_KEY_RIGHT
+/* Both sources feed a single repeat timer for each direction. */
+typedef struct {
+    input_key_t key;
+    input_key_t pad;
+} menu_keys_t;
+
+static const menu_keys_t MENU_DIRECTIONS[] = {
+    [MENU_UP] = {.key = INPUT_KEY_UP, .pad = INPUT_PAD_UP},
+    [MENU_DOWN] = {.key = INPUT_KEY_DOWN, .pad = INPUT_PAD_DOWN},
+    [MENU_LEFT] = {.key = INPUT_KEY_LEFT, .pad = INPUT_PAD_LEFT},
+    [MENU_RIGHT] = {.key = INPUT_KEY_RIGHT, .pad = INPUT_PAD_RIGHT}
 };
 
 /* The scratch buffer outlives the label returned for numeric values. */
@@ -37,6 +43,18 @@ typedef struct {
 
 /* Validate borrowed immutable labels plus distinct mutable binding slots. */
 static bool menu_is_configured(menu_cfg_t cfg);
+
+/* Accept a named code from a game's nonempty list of eligible inputs. */
+static bool menu_allows(const menu_binding_rule_t *rule, input_key_t key);
+
+/* Restricted rows need a map with all its borrowed arrays available. */
+static bool menu_has_binding_storage(menu_cfg_t cfg);
+
+/* Reserve both sides of every axis and every edge outside the editable fields. */
+static bool menu_is_reserved(menu_cfg_t cfg, input_key_t key);
+
+/* Match the actual mutable edge slot, including when an action has other edges. */
+static bool menu_has_field(menu_cfg_t cfg, const input_key_t *field);
 
 /* Choose the first enabled item. Invalid borrowed pages leave level untouched. */
 static menu_status_t menu_select_page(menu_level_t *level, const menu_page_t *page, menu_cfg_t cfg);
@@ -104,6 +122,37 @@ static menu_status_t menu_resolve_value(const menu_t *menu, menu_value_t *out,
 static menu_status_t menu_append_row(hud_batch_t *batch, menu_layout_t layout,
                                      menu_column_t column);
 
+menu_status_t menu_add_binding(menu_binding_rows_t *rows, input_edge_bind_t *edges,
+                               size_t edge_count, const menu_binding_rule_t *rule)
+{
+    if (!rows || !rows->items || !rows->bindings || !rows->rules ||
+        rows->count > rows->capacity || (edge_count && !edges) ||
+        !rule || rule->action >= INPUT_MAX_ACTIONS || !rule->keys || !rule->key_count)
+        return MENU_ERR_ARG;
+    for (size_t i = 0; i < edge_count; ++i) {
+        input_edge_bind_t *edge = &edges[i];
+        if (edge->action != rule->action || !menu_allows(rule, edge->key))
+            continue;
+        size_t slot = rows->count;
+        for (size_t j = 0; j < slot; ++j) {
+            if (!rows->bindings[j])
+                return MENU_ERR_ARG;
+            if (*rows->bindings[j] == edge->key)
+                return MENU_OK;
+        }
+        if (slot == rows->capacity)
+            return MENU_ERR_LIMIT;
+        rows->bindings[slot] = &edge->key;
+        rows->rules[slot] = rule;
+        rows->items[slot] = (menu_item_t){
+            .kind = MENU_BINDING, .label = rule->label, .binding = slot
+        };
+        ++rows->count;
+        break;
+    }
+    return MENU_OK;
+}
+
 menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root)
 {
     if (menu == NULL || !menu_is_configured(cfg))
@@ -123,8 +172,8 @@ menu_frame_t menu_read_input(const input_t *in)
     if (in == NULL)
         return (menu_frame_t){0};
     menu_frame_t frame = {
-        .accept = in->pressed[INPUT_KEY_ENTER],
-        .back = in->pressed[INPUT_KEY_ESCAPE],
+        .accept = in->pressed[INPUT_KEY_ENTER] || in->pressed[INPUT_PAD_SOUTH],
+        .back = in->pressed[INPUT_KEY_ESCAPE] || in->pressed[INPUT_PAD_EAST],
         .key = menu_capture_key(in),
         .moved = in->delta_x != 0 || in->delta_y != 0,
         .clicked = in->mouse_pressed[0],
@@ -179,26 +228,79 @@ menu_status_t menu_draw(const menu_t *menu, menu_layers_t *layers, menu_layout_t
     return MENU_OK;
 }
 
+static bool menu_has_binding_storage(menu_cfg_t cfg)
+{
+    if (cfg.binding_count > INPUT_DIGITAL_COUNT || (cfg.binding_count && !cfg.bindings))
+        return false;
+    return !cfg.rules || (cfg.map && (!cfg.map->edge_count || cfg.map->edges) &&
+                          (!cfg.map->axis_count || cfg.map->axes));
+}
+
 static bool menu_is_configured(menu_cfg_t cfg)
 {
-    if (!cfg.strings || cfg.binding_count > INPUT_KEY_COUNT ||
-        (cfg.binding_count && !cfg.bindings) ||
+    if (!cfg.strings || !menu_has_binding_storage(cfg) ||
         !isfinite(cfg.delay_s) || cfg.delay_s <= 0 || !isfinite(cfg.repeat_s) || cfg.repeat_s <= 0)
         return false;
     for (size_t i = 0; i < cfg.string_count; ++i) {
         if (!cfg.strings[i] || strlen(cfg.strings[i]) > HUD_MAX_CHARS)
             return false;
     }
-    bool assigned[INPUT_KEY_COUNT] = {false};
+    bool assigned[INPUT_DIGITAL_COUNT] = {false};
     for (size_t i = 0; i < cfg.binding_count; ++i) {
         if (!cfg.bindings[i])
             return false;
         input_key_t key = *cfg.bindings[i];
-        if (!hud_key_name(key) || assigned[key])
+        if (!hud_key_name(key) || assigned[key] || (cfg.rules && !menu_allows(cfg.rules[i], key)))
             return false;
         assigned[key] = true;
     }
     return true;
+}
+
+static bool menu_allows(const menu_binding_rule_t *rule, input_key_t key)
+{
+    if (!rule || !rule->keys || !hud_key_name(key))
+        return false;
+    for (size_t i = 0; i < rule->key_count; ++i) {
+        if (rule->keys[i] == key)
+            return true;
+    }
+    return false;
+}
+
+bool menu_can_bind(menu_cfg_t cfg, size_t binding, input_key_t key)
+{
+    if (!menu_has_binding_storage(cfg) || binding >= cfg.binding_count || !cfg.bindings[binding])
+        return false;
+    if (!cfg.rules)
+        return hud_key_name(key) != NULL;
+    return menu_allows(cfg.rules[binding], key) && !menu_is_reserved(cfg, key);
+}
+
+static bool menu_is_reserved(menu_cfg_t cfg, input_key_t key)
+{
+    assert(cfg.map != NULL);
+    for (size_t i = 0; i < cfg.map->axis_count; ++i) {
+        const input_axis_bind_t *axis = &cfg.map->axes[i];
+        if (axis->positive == key || axis->negative == key)
+            return true;
+    }
+    for (size_t i = 0; i < cfg.map->edge_count; ++i) {
+        const input_key_t *field = &cfg.map->edges[i].key;
+        if (*field == key && !menu_has_field(cfg, field))
+            return true;
+    }
+    return false;
+}
+
+static bool menu_has_field(menu_cfg_t cfg, const input_key_t *field)
+{
+    assert(field != NULL);
+    for (size_t i = 0; i < cfg.binding_count; ++i) {
+        if (cfg.bindings[i] == field)
+            return true;
+    }
+    return false;
 }
 
 static menu_status_t menu_select_page(menu_level_t *level, const menu_page_t *page, menu_cfg_t cfg)
@@ -246,7 +348,7 @@ static bool menu_is_item(const menu_item_t *item, menu_cfg_t cfg)
 static input_key_t menu_capture_key(const input_t *in)
 {
     assert(in != NULL);
-    for (size_t i = 1; i < INPUT_KEY_COUNT; ++i) {
+    for (size_t i = 1; i < INPUT_DIGITAL_COUNT; ++i) {
         if (in->pressed[i] && hud_key_name((input_key_t)i))
             return (input_key_t)i;
     }
@@ -258,10 +360,11 @@ static void menu_read_direction(menu_frame_t *frame, const input_t *in)
     assert(frame != NULL);
     assert(in != NULL);
     for (size_t i = MENU_UP; i <= MENU_RIGHT; ++i) {
-        input_key_t key = MENU_DIRECTIONS[i];
-        if (in->pressed[key] || in->held[key]) {
+        menu_keys_t keys = MENU_DIRECTIONS[i];
+        bool pressed = in->pressed[keys.key] || in->pressed[keys.pad];
+        if (pressed || in->held[keys.key] || in->held[keys.pad]) {
             frame->direction = (menu_direction_t)i;
-            frame->direction_pressed = in->pressed[key];
+            frame->direction_pressed = pressed;
             return;
         }
     }
@@ -323,20 +426,24 @@ static menu_event_t menu_capture(menu_t *menu, menu_frame_t frame)
         menu->capturing = false;
         return MENU_NONE;
     }
-    if (hud_key_name(frame.key) == NULL)
+    if (!menu_can_bind(menu->cfg, item->binding, frame.key))
         return MENU_NONE;
     input_key_t *target = menu->cfg.bindings[item->binding];
-    menu->capturing = false;
-    if (*target == frame.key)
+    if (*target == frame.key) {
+        menu->capturing = false;
         return MENU_NONE;
+    }
     for (size_t i = 0; i < menu->cfg.binding_count; ++i) {
         input_key_t *other = menu->cfg.bindings[i];
         if (*other == frame.key) {
+            if (!menu_can_bind(menu->cfg, i, *target))
+                return MENU_NONE;
             *other = *target;
             break;
         }
     }
     *target = frame.key;
+    menu->capturing = false;
     return MENU_CHANGED;
 }
 
