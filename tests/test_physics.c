@@ -256,13 +256,13 @@ void test_physics_run(void)
 static void test_physics_bounds(void)
 {
     static const physics_bound_case_t cases[] = {
-        {{0}, {-8, 1, 2}, {-2, 1, 2}, {0, 1, 2}, "slide at minimum X"},
-        {{0}, {3, -1, 0}, {3, -1, 0}, {0, -1, 0}, "stop exactly at maximum X"},
-        {{0}, {1, 0, -8}, {1, 0, -4}, {1, 0, 0}, "slide at minimum Z"},
-        {{0}, {0, 0, 8}, {0, 0, 5}, {0}, "stop at maximum Z"},
-        {{-9, 1, 9}, {0}, {-2, 1, 5}, {0}, "move an outside body inside"},
+        {{0, 0, 0}, {-8, 1, 2}, {-2, 1, 2}, {0, 1, 2}, "slide at minimum X"},
+        {{0, 0, 0}, {3, -1, 0}, {3, -1, 0}, {0, -1, 0}, "stop exactly at maximum X"},
+        {{0, 0, 0}, {1, 0, -8}, {1, 0, -4}, {1, 0, 0}, "slide at minimum Z"},
+        {{0, 0, 0}, {0, 0, 8}, {0, 0, 5}, {0, 0, 0}, "stop at maximum Z"},
+        {{-9, 1, 9}, {0, 0, 0}, {-2, 1, 5}, {0, 0, 0}, "move an outside body inside"},
         {{9, 0, -9}, {-1, 0, 2}, {2, 0, -2}, {-1, 0, 2}, "retain inward motion"},
-        {{0}, {8, 0, -8}, {3, 0, -4}, {0}, "stop at a corner"}
+        {{0, 0, 0}, {8, 0, -8}, {3, 0, -4}, {0, 0, 0}, "stop at a corner"}
     };
     scene_t *scene = &test_physics_report_scene;
     physics_world_t *world = &test_physics_report_world;
