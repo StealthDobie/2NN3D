@@ -111,6 +111,9 @@ static runner_status_t runner_actions(const char *text);
 /* Load the recording and hash the starting scene. Supply the path on asset errors. */
 static runner_status_t runner_start(game_t *game, const char **failed_asset);
 
+/* Require the recorded drawable size for every tick and the final capture. */
+static bool runner_size_matches(void);
+
 /* Measure one step through the swap, then record its counters and hash. */
 static runner_status_t runner_tick(game_t *game);
 
@@ -188,8 +191,12 @@ game_status_t runner_frame(game_t *game)
         status = runner_tick(game);
     if (status == RUNNER_OK && run.index < run.replay.count)
         return GAME_OK;
+    if (status == RUNNER_OK && !runner_size_matches())
+        status = RUNNER_ERR_RESIZE;
     if (status == RUNNER_OK && !run.config.callbacks->draw(game, run.width, run.height))
         status = RUNNER_ERR_DRAW;
+    if (status == RUNNER_OK && !runner_size_matches())
+        status = RUNNER_ERR_RESIZE;
     if (status == RUNNER_OK)
         status = runner_capture();
     if (status == RUNNER_OK)
@@ -204,16 +211,22 @@ game_status_t runner_frame(game_t *game)
     return GAME_ERR;
 }
 
+static bool runner_size_matches(void)
+{
+    assert(run.config.window);
+    int32_t width = 0;
+    int32_t height = 0;
+    window_drawable_size(run.config.window, &width, &height);
+    return width == run.width && height == run.height;
+}
+
 static runner_status_t runner_tick(game_t *game)
 {
     const runner_config_t *cfg = &run.config;
     const runner_callbacks_t *callbacks = cfg->callbacks;
     assert(game && callbacks);
     assert(run.index < run.replay.count);
-    int32_t width = 0;
-    int32_t height = 0;
-    window_drawable_size(cfg->window, &width, &height);
-    if (width != run.width || height != run.height)
+    if (!runner_size_matches())
         return RUNNER_ERR_RESIZE;
     replay_look_t look = {0};
     runner_sample_t *sample = &run.samples[run.index];
@@ -224,7 +237,7 @@ static runner_status_t runner_tick(game_t *game)
         return RUNNER_ERR_MAP;
     if (!callbacks->step(game, run.replay.config.step_s, look))
         return RUNNER_ERR_STEP;
-    if (!callbacks->draw(game, width, height))
+    if (!callbacks->draw(game, run.width, run.height))
         return RUNNER_ERR_DRAW;
     window_swap(cfg->window);
     sample->swap = host_ticks_ns();

@@ -54,7 +54,7 @@ typedef struct {
     size_t setting_count;
     uint32_t simulation_hz; /* Recorded automatically in settings. */
     const runner_callbacks_t *callbacks;
-    /* Optional list of asset paths beside the executable. Leave assets and
+    /* Optional NN3D_REPLAY_INVENTORY file beside the executable. Leave assets and
      * asset_count zero to read its staged paths when playback starts. */
     const char *inventory;
 } runner_config_t;

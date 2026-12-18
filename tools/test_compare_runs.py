@@ -179,6 +179,15 @@ class CompareRunsTests(unittest.TestCase):
         self.candidate["assets"]["other.scene"] = "2222222222222222"
         self.reject("assets.other.scene")
 
+    def test_staged_asset_added_or_removed(self):
+        path = "assets/nested/extra.bin"
+        for run in ("baseline", "candidate"):
+            with self.subTest(run=run):
+                assets = getattr(self, run)["assets"]
+                assets[path] = "3333333333333333"
+                self.reject(f"assets.{path}")
+                del assets[path]
+
     def test_same_wrong_fixture_in_both_records(self):
         self.baseline["replay_sha256"] = self.candidate["replay_sha256"] = "c" * 64
         self.reject("replay_sha256")

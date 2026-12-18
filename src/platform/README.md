@@ -5,6 +5,14 @@ tests and tools can keep their own `main`. `audio.c` queues sounds for the SDL p
 For [native replay comparisons](../../docs/run-comparison.md), `runner.c` validates the command
 line, runs the game's fixed-step callbacks and writes the JSON record.
 
+## Shipped asset packs
+
+Use `host_base_path` and `path_join` to locate an
+[asset pack](../../README.md#loading-an-asset-pack) beside the native executable.
+On the web, preload the pack or fetch it during Emscripten's `preRun` and hold startup
+until it is staged in the virtual filesystem. The game can then open the staged path
+with the same file API as on native builds.
+
 ## User files
 
 Pass stable organisation and application names to [`host_user_path`](../../include/nn3d/host.h).

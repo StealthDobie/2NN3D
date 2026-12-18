@@ -1,6 +1,6 @@
 # Use the application's revision when the engine is built as a subdirectory.
-execute_process(COMMAND git -c "safe.directory=${ROOT}" describe --always --abbrev=40
-    "--exclude=*" --dirty WORKING_DIRECTORY "${ROOT}" OUTPUT_VARIABLE revision
+execute_process(COMMAND git -c "safe.directory=${ROOT}" rev-parse --verify HEAD
+    WORKING_DIRECTORY "${ROOT}" OUTPUT_VARIABLE revision
     OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT revision)
     set(revision "unknown")

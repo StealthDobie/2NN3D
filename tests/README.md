@@ -1,5 +1,12 @@
 # Engine tests
 
+The headless quality tests feed synthetic work and cadence samples to the controller.
+Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
+owns an SDL window and GL context, and only a native swap without vsync uses the period.
+On a display that refuses vsync, compare swap intervals at two requested budgets, then
+pass zero to restore the fallback. With vsync or browser pacing, swap timing cannot
+verify the software limit.
+
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
@@ -184,6 +191,12 @@ OBJ cases. To retain a regression, add the smallest representative OBJ there wit
 or `.reject.obj` suffix. Normal CTest discovers the file and checks the expected parse outcome.
 Add a future loader with `nn3d_add_fuzzer` in `tests/fuzz/CMakeLists.txt` and give it its own
 corpus. The single CI fuzz step runs each registered target for about 30 seconds.
+
+`smoke_nn3d_fuzz_asset_pack` exercises the path-based loader using temporary local files.
+Its [tracked seed](fuzz/corpus/asset_pack/two-entries.pack) contains `first.bin` and
+`second.bin` with the corresponding ASCII payloads `first` and `second`.
+Recreate it with `write_pack` from [the pack writer](../tools/asset_pack.py). The
+loader's index and read checks also run in the ordinary core suite.
 
 ## glTF scene checks
 

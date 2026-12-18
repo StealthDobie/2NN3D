@@ -27,6 +27,9 @@ Rover runs the solo game with a fixed camera and the default graphics quality.
 Its only replay options are `--grayscale`, `--lod=lean` and `--lod=full`.
 The build lists the course, models, sounds, textures, JSON data and packs for
 the runner so a change to a packaged input invalidates a comparison.
+The build records the application commit when Git can resolve it, or
+`unknown` otherwise. Separate digests identify the executable and staged
+assets, so editing an asset does not require relinking the executable.
 
 ## Connect a game
 
@@ -44,10 +47,12 @@ standard output for the JSON record and send game diagnostics to standard error.
 Playback failures report a named runner status on standard error, including
 the affected path for an asset, recording or capture failure.
 
-Rover uses the fixed list from its CMake configuration. Games can also ship a
-newline-separated list of relative paths beside the executable. Set
-`runner_config_t.inventory` to its name and leave `assets` and `asset_count`
-empty. The runner accepts up to 1,024 paths in a 64 KiB list.
+Games using `nn3d_stage_assets` can set the target's `NN3D_REPLAY_INVENTORY`
+property to a filename before staging, as in [Rover](../examples/rover/CMakeLists.txt).
+Ship that file beside the executable. Set `runner_config_t.inventory` to its name
+and leave `assets` and `asset_count` empty. The runner reads up to 1,024 staged paths
+in a 64 KiB list. Adding or removing files updates the list without relinking.
+Games with a fixed list can instead pass `assets` and `asset_count` directly.
 
 The fixture must match the configured step rate and action count. The native
 runner accepts up to 1,048,576 ticks. Each frame duration runs from input
