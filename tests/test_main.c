@@ -12,6 +12,9 @@ static int test_failed = 0;
 /* Exercise the renderer's headless calculations using the shared failure count. */
 static void test_rendering(void);
 
+/* Exercise movement and rollback against the same simulated body. */
+static void test_controllers(const char *dir);
+
 bool test_check(bool ok, const char *name)
 {
     if (!ok) {
@@ -89,8 +92,7 @@ int main(int argc, char **argv)
     test_animation_run();
     test_rig_run();
     test_camera_run();
-    test_control_run(dir);
-    test_control_replay_run();
+    test_controllers(dir);
     test_particle_run();
     test_physics_run();
     test_terrain_run(dir);
@@ -112,4 +114,11 @@ static void test_rendering(void)
     test_color_run();
     test_daylight_run();
     test_light_run();
+}
+
+static void test_controllers(const char *dir)
+{
+    test_control_run(dir);
+    test_vehicle_run();
+    test_control_replay_run();
 }
