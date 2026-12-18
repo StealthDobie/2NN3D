@@ -257,6 +257,8 @@ A course needs one player, at least one prop, one axis and one edge. Quaternions
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
+The default solo pause controls are `edge pause tab` and `edge pause pad-start`.
+Changing these leaves Tab available for switching seats in multiplayer.
 For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
 The right stick uses `pad-right-x` and `pad-right-y`. Triggers use `pad-left-trigger`
 and `pad-right-trigger`. Buttons use names such as `pad-south` or `pad-left-shoulder`

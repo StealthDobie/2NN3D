@@ -60,6 +60,7 @@ typedef struct {
     menu_page_t marker;
     menu_item_t options[ROVER_MARKER_ROWS];
     input_key_t *bindings[ROVER_PAUSE_BINDINGS];
+    const menu_binding_rule_t *rules[ROVER_PAUSE_BINDINGS];
     vec3_t vertices[ROVER_PAUSE_ROWS * ROVER_PAUSE_VERTICES];
     float pointer_x;
     float pointer_y;

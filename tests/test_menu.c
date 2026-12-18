@@ -40,6 +40,15 @@ static void test_menu_pad_directions(void);
 /* Duplicate or unrecognised bindings must fail before the first capture. */
 static void test_menu_bindings(void);
 
+/* Build keyboard and pad rows from the same action map, including missing and repeated rows. */
+static void test_menu_binding_rows(void);
+
+/* Start a restricted menu with the live edge fields and movement axis. */
+static void test_menu_check_map(const menu_binding_rows_t *rows, input_edge_bind_t *edges);
+
+/* Exercise reservation checks and live swaps on the generated binding rows. */
+static void test_menu_reservations(menu_t *menu, input_edge_bind_t *edges);
+
 /* Checks wrap, repeat timing, disabled items, submenu focus and pointer selection. */
 static void test_menu_navigation(void);
 
@@ -80,6 +89,7 @@ void test_menu_run(void)
     test_menu_pad();
     test_menu_pad_directions();
     test_menu_bindings();
+    test_menu_binding_rows();
     test_menu_chord();
     test_menu_draw();
     test_menu_rows();
@@ -312,6 +322,99 @@ static void test_menu_bindings(void)
     test_check(status == MENU_OK && test_menu_frame(&menu, start, 0, MENU_NONE) &&
                test_menu_frame(&menu, same, 0, MENU_NONE) && !menu.capturing,
                "the same key ends capture without reporting a change");
+}
+
+static void test_menu_binding_rows(void)
+{
+    const input_key_t pad[] = {INPUT_PAD_NORTH, INPUT_PAD_LEFT_SHOULDER, INPUT_PAD_RIGHT_SHOULDER};
+    const input_key_t keys[] = {INPUT_KEY_A, INPUT_KEY_B, INPUT_KEY_C, INPUT_KEY_D, INPUT_KEY_E};
+    const menu_binding_rule_t rules[] = {
+        {.action = 0, .label = 9, .keys = pad, .key_count = 3},
+        {.action = 1, .label = 9, .keys = pad, .key_count = 3},
+        {.action = 0, .label = 9, .keys = keys, .key_count = 5},
+        {.action = 1, .label = 9, .keys = keys, .key_count = 5}
+    };
+    input_edge_bind_t edges[] = {
+        {.key = INPUT_KEY_A}, {.action = 1, .key = INPUT_KEY_B},
+        {.key = INPUT_PAD_NORTH}, {.action = 1, .key = INPUT_PAD_RIGHT_SHOULDER},
+        {.key = INPUT_PAD_LEFT_SHOULDER}, {.action = 2, .key = INPUT_KEY_E}
+    };
+    menu_item_t items[4] = {0};
+    input_key_t *bindings[4] = {0};
+    const menu_binding_rule_t *selected[4] = {0};
+    menu_binding_rows_t rows = {
+        .items = items, .bindings = bindings, .rules = selected, .capacity = 4
+    };
+    test_check(menu_add_binding(&rows, edges, 2, &rules[0]) == MENU_OK && !rows.count,
+               "omit a missing pad binding from a keyboard-only map");
+    for (size_t i = 0; i < 4; ++i) {
+        if (!test_check(menu_add_binding(&rows, edges, 6, &rules[i]) == MENU_OK &&
+                        rows.count == i + 1 && items[i].label == 9 && items[i].binding == i,
+                        "build rows in rule order, independent of edge order"))
+            return;
+    }
+    input_edge_bind_t extra = {.key = INPUT_KEY_B};
+    test_check(menu_add_binding(&rows, &extra, 1, &rules[2]) == MENU_OK && rows.count == 4,
+               "a different field with the same code is skipped");
+    extra.key = INPUT_KEY_C;
+    test_check(menu_add_binding(&rows, &extra, 1, &rules[2]) == MENU_ERR_LIMIT && rows.count == 4,
+               "a new row needs storage");
+    test_menu_check_map(&rows, edges);
+}
+
+static void test_menu_check_map(const menu_binding_rows_t *rows, input_edge_bind_t *edges)
+{
+    input_axis_bind_t axis = {.positive = INPUT_KEY_C, .negative = INPUT_KEY_D};
+    input_map_t map = {.axes = &axis, .axis_count = 1, .edges = edges, .edge_count = 6};
+    menu_page_t page = {.items = rows->items, .count = rows->count};
+    menu_cfg_t cfg = MENU_TEST_CONFIG;
+    cfg.bindings = rows->bindings;
+    cfg.binding_count = rows->count;
+    cfg.rules = rows->rules;
+    menu_t menu = {0};
+    test_check(menu_init(&menu, cfg, &page) == MENU_ERR_ARG, "restricted rows need a map");
+    cfg.map = &map;
+    if (!test_check(menu_init(&menu, cfg, &page) == MENU_OK, "configure restricted rows"))
+        return;
+    test_menu_reservations(&menu, edges);
+}
+
+static void test_menu_reservations(menu_t *menu, input_edge_bind_t *edges)
+{
+    menu_frame_t down = {.direction = MENU_DOWN, .direction_pressed = true};
+    menu_frame_t accept = {.accept = true};
+    menu_frame_t lb = {.key = INPUT_PAD_LEFT_SHOULDER};
+    menu_frame_t north = {.key = INPUT_PAD_NORTH};
+    menu_frame_t letter = {.key = INPUT_KEY_B};
+    test_check(test_menu_frame(menu, down, 0, MENU_NONE) &&
+               test_menu_frame(menu, accept, 0, MENU_NONE) &&
+               test_menu_frame(menu, letter, 0, MENU_NONE) && menu->capturing &&
+               test_menu_frame(menu, lb, 0, MENU_NONE) && menu->capturing &&
+               edges[3].key == INPUT_PAD_RIGHT_SHOULDER && edges[4].key == lb.key,
+               "reserve letters and the other action's hidden second button");
+    edges[4].key = INPUT_PAD_RIGHT_SHOULDER;
+    test_check(test_menu_frame(menu, north, 0, MENU_NONE) && menu->capturing &&
+               edges[2].key == north.key && edges[3].key == edges[4].key,
+               "a swap cannot transfer a reserved button to the other action");
+    edges[4].key = INPUT_PAD_SOUTH;
+    test_check(test_menu_frame(menu, north, 0, MENU_CHANGED) && !menu->capturing &&
+               edges[2].key == INPUT_PAD_RIGHT_SHOULDER && edges[3].key == north.key &&
+               edges[0].key == INPUT_KEY_A && edges[1].key == INPUT_KEY_B,
+               "swap the visible pad fields only");
+    test_check(test_menu_frame(menu, accept, 0, MENU_NONE) &&
+               test_menu_frame(menu, lb, 0, MENU_CHANGED) && edges[3].key == lb.key,
+               "capture a newly available button");
+    test_check(test_menu_frame(menu, down, 0, MENU_NONE) &&
+               test_menu_frame(menu, accept, 0, MENU_NONE) && menu->capturing,
+               "capture a keyboard binding with the same label");
+    const input_key_t blocked[] = {INPUT_KEY_C, INPUT_KEY_D, INPUT_KEY_E, INPUT_PAD_NORTH};
+    for (size_t i = 0; i < 4; ++i) {
+        menu_frame_t frame = {.key = blocked[i]};
+        test_check(test_menu_frame(menu, frame, 0, MENU_NONE) && menu->capturing &&
+                   edges[0].key == INPUT_KEY_A, "reserve both axis keys, outside edges and pads");
+    }
+    test_check(test_menu_frame(menu, letter, 0, MENU_CHANGED) && edges[0].key == INPUT_KEY_B &&
+               edges[1].key == INPUT_KEY_A, "swap the visible letter fields");
 }
 
 static void test_menu_direction(menu_t *menu, input_t *input)

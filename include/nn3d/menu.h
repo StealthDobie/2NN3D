@@ -61,9 +61,29 @@ struct menu_page {
     size_t count;
 };
 
+/* A row edits the first edge for action whose code is in the borrowed keys array. */
+typedef struct {
+    size_t action;
+    size_t label;
+    const input_key_t *keys;
+    size_t key_count;
+} menu_binding_rule_t;
+
+/* Start at count zero. Each writable array has capacity slots. Items may point
+ * into a larger page. Bindings and rules start at index zero in the menu config. */
+typedef struct {
+    menu_item_t *items;
+    input_key_t **bindings;
+    const menu_binding_rule_t **rules;
+    size_t capacity;
+    size_t count;
+} menu_binding_rows_t;
+
 /* Point bindings at mutable key fields of the arrays borrowed by the live input map.
  * Include each named key once. Unknown codes fail setup and are ignored during capture.
- * Capture swaps with the holder of a conflicting key.
+ * Capture swaps with the holder of a conflicting key. For restricted rows, supply
+ * one rule per binding and the map borrowing the same edges. Axis keys and edges
+ * outside the editable fields stay reserved. Both rows must allow a swap.
  * Keep the strings and page structure live until the menu is closed. */
 typedef struct {
     const char *const *strings;
@@ -73,6 +93,8 @@ typedef struct {
     size_t binding_count;
     float delay_s;
     float repeat_s;
+    const menu_binding_rule_t *const *rules;
+    const input_map_t *map;
 } menu_cfg_t;
 
 typedef struct {
@@ -120,6 +142,12 @@ typedef struct {
     hud_batch_t focused;
     hud_batch_t disabled;
 } menu_layers_t;
+
+/* Append one row, borrowing the rule and mutable edge field until the menu closes.
+ * A missing action or already displayed key adds nothing and returns MENU_OK.
+ * An invalid argument or insufficient space leaves the rows unchanged. */
+menu_status_t menu_add_binding(menu_binding_rows_t *rows, input_edge_bind_t *edges,
+                               size_t edge_count, const menu_binding_rule_t *rule);
 
 /* Write the first enabled row of borrowed root to menu. NULL, malformed tables or
  * nonpositive repeat intervals fail with MENU_ERR_ARG. No resources to release. */

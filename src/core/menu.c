@@ -44,6 +44,18 @@ typedef struct {
 /* Validate borrowed immutable labels plus distinct mutable binding slots. */
 static bool menu_is_configured(menu_cfg_t cfg);
 
+/* Accept a named code from a game's nonempty list of eligible inputs. */
+static bool menu_allows(const menu_binding_rule_t *rule, input_key_t key);
+
+/* True if the required live menu can change the focused field to key. */
+static bool menu_can_bind(menu_cfg_t cfg, size_t binding, input_key_t key);
+
+/* Reserve both sides of every axis and every edge outside the editable fields. */
+static bool menu_is_reserved(menu_cfg_t cfg, input_key_t key);
+
+/* Match the actual mutable edge slot, including when an action has other edges. */
+static bool menu_has_field(menu_cfg_t cfg, const input_key_t *field);
+
 /* Choose the first enabled item. Invalid borrowed pages leave level untouched. */
 static menu_status_t menu_select_page(menu_level_t *level, const menu_page_t *page, menu_cfg_t cfg);
 
@@ -109,6 +121,37 @@ static menu_status_t menu_resolve_value(const menu_t *menu, menu_value_t *out,
 /* Write one labelled row to a required pending batch. Propagate size failures. */
 static menu_status_t menu_append_row(hud_batch_t *batch, menu_layout_t layout,
                                      menu_column_t column);
+
+menu_status_t menu_add_binding(menu_binding_rows_t *rows, input_edge_bind_t *edges,
+                               size_t edge_count, const menu_binding_rule_t *rule)
+{
+    if (!rows || !rows->items || !rows->bindings || !rows->rules ||
+        rows->count > rows->capacity || (edge_count && !edges) ||
+        !rule || rule->action >= INPUT_MAX_ACTIONS || !rule->keys || !rule->key_count)
+        return MENU_ERR_ARG;
+    for (size_t i = 0; i < edge_count; ++i) {
+        input_edge_bind_t *edge = &edges[i];
+        if (edge->action != rule->action || !menu_allows(rule, edge->key))
+            continue;
+        size_t slot = rows->count;
+        for (size_t j = 0; j < slot; ++j) {
+            if (!rows->bindings[j])
+                return MENU_ERR_ARG;
+            if (*rows->bindings[j] == edge->key)
+                return MENU_OK;
+        }
+        if (slot == rows->capacity)
+            return MENU_ERR_LIMIT;
+        rows->bindings[slot] = &edge->key;
+        rows->rules[slot] = rule;
+        rows->items[slot] = (menu_item_t){
+            .kind = MENU_BINDING, .label = rule->label, .binding = slot
+        };
+        ++rows->count;
+        break;
+    }
+    return MENU_OK;
+}
 
 menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root)
 {
@@ -191,6 +234,9 @@ static bool menu_is_configured(menu_cfg_t cfg)
         (cfg.binding_count && !cfg.bindings) ||
         !isfinite(cfg.delay_s) || cfg.delay_s <= 0 || !isfinite(cfg.repeat_s) || cfg.repeat_s <= 0)
         return false;
+    if (cfg.rules && (!cfg.map || (cfg.map->edge_count && !cfg.map->edges) ||
+                      (cfg.map->axis_count && !cfg.map->axes)))
+        return false;
     for (size_t i = 0; i < cfg.string_count; ++i) {
         if (!cfg.strings[i] || strlen(cfg.strings[i]) > HUD_MAX_CHARS)
             return false;
@@ -200,11 +246,56 @@ static bool menu_is_configured(menu_cfg_t cfg)
         if (!cfg.bindings[i])
             return false;
         input_key_t key = *cfg.bindings[i];
-        if (!hud_key_name(key) || assigned[key])
+        if (!hud_key_name(key) || assigned[key] || (cfg.rules && !menu_allows(cfg.rules[i], key)))
             return false;
         assigned[key] = true;
     }
     return true;
+}
+
+static bool menu_allows(const menu_binding_rule_t *rule, input_key_t key)
+{
+    if (!rule || !rule->keys || !hud_key_name(key))
+        return false;
+    for (size_t i = 0; i < rule->key_count; ++i) {
+        if (rule->keys[i] == key)
+            return true;
+    }
+    return false;
+}
+
+static bool menu_can_bind(menu_cfg_t cfg, size_t binding, input_key_t key)
+{
+    assert(binding < cfg.binding_count);
+    if (!cfg.rules)
+        return hud_key_name(key) != NULL;
+    return menu_allows(cfg.rules[binding], key) && !menu_is_reserved(cfg, key);
+}
+
+static bool menu_is_reserved(menu_cfg_t cfg, input_key_t key)
+{
+    assert(cfg.map != NULL);
+    for (size_t i = 0; i < cfg.map->axis_count; ++i) {
+        const input_axis_bind_t *axis = &cfg.map->axes[i];
+        if (axis->positive == key || axis->negative == key)
+            return true;
+    }
+    for (size_t i = 0; i < cfg.map->edge_count; ++i) {
+        const input_key_t *field = &cfg.map->edges[i].key;
+        if (*field == key && !menu_has_field(cfg, field))
+            return true;
+    }
+    return false;
+}
+
+static bool menu_has_field(menu_cfg_t cfg, const input_key_t *field)
+{
+    assert(field != NULL);
+    for (size_t i = 0; i < cfg.binding_count; ++i) {
+        if (cfg.bindings[i] == field)
+            return true;
+    }
+    return false;
 }
 
 static menu_status_t menu_select_page(menu_level_t *level, const menu_page_t *page, menu_cfg_t cfg)
@@ -330,20 +421,24 @@ static menu_event_t menu_capture(menu_t *menu, menu_frame_t frame)
         menu->capturing = false;
         return MENU_NONE;
     }
-    if (hud_key_name(frame.key) == NULL)
+    if (!menu_can_bind(menu->cfg, item->binding, frame.key))
         return MENU_NONE;
     input_key_t *target = menu->cfg.bindings[item->binding];
-    menu->capturing = false;
-    if (*target == frame.key)
+    if (*target == frame.key) {
+        menu->capturing = false;
         return MENU_NONE;
+    }
     for (size_t i = 0; i < menu->cfg.binding_count; ++i) {
         input_key_t *other = menu->cfg.bindings[i];
         if (*other == frame.key) {
+            if (!menu_can_bind(menu->cfg, i, *target))
+                return MENU_NONE;
             *other = *target;
             break;
         }
     }
     *target = frame.key;
+    menu->capturing = false;
     return MENU_CHANGED;
 }
 
