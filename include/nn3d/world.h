@@ -26,6 +26,8 @@ typedef enum {
 
 typedef struct {
     size_t offset; /* Byte offset into JSON, or zero during placement. */
+    size_t line; /* One-based JSON line or zero without a document. */
+    size_t column; /* One-based byte column or zero without a document. */
     size_t object; /* Object index, or NN_NONE for the enclosing document. */
     const char *message; /* Borrowed static string. */
 } world_error_t;

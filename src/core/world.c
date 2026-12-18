@@ -147,10 +147,24 @@ static world_status_t world_fail(world_reader_t *reader, world_status_t status,
 {
     assert(reader && message);
     world_error_t *error = reader->error;
-    if (error)
-        *error = (world_error_t){
-            .offset = reader->offset, .object = reader->object, .message = message
-        };
+    if (!error)
+        return status;
+    *error = (world_error_t){
+        .offset = reader->offset, .object = reader->object, .message = message
+    };
+    if (reader->json) {
+        assert(reader->offset <= reader->length);
+        error->line = 1;
+        error->column = 1;
+        for (size_t i = 0; i < reader->offset; i++) {
+            if (reader->json[i] == '\n') {
+                error->line++;
+                error->column = 1;
+            } else {
+                error->column++;
+            }
+        }
+    }
     return status;
 }
 

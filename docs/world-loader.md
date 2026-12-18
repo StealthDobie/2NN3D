@@ -26,7 +26,8 @@ model paths without escapes.
 
 Use `world_read` with the source byte count and a caller-owned `world_t`. The byte count
 excludes any terminating NUL. The document limit is `WORLD_JSON_BYTES`. An error reports
-the JSON byte offset and, if relevant, the zero-based object index.
+the zero-based byte offset, one-based line and byte column, and the zero-based object
+index when applicable. Placement errors have no source line or column and use zero for both.
 
 Use `world_place` with an initialized scene and a resolver callback. The resolver owns
 loading and caching glTF assets and any optional GPU upload. Return no asset when it

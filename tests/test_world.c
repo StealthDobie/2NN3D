@@ -88,6 +88,12 @@ static const world_test_case_t WORLD_INVALID[] = {
      "\"rotation\":[0,0,0,0]}]}",
      .status = WORLD_ERR_TRANSFORM, .object = 0},
     {.json = "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[0,0,0],"
+     "\"scale\":[0,1,1]}]}",
+     .status = WORLD_ERR_TRANSFORM, .object = 0},
+    {.json = "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[0,0,0],"
+     "\"scale\":[1,1,0]}]}",
+     .status = WORLD_ERR_TRANSFORM, .object = 0},
+    {.json = "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[0,0,0],"
      "\"scale\":[1,0,1]}]}",
      .status = WORLD_ERR_TRANSFORM, .object = 0},
     {.json = "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[0,0,0],"
@@ -109,6 +115,10 @@ static const world_test_case_t WORLD_INVALID[] = {
 
 /* Compare rejected documents against the retained valid placements. */
 static void world_check_invalid(world_t *world);
+/* Verify that a line break resets the byte column, including at end of input. */
+static void world_check_location(world_t *world);
+/* Exercise the length limit for a single numeric token. */
+static void world_check_number_limit(world_t *world, const world_t *saved);
 /* Include the array and byte limits without embedding long repeated literals. */
 static void world_check_limits(world_t *world, const world_t *saved);
 /* Check the parser stops at the exact first byte that exceeds the path buffer. */
@@ -162,12 +172,26 @@ static void world_check_invalid(world_t *world)
     const char embedded_nul[] = "{\"version\":1,\"objects\":[{\"model\":\"a\0.glb\"}]}";
     world_test_case_t nul = {.json = embedded_nul, .status = WORLD_ERR_PATH, .object = 0};
     world_check_document(world, saved, nul, sizeof(embedded_nul) - 1);
+    world_check_location(world);
+    world_check_number_limit(world, saved);
     world_check_limits(world, saved);
     world_check_path_limit(world, saved);
     free(saved);
 }
 
-static void world_check_limits(world_t *world, const world_t *saved)
+static void world_check_location(world_t *world)
+{
+    const char json[] = "{\r\n  \"version\":1,\n  ";
+    world_error_t error = {0};
+    world_status_t status = world_read(world, &error, json, sizeof(json) - 1);
+    test_check(status == WORLD_ERR_JSON && error.offset == sizeof(json) - 1 &&
+               error.line == 3 && error.column == 3, "world diagnostic at end of third line");
+    status = world_read(world, &error, "?", 1);
+    test_check(status == WORLD_ERR_JSON && error.offset == 0 &&
+               error.line == 1 && error.column == 1, "world diagnostic at first byte");
+}
+
+static void world_check_number_limit(world_t *world, const world_t *saved)
 {
     const char large_number[] =
         "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[1e-"
@@ -176,7 +200,10 @@ static void world_check_limits(world_t *world, const world_t *saved)
         "1,2,3]}]}";
     world_test_case_t number = {.json = large_number, .status = WORLD_ERR_TRANSFORM, .object = 0};
     world_check_document(world, saved, number, sizeof(large_number) - 1);
+}
 
+static void world_check_limits(world_t *world, const world_t *saved)
+{
     const size_t max_bytes = WORLD_JSON_BYTES + 1;
     char *json = malloc(max_bytes);
     if (!test_check(json != NULL, "allocate oversized world input"))
@@ -296,6 +323,13 @@ static void world_check_transforms(world_test_scene_t test, world_t *candidate,
     object->position = world->objects[1].position;
     object->scale.x = INFINITY;
     world_check_rejected(test, candidate, WORLD_ERR_TRANSFORM, 1);
+    const vec3_t invalid_scales[] = {
+        {0, 1, 1}, {-1, 1, 1}, {1, 0, 1}, {1, -1, 1}, {1, 1, 0}, {1, 1, -1}
+    };
+    for (size_t i = 0; i < sizeof(invalid_scales) / sizeof(invalid_scales[0]); i++) {
+        object->scale = invalid_scales[i];
+        world_check_rejected(test, candidate, WORLD_ERR_TRANSFORM, 1);
+    }
     object->scale = world->objects[1].scale;
     object->rotation.w = NAN;
     world_check_rejected(test, candidate, WORLD_ERR_TRANSFORM, 1);
@@ -336,6 +370,7 @@ static void world_check_rejected(world_test_scene_t test, const world_t *world,
 {
     world_error_t error = {0};
     world_status_t status = world_place(test.scene, &error, world, test.assets);
+    test_check(error.line == 0 && error.column == 0, "no source location during placement");
     test_check(status == expected && error.object == object && error.message,
                "world placement reports correct failure and object");
     test_check(memcmp(test.scene, test.saved, sizeof(*test.scene)) == 0,

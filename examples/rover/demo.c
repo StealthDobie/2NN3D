@@ -284,8 +284,6 @@ static demo_status_t demo_add_terrain(demo_t *demo);
 static demo_status_t demo_add_marker(demo_t *demo);
 /* Reads a bounded manifest for the static trail marker. */
 static demo_status_t demo_read_marker_world(world_t *world, const char *path);
-/* Print a world parse error at its one-based source location. */
-static void demo_report_world_error(const char *path, const char *json, world_error_t error);
 /* Append the marker manifest with the game-owned model. */
 static demo_status_t demo_place_marker(demo_t *demo, const world_t *world, const char *path);
 /* Borrows the marker assets for world placement. */
@@ -914,26 +912,10 @@ static demo_status_t demo_read_marker_world(world_t *world, const char *path)
         world_error_t error = {0};
         status = world_read(world, &error, json, size);
         if (status != WORLD_OK)
-            demo_report_world_error(path, json, error);
+            fprintf(stderr, "%s:%zu:%zu: %s\n", path, error.line, error.column, error.message);
     }
     free(json);
     return status == WORLD_OK ? DEMO_OK : DEMO_ERR_IO;
-}
-
-static void demo_report_world_error(const char *path, const char *json, world_error_t error)
-{
-    assert(path && json && error.message);
-    size_t line = 1;
-    size_t column = 1;
-    for (size_t i = 0; i < error.offset; i++) {
-        if (json[i] == '\n') {
-            line++;
-            column = 1;
-        } else {
-            column++;
-        }
-    }
-    fprintf(stderr, "%s:%zu:%zu: %s\n", path, line, column, error.message);
 }
 
 static demo_status_t demo_place_marker(demo_t *demo, const world_t *world, const char *path)
