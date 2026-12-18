@@ -1,28 +1,23 @@
-/* Verify durable preference handling against a controlled host. */
+/* Exercise the preference document policy without linking a platform or host. */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "preferences_host.h"
+#include "../../src/core/preferences_document.h"
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Line %d failed: %s\n", __LINE__, #condition); \
     exit(EXIT_FAILURE); \
 } } while (0)
 
-static const preferences_cfg_t cfg = {
-    .organization = "org", .application = "game", .filename = "save"
-};
-
-/* Verify failed writes keep the last durable data. */
-static void test_write_failure(preferences_t *prefs, settings_schema_t schema);
-/* Verify fresh reads prevent writes over concurrent changes. */
+/* Borrow a short literal and produce its exact byte span in caller-owned storage. */
+static preferences_text_t document(const char *text);
+/* Reject damaged or conflicting documents without replacing the caller's edits. */
 static void test_conflicts(preferences_t *prefs, settings_schema_t schema);
 /* Reject invalid input or oversized documents without truncation. */
 static void test_limits(preferences_t *prefs, settings_schema_t schema);
 
-/* Exercise storage without constructing a window or touching the user's files. */
 int main(void)
 {
     preferences_t prefs = {0};
@@ -30,85 +25,87 @@ int main(void)
     char value[] = "low";
     settings_field_t field = {.rule = &rule, .value = value, .capacity = sizeof(value)};
     settings_schema_t schema = {.fields = &field, .count = 1};
-    CHECK(preferences_load(&prefs, schema, cfg) == PREFERENCES_OK);
-    CHECK(!prefs.persistent && slot.reads == 1 && slot.writes == 0);
-    CHECK(strcmp(prefs.path, "/org/game/save") == 0);
-    CHECK(preferences_save(&prefs, schema) == PREFERENCES_OK);
-    CHECK(prefs.persistent && slot.reads == 2 && slot.writes == 1);
+    preferences_text_t current = {0};
+    preferences_text_t out = {0};
+    CHECK(preferences_validate_defaults(schema) == PREFERENCES_OK);
+    CHECK(preferences_parse(&prefs, schema, &current) == PREFERENCES_OK);
+    CHECK(preferences_prepare(&prefs, &out, schema, &current) == PREFERENCES_OK);
     strcpy(value, "max");
-    CHECK(preferences_load(&prefs, schema, cfg) == PREFERENCES_OK);
-    CHECK(prefs.persistent && strcmp(value, "low") == 0);
+    CHECK(preferences_parse(&prefs, schema, &out) == PREFERENCES_OK);
+    CHECK(strcmp(value, "low") == 0);
 
     /* Another client updated unknown fields after load, including a key prefix. */
-    strcpy(slot.text, "version=1\nl=1\r\nlevel=low\nlevel.alt=a=b\nl=2");
+    current = document("version=1\nl=1\r\nlevel=low\nlevel.alt=a=b\nl=2");
     strcpy(value, "max");
-    CHECK(preferences_save(&prefs, schema) == PREFERENCES_OK);
-    CHECK(slot.reads == 4 && slot.writes == 2 && strcmp(value, "max") == 0);
-    CHECK(strcmp(slot.text, "version=1\nlevel=max\nl=1\r\nlevel.alt=a=b\nl=2") == 0);
-    CHECK(preferences_save(&prefs, schema) == PREFERENCES_OK);
-    CHECK(slot.reads == 5 && slot.writes == 3);
-    test_write_failure(&prefs, schema);
+    CHECK(preferences_prepare(&prefs, &out, schema, &current) == PREFERENCES_OK);
+    CHECK(strcmp(value, "max") == 0);
+    const char expected[] = "version=1\nlevel=max\nl=1\r\nlevel.alt=a=b\nl=2";
+    CHECK(out.size == sizeof(expected) - 1 && memcmp(out.text, expected, out.size) == 0);
+    CHECK(preferences_parse(&prefs, schema, &out) == PREFERENCES_OK);
+    CHECK(preferences_prepare(&prefs, &current, schema, &out) == PREFERENCES_OK);
+    CHECK(current.size == out.size && memcmp(current.text, out.text, out.size) == 0);
     test_conflicts(&prefs, schema);
     test_limits(&prefs, schema);
     return EXIT_SUCCESS;
 }
 
-static void test_write_failure(preferences_t *prefs, settings_schema_t schema)
+static preferences_text_t document(const char *text)
 {
-    char *value = schema.fields[0].value;
-    slot.fail_write = true;
-    strcpy(value, "low");
-    CHECK(preferences_save(prefs, schema) == PREFERENCES_ERR_STORAGE && !prefs->persistent);
-    CHECK(slot.reads == 6 && slot.writes == 4);
-    CHECK(strcmp(slot.text, "version=1\nlevel=max\nl=1\r\nlevel.alt=a=b\nl=2") == 0);
-    slot.fail_write = false;
-    CHECK(preferences_save(prefs, schema) == PREFERENCES_ERR_DISABLED && slot.writes == 4);
+    preferences_text_t doc = {.size = strlen(text)};
+    CHECK(doc.size <= PREFERENCES_BYTES);
+    memcpy(doc.text, text, doc.size);
+    return doc;
 }
 
 static void test_conflicts(preferences_t *prefs, settings_schema_t schema)
 {
-    const char *changes[] = {
-        "version=2\nlevel=max\n", "version=1\nlevel=low\n",
-        "version=1\nlevel=max\nbroken", "version=1\nlevel=newer\n", ""
+    const struct {
+        const char *text;
+        preferences_status_t expected;
+    } changes[] = {
+        {"version=2\nlevel=max\n", PREFERENCES_ERR_SETTINGS},
+        {"version=1\nlevel=max\nbroken", PREFERENCES_ERR_SETTINGS},
+        {"version=1\nlevel=low\n", PREFERENCES_ERR_CONFLICT},
+        {"version=1\nlevel=newer\n", PREFERENCES_ERR_CONFLICT},
+        {"version=1\nlevel=max\r\n", PREFERENCES_ERR_CONFLICT},
+        {"", PREFERENCES_ERR_CONFLICT}
     };
+    preferences_text_t initial = document("version=1\nlevel=max\n");
+    CHECK(preferences_parse(prefs, schema, &initial) == PREFERENCES_OK);
     for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); ++i) {
-        slot = (test_host_t){.text = "version=1\nlevel=max\n"};
-        CHECK(preferences_load(prefs, schema, cfg) == PREFERENCES_OK);
-        strcpy(slot.text, changes[i]);
-        CHECK(preferences_save(prefs, schema) != PREFERENCES_OK && !prefs->persistent);
-        CHECK(slot.reads == 2 && slot.writes == 0 && strcmp(slot.text, changes[i]) == 0);
+        preferences_text_t current = document(changes[i].text);
+        preferences_text_t out = {0};
+        CHECK(preferences_prepare(prefs, &out, schema, &current) == changes[i].expected);
+        CHECK(strcmp(schema.fields[0].value, "max") == 0);
     }
 }
 
 static void test_limits(preferences_t *prefs, settings_schema_t schema)
 {
     char *value = schema.fields[0].value;
-    slot = (test_host_t){.text = "version=2\nlevel=low\n"};
-    CHECK(preferences_load(prefs, schema, cfg) != PREFERENCES_OK);
-    CHECK(!prefs->persistent && strcmp(value, "max") == 0);
-    CHECK(preferences_save(prefs, schema) != PREFERENCES_OK && slot.writes == 0);
-    slot = (test_host_t){0};
-    CHECK(preferences_load(prefs, schema, cfg) == PREFERENCES_OK);
-    slot.fail_read = true;
-    CHECK(preferences_save(prefs, schema) != PREFERENCES_OK);
-    CHECK(!prefs->persistent && slot.writes == 0);
-
-    slot = (test_host_t){.text = "version=1\nlevel=max\n"};
-    CHECK(preferences_load(prefs, schema, cfg) == PREFERENCES_OK);
+    preferences_text_t current = document("version=2\nlevel=low\n");
+    preferences_text_t out = {0};
+    CHECK(preferences_parse(prefs, schema, &current) == PREFERENCES_ERR_SETTINGS);
+    CHECK(strcmp(value, "max") == 0);
+    current = document("version=1\nlevel=max\n");
+    CHECK(preferences_parse(prefs, schema, &current) == PREFERENCES_OK);
     strcpy(value, "a\nb");
-    CHECK(preferences_save(prefs, schema) != PREFERENCES_OK);
-    CHECK(!prefs->persistent && slot.writes == 0);
-    CHECK(strcmp(slot.text, "version=1\nlevel=max\n") == 0);
-    strcpy(value, "low");
+    CHECK(preferences_validate_defaults(schema) == PREFERENCES_ERR_ARG);
+    CHECK(preferences_prepare(prefs, &out, schema, &current) == PREFERENCES_ERR_SETTINGS);
 
-    /* A valid file fills the budget with unknown fields. Refuse to truncate it. */
-    slot = (test_host_t){.text = "version=1\n"};
-    while (strlen(slot.text) + 3 <= PREFERENCES_BYTES)
-        strcat(slot.text, "x=\n");
-    CHECK(preferences_load(prefs, schema, cfg) == PREFERENCES_OK);
-    CHECK(preferences_save(prefs, schema) != PREFERENCES_OK);
-    CHECK(!prefs->persistent && slot.writes == 0);
-    memset(slot.text, 'x', PREFERENCES_BYTES + 1);
-    CHECK(preferences_load(prefs, schema, cfg) != PREFERENCES_OK);
-    CHECK(!prefs->persistent && slot.writes == 0);
+    /* An extra byte in the formatted field pushes the last unowned line over budget. */
+    current = document("version=1\nlevel=lo\n");
+    while (current.size + 3 <= PREFERENCES_BYTES) {
+        memcpy(current.text + current.size, "x=\n", 3);
+        current.size += 3;
+    }
+    CHECK(current.size == 4096);
+    CHECK(preferences_parse(prefs, schema, &current) == PREFERENCES_OK);
+    CHECK(preferences_prepare(prefs, &out, schema, &current) == PREFERENCES_OK);
+    CHECK(out.size == 4096 && memcmp(out.text, current.text, out.size) == 0);
+    strcpy(value, "low");
+    CHECK(preferences_prepare(prefs, &out, schema, &current) == PREFERENCES_ERR_LIMIT);
+    current.size = 4097;
+    CHECK(preferences_parse(prefs, schema, &current) == PREFERENCES_ERR_LIMIT);
+    CHECK(preferences_prepare(prefs, &out, schema, &current) == PREFERENCES_ERR_LIMIT);
 }

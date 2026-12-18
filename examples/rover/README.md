@@ -18,7 +18,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | Enter | Print a frame of input to the console |
 | Space | Tap for a short jump, hold for a high jump, or rise in free camera |
 | Left Ctrl | Descend in free camera |
-| C | Switch between chase camera and free flight, with a short audio cue |
+| C or North (Y) | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
@@ -33,11 +33,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
-| Tab | Pause or resume in solo play, switch seats in multiplayer |
-| R | Reset |
+| Tab or Start | Pause or resume in solo play. Tab switches seats in multiplayer |
+| R or RB | Reset |
 | Esc | Quit |
 
-In solo play the lower HUD shows the current **Camera** and **Reset** keys.
+In solo play the lower HUD shows the current **Camera** and **Reset** bindings.
 Rebind either in the pause menu and the prompt updates when you resume.
 
 The **Crate** readout shows how many degrees to turn left or right from the
@@ -194,18 +194,62 @@ samples to soften the edge.
 
 ## Pause menu
 
-In solo play, press **Tab** to pause. Move the mouse to point at a row and click it,
-or use **Up** and **Down** to move the gold focus bar and **Enter** to select.
-Press **Escape** to cancel a key change, return to the previous page or resume play.
+In solo play, press **Tab** or **Start** to pause. Use the arrows or D-pad to move
+the gold focus bar and **Enter** or **South** to select. You can also click a row.
+Press **Escape** or **East** to cancel a change, go back a page or resume play.
 
-- **Camera** and **Reset** accept an unused letter. Choosing the other action's letter
-  swaps the bindings. Movement keys stay reserved.
+- **Camera** and **Reset** accept an unused letter. Choose the other action's
+  letter to swap the two. Movement keys stay reserved.
+- **Camera Pad** and **Reset Pad** accept North (Y), LB or RB. Selecting the
+  other action's button swaps the two. Controller changes last for this session
+  and leave keyboard bindings alone. The D-pad, South and East remain available
+  for navigation.
 - **Marker** points out the push crate, including when it leaves the screen.
   Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
   or gold. Click either half of the size row to decrease or increase it.
 
 Marker settings last until the game exits. See [Preferences](#preferences) for
 how Rover saves the camera mode and keyboard bindings.
+
+## Adaptive graphics
+
+Use `--quality=auto120` or `--quality=auto60` for automatic limits during play.
+For a browser build use `?quality=auto120` or `?quality=auto60`. The defaults
+and `--quality=high` honor the preview controls without adaptive limits.
+Choose `--quality=low` to hold the lowest tier manually. The solo self-test
+accepts `--quality=low` and checks that the preset uses fewer draws at the same pose.
+Run `rover --quality=auto60 --quality-check --self-test` to feed sustained overload
+and compare the real high- and low-tier draw counts without moving the rover.
+
+Both automatic modes start at high quality. Sustained scene rendering above the
+current budget first caps shadow tiles at 512 pixels, limits fitted shadows to
+two cascades and substitutes FXAA when MSAA was requested. A second reduction
+skips shadow rendering and bloom. Each tier requires sustained headroom to
+recover. Simulation keeps its fixed 60 Hz step and the HUD stays at full
+resolution.
+
+`auto60` always uses a 16.67 ms workload budget. `auto120` starts with an
+8.33 ms budget and first observes frame cadence. If at least three quarters
+of a 48-frame window exceed the cadence threshold (9.38 ms), it checks the
+scene workload. At least eight workload observations with at least three
+quarters over budget qualify as sustained overload, so delayed GPU queries
+can still lead to a lower tier. Cadence is checked again after the new tier
+settles. If cadence misses continue at the lowest tier or
+without evidence of an overloaded scene, the game adopts the 16.67 ms budget
+for the rest of the run. The same check continues after a successful start at
+120 Hz. This lets a compositor running near 60 Hz select
+the appropriate budget without reducing quality based on time spent waiting
+for presentation. The native software pacing period also follows the active
+budget when vsync is unavailable. With vsync, the display and compositor
+pace rendering. Browser builds follow requestAnimationFrame, so the active
+budget can differ from the actual presentation rate.
+
+Quality decisions use CPU scene submission time and newly completed
+asynchronous GPU timing queries. Pending queries contribute no GPU work
+or headroom, and no-timer devices use CPU samples. Workload timing excludes
+window swaps. Long cadence gaps with light measured work clear timing
+history. The policy suspends sampling in the pause menu and during explicit
+stage profiling.
 
 ## Browser
 
@@ -259,6 +303,8 @@ A course needs one player, at least one prop, one axis and one edge. Quaternions
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
+The default solo pause controls are `edge pause tab` and `edge pause pad-start`.
+Changing these leaves Tab available for switching seats in multiplayer.
 For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
 The right stick uses `pad-right-x` and `pad-right-y`. Triggers use `pad-left-trigger`
 and `pad-right-trigger`. Buttons use names such as `pad-south` or `pad-left-shoulder`
@@ -338,6 +384,24 @@ in a separate directory with `emcmake cmake -S . -B build-thin -DCMAKE_BUILD_TYP
 defaults to lean. Full still uses its own trim threshold but starts at trim (`cap=1`).
 Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
 then check actual transfer bytes with the same server compression and cache disabled.
+
+## Terrain pack
+
+Rover reads the terrain colour from [`assets/textures/terrain.pack`](assets/textures/terrain.pack)
+when it loads its scene. The default web build includes the shard in `rover.data`.
+
+For a separate terrain request, run `emcmake cmake -S . -B build-split -DCMAKE_BUILD_TYPE=Release
+-DNN3D_ROVER_SPLIT_ASSETS=ON` and `cmake --build build-split --target rover`. Serve the output
+with its `assets/textures/terrain.pack` file. The browser fetches the shard and stages it
+in the virtual filesystem during Emscripten's `preRun` before Rover starts. The
+[platform guide](../../src/platform/README.md#shipped-asset-packs) describes both
+packaging modes.
+
+### Incremental build checks
+
+Run `python3 examples/rover/tools/test_assets.py` from the repository root to check native
+staging. With Emscripten active, add `--web` to check the thin preload and separate terrain
+pack. Each run rebuilds a temporary copy of the game after editing, adding and removing assets.
 
 ## Grayscale rendering
 

@@ -38,8 +38,10 @@ host_status_t host_write_preferences(const char *path, const char *text, size_t 
     assert(path);
     assert(text);
     ++slot.writes;
-    if (slot.fail_write || !path[0] || size > PREFERENCES_BYTES)
+    if (slot.fail_write || !path[0])
         return HOST_ERR_IO;
+    if (size >= sizeof(slot.text))
+        return HOST_ERR_LIMIT;
     memcpy(slot.text, text, size);
     slot.text[size] = 0;
     return HOST_OK;

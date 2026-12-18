@@ -188,6 +188,7 @@ static void storage_check_preferences(const char *directory, bool write_first, b
     CHECK(host_read_preferences(buffer, &bytes, 0, "") == HOST_ERR_ARG);
     CHECK(host_write_preferences(path, NULL, 0) == HOST_ERR_ARG);
     CHECK(host_write_preferences(NULL, text, 0) == HOST_ERR_ARG);
+    CHECK(host_write_preferences("", text, 0) == HOST_ERR_ARG);
     if (session) {
         /* Node has MEMFS but no browser storage. Never silently save to MEMFS. */
         CHECK(host_write_file(path, text, sizeof(buffer)) == HOST_OK);
@@ -247,7 +248,9 @@ static void storage_check_browser(const char *directory)
     CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer), path) == HOST_OK);
     CHECK(bytes == sizeof(buffer) && !memcmp(buffer, text, bytes));
     CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer), missing) == HOST_OK && bytes == 0);
+    buffer[sizeof(buffer) - 1] = 0;
     CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer) - 1, path) == HOST_ERR_LIMIT);
+    CHECK(buffer[sizeof(buffer) - 1] == 0);
     CHECK(bytes == 0);
     CHECK(host_write_preferences(path, invalid, sizeof(invalid) - 1) == HOST_ERR_IO);
 

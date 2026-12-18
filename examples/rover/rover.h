@@ -10,6 +10,7 @@
 #include "nn3d/path.h"
 #include "nn3d/preferences.h"
 #include "nn3d/render.h"
+#include "nn3d/quality.h"
 #include "nn3d/timestep.h"
 #include "nn3d/window.h"
 #include "turf.h"
@@ -18,8 +19,10 @@ enum {
     ROVER_SIM_HZ = 60,
     ROVER_PAUSE_KEYS = 2,
     ROVER_PAUSE_COMMANDS = 2, /* Resume and marker settings. */
-    ROVER_PAUSE_ROWS = ROVER_PAUSE_KEYS + ROVER_PAUSE_COMMANDS,
-    ROVER_PAUSE_GLYPHS = 9, /* CAMERA plus A-Z during capture. */
+    ROVER_PAUSE_PADS = 2,
+    ROVER_PAUSE_BINDINGS = ROVER_PAUSE_KEYS + ROVER_PAUSE_PADS,
+    ROVER_PAUSE_ROWS = ROVER_PAUSE_BINDINGS + ROVER_PAUSE_COMMANDS,
+    ROVER_PAUSE_GLYPHS = 15, /* CAMERA PAD with NORTH. */
     ROVER_PAUSE_VERTICES = ROVER_PAUSE_GLYPHS * HUD_GLYPH_VERTICES + HUD_RECT_VERTICES
 };
 
@@ -61,7 +64,8 @@ typedef struct {
     menu_item_t rows[ROVER_PAUSE_ROWS];
     menu_page_t marker;
     menu_item_t options[ROVER_MARKER_ROWS];
-    input_key_t *bindings[ROVER_PAUSE_KEYS];
+    input_key_t *bindings[ROVER_PAUSE_BINDINGS];
+    const menu_binding_rule_t *rules[ROVER_PAUSE_BINDINGS];
     vec3_t vertices[ROVER_PAUSE_ROWS * ROVER_PAUSE_VERTICES];
     float pointer_x;
     float pointer_y;
@@ -82,6 +86,8 @@ typedef struct {
     scene_detail_t crate_detail; /* Borrowed by presentation only. */
     bool lean_lod;
     float render_alpha;
+    quality_t quality;
+    uint64_t quality_prev_ns; /* Start of the previous measured scene. */
     bool show_impacts;
     nn_ref_t gate_node; /* The preview owns this root and its trigger while enabled. */
     nn_ref_t gate_body;
@@ -151,10 +157,10 @@ rover_status_t rover_draw(rover_t *rover, bool colliders);
  * Invalid storage leaves both unchanged and returns ROVER_ERR_SETTINGS. */
 rover_status_t rover_load_settings(rover_t *rover, bool *chase);
 
-/* Save interactive camera changes or completed remaps. On failure keep playing in memory. */
+/* Save camera changes or completed keyboard remaps. On failure keep playing in memory. */
 void rover_update_settings(rover_t *rover, bool before, bool chase, bool rebound);
 
-/* Pause the live Rover with Tab. Set rebound when a keyboard binding changes.
+/* Pause using the course's mapped action. Set rebound when a keyboard binding changes.
  * Invalid arguments give ROVER_ERR_ARG. Menu errors give ROVER_ERR_STEP.
  * The closing frame is consumed. */
 rover_status_t rover_pause_step(rover_t *rover, bool *rebound, float elapsed_s);

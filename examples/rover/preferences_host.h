@@ -3,7 +3,7 @@
 
 #include "nn3d/preferences.h"
 
-/* Single in-memory slot. One extra byte models an oversized value from another client. */
+/* A slot large enough for a write one byte beyond the document budget and its terminator. */
 typedef struct {
     char text[PREFERENCES_BYTES + 2];
     int reads;
