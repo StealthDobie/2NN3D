@@ -9,6 +9,7 @@
 #include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
+#include "nn3d/indirect.h"
 #include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
@@ -186,6 +187,8 @@ typedef struct {
     size_t skin_count;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Borrowed diffuse and GGX controls for ordinary meshes. NULL disables all three. */
+    const indirect_t *indirect;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -251,6 +254,10 @@ typedef struct {
     int32_t planar_map;
     int32_t planar_clip;
     int32_t planar_strength;
+    int32_t indirect;
+    int32_t indirect_grid;
+    int32_t indirect_field;
+    int32_t indirect_spheres;
     int32_t occlusion_strength;
     int32_t cutoff;
     int32_t opacity;
@@ -397,7 +404,7 @@ void render_post_deinit(render_post_t *post);
  * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
- * with a missing array or invalid entries.
+ * with a missing array or invalid entries, or invalid indirect lighting.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.

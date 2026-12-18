@@ -47,6 +47,7 @@ void test_planar_run(void);
 void test_color_run(void);
 void test_daylight_run(void);
 void test_light_run(void);
+void test_indirect_run(void);
 void test_frame_run(void);
 void test_interpolation_run(void);
 void test_scene_run(void);

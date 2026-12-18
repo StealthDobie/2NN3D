@@ -65,6 +65,50 @@ arrays, cell data, the contents behind an existing GPU handle, or other external
 The renderer compares revisions for inequality, so unsigned wraparound is safe.
 Read `renderer.planar.captures` to count completed captures.
 
+## Proxy lighting
+
+Use up to eight opaque spheres per scene to approximate large coloured or glowing objects.
+Supply their world-space centres, radii, linear albedo and emission explicitly. The renderer
+does not extract geometry from meshes. Keep the bake and current proxies separate to avoid
+counting the same diffuse source twice.
+
+```c
+indirect_scene_t fixed = {
+    .count = 1, .spheres = {{.center = {-1, 2, 0}, .radius_m = 0.7f, .emission = {2, 1, 0}}}
+};
+indirect_bake_t grid = {.center = {0, 1, 0}, .spacing_m = 2};
+indirect_field_t field;
+if (indirect_bake(&field, &fixed, grid) == INDIRECT_OK) {
+    indirect_t light = {
+        .baked = 1, .field = &field, .live = 0.5f, .reflection = 1,
+        .scene = {.count = 1, .spheres = {
+            {.center = {1, 1, 0}, .radius_m = 0.5f, .albedo = {0.2f, 0.5f, 1}}
+        }}
+    };
+    pass.indirect = &light;
+    status = render_draw(&renderer, &pass);
+    pass.indirect = NULL;
+}
+```
+
+Keep the field alive across draws. Bake once on the CPU after authoring the static scene.
+Each of the 27 probes traces 512 directions, storing the mean and first directional terms
+of the nearest hits. Supply `grid.light_dir` and `grid.sun` to bake reflected sunlight as
+well as emission. Meshes interpolate between neighbouring probes and fade out over one
+additional spacing beyond the grid. This low-frequency approximation can leak across walls.
+
+Update `light.scene` each frame for moving objects. Live diffuse uses each sphere's projected
+area, emission and sunlit surface facing the receiver. It ignores occlusion between proxies.
+For GGX, a single reflected ray picks the nearest sphere and blends its radiance with the
+ordinary sky or cubemap. Misses and fully rough surfaces keep the original specular term.
+The live effects respond to the current sun and exclude point lights, spots and shadow maps.
+Only individually drawn meshes receive these effects. All three strengths accept 0 to 1.
+Leave `pass.indirect` NULL for the original lighting.
+
+When caching a view, include `indirect_revision(pass.indirect)` alongside the ordinary
+environment and camera inputs. It tracks changes to active controls, proxy values and
+baked coefficients, including a rebake into the same storage.
+
 ## Edge and texture filtering
 
 Set `render_pass_t.samples` to 0 (default), `RENDER_MSAA_2X` or `RENDER_MSAA_4X`.

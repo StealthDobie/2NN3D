@@ -318,6 +318,11 @@ GGX materials apply the same normal, roughness, metallic and reflectance model t
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
 
+For [baked diffuse light, live bounce and local reflections](src/gfx/README.md#proxy-lighting),
+set `pass.indirect` to a borrowed [indirect_t](include/nn3d/indirect.h). Each effect has an
+independent strength. [Rover](examples/rover/README.md#proxy-lighting) demonstrates them in
+the starting lane.
+
 ## Time of day
 
 Use `daylight_sample` to drive an optional sky from the game's clock. The key table stays

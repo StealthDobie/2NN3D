@@ -264,9 +264,6 @@ static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, c
 /* Load the rover finish into the borrowed demo. demo_deinit releases partial uploads. */
 static demo_status_t demo_load_finish(demo_t *demo);
 
-/* Change the player's finish. A failed assignment preserves the previous HUD state. */
-static demo_status_t demo_set_metal(demo_t *demo, bool enabled);
-
 /* Upload a cutout texture with gaps between boards. The caller owns the GPU handle. */
 static demo_status_t demo_upload_slats(texture_t *out);
 
@@ -768,9 +765,10 @@ static demo_status_t demo_load_finish(demo_t *demo)
     return demo_load_texture(demo, &finish->emissive_map, "textures/rover_lamps.bmp", TEXTURE_SRGB);
 }
 
-static demo_status_t demo_set_metal(demo_t *demo, bool enabled)
+demo_status_t demo_set_metal(demo_t *demo, bool enabled)
 {
-    assert(demo && demo->host.scene);
+    if (!demo || !demo->host.scene)
+        return DEMO_ERR_ARG;
     scene_material_t finish = enabled ? demo->metal_finish : DEMO_OUTDOOR;
     scene_status_t status = scene_set_material(demo->host.scene, demo->player.node, finish);
     if (status != SCENE_OK)

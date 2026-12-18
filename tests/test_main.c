@@ -113,4 +113,5 @@ static void test_rendering(void)
     test_color_run();
     test_daylight_run();
     test_light_run();
+    test_indirect_run();
 }

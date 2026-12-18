@@ -22,6 +22,7 @@ add_executable(nn3d_core_test
     test_color.c
     test_daylight.c
     test_light.c
+    test_indirect.c
     test_frame.c
     test_interpolation.c
     test_scene.c

@@ -95,6 +95,8 @@ typedef struct {
     turf_t *turf; /* Lazy grass preview. */
     render_post_t vignette;
     render_post_t grayscale; /* Built on demand by the game. */
+    indirect_field_t field;
+    indirect_t indirect;
     timestep_t timestep;
     demo_t demo;
     rover_pause_t pause;
@@ -127,6 +129,15 @@ rover_status_t rover_enable_multiplayer(rover_t *rover);
 
 /* Enables the optional grayscale scene pass. Requires an initialized rover. */
 rover_status_t rover_enable_grayscale(rover_t *rover);
+
+typedef struct {
+    bool baked;
+    bool live;
+    bool reflection;
+} rover_indirect_t;
+
+/* Configure the starting lane once after boot. Reflection starts with a metallic finish. */
+rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options);
 
 /* Releases everything rover_init acquired. Safe on NULL, a zeroed rover,
  * or after a failed init. */

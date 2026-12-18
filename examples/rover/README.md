@@ -69,6 +69,24 @@ follows the selected sky intensity. The daylight preview supplies its own
 ambient light. Three amber bars use an emissive map and stay lit in shadow.
 Press **M** again to restore the original finish.
 
+## Proxy lighting
+
+Start with one flag at a time or combine all three. In a browser use the matching query
+parameters, for example `?baked-bounce=1&live-bounce=1&local-reflections=1`.
+
+```sh
+./build/examples/rover/rover --baked-bounce
+./build/examples/rover/rover --live-bounce
+./build/examples/rover/rover --local-reflections
+./build/examples/rover/rover --baked-bounce --live-bounce --local-reflections
+```
+
+The bake adds amber light to the left of the starting lane. Live bounce puts a cool patch
+ahead and a warm patch around the push crate that moves with it. Use **H** to vary the
+sun on the crate. Local reflections start with the metal finish enabled. Orbit the camera
+to follow the cool highlight across the roof or use **M** to compare the matte finish.
+The lamp and crate approximations only affect lighting.
+
 ## Physical controller checks
 
 Run Rover as above. For Chrome, build from the repository root with Emscripten.
