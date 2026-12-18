@@ -32,13 +32,22 @@ the runner so a change to a packaged input invalidates a comparison.
 
 The tool invokes the native executable with
 `--nn3d-replay FILE CAPTURE.ppm ACTION_IDS` followed by game arguments.
-`ACTION_IDS` is a comma-separated list in fixture slot order. The engine removes
+`ACTION_IDS` is a comma-separated list of distinct IDs in fixture slot order.
+Invalid IDs are rejected before game creation. The engine removes
 those four arguments before calling `game_create`. When `runner_requested()`
 is true, call [runner_configure](../include/nn3d/runner.h) there with the
 window, render counters, settings, simulation rate, packaged asset paths and
-step, draw and gameplay hash callbacks. Include the scene path in the asset list.
+step, draw and gameplay hash callbacks. Check for `RUNNER_OK` before returning
+success from `game_create`. Include the scene path exactly once in the asset list.
 The runner hashes each file beside the executable using FNV-1a 64. Reserve
 standard output for the JSON record and send game diagnostics to standard error.
+Playback failures report a named runner status on standard error, including
+the affected path for an asset, recording or capture failure.
+
+Rover uses the fixed list from its CMake configuration. Games can also ship a
+newline-separated list of relative paths beside the executable. Set
+`runner_config_t.inventory` to its name and leave `assets` and `asset_count`
+empty. The runner accepts up to 1,024 paths in a 64 KiB list.
 
 The fixture must match the configured step rate and action count. The native
 runner accepts up to 1,048,576 ticks. Each frame duration runs from input

@@ -32,6 +32,18 @@ typedef struct {
     uint32_t actions;
 } replay_config_t;
 
+/* Borrowed outputs for one playback step. */
+typedef struct {
+    input_t *input;
+    replay_look_t *look;
+} replay_output_t;
+
+/* Borrowed action IDs in recorded slot order. */
+typedef struct {
+    const uint32_t *actions;
+    size_t count;
+} replay_map_t;
+
 /* Borrows storage for capacity steps. Only steps below count are committed. */
 typedef struct {
     replay_step_t *steps;
@@ -58,13 +70,10 @@ replay_status_t replay_record(replay_t *replay, const input_t *input, replay_loo
 replay_status_t replay_apply(const replay_t *replay, input_t *input, replay_look_t *out_look,
                              size_t index);
 
-/* Maps each file slot to a distinct action below INPUT_MAX_ACTIONS. count must equal
- * config.actions. Unmapped actions are cleared. Invalid maps leave both outputs unchanged.
- * The first four arguments match replay_apply. The borrowed map follows as a pointer/count
- * pair so callers can reuse the original playback call with a slot map appended. */
-replay_status_t replay_apply_mapped(const replay_t *replay, input_t *input,
-                                    replay_look_t *out_look, size_t index,
-                                    const uint32_t *actions, size_t count);
+/* Maps each file slot to a distinct action below INPUT_MAX_ACTIONS. map.count must equal
+ * config.actions. Unmapped actions are cleared. Invalid maps leave both outputs unchanged. */
+replay_status_t replay_apply_mapped(const replay_t *replay, replay_output_t out,
+                                    size_t index, replay_map_t map);
 
 /* Writes a complete versioned little-endian file from an initialized recording. */
 replay_status_t replay_save(const replay_t *replay, const char *path);

@@ -6,6 +6,25 @@
 #include "nn3d/replay.h"
 #include "nn3d/window.h"
 
+typedef enum {
+    RUNNER_OK = 0,
+    RUNNER_ERR_ARG,
+    RUNNER_ERR_CONFIG,
+    RUNNER_ERR_INVENTORY,
+    RUNNER_ERR_ASSET,
+    RUNNER_ERR_DUPLICATE_ASSET,
+    RUNNER_ERR_ALLOC,
+    RUNNER_ERR_FIXTURE,
+    RUNNER_ERR_WINDOW,
+    RUNNER_ERR_RESIZE,
+    RUNNER_ERR_MAP,
+    RUNNER_ERR_STEP,
+    RUNNER_ERR_DRAW,
+    RUNNER_ERR_HASH,
+    RUNNER_ERR_CAPTURE,
+    RUNNER_ERR_OUTPUT
+} runner_status_t;
+
 /* Optional native nn3d_main replay adapter. The engine consumes
  * --nn3d-replay FILE CAPTURE.ppm ACTION_IDS before passing game options to game_create.
  * Register once during game_create if runner_requested(). All pointers are borrowed
@@ -35,12 +54,16 @@ typedef struct {
     size_t setting_count;
     uint32_t simulation_hz; /* Recorded automatically in settings. */
     const runner_callbacks_t *callbacks;
+    /* Optional list of asset paths beside the executable. Leave assets and
+     * asset_count zero to read its staged paths when playback starts. */
+    const char *inventory;
 } runner_config_t;
 
 /* True only for a native invocation with a valid replay command line. */
 bool runner_requested(void);
 
-/* Borrow the configuration for this run. Invalid callbacks fail at the first frame. */
-void runner_configure(runner_config_t config);
+/* Borrow the configuration only on success. Return RUNNER_ERR_CONFIG for an invalid
+ * configuration, a second registration or an invocation without a native replay. */
+runner_status_t runner_configure(runner_config_t config);
 
 #endif /* NN_RUNNER_H */

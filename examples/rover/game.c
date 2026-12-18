@@ -96,7 +96,7 @@ static game_status_t game_check_link(rover_t *rover);
 static bool game_replay_flags(int argc, char **argv);
 
 /* Register the live scene of a borrowed, initialized solo game. */
-static void game_configure_replay(game_t *game);
+static game_status_t game_configure_replay(game_t *game);
 
 /* Advance the borrowed game once, failing on a stale player or failed tick. */
 static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look);
@@ -136,12 +136,12 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     }
     game_status_t status = game_start(game);
+    if (status == GAME_OK && runner_requested())
+        status = game_configure_replay(game);
     if (status != GAME_OK) {
         game_destroy(game);
         return status;
     }
-    if (runner_requested())
-        game_configure_replay(game);
     *out_game = game;
     return GAME_OK;
 }
@@ -353,7 +353,7 @@ static bool game_replay_flags(int argc, char **argv)
     return true;
 }
 
-static void game_configure_replay(game_t *game)
+static game_status_t game_configure_replay(game_t *game)
 {
     assert(game && game->rover.window);
     assert(!game->tour && !game->rollback);
@@ -373,12 +373,17 @@ static void game_configure_replay(game_t *game)
     game->settings[GAME_QUEUE] = (runner_setting_t){
         .name = "show_queue", .value = rover->demo.show_queue, .boolean = true
     };
-    runner_configure((runner_config_t){
+    runner_status_t status = runner_configure((runner_config_t){
         .window = rover->window, .stats = &rover->renderer.stats, .callbacks = &callbacks,
         .scene = GAME_ASSETS[0], .assets = GAME_ASSETS,
         .asset_count = sizeof(GAME_ASSETS) / sizeof(GAME_ASSETS[0]),
         .settings = game->settings, .setting_count = GAME_SETTINGS, .simulation_hz = ROVER_SIM_HZ
     });
+    if (status != RUNNER_OK) {
+        fputs("rover: RUNNER_ERR_CONFIG: invalid replay configuration\n", stderr);
+        return GAME_ERR;
+    }
+    return GAME_OK;
 }
 
 static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look)

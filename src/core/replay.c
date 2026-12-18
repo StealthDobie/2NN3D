@@ -60,37 +60,39 @@ replay_status_t replay_apply(const replay_t *replay, input_t *input, replay_look
     uint32_t identity[INPUT_MAX_ACTIONS];
     for (uint32_t i = 0; i < replay->config.actions; i++)
         identity[i] = i;
-    return replay_apply_mapped(replay, input, out_look, index, identity, replay->config.actions);
+    replay_output_t out = { .input = input, .look = out_look };
+    replay_map_t map = { .actions = identity, .count = replay->config.actions };
+    return replay_apply_mapped(replay, out, index, map);
 }
 
-replay_status_t replay_apply_mapped(const replay_t *replay, input_t *input,
-                                    replay_look_t *out_look, size_t index,
-                                    const uint32_t *actions, size_t count)
+replay_status_t replay_apply_mapped(const replay_t *replay, replay_output_t out,
+                                    size_t index, replay_map_t map)
 {
-    if (!replay_is_ready(replay) || input == NULL || out_look == NULL || index >= replay->count ||
-        actions == NULL || count != replay->config.actions)
+    if (!replay_is_ready(replay) || !out.input || !out.look || index >= replay->count ||
+        !map.actions || map.count != replay->config.actions)
         return REPLAY_ERR_ARG;
     const replay_step_t *step = &replay->steps[index];
     if (!replay_is_valid_step(step, replay->config.actions))
         return REPLAY_ERR_ARG;
     bool seen[INPUT_MAX_ACTIONS] = {false};
-    for (size_t i = 0; i < count; i++) {
-        if (actions[i] >= INPUT_MAX_ACTIONS || seen[actions[i]])
+    for (size_t i = 0; i < map.count; i++) {
+        if (map.actions[i] >= INPUT_MAX_ACTIONS || seen[map.actions[i]])
             return REPLAY_ERR_ARG;
-        seen[actions[i]] = true;
+        seen[map.actions[i]] = true;
     }
-    input_script_enable(input, true);
+    input_script_enable(out.input, true);
     for (size_t i = 0; i < INPUT_MAX_ACTIONS; i++) {
         if (!seen[i]) {
-            input_script_axis(input, i, 0);
-            input_script_press(input, i, false);
+            input_script_axis(out.input, i, 0);
+            input_script_press(out.input, i, false);
         }
     }
-    for (size_t i = 0; i < count; i++) {
-        input_script_axis(input, actions[i], step->axes[i]);
-        input_script_press(input, actions[i], (step->pressed & (UINT32_C(1) << i)) != 0);
+    for (size_t i = 0; i < map.count; i++) {
+        input_script_axis(out.input, map.actions[i], step->axes[i]);
+        bool pressed = (step->pressed & (UINT32_C(1) << i)) != 0;
+        input_script_press(out.input, map.actions[i], pressed);
     }
-    *out_look = step->look;
+    *out.look = step->look;
     return REPLAY_OK;
 }
 

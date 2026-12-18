@@ -70,7 +70,8 @@ def validate_spec(spec):
     require(isinstance(spec, dict), "spec", "expected an object")
     equal(get_field(spec, "version"), 1, "spec.version", "unsupported specification version")
     fixture = get_field(spec, "fixture")
-    require(isinstance(fixture, str) and fixture, "spec.fixture", "expected a fixture path")
+    require(isinstance(fixture, str) and fixture and "\x00" not in fixture,
+            "spec.fixture", "expected a fixture path")
     ticks = get_field(spec, "ticks")
     require(type(ticks) is int and ticks > 0, "spec.ticks", "expected a positive tick count")
     actions = get_field(spec, "action_ids")

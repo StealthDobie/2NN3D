@@ -78,7 +78,7 @@ static void entry_feed_key(input_t *in, const SDL_KeyboardEvent *key);
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
     *appstate = NULL;
-    if (!runner_parse(&argc, argv))
+    if (runner_parse(&argc, argv) != RUNNER_OK)
         return SDL_APP_FAILURE;
     game_t *game = NULL;
     game_status_t status = game_create(&game, argc, argv);

@@ -45,6 +45,11 @@ endif()
 # Needs a display and a GL context, so it carries the gpu label:
 # ctest -LE gpu skips it on a headless machine.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
+    # An invalid game option also stops startup before a window if the parser regresses.
+    add_test(NAME rover_duplicate_actions_test
+        COMMAND rover --nn3d-replay unused.nnrp unused.ppm 0,0,5 --invalid-replay-option)
+    set_tests_properties(rover_duplicate_actions_test PROPERTIES PASS_REGULAR_EXPRESSION
+        "RUNNER_ERR_ARG")
     add_test(NAME rover_compare_test
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/compare_runs.py"
             run --spec "${CMAKE_CURRENT_SOURCE_DIR}/compare.json" --binary "$<TARGET_FILE:rover>")
