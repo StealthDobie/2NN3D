@@ -97,7 +97,13 @@ static const world_test_case_t WORLD_INVALID[] = {
      "\"scale\":[1,0,1]}]}",
      .status = WORLD_ERR_TRANSFORM, .object = 0},
     {.json = "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[0,0,0],"
+     "\"scale\":[-1,1,1]}]}",
+     .status = WORLD_ERR_TRANSFORM, .object = 0},
+    {.json = "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[0,0,0],"
      "\"scale\":[1,-1,1]}]}",
+     .status = WORLD_ERR_TRANSFORM, .object = 0},
+    {.json = "{\"version\":1,\"objects\":[{\"model\":\"a.glb\",\"position\":[0,0,0],"
+     "\"scale\":[1,1,-1]}]}",
      .status = WORLD_ERR_TRANSFORM, .object = 0},
     {.json = "{\"version\":1,\"objects\":[],\"extra\":1}",
      .status = WORLD_ERR_FIELD, .object = SIZE_MAX},

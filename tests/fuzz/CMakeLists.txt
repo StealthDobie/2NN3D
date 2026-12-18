@@ -26,6 +26,8 @@ configure_file(../assets/gltf/block.glb corpus/gltf/block.glb COPYONLY)
 nn3d_add_fuzzer(gltf)
 nn3d_add_fuzzer(world)
 
+nn3d_add_fuzzer(asset_pack)
+
 foreach(parser IN ITEMS ws_handshake ws_frame)
     nn3d_add_fuzzer(${parser})
     target_include_directories(nn3d_fuzz_${parser} PRIVATE "${PROJECT_SOURCE_DIR}/src/net")
