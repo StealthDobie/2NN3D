@@ -9,11 +9,11 @@
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
+#include "nn3d/wheel.h"
 
 #include "demo_actions.h"
 #include "course.h"
 #include "pennant.h"
-#include "truck.h"
 #include "windsock.h"
 
 typedef enum {
@@ -102,7 +102,7 @@ typedef struct {
     input_t *input;
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
-    bool cybertruck;
+    bool truck; /* Use the articulated glTF and engine vehicle controls in solo play. */
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
@@ -122,9 +122,11 @@ typedef struct {
     render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;
     gltf_gpu_t *marker_gpu;
-    gltf_asset_t *truck_model;
+    gltf_asset_t *truck;
     gltf_gpu_t *truck_gpu;
-    truck_t truck;
+    wheel_rig_t rig;
+    wheel_motion_t wheels;
+    scene_material_t steel; /* Borrowed from the truck upload. */
     mesh_t rover_mesh;
     mesh_t crate_mesh;
     mesh_t crate_trim;
@@ -139,6 +141,7 @@ typedef struct {
     size_t terrain_node;
     pennant_t pennant;
     windsock_t windsock;
+    vec3_t mast_tip;
     nn_ref_t wind_nodes[WINDSOCK_BANDS];
     size_t camera_node;
     demo_slot_t player;

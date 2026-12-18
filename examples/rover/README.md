@@ -1,48 +1,50 @@
-# Cybertruck Demo
-
-## Desktop
-
-Follow the [build instructions](../../README.md#build-and-test) and start
-`./build/examples/rover/rover`. Drive with **WASD** or the arrow keys, use
-**Space** for the handbrake, **C** for the free camera and **R** to reset.
-Steering, rolling and suspension move each wheel relative to the body.
-
-The standard desktop build includes a lightweight procedural truck. To use
-the detailed model from your own browser export, configure CMake with
-`-DNN3D_CYBERTRUCK_MODEL=/absolute/path/to/Cybertruck-2NN3D.glb`. Use
-`--truck-test drive.ppm` to exercise the truck and capture a frame.
-
-## Browser range
-
-Open `cybertruck.html` in a WebGL 2 browser and select **Start driving**.
-Choose Copper Wash, Sage Valley, Sawtooth Pass or Glacier Crown. Drive between the
-six pairs of amber posts in order for a timed run, or leave the trail to test
-suspension travel. The clock starts when the truck moves.
-
-Use **WASD** or the arrow keys. Hold the brake at rest to reverse.
-Press **V** to watch the front left Cyber Wheel, **B** to toggle the covers and
-**T** to show or hide travel at all four wheels. **C** cycles through six views.
-Use **F** for drive modes, **R** to restart and **1–4** to switch ranges.
-Press **X** to switch between brushed steel and satin black, **H** for
-controls, **Esc** to pause and **M** for audio.
-
-[Build and test the browser demo and export the models](cybertruck/README.md).
-It uses local Orbit Rush and 420NN3D inputs. The target and folder keep the
-`rover` name so existing build commands and regression tests continue to work.
-
-## Classic engine checks
-
-Use `--classic` on desktop to open the original diagnostic scene.
-The self-test and the web build without a range use that scene as well.
-The controls below apply to the diagnostic scene.
+# Rover
 
 Follow the [build instructions](../../README.md#build-and-test), then launch the game from the repository root.
 
 ```sh
-./build/examples/rover/rover --classic
+./build/examples/rover/rover
 ```
 
-### Controls
+## Drive the Cybertruck
+
+Run `./build/examples/rover/rover --vehicle=cybertruck` or load
+[`rover.html?vehicle=cybertruck`](http://localhost:8765/rover.html?vehicle=cybertruck)
+after following the [browser instructions](#browser). Click the canvas for mouse capture.
+Use **R** to start from the course spawn in chase view.
+
+| In chase view | Truck control |
+| --- | --- |
+| W / S, Up / Down or left stick vertical | Accelerate forward or reverse |
+| A / D, Left / Right or left stick horizontal | Steer the front wheels |
+| Left Shift or left trigger | Brake |
+| Space or South button | Parking brake |
+| Mouse or right stick | Orbit and tilt the camera independently of steering |
+
+Hold **W** to push the crate. Park and orbit to inspect the front wheels as you
+steer, then drive over a rise to see the suspension move. The camera recentres
+as you drive. **C** still switches to free flight. **M** switches the steel panels
+between their authored finish and a nonmetallic preview. The other preview keys below
+work in both vehicles.
+
+The truck uses the engine's vehicle controls, wheel rig and bounded physics body.
+The rig reads the four hub positions from the [model](assets/meshes/README.md) and
+rolls the wheels by actual travel after collision response. **F1** shows the single
+axis-aligned box used for contacts. It matches the starting heading most closely.
+The body tilts and the wheels follow terrain visually, without individual tire colliders.
+The course's positive strafe axis points right, so the drive preset enables
+`steer_positive_right` for both keys and gamepads.
+
+Run `./build/examples/rover/rover --vehicle=cybertruck --self-test truck.ppm` with a
+display to exercise a turn, wheel rotation, braking and crate contact and save a frame.
+The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
+`rover_truck_test` without the picture file.
+The [asset generator](assets/README.md) rebuilds the GLB with the course.
+
+The classic rover remains the default. Select it explicitly with `--classic`,
+`--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
+
+## Controls
 
 | Input | Action |
 | --- | --- |
@@ -330,6 +332,8 @@ A course needs one player, at least one prop, one axis and one edge. Quaternions
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
+For the truck brake, use a one-sided key such as `axis brake keys lshift none`
+or a trigger such as `axis brake pad-left-trigger`.
 For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
 The right stick uses `pad-right-x` and `pad-right-y`. Triggers use `pad-left-trigger`
 and `pad-right-trigger`. Buttons use names such as `pad-south` or `pad-left-shoulder`
@@ -421,6 +425,12 @@ with its `assets/textures/terrain.pack` file. The browser fetches the shard and 
 in the virtual filesystem during Emscripten's `preRun` before Rover starts. The
 [platform guide](../../src/platform/README.md#shipped-asset-packs) describes both
 packaging modes.
+
+### Incremental build checks
+
+Run `python3 examples/rover/tools/test_assets.py` from the repository root to check native
+staging. With Emscripten active, add `--web` to check the thin preload and separate terrain
+pack. Each run rebuilds a temporary copy of the game after editing, adding and removing assets.
 
 ## Grayscale rendering
 

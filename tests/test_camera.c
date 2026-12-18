@@ -91,6 +91,18 @@ static void test_camera_chase(void);
 /* The boom stays inside the configured limits. */
 static void test_camera_boom_limits(void);
 
+/* Invalid settings and look deltas must not change the selected orbit. */
+static void test_camera_yaw_errors(void);
+
+/* Both the simulation and the displayed scene cast along the rotated arm. */
+static void test_camera_orbit(camera_test_rig_t *rig);
+
+/* Displacement alone can return a wrapped orbit along the shorter arc. */
+static void test_camera_recentre(camera_test_rig_t *rig);
+
+/* A dynamic body's speed drives recentring even between simulation ticks. */
+static void test_camera_yaw_body(camera_test_rig_t *rig);
+
 /* Bad lenses, limits, and pointers are rejected. */
 static void test_camera_errors(void);
 
@@ -220,6 +232,7 @@ void test_camera_run(void)
     test_camera_stale_binding();
     test_camera_chase();
     test_camera_boom_limits();
+    test_camera_yaw_errors();
     test_camera_errors();
     test_camera_ridge();
     test_camera_obstacles();
@@ -244,6 +257,8 @@ static void test_camera_chase(void)
         return;
     if (!test_check(scene_add(&scene, &node, NN_NONE) == SCENE_OK, "camera node"))
         return;
+    test_check(camera_add_yaw(&camera, CAMERA_TEST_BIG_PX) == CAMERA_OK && camera.yaw_rad == 0,
+               "default chase ignores horizontal look");
     test_check(camera_attach(&camera, &scene, node, target) == CAMERA_OK, "camera attach");
     scene_update(&scene);
     test_check(scene_world_position(&scene, &world, node) == SCENE_OK, "chase world");
@@ -267,6 +282,126 @@ static void test_camera_boom_limits(void)
     test_check(test_near(camera.boom_rad, CAMERA_TEST_BOOM_MAX_RAD), "boom stops at max");
     camera_add_boom(&camera, -CAMERA_TEST_BIG_PX);
     test_check(test_near(camera.boom_rad, 0.0f), "boom stops at min");
+}
+
+static void test_camera_yaw_errors(void)
+{
+    camera_t camera = {0};
+    camera_cfg_t cfg = CAMERA_TEST_CFG;
+    cfg.chase.yaw_per_px = 1;
+    if (!test_check(camera_init(&camera, cfg) == CAMERA_OK &&
+                    camera_add_yaw(&camera, 1) == CAMERA_OK, "yaw error setup"))
+        return;
+    float *const fields[] = {
+        &cfg.chase.yaw_per_px, &cfg.chase.recentre_rad_s, &cfg.chase.recentre_min_mps
+    };
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        *fields[i] = -1;
+        test_check(camera_init(&camera, cfg) == CAMERA_ERR_ARG, "negative yaw setting");
+        *fields[i] = INFINITY;
+        test_check(camera_init(&camera, cfg) == CAMERA_ERR_ARG, "infinite yaw setting");
+        *fields[i] = 0;
+    }
+    test_check(camera_add_yaw(NULL, 0) == CAMERA_ERR_ARG &&
+               camera_add_yaw(&camera, NAN) == CAMERA_ERR_ARG && camera.yaw_rad == -1,
+               "bad look input preserves the orbit");
+}
+
+static void test_camera_orbit(camera_test_rig_t *rig)
+{
+    static scene_t view;
+    if (!test_check(test_camera_build_rig(rig), "orbit setup"))
+        return;
+    camera_t *camera = &rig->camera;
+    scene_t *scene = &rig->scene;
+    camera_obstacles_t obstacles = { .world = &rig->world };
+    camera->cfg.chase.yaw_per_px = CAMERA_TEST_PI * CAMERA_TEST_MIDPOINT;
+    vec3_t side = vec_make(-2, 1, 0);
+    if (!test_check(scene_set_position(scene, rig->prop, side) == SCENE_OK &&
+                    scene_snapshot(scene) == SCENE_OK &&
+                    scene_set_position(scene, rig->prop, vec_make(0, 1, 2)) == SCENE_OK,
+                    "move the wall from the side to the rear"))
+        return;
+    scene_update(scene);
+    if (!test_check(camera_add_yaw(camera, 1) == CAMERA_OK &&
+                    camera_step_chase(camera, scene, obstacles, 0) == CAMERA_OK,
+                    "look right past the rear wall"))
+        return;
+    scene_update(scene);
+    mat4_t pose = scene->nodes[rig->eye].world;
+    vec3_t eye = vec_make(-CAMERA_TEST_DISTANCE_M, CAMERA_TEST_HEIGHT_M, 0);
+    test_check(vec_near(mat_translation(pose), eye, CAMERA_TEST_POSE_EPS) &&
+               test_near_vec(mat_forward(pose), vec_normalize(vec_scale(eye, -1))) &&
+               test_near_vec(mat_forward(scene->nodes[camera->follow.slot].world),
+                             vec_make(0, 0, -1)), "orbit keeps the target facing forward");
+    if (!test_check(scene_interpolate(scene, &view, 0) == SCENE_OK &&
+                    camera_clamp_chase(camera, &view, obstacles) == CAMERA_OK,
+                    "clamp the displayed orbit to the side wall"))
+        return;
+    float front = side.x + rig->box.half_m.x + camera->cfg.chase.clearance_m;
+    test_check(test_near(mat_translation(view.nodes[rig->eye].world).x, front) &&
+               camera->extension == 1, "the previous wall shortens only the displayed arm");
+}
+
+static void test_camera_recentre(camera_test_rig_t *rig)
+{
+    if (!test_check(test_camera_build_rig(rig), "recentre setup"))
+        return;
+    camera_t *camera = &rig->camera;
+    scene_t *scene = &rig->scene;
+    size_t target = camera->follow.slot;
+    camera_obstacles_t clear = {0};
+    float quarter = CAMERA_TEST_PI * CAMERA_TEST_MIDPOINT;
+    camera->cfg.chase.yaw_per_px = quarter;
+    camera->cfg.chase.recentre_rad_s = 1;
+    camera->cfg.chase.recentre_min_mps = 2;
+    if (!test_check(camera_add_yaw(camera, 1) == CAMERA_OK &&
+                    camera_add_yaw(camera, 2) == CAMERA_OK &&
+                    camera_update(camera, scene) == CAMERA_OK &&
+                    test_near(camera->yaw_rad, quarter), "three right turns wrap to one left"))
+        return;
+    test_check(scene_set_position(scene, target, vec_make(0, 8, 1)) == SCENE_OK, "slow climb");
+    scene_update(scene);
+    test_check(camera_step_chase(camera, scene, clear, 1) == CAMERA_OK &&
+               test_near(camera->yaw_rad, quarter), "vertical motion cannot trigger recentring");
+    test_check(scene_set_position(scene, target, vec_make(0, 8, 3)) == SCENE_OK, "travel faster");
+    scene_update(scene);
+    test_check(camera_update(camera, scene) == CAMERA_OK &&
+               camera_step_chase(camera, scene, clear, 0.5f) == CAMERA_OK, "advance the orbit");
+    vec3_t eye = mat_translation(scene->nodes[rig->eye].local);
+    test_check(test_near(camera->yaw_rad, quarter - 0.5f) &&
+               test_near(atan2f(eye.x, eye.z), camera->yaw_rad),
+               "the same frame uses the shorter arc at the configured rate");
+    test_check(scene_set_position(scene, target, vec_make(0, 8, 9)) == SCENE_OK, "long step");
+    scene_update(scene);
+    test_check(camera_step_chase(camera, scene, clear, 2) == CAMERA_OK && camera->yaw_rad == 0,
+               "recentre stops behind the target without overshooting");
+}
+
+static void test_camera_yaw_body(camera_test_rig_t *rig)
+{
+    if (!test_check(test_camera_build_rig(rig), "orbit with a dynamic target"))
+        return;
+    camera_t *camera = &rig->camera;
+    camera_obstacles_t obstacles = { .world = &rig->world };
+    physics_desc_t desc = {.node = camera->follow.slot, .radius_m = 0.5f, .inverse_mass = 1};
+    camera->cfg.chase.yaw_per_px = 1;
+    size_t body = NN_NONE;
+    if (!test_check(physics_remove(&rig->world, rig->body) == PHYSICS_OK &&
+                    physics_add(&rig->world, &body, desc) == PHYSICS_OK &&
+                    physics_set_velocity(&rig->world, body, vec_make(2, 0, 0)) == PHYSICS_OK &&
+                    camera_add_yaw(camera, 1) == CAMERA_OK, "follow a moving body"))
+        return;
+    test_check(camera_step_chase(camera, &rig->scene, obstacles, 1) == CAMERA_OK &&
+               camera->yaw_rad == -1, "zero rate keeps the selected orbit at speed");
+    camera->cfg.chase.recentre_rad_s = 2;
+    camera->cfg.chase.recentre_min_mps = 2;
+    test_check(camera_step_chase(camera, &rig->scene, obstacles, 0.25f) == CAMERA_OK &&
+               camera->yaw_rad == -0.5f, "body velocity at the threshold drives a partial return");
+    camera->cfg.chase.recentre_min_mps = 0;
+    test_check(physics_set_velocity(&rig->world, body, vec_zero()) == PHYSICS_OK &&
+               camera_step_chase(camera, &rig->scene, obstacles, 1) == CAMERA_OK &&
+               camera->yaw_rad == -0.5f, "a stationary target holds its orbit at zero threshold");
 }
 
 static void test_camera_errors(void)
@@ -325,47 +460,38 @@ static void test_camera_ridge(void)
 
 static void test_camera_obstacles(void)
 {
-    scene_t scene = {0};
-    physics_world_t world = {0};
-    camera_t camera = {0};
-    size_t root = 0;
-    size_t eye = 0;
-    size_t prop = 0;
-    if (!test_check(test_add_root(&scene, &root, vec_zero()) &&
-                    scene_add(&scene, &eye, root) == SCENE_OK &&
-                    test_add_root(&scene, &prop, vec_make(0, 1, 2)) &&
-                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
-                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK &&
-                    physics_init(&world, &scene) == PHYSICS_OK, "prop camera"))
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "prop camera with box obstacle"))
         return;
-    scene_update(&scene);
+    scene_t *scene = &rig.scene;
+    physics_world_t *world = &rig.world;
+    camera_t *camera = &rig.camera;
     size_t body = NN_NONE;
-    physics_desc_t target = { .node = root, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 2 };
-    test_check(physics_add(&world, &body, target) == PHYSICS_OK, "attach target collider");
-    physics_desc_t obstacle = { .node = prop, .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1} };
-    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add boom obstacle");
-    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "blocked");
-    scene_update(&scene);
-    float shortened = mat_translation(scene.nodes[eye].world).z;
+    physics_desc_t target = {
+        .node = camera->follow.slot, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 2
+    };
+    test_check(physics_add(world, &body, target) == PHYSICS_OK, "attach target collider");
+    test_check(camera_update_obstructed(camera, scene, NULL, world) == CAMERA_OK, "blocked");
+    scene_update(scene);
+    float shortened = mat_translation(scene->nodes[rig.eye].world).z;
     test_check(shortened > 0 && shortened < 1, "eye stays in front of prop");
-    test_check(physics_remove(&world, body) == PHYSICS_OK, "remove boom obstacle");
-    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "clear");
-    scene_update(&scene);
-    test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
+    test_check(physics_remove(world, rig.body) == PHYSICS_OK, "remove boom obstacle");
+    test_check(camera_update_obstructed(camera, scene, NULL, world) == CAMERA_OK, "clear");
+    scene_update(scene);
+    test_check(test_near(mat_translation(scene->nodes[rig.eye].world).z, CAMERA_TEST_DISTANCE_M),
                "full extension ignores target collider");
-    obstacle.shape = PHYSICS_SHAPE_SPHERE;
-    obstacle.radius_m = 0.5f;
-    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add sphere obstacle");
-    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "sphere hit");
-    scene_update(&scene);
-    float sphere_z = mat_translation(scene.nodes[eye].world).z;
+    physics_desc_t sphere = {.node = rig.prop, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 0.5f};
+    test_check(physics_add(world, &body, sphere) == PHYSICS_OK, "add sphere obstacle");
+    test_check(camera_update_obstructed(camera, scene, NULL, world) == CAMERA_OK, "sphere hit");
+    scene_update(scene);
+    float sphere_z = mat_translation(scene->nodes[rig.eye].world).z;
     test_check(sphere_z > shortened && sphere_z < 2, "sphere contact shortens boom");
-    scene_set_position(&scene, prop, vec_zero());
-    scene_update(&scene);
-    camera_status_t inside = camera_update_obstructed(&camera, &scene, NULL, &world);
+    test_check(scene_set_position(scene, rig.prop, vec_zero()) == SCENE_OK, "move prop to target");
+    scene_update(scene);
+    camera_status_t inside = camera_update_obstructed(camera, scene, NULL, world);
     test_check(inside == CAMERA_OK, "inside sphere");
-    scene_update(&scene);
-    vec3_t offset = mat_translation(scene.nodes[eye].world);
+    scene_update(scene);
+    vec3_t offset = mat_translation(scene->nodes[rig.eye].world);
     test_check(test_near(vec_length(offset), CAMERA_TEST_CFG.chase.min_length_m),
                "overlapping obstacle preserves minimum eye distance");
 }
@@ -634,6 +760,9 @@ static void test_camera_timed_cases(void)
     if (!test_check(rig != NULL, "allocate the motion fixture"))
         return;
     test_camera_motion_errors();
+    test_camera_orbit(rig);
+    test_camera_recentre(rig);
+    test_camera_yaw_body(rig);
     test_camera_noise(rig);
     test_camera_shake(rig);
     test_camera_lag_wall(rig);

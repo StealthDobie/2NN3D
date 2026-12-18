@@ -55,9 +55,7 @@ The [loopback simulator](src/net/README.md#simulating-a-link) lets you reproduce
 delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-The [test guide](tests/README.md) covers renderer checks and reference images.
-Launch the [Cybertruck Demo](examples/rover/README.md) on desktop or open
-the offline browser range. Use `--classic` for the original diagnostic scene.
+The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
@@ -118,6 +116,18 @@ void game_destroy(game_t *game);            /* release everything */
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
+For a wheeled body, call [`control_vehicle_bind`](include/nn3d/control.h) after attaching
+a dynamic root with `CONTROL_DRIVE_PHYSICS`. Pass action IDs and vehicle limits in
+`control_vehicle_cfg_t`. Positive throttle drives forward, negative throttle reverses and
+positive steer turns left going forward. Call `control_latch` each frame and `control_drive`
+before each `physics_step`. Steering controls yaw, so use a separate node for mouse look.
+Set `steer_positive_right` for a right-positive input map. `control.vehicle` contains the
+steering angle and commanded distance. For wheel roll accumulate `control_vehicle_moved`
+using the positions before and after physics and the final yaw, excluding resets.
+For replay, record the command about to run (`control.vehicle.command`) as scripted axes,
+including the parking brake as 0 or 1. Pass each playback tick through the same latch.
+The local controller checkpoint includes steering, travel and pending input.
+
 Games can configure adaptive rendering budgets with [`quality_cfg_t`](include/nn3d/quality.h).
 Each game chooses the effects to limit at each tier.
 
@@ -126,6 +136,12 @@ target, smooth its vertical motion or widen the field of view at speed. Call
 `camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
 shake and lens changes while keeping the springs. A zeroed motion configuration
 keeps the original rigid boom.
+
+For a horizontal orbit, set `camera_cfg_t.chase.yaw_per_px` and pass horizontal
+look pixels to `camera_add_yaw` before `camera_step_chase`. Positive input turns
+the view right without turning the target. Set `recentre_rad_s` for a gradual
+return behind a moving target at or above `recentre_min_mps`. A zero rate holds
+the chosen angle.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
@@ -162,6 +178,11 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
    faces +Z. Rotate the parent half a turn around Y to face the engine's -Z forward.
 4. Once the instances are gone, call `gltf_gpu_destroy` with the context current, then
    `gltf_asset_destroy`.
+
+To control a named part, supply a separate `gltf_instance_t` through `placement.instance`
+for each placement. After `gltf_scene_add`, call `gltf_instance_find(&instance, &ref, "hinge")`.
+Keep the asset and scene alive for lookups. The first matching transform in breadth-first
+order wins. Check for `GLTF_OK` and use `scene_resolve_ref` before editing the node.
 
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and

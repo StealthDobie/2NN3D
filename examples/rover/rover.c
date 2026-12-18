@@ -13,8 +13,6 @@
 #include "nn3d/settings.h"
 #include "rover.h"
 
-#define ROVER_TITLE "nn3d Cybertruck Demo"
-
 enum {
     ROVER_WINDOW_W = 1280,
     ROVER_WINDOW_H = 720,
@@ -554,7 +552,7 @@ static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
 {
     assert(demo && out && pass && !pass->daylight);
     if (!demo->daylight_active) {
-        if (demo->metal || demo->truck_model) {
+        if (demo->metal) {
             pass->reflection_probe = &demo->sky;
             pass->env.reflection_strength = ROVER_FINISH_REFLECTION;
         }
@@ -765,17 +763,6 @@ static rover_status_t rover_draw_mode(rover_t *rover, hud_view_t view)
     const char *mode = windsock_label(&rover->demo.windsock);
     const demo_t *demo = &rover->demo;
     bool preview = demo->show_queue || demo->show_grass || demo->daylight_active;
-    if (demo->truck_model && demo->chase && !preview && !rover->show_impacts) {
-        const float kph = 3.6f;
-        float speed = demo->truck.speed_mps;
-        int length = snprintf(counters, sizeof(counters), "CYBERTRUCK  %s %02.0f KMH",
-                              speed < 0 ? "R" : "D", (double)(fabsf(speed) * kph));
-        if (!rover_is_complete_line(length, sizeof(counters)))
-            return ROVER_ERR_DRAW;
-        panel.width = (float)(strlen(counters) * HUD_ADVANCE * ROVER_LABEL_SCALE
-                              + ROVER_LABEL_PADDING_PX);
-        mode = counters;
-    }
     if (preview && !mode && rover->impact_notice_s <= 0 && demo->shadow_notice_s <= 0) {
         ROVER_TRY(rover_preview_label(rover, counters, sizeof(counters)));
         panel.width = (float)(strlen(counters) * HUD_ADVANCE * ROVER_LABEL_SCALE
@@ -963,7 +950,7 @@ static bool rover_is_complete_line(int length, size_t capacity)
 static rover_status_t rover_open_window(rover_t *rover, bool grab_mouse)
 {
     window_cfg_t cfg = {
-        .title = ROVER_TITLE,
+        .title = "nn3d rover",
         .width_px = ROVER_WINDOW_W,
         .height_px = ROVER_WINDOW_H,
         .grab_mouse = grab_mouse
@@ -1094,7 +1081,7 @@ static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
         .input = &rover->input,
         .asset_root = assets,
         .camera_motion = options.camera_motion,
-        .cybertruck = options.cybertruck
+        .truck = options.truck
     };
     demo_status_t loaded = demo_init(&rover->demo, host);
     if (loaded != DEMO_OK) {
@@ -1342,8 +1329,7 @@ static void rover_retitle(rover_t *rover)
     if (chase == rover->titled_chase && colliders == rover->titled_colliders)
         return;
     bool persistent = rover->settings_path[0] && host_storage_persistent();
-    int32_t bytes = snprintf(title, sizeof(title),
-                             ROVER_TITLE "  %s  colliders %s  settings %s",
+    int32_t bytes = snprintf(title, sizeof(title), "nn3d rover  %s  colliders %s  settings %s",
                              chase ? ROVER_CHASE : ROVER_FREE, colliders ? "on" : "off",
                              persistent ? "persistent" : "session-only");
     if (bytes < 0 || (size_t)bytes >= sizeof(title))

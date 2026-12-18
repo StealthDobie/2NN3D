@@ -33,6 +33,8 @@ bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position);
 
 void test_replay_run(const char *dir);
 void test_settings_run(void);
+/* Check the exact byte span used by both settings and the native codec. */
+void test_utf8_run(void);
 void test_mixer_run(void);
 void test_perf_run(void);
 void test_quality_run(void);
@@ -57,11 +59,13 @@ void test_animation_run(void);
 void test_rig_run(void);
 void test_camera_run(void);
 void test_control_run(const char *dir);
+void test_vehicle_run(void);
 void test_control_replay_run(void);
 void test_physics_run(void);
 
 /* The file suites write their fixtures into dir. */
 void test_terrain_run(const char *dir);
+void test_wheel_run(void);
 void test_particle_run(void);
 
 void test_mesh_run(const char *dir);

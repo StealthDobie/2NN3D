@@ -75,13 +75,6 @@ static const float DEMO_DUST_LIFE_S = 0.65f;
 static const float DEMO_DUST_GRAVITY = -2.0f;
 static const float DEMO_DUST_SPEED_MIN = 0.6f;
 static const float DEMO_PLAYER_RADIUS_M = 0.55f;
-static const float DEMO_TRUCK_CHASE_M = 7.7f;
-static const float DEMO_TRUCK_CAMERA_M = 1.55f;
-static const float DEMO_TRUCK_AIM_M = 0.44f;
-static const float DEMO_TRUCK_ORBIT_RAD_PX = 0.004f;
-static const float DEMO_TRUCK_TRACK_MPS = 3.0f;
-static const float DEMO_TRUCK_PAN_RAD_S = 0.82f;
-static const float DEMO_TRUCK_TAU = 6.2831853f;
 static const float DEMO_MAX_SPEED_MPS = 8.0f;
 static const float DEMO_TERRAIN_CELL_M = 1.0f;
 static const float DEMO_HEIGHT_SCALE_M = 6.0f;
@@ -92,6 +85,19 @@ static const vec3_t DEMO_MAST_TIP = { .x = -0.29f, .y = 1.14f, .z = 0.32f };
 static const float DEMO_ROOF_Y = 0.25f;
 static const float DEMO_MAST_WIDTH_M = 0.045f;
 static const float DEMO_HALF = 0.5f;
+static const vec3_t DEMO_TRUCK_MAST_TIP = { .x = -0.5f, .y = 1.93f, .z = 0 };
+static const float DEMO_TRUCK_ROOF_Y = 0.97f;
+static const vec3_t DEMO_TRUCK_HALF_M = {1.1f, 0.8f, 2.65f};
+/* Leave space for the steering wheels at the edge of the 64 m practice field. */
+static const physics_bounds_t DEMO_TRUCK_BOUNDS = {
+    .min_x = -30, .max_x = 30, .min_z = -30, .max_z = 30
+};
+static const float DEMO_TIRE_RADIUS_M = 0.44f;
+static const float DEMO_TRAVEL_M = 0.28f;
+static const struct {
+    const char *name;
+    bool steers;
+} DEMO_WHEELS[] = {{"FL", true}, {"FR", true}, {"RL", false}, {"RR", false}};
 /* Display tints (3.8, .85, .18) and (3.1, 3.2, 3.4), decoded once with the sRGB
  * power curve ((c + .055) / 1.055)^2.4 extended above one for material gains. */
 static const vec3_t DEMO_STRIPES[DEMO_STRIPE_COLORS] = {
@@ -145,6 +151,22 @@ static const camera_motion_cfg_t DEMO_MOTION = {
     .shake_m = 0.05f, .seed = 23,
     .lead_s = 0.18f, .lead_max_m = 1.2f, .lead_hz = 2, .follow_hz = 2.5f,
     .speed_fov_rad = 0.15f, .fov_half_life_s = 0.2f
+};
+
+static const camera_chase_t DEMO_TRUCK_CAMERA = {
+    .distance_m = 8, .height_m = 2.3f, .look_height_m = 0.7f,
+    .boom_min_rad = 0.15f, .boom_max_rad = 1.15f, .boom_per_px = 0.004f,
+    .clearance_m = 0.12f, .min_length_m = 0.65f, .terrain_samples = 128, .extension_s = 0.4f,
+    .yaw_per_px = 0.003f, .recentre_rad_s = 1.6f, .recentre_min_mps = 0.5f
+};
+
+static const control_vehicle_cfg_t DEMO_TRUCK_DRIVE = {
+    .actions = {.throttle = DEMO_ACTION_FORWARD, .steer = DEMO_ACTION_STRAFE,
+                .brake = DEMO_ACTION_BRAKE, .parking_brake = DEMO_ACTION_JUMP},
+    .steer_positive_right = true,
+    .wheelbase_m = 3.6f, .accel_mps2 = 6, .brake_mps2 = 12, .parking_brake_mps2 = 18,
+    .drag_mps2 = 1.5f, .max_speed_mps = 13, .reverse_mps = 5,
+    .steer_limit_rad = 0.55f, .steer_rate_rad_s = 1.8f
 };
 
 static const control_actions_t DEMO_CONTROL_ACTIONS = {
@@ -273,8 +295,9 @@ static demo_status_t demo_set_metal(demo_t *demo, bool enabled);
 /* Upload a cutout texture with gaps between boards. The caller owns the GPU handle. */
 static demo_status_t demo_upload_slats(texture_t *out);
 
-/* Keeps the uploaded trail marker across course rebuilds. */
-static demo_status_t demo_load_marker(demo_t *demo);
+/* Upload a model once and keep its handles across course rebuilds. */
+static demo_status_t demo_load_model(demo_t *demo, const char *tail, gltf_asset_t **asset,
+                                     gltf_gpu_t **gpu);
 
 /* Loads the heightfield, its colour, and its mesh. */
 static demo_status_t demo_load_terrain(demo_t *demo);
@@ -297,14 +320,20 @@ static demo_status_t demo_add_marker(demo_t *demo);
 /* Spawns one crate-mesh body from the prop table. */
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
 
-/* Spawns the rover sphere. */
+/* Spawns the selected vehicle on its own physics root. */
 static demo_status_t demo_add_player(demo_t *demo);
 
+/* Bind the truck's named body and wheel pivots under the live player root. */
+static demo_status_t demo_add_truck(demo_t *demo);
+
+/* Drive the wheel rig with actual travel from the anchor's pre-physics position. */
+static demo_status_t demo_sync_wheels(demo_t *demo, vec3_t before);
+
 /* Adds the roof mast to a live demo. Propagates scene allocation or setup failures. */
-static demo_status_t demo_add_mast(demo_t *demo);
+static demo_status_t demo_add_mast(demo_t *demo, size_t roof);
 
 /* Attaches the striped cloth to the rover frame. Propagates scene setup failures. */
-static demo_status_t demo_add_windsock(demo_t *demo);
+static demo_status_t demo_add_windsock(demo_t *demo, size_t roof);
 
 /* Advances the windsock on a live demo. Propagates scene lookup or write failures. */
 static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_s);
@@ -430,7 +459,7 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host)
     DEMO_TRY(demo_validate_host(host));
     memset(demo, 0, sizeof(*demo));
     demo->host = host;
-    demo->filtered_shadows = host.cybertruck;
+    demo->metal = host.truck;
     demo->linear_env = demo_linear_env();
 
     char path[PATH_BYTES] = {0};
@@ -475,8 +504,8 @@ void demo_deinit(demo_t *demo)
     demo->marker = NULL;
     gltf_gpu_destroy(demo->truck_gpu);
     demo->truck_gpu = NULL;
-    gltf_asset_destroy(demo->truck_model);
-    demo->truck_model = NULL;
+    gltf_asset_destroy(demo->truck);
+    demo->truck = NULL;
     mesh_deinit(&demo->rover_mesh);
     mesh_deinit(&demo->crate_fine);
     mesh_deinit(&demo->crate_trim);
@@ -520,27 +549,20 @@ demo_status_t demo_begin_frame(demo_t *demo, float frame_s)
     DEMO_TRY(demo_apply_edges(demo));
     if (demo->chase) {
         /* The boom takes pixels. Match free pitch speed without scaling mouse deltas. */
-        float pixels = DEMO_PAD_LOOK.pitch_rad_s * frame_s / DEMO_CAMERA.chase.boom_per_px;
+        camera_chase_t chase = demo->host.camera->cfg.chase;
+        float pixels = DEMO_PAD_LOOK.pitch_rad_s * frame_s / chase.boom_per_px;
         float look_y = input_look_delta(demo->host.input, DEMO_ACTION_LOOK_Y, 1, pixels);
 
         DEMO_TRY(demo_from_camera(camera_add_boom(demo->host.camera, look_y)));
-        if (demo->truck_model) {
-            truck_t *truck = &demo->truck;
-            float pan = input_look_delta(demo->host.input, DEMO_ACTION_LOOK_X,
-                                         DEMO_TRUCK_ORBIT_RAD_PX,
-                                         DEMO_PAD_LOOK.yaw_rad_s * frame_s);
-            if (pan != 0) {
-                truck->orbit_rad = remainderf(truck->orbit_rad - pan, DEMO_TRUCK_TAU);
-            } else if (fabsf(truck->speed_mps) > DEMO_TRUCK_TRACK_MPS) {
-                float step = DEMO_TRUCK_PAN_RAD_S * frame_s;
-                truck->orbit_rad -= vec_clampf(truck->orbit_rad, -step, step);
-            }
-        }
     }
-    if (!demo->truck_model || !demo->chase) {
+    if (demo->chase && demo->host.truck) {
+        float pixels = DEMO_PAD_LOOK.yaw_rad_s * frame_s / DEMO_TRUCK_CAMERA.yaw_per_px;
+        float look_x = input_look_delta(demo->host.input, DEMO_ACTION_LOOK_X, 1, pixels);
+        DEMO_TRY(demo_from_camera(camera_add_yaw(demo->host.camera, look_x)));
+    } else {
         DEMO_TRY(demo_from_control(control_look_frame(demo->host.control, frame_s, NULL)));
-        DEMO_TRY(demo_from_control(control_latch(demo->host.control)));
     }
+    DEMO_TRY(demo_from_control(control_latch(demo->host.control)));
     scene_update(demo->host.scene);
     return DEMO_OK;
 }
@@ -549,20 +571,13 @@ demo_status_t demo_substep(demo_t *demo, float dt_s)
 {
     if (demo == NULL || dt_s <= 0.0f)
         return DEMO_ERR_ARG;
-    if (demo->truck_model && demo->chase) {
-        if (!truck_drive(&demo->truck, demo->host.physics, demo->player.body,
-                         demo->host.input, dt_s))
-            return DEMO_ERR_PHYSICS;
-    } else {
-        DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
-    }
+    vec3_t before = vec_zero();
+    if (demo->host.truck)
+        DEMO_TRY(demo_from_scene(scene_position(demo->host.scene, &before, demo->player.node)));
+    DEMO_TRY(demo_from_control(control_drive(demo->host.control, dt_s)));
     DEMO_TRY(demo_from_physics(physics_step(demo->host.physics, &demo->terrain, dt_s)));
-    if (demo->truck_model) {
-        if (!truck_pose(&demo->truck, demo->host.physics, demo->player.body, &demo->terrain, dt_s))
-            return DEMO_ERR_SCENE;
-        scene_update(demo->host.scene);
-        return DEMO_OK;
-    }
+    if (demo->host.truck)
+        DEMO_TRY(demo_sync_wheels(demo, before));
     vec3_t velocity = vec_zero();
     DEMO_TRY(demo_from_physics(physics_velocity(demo->host.physics, &velocity, demo->player.body)));
     DEMO_TRY(demo_step_windsock(demo, velocity, dt_s));
@@ -613,15 +628,15 @@ demo_status_t demo_reset(demo_t *demo)
         return DEMO_ERR_ARG;
     DEMO_TRY(demo_stop_flutter(demo));
     DEMO_TRY(demo_to_chase(demo));
+    DEMO_TRY(demo_reset_dust(demo));
     DEMO_TRY(demo_still(demo, &demo->player));
-    if (demo->truck_model) {
-        if (!truck_pose(&demo->truck, demo->host.physics, demo->player.body, &demo->terrain, 0))
+    if (demo->host.truck) {
+        demo->wheels = (wheel_motion_t){0};
+        if (wheel_rig_reset(demo->host.scene, &demo->terrain, &demo->rig, demo->wheels) != WHEEL_OK)
             return DEMO_ERR_SCENE;
-    } else {
-        DEMO_TRY(demo_reset_dust(demo));
-        demo->windsock = (windsock_t){0};
-        DEMO_TRY(demo_sync_windsock(demo));
     }
+    demo->windsock = (windsock_t){0};
+    DEMO_TRY(demo_sync_windsock(demo));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
     scene_update(demo->host.scene);
@@ -701,14 +716,12 @@ static demo_status_t demo_init_rig(demo_t *demo)
     };
 
     camera_cfg_t camera = DEMO_CAMERA;
-    if (demo->host.cybertruck) {
-        camera.chase.distance_m = DEMO_TRUCK_CHASE_M;
-        camera.chase.height_m = DEMO_TRUCK_CAMERA_M;
-        camera.chase.look_height_m = DEMO_TRUCK_AIM_M;
-    }
+    if (demo->host.truck)
+        camera.chase = DEMO_TRUCK_CAMERA;
     if (demo->host.camera_motion) {
         camera.motion = DEMO_MOTION;
-        camera.motion.full_speed_mps = control.tuning.max_speed_mps;
+        camera.motion.full_speed_mps = demo->host.truck ? DEMO_TRUCK_DRIVE.max_speed_mps :
+                                                         control.tuning.max_speed_mps;
     }
     DEMO_TRY(demo_from_camera(camera_init(demo->host.camera, camera)));
     return demo_from_control(control_init(demo->host.control, control));
@@ -730,16 +743,8 @@ static demo_status_t demo_load(demo_t *demo)
     status = demo_from_audio(audio_set_volume(MIXER_AMBIENCE, 0));
     if (status != DEMO_OK)
         return status;
-    if (demo->host.cybertruck) {
-        char path[PATH_BYTES] = {0};
-        DEMO_TRY(demo_path(demo, path, "meshes/cybertruck.glb"));
-        gltf_status_t loaded = gltf_asset_create(&demo->truck_model, path);
-        if (loaded == GLTF_OK)
-            loaded = gltf_gpu_create(&demo->truck_gpu, demo->truck_model);
-        if (loaded != GLTF_OK) {
-            fprintf(stderr, "%s failed to load (glTF status %d)\n", path, (int)loaded);
-            return DEMO_ERR_IO;
-        }
+    if (demo->host.truck) {
+        DEMO_TRY(demo_load_model(demo, "meshes/public-truck.glb", &demo->truck, &demo->truck_gpu));
     } else {
         DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
         DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp", TEXTURE_SRGB));
@@ -748,7 +753,7 @@ static demo_status_t demo_load(demo_t *demo)
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
-    DEMO_TRY(demo_load_marker(demo));
+    DEMO_TRY(demo_load_model(demo, "meshes/marker.glb", &demo->marker, &demo->marker_gpu));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
 }
@@ -825,7 +830,15 @@ static demo_status_t demo_set_metal(demo_t *demo, bool enabled)
 {
     assert(demo && demo->host.scene);
     scene_material_t finish = enabled ? demo->metal_finish : DEMO_OUTDOOR;
-    scene_status_t status = scene_set_material(demo->host.scene, demo->player.node, finish);
+    scene_t *scene = demo->host.scene;
+    size_t node = demo->player.node;
+    if (demo->host.truck) {
+        DEMO_TRY(demo_from_scene(scene_resolve_ref(scene, &node, demo->rig.body)));
+        finish = demo->steel;
+        if (!enabled)
+            finish.metallic = 0;
+    }
+    scene_status_t status = scene_set_material(scene, node, finish);
     if (status != SCENE_OK)
         return demo_from_scene(status);
     demo->metal = enabled;
@@ -853,14 +866,15 @@ static demo_status_t demo_upload_slats(texture_t *out)
     return loaded == TEXTURE_OK ? DEMO_OK : DEMO_ERR_IO;
 }
 
-static demo_status_t demo_load_marker(demo_t *demo)
+static demo_status_t demo_load_model(demo_t *demo, const char *tail, gltf_asset_t **asset,
+                                     gltf_gpu_t **gpu)
 {
-    assert(demo && !demo->marker && !demo->marker_gpu);
+    assert(demo && tail && asset && !*asset && gpu && !*gpu);
     char path[PATH_BYTES] = {0};
-    DEMO_TRY(demo_path(demo, path, "meshes/marker.glb"));
-    gltf_status_t status = gltf_asset_create(&demo->marker, path);
+    DEMO_TRY(demo_path(demo, path, tail));
+    gltf_status_t status = gltf_asset_create(asset, path);
     if (status == GLTF_OK)
-        status = gltf_gpu_create(&demo->marker_gpu, demo->marker);
+        status = gltf_gpu_create(gpu, *asset);
     if (status != GLTF_OK) {
         fprintf(stderr, "%s failed to load (glTF status %d)\n", path, status);
         return DEMO_ERR_IO;
@@ -939,11 +953,12 @@ static demo_status_t demo_build(demo_t *demo)
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_add_prop(demo, &demo->props[idx], demo->course.props[idx]));
     DEMO_TRY(demo_add_player(demo));
-    if (!demo->truck_model) {
-        DEMO_TRY(demo_init_dust(demo));
-        DEMO_TRY(demo_add_mast(demo));
-        DEMO_TRY(demo_add_windsock(demo));
-    }
+    DEMO_TRY(demo_init_dust(demo));
+    size_t roof = demo->player.node;
+    if (demo->host.truck)
+        DEMO_TRY(demo_from_scene(scene_resolve_ref(scene, &roof, demo->rig.body)));
+    DEMO_TRY(demo_add_mast(demo, roof));
+    DEMO_TRY(demo_add_windsock(demo, roof));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
     return demo_reset(demo);
 }
@@ -1005,58 +1020,108 @@ static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_
 static demo_status_t demo_add_player(demo_t *demo)
 {
     demo_slot_t *player = &demo->player;
-    demo_look_t look = {
-        .scale = vec_make(1.0f, 1.0f, 1.0f),
-        .mesh = demo->rover_mesh,
-        .texture = demo->rover_tex
-    };
-
-    float radius = DEMO_PLAYER_RADIUS_M;
-    if (demo->truck_model) {
-        radius = TRUCK_RADIUS_M;
-        DEMO_TRY(demo_from_scene(scene_add(demo->host.scene, &player->node, NN_NONE)));
-        if (!truck_attach(&demo->truck, demo->host.scene, player->node,
-                          demo->truck_model, demo->truck_gpu)) {
-            fprintf(stderr, "Cybertruck requires one root and four axle pivots\n");
-            return DEMO_ERR_SCENE;
-        }
+    physics_world_t *world = demo->host.physics;
+    bool truck = demo->host.truck;
+    if (truck) {
+        DEMO_TRY(demo_add_truck(demo));
     } else {
+        demo_look_t look = {
+            .scale = vec_make(1, 1, 1), .mesh = demo->rover_mesh, .texture = demo->rover_tex
+        };
         DEMO_TRY(demo_add_drawn(demo, &player->node, NN_NONE, look));
-        if (demo->metal)
-            DEMO_TRY(demo_set_metal(demo, true));
     }
-
+    DEMO_TRY(demo_set_metal(demo, demo->metal));
     physics_desc_t desc = {
         .node = player->node,
-        .shape = PHYSICS_SHAPE_SPHERE,
-        .radius_m = radius,
+        .shape = truck ? PHYSICS_SHAPE_AABB : PHYSICS_SHAPE_SPHERE,
+        .radius_m = truck ? 0 : DEMO_PLAYER_RADIUS_M,
+        .half_m = truck ? DEMO_TRUCK_HALF_M : vec_zero(),
         .inverse_mass = DEMO_UNIT_MASS,
         .friction = DEMO_FRICTION,
-        .max_horizontal_mps = DEMO_MAX_SPEED_MPS
+        .max_horizontal_mps = truck ? DEMO_TRUCK_DRIVE.max_speed_mps : DEMO_MAX_SPEED_MPS
     };
-    DEMO_TRY(demo_from_physics(physics_add(demo->host.physics, &player->body, desc)));
+    DEMO_TRY(demo_from_physics(physics_add(world, &player->body, desc)));
+    if (truck)
+        DEMO_TRY(demo_from_physics(physics_set_bounds(world, player->body, &DEMO_TRUCK_BOUNDS)));
     player->rotation = demo->course.player_rotation;
-    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z, radius);
+    player->spawn = demo_rest(demo, demo->course.player_x, demo->course.player_z,
+                              truck ? desc.half_m.y : desc.radius_m);
     return demo_from_scene(scene_set_position(demo->host.scene, player->node, player->spawn));
 }
 
-static demo_status_t demo_add_mast(demo_t *demo)
+static demo_status_t demo_add_truck(demo_t *demo)
+{
+    scene_t *scene = demo->host.scene;
+    DEMO_TRY(demo_from_scene(scene_add(scene, &demo->player.node, NN_NONE)));
+    gltf_instance_t instance = {0};
+    gltf_placement_t place = {
+        .parent = demo->player.node, .gpu = demo->truck_gpu, .instance = &instance
+    };
+    size_t needed = 0;
+    gltf_status_t status = gltf_scene_add(scene, &needed, demo->truck, place);
+    if (status == GLTF_ERR_CAPACITY)
+        return DEMO_ERR_LIMIT;
+    wheel_rig_t *rig = &demo->rig;
+    *rig = (wheel_rig_t){
+        .count = sizeof(DEMO_WHEELS) / sizeof(DEMO_WHEELS[0]),
+        .wheelbase_m = DEMO_TRUCK_DRIVE.wheelbase_m,
+        .pitch_limit_rad = 0.45f, .roll_limit_rad = 0.35f
+    };
+    if (status != GLTF_OK || gltf_instance_find(&instance, &rig->body, "Body") != GLTF_OK)
+        return DEMO_ERR_SCENE;
+    DEMO_TRY(demo_from_scene(scene_capture_ref(scene, &rig->anchor, demo->player.node)));
+    size_t node = NN_NONE;
+    DEMO_TRY(demo_from_scene(scene_resolve_ref(scene, &node, rig->body)));
+    demo->steel = scene->nodes[node].material;
+    for (size_t i = 0; i < rig->count; ++i) {
+        nn_ref_t *pivot = &rig->wheels[i].node;
+        if (gltf_instance_find(&instance, pivot, DEMO_WHEELS[i].name) != GLTF_OK)
+            return DEMO_ERR_SCENE;
+        DEMO_TRY(demo_from_scene(scene_resolve_ref(scene, &node, *pivot)));
+        DEMO_TRY(demo_from_scene(scene_position(scene, &rig->wheels[i].hub_m, node)));
+        rig->wheels[i].radius_m = DEMO_TIRE_RADIUS_M;
+        rig->wheels[i].travel_m = DEMO_TRAVEL_M;
+        rig->wheels[i].steers = DEMO_WHEELS[i].steers;
+    }
+    return DEMO_OK;
+}
+
+static demo_status_t demo_sync_wheels(demo_t *demo, vec3_t before)
+{
+    scene_t *scene = demo->host.scene;
+    vec3_t after = vec_zero();
+    vec3_t angles = vec_zero();
+    bool grounded = false;
+    DEMO_TRY(demo_from_scene(scene_position(scene, &after, demo->player.node)));
+    DEMO_TRY(demo_from_scene(scene_euler(scene, &angles, demo->player.node)));
+    DEMO_TRY(demo_from_physics(physics_grounded(demo->host.physics, &grounded, demo->player.body)));
+    demo->wheels.airborne = !grounded;
+    if (demo->chase)
+        demo->wheels.steer_rad = demo->host.control->vehicle.steer_rad;
+    demo->wheels.distance_m += control_vehicle_moved(before, after, angles.y);
+    if (wheel_rig_step(scene, &demo->terrain, &demo->rig, demo->wheels) != WHEEL_OK)
+        return DEMO_ERR_SCENE;
+    return DEMO_OK;
+}
+
+static demo_status_t demo_add_mast(demo_t *demo, size_t roof)
 {
     assert(demo != NULL);
-    float height = DEMO_MAST_TIP.y - DEMO_ROOF_Y;
+    demo->mast_tip = demo->host.truck ? DEMO_TRUCK_MAST_TIP : DEMO_MAST_TIP;
+    float height = demo->mast_tip.y - (demo->host.truck ? DEMO_TRUCK_ROOF_Y : DEMO_ROOF_Y);
     demo_look_t look = {
         .scale = vec_make(DEMO_MAST_WIDTH_M, height, DEMO_MAST_WIDTH_M),
         .mesh = demo->crate_mesh,
         .texture = demo->rock_tex
     };
     size_t mast = NN_NONE;
-    DEMO_TRY(demo_add_drawn(demo, &mast, demo->player.node, look));
-    vec3_t centre = DEMO_MAST_TIP;
+    DEMO_TRY(demo_add_drawn(demo, &mast, roof, look));
+    vec3_t centre = demo->mast_tip;
     centre.y -= height * DEMO_HALF;
     return demo_from_scene(scene_set_position(demo->host.scene, mast, centre));
 }
 
-static demo_status_t demo_add_windsock(demo_t *demo)
+static demo_status_t demo_add_windsock(demo_t *demo, size_t roof)
 {
     assert(demo != NULL);
     scene_t *scene = demo->host.scene;
@@ -1068,7 +1133,7 @@ static demo_status_t demo_add_windsock(demo_t *demo)
     /* Siblings share the rover frame without inheriting the pole's nonuniform scale. */
     for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
         size_t node = NN_NONE;
-        DEMO_TRY(demo_add_drawn(demo, &node, demo->player.node, look));
+        DEMO_TRY(demo_add_drawn(demo, &node, roof, look));
         scene_material_t cloth = {
             .tint = DEMO_STRIPES[i % DEMO_STRIPE_COLORS], .fog_per_m = DEMO_CLOTH_FOG_PER_M
         };
@@ -1094,7 +1159,7 @@ static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_
 static demo_status_t demo_sync_windsock(demo_t *demo)
 {
     assert(demo != NULL);
-    windsock_pose_t pose = windsock_pose(demo->windsock, DEMO_MAST_TIP);
+    windsock_pose_t pose = windsock_pose(demo->windsock, demo->mast_tip);
     scene_t *scene = demo->host.scene;
     for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
         size_t node = NN_NONE;
@@ -1184,7 +1249,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         demo->bloom = (demo_bloom_t)((demo->bloom + 1) % DEMO_BLOOM_COUNT);
     if (input_is_pressed(in, DEMO_ACTION_FILTER))
         DEMO_TRY(demo_cycle_filter(demo));
-    if (!demo->truck_model && input_is_pressed(in, DEMO_ACTION_MATERIAL))
+    if (input_is_pressed(in, DEMO_ACTION_MATERIAL))
         DEMO_TRY(demo_set_metal(demo, !demo->metal));
     if (input_is_pressed(in, DEMO_ACTION_LIGHTS))
         demo->lights = !demo->lights;
@@ -1197,7 +1262,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
     demo_apply_shadow_edges(demo, in);
     DEMO_TRY(demo_apply_pennant_edge(demo, in));
     demo_apply_visibility_edges(demo, in);
-    if (!demo->truck_model && input_is_pressed(in, DEMO_ACTION_GUST)) {
+    if (input_is_pressed(in, DEMO_ACTION_GUST)) {
         pennant_status_t flag = pennant_gust(&demo->pennant);
         if (flag != PENNANT_OK)
             return DEMO_ERR_SCENE;
@@ -1256,6 +1321,8 @@ static demo_status_t demo_to_chase(demo_t *demo)
 
     DEMO_TRY(demo_from_control(control_attach(demo->host.control, player.node, player.body,
                                               CONTROL_DRIVE_PHYSICS)));
+    if (demo->host.truck)
+        DEMO_TRY(demo_from_control(control_vehicle_bind(demo->host.control, DEMO_TRUCK_DRIVE)));
     DEMO_TRY(demo_from_camera(camera_attach(demo->host.camera, demo->host.scene,
                                             demo->camera_node, player.node)));
     demo->chase = true;
