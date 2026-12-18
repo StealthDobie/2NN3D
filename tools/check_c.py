@@ -73,12 +73,31 @@ def has_contract(node):
             and bool(comment.text.strip(b"/* \t\r\n")))
 
 
+def branch_path(node):
+    """Record the side taken at each enclosing conditional, keyed by its source offset."""
+    path = {}
+    while (parent := node.parent) is not None:
+        # Tree-sitter nests each #elif under the preceding directive's alternative.
+        if parent.type in ("preproc_if", "preproc_ifdef", "preproc_elif"):
+            path[parent.start_byte] = node == parent.child_by_field_name("alternative")
+        node = parent
+    return path
+
+
+def can_coexist(left, right):
+    """Only opposite sides of the same directive are known to be mutually exclusive."""
+    return all(right.get(offset, side) == side for offset, side in left.items())
+
+
 def function_errors(items):
-    definitions = items.get("definition", [])
-    first = min((node.start_byte for node in definitions), default=sys.maxsize)
-    prototypes = set()
-    for node in sorted(items.get("prototype", []) + definitions, key=lambda n: n.start_byte):
+    definitions = []
+    prototypes = {}
+    functions = items.get("prototype", []) + items.get("definition", [])
+    for node in sorted(functions, key=lambda n: n.start_byte):
         line = node.start_point.row + 1
+        path = branch_path(node)
+        if node.type == "function_definition":
+            definitions.append(path)
         declarator = node.child_by_field_name("declarator")
         while declarator.type == "pointer_declarator":
             declarator = declarator.child_by_field_name("declarator")
@@ -95,8 +114,8 @@ def function_errors(items):
             yield line, f"{name} has {count} parameters (maximum {MAX_PARAMETERS})"
         if node.type == "declaration":
             if is_static(node):
-                prototypes.add(name)
-                if node.start_byte > first:
+                prototypes.setdefault(name, []).append(path)
+                if any(can_coexist(path, earlier) for earlier in definitions):
                     yield line, f"move the {name} prototype before the first definition"
                 if not has_contract(node):
                     yield line, f"add a contract comment above the {name} prototype"
@@ -104,7 +123,7 @@ def function_errors(items):
         length = node.end_point.row - node.start_point.row + 1
         if length > MAX_LINES:
             yield line, f"{name} spans {length} lines (maximum {MAX_LINES})"
-        if is_static(node) and name not in prototypes:
+        if is_static(node) and not any(can_coexist(path, p) for p in prototypes.get(name, ())):
             yield line, f"missing static prototype for {name}"
 
 

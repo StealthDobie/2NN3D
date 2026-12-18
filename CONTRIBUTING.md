@@ -25,9 +25,10 @@ build/checks/bin/python tools/check_c.py
 
 CI checks project C files and headers, including tests and examples. It flags tabs, lines over
 100 columns, functions over 40 lines including the signature and braces, and more than four
-parameters. Each static function needs a prototype before the first definition with a contract
-comment directly above it. The checker reads conditional branches before preprocessing and
-checks include ownership and example names against the [engine boundaries](AGENTS.md#boundaries).
+parameters. Each static function needs a prototype with a contract comment directly above it.
+Place prototypes before the first definition that can compile alongside them. The checker reads
+all branches and treats alternatives of the same preprocessor conditional as mutually exclusive.
+It checks include ownership and example names against the [engine boundaries](AGENTS.md#boundaries).
 The compiler checks types. Reviewers still check contract accuracy, ownership and decomposition.
 
 ## How games are made
