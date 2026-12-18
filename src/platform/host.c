@@ -2,6 +2,9 @@
 
 #include <SDL3/SDL.h>
 #include <assert.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_js.h>
+#endif
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -26,6 +29,35 @@ static host_status_t host_open_sibling(FILE **out, char *temporary, size_t direc
 static host_status_t host_temporary(host_stage_t *stage, FILE **out, const char *path);
 /* Release the allocated path, deleting the sibling unless the rename consumed it. */
 static host_status_t host_release(host_stage_t *stage, bool committed);
+
+#ifdef __EMSCRIPTEN__
+/* EM_JS supplies the browser import. A non-null output requests a bounded read.
+ * Otherwise write the borrowed text. Report the byte count or -1 on storage failure. */
+EM_JS(int32_t, host_access_preferences,
+      (char *out, size_t bytes, const char *path, const char *text), {
+    try {
+        const key = "nn3d:" + UTF8ToString(path);
+        const storage = window.localStorage;
+        if (out) {
+            const value = storage.getItem(key);
+            if (value === null)
+                return 0;
+            if (value.length > bytes)
+                return value.length;
+            const data = new TextEncoder().encode(value);
+            if (data.length <= bytes)
+                HEAPU8.set(data, out);
+            return data.length;
+        }
+        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+        const value = decoder.decode(HEAPU8.slice(text, text + bytes));
+        storage.setItem(key, value);
+        return storage.getItem(key) === value ? bytes : -1;
+    } catch (error) {
+        return -1;
+    }
+})
+#endif
 
 const char *host_base_path(void)
 {
@@ -94,6 +126,39 @@ host_status_t host_write_file(const char *path, const void *data, size_t size)
     if (status != HOST_OK)
         return status;
     return host_finish_file(&stage, path);
+}
+
+host_status_t host_read_preferences(char *out, size_t *size, size_t capacity, const char *path)
+{
+#ifdef __EMSCRIPTEN__
+    if (!out || !size || !path || !*path)
+        return HOST_ERR_ARG;
+    *size = 0;
+    int32_t count = host_access_preferences(out, capacity, path, NULL);
+    if (count < 0)
+        return HOST_ERR_IO;
+    if ((size_t)count > capacity)
+        return HOST_ERR_LIMIT;
+    assert((size_t)count <= capacity);
+    *size = (size_t)count;
+    return HOST_OK;
+#else
+    return host_read_file(out, size, capacity, path);
+#endif
+}
+
+host_status_t host_write_preferences(const char *path, const char *text, size_t size)
+{
+    if (!path || !*path || !text)
+        return HOST_ERR_ARG;
+    if (size > INT32_MAX)
+        return HOST_ERR_LIMIT;
+#ifdef __EMSCRIPTEN__
+    int32_t count = host_access_preferences(NULL, size, path, text);
+    return count == (int32_t)size ? HOST_OK : HOST_ERR_IO;
+#else
+    return host_write_file(path, text, size);
+#endif
 }
 
 host_status_t host_stage_file(host_stage_t *stage, const char *path, const void *data, size_t size)
