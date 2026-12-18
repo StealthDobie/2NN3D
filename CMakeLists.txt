@@ -91,10 +91,12 @@ add_library(nn3d_core STATIC
     src/core/gltf_image.c
     src/core/mesh_tangent.c
     src/core/terrain.c
+    src/core/wheel.c
     src/core/physics_ray.c
     src/core/physics.c
     src/core/camera.c
     src/core/control.c
+    src/core/control_vehicle.c
     src/core/control_replay.c
     src/core/hud.c
     src/core/menu.c

@@ -59,11 +59,13 @@ void test_animation_run(void);
 void test_rig_run(void);
 void test_camera_run(void);
 void test_control_run(const char *dir);
+void test_vehicle_run(void);
 void test_control_replay_run(void);
 void test_physics_run(void);
 
 /* The file suites write their fixtures into dir. */
 void test_terrain_run(const char *dir);
+void test_wheel_run(void);
 void test_particle_run(void);
 
 void test_mesh_run(const char *dir);
