@@ -381,6 +381,9 @@ ctest --test-dir build-web --output-on-failure
 
 The build uses Emscripten's SDL3 port and targets WebGL 2. CTest runs the core tests under Node.
 
+Games with separate asset packages can [select a Lite browser build](src/platform/web_build.md)
+before downloading the runtime and textures.
+
 ## Contributing
 
 Start with the [open issues](https://github.com/StealthDobie/2NN3D/issues). The [contribution guide](CONTRIBUTING.md) explains how to test a change and submit it for review.
