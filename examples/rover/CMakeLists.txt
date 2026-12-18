@@ -7,7 +7,11 @@ set(rover_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 if(NN3D_BUILD_TESTS)
     add_executable(rover_course_test test_course.c course.c)
     add_executable(rover_windsock_test test_windsock.c windsock.c)
-    foreach(check IN ITEMS rover_course_test rover_windsock_test)
+    # Exercise the production storage adapter with the game's in-memory host.
+    get_target_property(nn3d_root nn3d_core SOURCE_DIR)
+    add_executable(rover_preferences_test test_preferences.c preferences_host.c
+        preferences.c pause.c course.c "${nn3d_root}/src/platform/preferences.c")
+    foreach(check IN ITEMS rover_course_test rover_windsock_test rover_preferences_test)
         target_link_libraries(${check} PRIVATE nn3d_core)
         target_compile_options(${check} PRIVATE ${NN3D_WARNINGS})
         if(EMSCRIPTEN)
@@ -16,10 +20,13 @@ if(NN3D_BUILD_TESTS)
     endforeach()
     if(EMSCRIPTEN)
         target_link_options(rover_course_test PRIVATE -sNODERAWFS=1)
+        target_link_options(rover_preferences_test PRIVATE -sNODERAWFS=1)
     endif()
     add_test(NAME rover_course_test COMMAND rover_course_test
         "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_asset_dir}/course.txt")
     add_test(NAME rover_windsock_test COMMAND rover_windsock_test)
+    add_test(NAME rover_preferences_test COMMAND rover_preferences_test
+        "${rover_asset_dir}/course.txt")
 endif()
 
 if(NN3D_HEADLESS)
@@ -27,7 +34,7 @@ if(NN3D_HEADLESS)
 endif()
 
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
-               selftest.c turf.c windsock.c pennant.c)
+               preferences.c selftest.c turf.c windsock.c pennant.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 

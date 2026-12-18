@@ -71,6 +71,7 @@ add_library(nn3d_core STATIC
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
+    src/core/preferences.c
     src/core/timestep.c
     src/core/replay.c
     src/core/replay_file.c
@@ -165,6 +166,7 @@ add_library(nn3d STATIC
     src/platform/audio.c
     src/platform/window.c
     src/platform/host.c
+    src/platform/preferences.c
     src/gfx/mesh_gpu.c
     src/gfx/gltf_gpu.c
     src/gfx/grass.c
