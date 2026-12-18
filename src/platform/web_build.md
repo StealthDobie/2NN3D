@@ -24,36 +24,23 @@ files from either build in the HTML.
 </script>
 ```
 
+Both directory paths must end in `/`. Both are checked before selecting a package.
 Paths are relative to the page's base URL. Use `build.locateFile('textures/sky.webp')`
 for external assets too. Use relative filenames, since absolute paths bypass the
 selected directory.
 
 The player can force either build with `?quality=lite` or `?quality=full`. Otherwise
 a positive `navigator.deviceMemory` at or below the configured threshold selects Lite.
-A missing hint keeps the normal build. Call `build.restart('lite')` or
-`build.restart('full')` from a settings button to reload with that choice.
-
-## Drawing size
-
-Import `drawingBufferSize` from the same module to limit 3D pixels independently
-of the CSS layout, HUD and touch coordinates. Use the game's usual resize path to
-apply the returned dimensions. A hidden canvas or invalid budget returns `null`.
-
-```js
-const maxPixels = build.lite ? 960 * 540 : 1280 * 720;
-const size = drawingBufferSize(canvas.clientWidth, canvas.clientHeight,
-    window.devicePixelRatio || 1, maxPixels);
-```
-
-At 1600 × 900 CSS pixels and a device pixel ratio of 1, this sets a 960 × 540
-drawing budget in Lite. The game can also use `build.lite` to request an RGBA8
-scene before its first frame.
+A missing hint or omitted threshold keeps the normal build.
+A settings button can call `build.restart('lite')` or `build.restart('full')` to
+reload with that choice.
 
 ## Recovery
 
 For games that can restart after WebGL context loss, call
 `build.watchContext(canvas, {stop, failed})` once before adding the script.
 Supply a synchronous `stop` callback to stop the game and a `failed` callback to show a retry
-button. The normal build restarts in Lite. A loss in Lite calls `failed` without
-reloading. Restarts retain other query parameters, the fragment and history state.
+button that calls `build.restart('lite')`. The normal build restarts in Lite.
+A loss in Lite calls `failed` without reloading. Restarts retain other query parameters,
+the fragment and history state.
 Save any required in-memory progress before restarting.

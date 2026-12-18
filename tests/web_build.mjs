@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {drawingBufferSize, selectWebBuild} from '../src/platform/web_build.mjs';
+import {selectWebBuild} from '../src/platform/web_build.mjs';
 
 const base = 'https://example.org/games/flight/';
 const config = {fullDir: './', liteDir: 'lite/', maxLiteGiB: 2};
@@ -47,20 +47,19 @@ for (const [query, memory, expected] of [
     }
 }
 
-const budget = 960 * 540;
-assert.deepEqual(drawingBufferSize(1600, 900, 2, budget), {width: 960, height: 540});
-assert.deepEqual(drawingBufferSize(900, 1600, 1, budget), {width: 540, height: 960});
-assert.deepEqual(drawingBufferSize(240, 135, 2, budget), {width: 480, height: 270});
-assert.equal(drawingBufferSize(0, 900, 1, budget), null);
-assert.equal(drawingBufferSize(1600, 900, 1, 0), null);
-for (const [width, height] of [[1513, 732], [1, 2000000], [2000000, 1]]) {
-    const size = drawingBufferSize(width, height, 1.5, budget);
-    assert.ok(size.width >= 1 && size.height >= 1 && size.width * size.height <= budget);
-}
+const noThreshold = {fullDir: './', liteDir: 'lite/'};
+assert.equal(selectWebBuild(noThreshold, browser('', 1)).lite, false);
+assert.equal(selectWebBuild(noThreshold, browser('?quality=lite', 1)).lite, true);
+assert.throws(() => selectWebBuild({fullDir: './'}, browser('', 8)), TypeError);
+assert.throws(() => selectWebBuild({liteDir: 'lite/'}, browser('?quality=lite')), TypeError);
+assert.throws(() => selectWebBuild({...config, liteDir: 'data:lite/'}, browser('', 8)), TypeError);
+assert.throws(() => selectWebBuild({...config, liteDir: 'http://[/'}, browser('', 8)), TypeError);
+assert.throws(() => selectWebBuild({...config, fullDir: 'game.js?/'}, browser('', 1)), TypeError);
 
 const custom = {fullDir: 'desktop/', liteDir: 'small/', maxLiteGiB: 4};
 assert.equal(selectWebBuild(custom, browser('', 4)).locateFile('game.js'), base + 'small/game.js');
-assert.equal(selectWebBuild(custom, browser('', 8)).locateFile('game.js'), base + 'desktop/game.js');
+const desktop = selectWebBuild(custom, browser('', 8));
+assert.equal(desktop.locateFile('game.js'), base + 'desktop/game.js');
 assert.throws(() => selectWebBuild({...config, liteDir: 'lite'}, browser('', 1)), TypeError);
 
 function loseContext(build, trace) {
@@ -93,4 +92,27 @@ assert.throws(() => lite.restart('auto'), TypeError);
 lite.restart('full');
 assert.equal(reloaded.location.reloads, 1);
 assert.equal(reloaded.history.link.href, page.location.href);
-console.log('Web build selection, package paths, drawing sizes and context recovery passed');
+// Invoke the listener directly so EventTarget cannot defer the exception to the next tick.
+for (const quality of ['full', 'lite']) {
+    const tab = browser('?quality=' + quality);
+    const build = selectWebBuild(config, tab);
+    let listener;
+    let failures = 0;
+    const error = new Error('stop failed');
+    build.watchContext({addEventListener(type, callback) {
+        assert.equal(type, 'webglcontextlost');
+        listener = callback;
+    }}, {
+        stop() { throw error; },
+        failed() { failures++; }
+    });
+    const loss = new Event('webglcontextlost', {cancelable: true});
+    assert.throws(() => listener(loss), error);
+    assert.ok(loss.defaultPrevented);
+    assert.equal(failures, build.lite ? 1 : 0);
+    assert.equal(tab.location.reloads, build.lite ? 0 : 1);
+    if (!build.lite) {
+        assert.equal(tab.history.link.search, '?quality=lite');
+    }
+}
+console.log('Web build selection, package paths and context recovery passed');

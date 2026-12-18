@@ -1,16 +1,25 @@
 // Choose one directory before starting Emscripten or requesting any game assets.
 // Each directory holds a matching script, .wasm, optional .data and external textures.
 export function selectWebBuild({fullDir, liteDir, maxLiteGiB}, page = window) {
+    function resolveDirectory(directory) {
+        if (typeof directory !== 'string' || !directory.endsWith('/')) {
+            throw new TypeError('Both build directories must end with /');
+        }
+        const root = new URL(directory, page.document.baseURI);
+        if (!root.pathname.endsWith('/')) {
+            throw new TypeError('Expected a directory path');
+        }
+        return new URL('./', root);
+    }
+
+    const fullRoot = resolveDirectory(fullDir);
+    const liteRoot = resolveDirectory(liteDir);
     const requested = new URL(page.location.href).searchParams.get('quality');
     const memory = page.navigator.deviceMemory;
     const limited = Number.isFinite(memory) && memory > 0 &&
         Number.isFinite(maxLiteGiB) && memory <= maxLiteGiB;
     const lite = requested === 'lite' || (requested !== 'full' && limited);
-    const directory = lite ? liteDir : fullDir;
-    if (typeof directory !== 'string' || !directory.endsWith('/')) {
-        throw new TypeError('The selected build directory must end with /');
-    }
-    const root = new URL(directory, page.document.baseURI);
+    const root = lite ? liteRoot : fullRoot;
 
     // Also works as Module.locateFile. The second argument from Emscripten is
     // the script directory, which may differ from the page's base URL.
@@ -51,19 +60,4 @@ export function selectWebBuild({fullDir, liteDir, maxLiteGiB}, page = window) {
     }
 
     return {lite, locateFile, restart, watchContext};
-}
-
-// Fit the 3D drawing buffer to a game-supplied pixel budget without resizing the
-// CSS surface or HUD. A hidden canvas has no usable size yet.
-export function drawingBufferSize(width, height, pixelRatio, maxPixels) {
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1 ||
-        !Number.isFinite(pixelRatio) || pixelRatio <= 0 ||
-        !Number.isSafeInteger(maxPixels) || maxPixels < 1) {
-        return null;
-    }
-    const scale = Math.min(pixelRatio, Math.sqrt(maxPixels / (width * height)));
-    // Extremely narrow surfaces still need one pixel on their short axis.
-    const w = Math.min(maxPixels, Math.max(1, Math.floor(width * scale)));
-    const h = Math.min(Math.floor(maxPixels / w), Math.max(1, Math.floor(height * scale)));
-    return {width: w, height: h};
 }
