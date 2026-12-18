@@ -161,6 +161,11 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 4. Once the instances are gone, call `gltf_gpu_destroy` with the context current, then
    `gltf_asset_destroy`.
 
+To control a named part, supply a separate `gltf_instance_t` through `placement.instance`
+for each placement. After `gltf_scene_add`, call `gltf_instance_find(&instance, &ref, "hinge")`.
+Keep the asset and scene alive for lookups. The first matching transform in breadth-first
+order wins. Check for `GLTF_OK` and use `scene_resolve_ref` before editing the node.
+
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
 generates missing ones from UVs, accounting for the top-first image origin. Read
