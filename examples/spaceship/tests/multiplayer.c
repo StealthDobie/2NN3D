@@ -25,6 +25,7 @@ enum {
     FLIGHT_DRIFT_TICK = 100,
     FLIGHT_BYTES = PACKET_PAYLOAD * SNAPSHOT_HISTORY
 };
+static const input_t FLIGHT_NO_INPUT = {0};
 static const float FLIGHT_STEP_S = 1.0f / (float)SPACESHIP_PILOT_HZ;
 static const float FLIGHT_LANE_M[FLIGHT_SEATS] = {-2.25f, 2.25f};
 static const float FLIGHT_DRIFT_M = 0.5f;
@@ -181,7 +182,7 @@ static uint64_t flight_cookie(void *context, net_peer_t peer, uint64_t nonce, ui
 static void flight_move(void *state, const prediction_command_t *command, const void *context)
 {
     spaceship_controls_t controls = {
-        .input = &(input_t){0},
+        .input = &FLIGHT_NO_INPUT,
         .axes = {.thrust = (float)command->forward / (float)PREDICTION_AXIS_MAX}
     };
     spaceship_pilot_step(state, controls, context, FLIGHT_STEP_S);
@@ -387,7 +388,7 @@ static bool flight_view(const flight_t *flight, spaceship_pilot_t *local,
     remote->speed_mps = -pose.velocity.z;
     remote->gate = seat->remote_gate;
     remote->elapsed_s = (float)(estimate - FLIGHT_PLAYBACK.delay_ticks) * FLIGHT_STEP_S;
-    spaceship_controls_t controls = {.input = &(input_t){0}};
+    spaceship_controls_t controls = {.input = &FLIGHT_NO_INPUT};
     spaceship_pilot_step(remote, controls, flight->gates, 0);
     /* Prediction runs ahead of authority. The wingman trails its authority by
      * a bounded interval even after the two seats swap presentation roles. */
