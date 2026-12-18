@@ -12,6 +12,9 @@ static int test_failed = 0;
 /* Exercise the renderer's headless calculations using the shared failure count. */
 static void test_rendering(void);
 
+/* Exercise motion and placement on heightfields, using dir for image fixtures. */
+static void test_ground(const char *dir);
+
 bool test_check(bool ok, const char *name)
 {
     if (!ok) {
@@ -92,8 +95,7 @@ int main(int argc, char **argv)
     test_control_run(dir);
     test_control_replay_run();
     test_particle_run();
-    test_physics_run();
-    test_terrain_run(dir);
+    test_ground(dir);
     test_mesh_run(dir);
     test_gltf_run(dir);
     test_asset_pack_run(dir);
@@ -112,4 +114,11 @@ static void test_rendering(void)
     test_color_run();
     test_daylight_run();
     test_light_run();
+}
+
+static void test_ground(const char *dir)
+{
+    test_physics_run();
+    test_terrain_run(dir);
+    test_wheel_run();
 }
