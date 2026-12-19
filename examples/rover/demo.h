@@ -101,6 +101,8 @@ typedef struct {
     input_t *input;
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
+    bool planar;
+    planar_preset_t planar_preset;
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
@@ -132,6 +134,7 @@ typedef struct {
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
+    planar_surface_t mirror;
     pennant_t pennant;
     windsock_t windsock;
     nn_ref_t wind_nodes[WINDSOCK_BANDS];
