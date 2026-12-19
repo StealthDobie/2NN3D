@@ -153,6 +153,9 @@ static bool game_replay_draw(game_t *game, int32_t width_px, int32_t height_px);
 /* Write the borrowed game's world plus pending jump state. False on stale references. */
 static bool game_replay_hash(game_t *game, uint64_t *out_hash);
 
+/* Configure presentation, start the selected mode and register optional playback. */
+static game_status_t game_finish_startup(game_t *game);
+
 game_status_t game_create(game_t **out_game, int argc, char **argv)
 {
     if (out_game == NULL)
@@ -181,11 +184,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         free(game);
         return GAME_ERR;
     }
-    game_status_t status = game_setup_quality(&game->rover, args.quality);
-    if (status == GAME_OK)
-        status = game_start(game);
-    if (status == GAME_OK && runner_requested())
-        status = game_configure_replay(game);
+    game_status_t status = game_finish_startup(game);
     if (status != GAME_OK) {
         game_destroy(game);
         return status;
@@ -356,6 +355,17 @@ static game_status_t game_validate_args(game_args_t args)
         return GAME_ERR;
     }
     return GAME_OK;
+}
+
+static game_status_t game_finish_startup(game_t *game)
+{
+    assert(game);
+    game_status_t status = game_setup_quality(&game->rover, game->args.quality);
+    if (status == GAME_OK)
+        status = game_start(game);
+    if (status == GAME_OK && runner_requested())
+        status = game_configure_replay(game);
+    return status;
 }
 
 static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode)
