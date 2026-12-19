@@ -284,7 +284,7 @@ static demo_status_t demo_build(demo_t *demo);
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
 
-/* Appends the static trail marker from the game-authored world manifest. */
+/* Anchors the marker just beyond the practice step. */
 static demo_status_t demo_add_marker(demo_t *demo);
 /* Reads a bounded manifest for the static trail marker. */
 static demo_status_t demo_read_marker_world(world_t *world, const char *path);
