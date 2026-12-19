@@ -251,7 +251,7 @@ static rover_status_t rover_boot_engine(rover_t *rover);
 
 /* Loads the demo from the assets directory beside the program. The path
  * is kept in the rover because the demo borrows it. */
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion);
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options);
 
 /* Prints what failed and its status code, then returns status. */
 static rover_status_t rover_report(rover_status_t status, const char *what, int code);
@@ -966,7 +966,7 @@ static rover_status_t rover_boot(rover_t *rover, rover_options_t options)
 {
     rover->render_alpha = 1;
     ROVER_TRY(rover_boot_engine(rover));
-    ROVER_TRY(rover_boot_demo(rover, options.camera_motion));
+    ROVER_TRY(rover_boot_demo(rover, options));
     if (options.interactive) {
         rover_status_t status = rover_load_settings(rover);
         if (status == ROVER_ERR_SETTINGS)
@@ -1066,7 +1066,7 @@ static rover_status_t rover_boot_engine(rover_t *rover)
     return ROVER_OK;
 }
 
-static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
+static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
 {
     char *assets = rover->asset_root;
 
@@ -1079,8 +1079,9 @@ static rover_status_t rover_boot_demo(rover_t *rover, bool camera_motion)
         .camera = &rover->camera,
         .control = &rover->control,
         .input = &rover->input,
+        .truck = options.truck,
         .asset_root = assets,
-        .camera_motion = camera_motion
+        .camera_motion = options.camera_motion
     };
     demo_status_t loaded = demo_init(&rover->demo, host);
     if (loaded != DEMO_OK) {
