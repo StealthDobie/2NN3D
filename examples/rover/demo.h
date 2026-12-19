@@ -101,6 +101,8 @@ typedef struct {
     input_t *input;
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
+    bool planar;
+    planar_preset_t planar_preset;
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
@@ -132,6 +134,7 @@ typedef struct {
     texture_t rock_tex;
     texture_t terrain_tex;
     size_t terrain_node;
+    planar_surface_t mirror;
     pennant_t pennant;
     windsock_t windsock;
     nn_ref_t wind_nodes[WINDSOCK_BANDS];
@@ -203,6 +206,9 @@ demo_status_t demo_reset(demo_t *demo);
 
 /* Select the camera and its controls on an initialized demo, without an audio cue. */
 demo_status_t demo_set_chase(demo_t *demo, bool chase);
+
+/* Change the player's finish. A failed assignment preserves the previous HUD state. */
+demo_status_t demo_set_metal(demo_t *demo, bool enabled);
 
 /* True while the camera is parented to the player. */
 bool demo_is_chasing(const demo_t *demo);

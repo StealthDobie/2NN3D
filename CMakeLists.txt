@@ -57,9 +57,11 @@ add_library(nn3d_core STATIC
     src/core/vec.c
     src/core/color.c
     src/core/render_samples.c
+    src/core/planar.c
     src/core/daylight.c
     src/core/ease.c
     src/core/light.c
+    src/core/indirect.c
     src/core/animation.c
     src/core/mat.c
     src/core/mixer.c
@@ -176,6 +178,7 @@ add_library(nn3d STATIC
     src/gfx/skybox.c
     src/gfx/render_metrics.c
     src/gfx/render.c
+    src/gfx/render_planar.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
     src/gfx/render_shadow.c
