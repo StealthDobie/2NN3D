@@ -7,13 +7,13 @@
 
 static const float TEST_EPS = 0.02f;
 
+/* Exercise motion and placement on heightfields, using dir for image fixtures. */
+static void test_ground(const char *dir);
+
 static int test_failed = 0;
 
 /* Exercise the renderer's headless calculations using the shared failure count. */
 static void test_rendering(void);
-
-/* Exercise motion and placement on heightfields, using dir for image fixtures. */
-static void test_ground(const char *dir);
 
 bool test_check(bool ok, const char *name)
 {
@@ -65,6 +65,13 @@ bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position)
     return scene_set_position(scene, *out_node, position) == SCENE_OK;
 }
 
+static void test_ground(const char *dir)
+{
+    test_physics_run();
+    test_terrain_run(dir);
+    test_wheel_run();
+}
+
 /* Deviation: the C runtime requires int main. argv[1] is the directory
  * the file suites may write fixtures into; it defaults to the current one. */
 int main(int argc, char **argv)
@@ -114,11 +121,4 @@ static void test_rendering(void)
     test_color_run();
     test_daylight_run();
     test_light_run();
-}
-
-static void test_ground(const char *dir)
-{
-    test_physics_run();
-    test_terrain_run(dir);
-    test_wheel_run();
 }
