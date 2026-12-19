@@ -9,6 +9,9 @@ static const float TEST_EPS = 0.02f;
 
 static int test_failed = 0;
 
+/* Exercise model loaders, static world placement and asset packs. */
+static void test_assets(const char *dir);
+
 /* Exercise the renderer's headless calculations using the shared failure count. */
 static void test_rendering(void);
 
@@ -95,14 +98,20 @@ int main(int argc, char **argv)
     test_physics_run();
     test_terrain_run(dir);
     test_mesh_run(dir);
-    test_gltf_run(dir);
-    test_asset_pack_run(dir);
+    test_assets(dir);
     if (test_failures() != 0) {
         fprintf(stderr, "%d checks failed\n", test_failures());
         return 1;
     }
     printf("ok\n");
     return 0;
+}
+
+static void test_assets(const char *dir)
+{
+    test_world_run();
+    test_gltf_run(dir);
+    test_asset_pack_run(dir);
 }
 
 static void test_rendering(void)
