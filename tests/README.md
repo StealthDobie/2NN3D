@@ -20,6 +20,12 @@ Two adjacent receivers each need one different emitter, which checks for stale u
 when the count stays constant. The headless suite checks the distance window, cone
 interpolation and per-mesh selection separately.
 
+The indirect lighting check reads back a red baked field, green live sunlight bounced
+onto a backlit plane and a blue reflection in front of another proxy. It checks the
+combined result, a miss that retains the sky colour and byte-identical bypass. It repeats
+on the local-light shader with a forced RGBA8 target. Headless checks cover the emitter's
+solid angle, an opaque blocker, invalid inputs and cache keys after in-place edits.
+
 A second plane check compares overlapping GGX point and spot emitters with an independent
 half-angle prediction in floating point and forced RGBA8. The two channels isolate their
 responses. The blue channel checks that sky and emission contribute once per fragment.
@@ -68,6 +74,12 @@ from the original glTF buffers. Its silhouette and shadow must both move.
 
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
+They exercise independent error histories, byte limits, missing and evicted levels,
+and an anchored reed under a reflected camera. The GPU queue check reads pixels at
+the base and tip of a moving quad, then evicts it and compares the fallback frame
+byte for byte. A second card behind the camera appears only in a planar reflection.
+Its reflected tip changes sides while its base stays fixed, and two identical
+frames reuse one capture.
 An animated mesh crosses a screen threshold when posed. A coarse mesh with an
 incompatible joint count must fail before either pass starts.
 The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
