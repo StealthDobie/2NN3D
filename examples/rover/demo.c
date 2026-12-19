@@ -295,9 +295,15 @@ static demo_status_t demo_set_metal(demo_t *demo, bool enabled);
 /* Upload a cutout texture with gaps between boards. The caller owns the GPU handle. */
 static demo_status_t demo_upload_slats(texture_t *out);
 
-/* Upload a model once and keep its handles across course rebuilds. */
-static demo_status_t demo_load_model(demo_t *demo, const char *tail, gltf_asset_t **asset,
-                                     gltf_gpu_t **gpu);
+/* Load the marker and its GPU meshes once for all course rebuilds. */
+static demo_status_t demo_load_marker(demo_t *demo);
+
+/* Load the optional truck before creating its wheel rig. */
+static demo_status_t demo_load_truck(demo_t *demo);
+
+/* Upload a parsed model and report either failure against the same asset path. */
+static demo_status_t demo_finish_model(gltf_gpu_t **gpu, gltf_asset_t *asset,
+                                       gltf_status_t status, const char *path);
 
 /* Loads the heightfield, its colour, and its mesh. */
 static demo_status_t demo_load_terrain(demo_t *demo);
@@ -744,7 +750,7 @@ static demo_status_t demo_load(demo_t *demo)
     if (status != DEMO_OK)
         return status;
     if (demo->host.truck) {
-        DEMO_TRY(demo_load_model(demo, "meshes/public-truck.glb", &demo->truck, &demo->truck_gpu));
+        DEMO_TRY(demo_load_truck(demo));
     } else {
         DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
         DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp", TEXTURE_SRGB));
@@ -753,7 +759,7 @@ static demo_status_t demo_load(demo_t *demo)
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
-    DEMO_TRY(demo_load_model(demo, "meshes/marker.glb", &demo->marker, &demo->marker_gpu));
+    DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
 }
@@ -866,15 +872,30 @@ static demo_status_t demo_upload_slats(texture_t *out)
     return loaded == TEXTURE_OK ? DEMO_OK : DEMO_ERR_IO;
 }
 
-static demo_status_t demo_load_model(demo_t *demo, const char *tail, gltf_asset_t **asset,
-                                     gltf_gpu_t **gpu)
+static demo_status_t demo_load_truck(demo_t *demo)
 {
-    assert(demo && tail && asset && !*asset && gpu && !*gpu);
+    assert(demo && !demo->truck && !demo->truck_gpu);
     char path[PATH_BYTES] = {0};
-    DEMO_TRY(demo_path(demo, path, tail));
-    gltf_status_t status = gltf_asset_create(asset, path);
+    DEMO_TRY(demo_path(demo, path, "meshes/public-truck.glb"));
+    gltf_status_t status = gltf_asset_create(&demo->truck, path);
+    return demo_finish_model(&demo->truck_gpu, demo->truck, status, path);
+}
+
+static demo_status_t demo_load_marker(demo_t *demo)
+{
+    assert(demo && !demo->marker && !demo->marker_gpu);
+    char path[PATH_BYTES] = {0};
+    DEMO_TRY(demo_path(demo, path, "meshes/marker.glb"));
+    gltf_status_t status = gltf_asset_create(&demo->marker, path);
+    return demo_finish_model(&demo->marker_gpu, demo->marker, status, path);
+}
+
+static demo_status_t demo_finish_model(gltf_gpu_t **gpu, gltf_asset_t *asset,
+                                       gltf_status_t status, const char *path)
+{
+    assert(gpu && !*gpu && path);
     if (status == GLTF_OK)
-        status = gltf_gpu_create(gpu, *asset);
+        status = gltf_gpu_create(gpu, asset);
     if (status != GLTF_OK) {
         fprintf(stderr, "%s failed to load (glTF status %d)\n", path, status);
         return DEMO_ERR_IO;

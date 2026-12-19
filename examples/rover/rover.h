@@ -108,9 +108,9 @@ typedef struct {
 
 /* Startup choices for the game. A zeroed configuration runs a rigid scripted view. */
 typedef struct {
+    bool truck;
     bool interactive;
     bool camera_motion;
-    bool truck;
 } rover_options_t;
 
 /* Opens the window and loads the demo. Interactive play captures the mouse and

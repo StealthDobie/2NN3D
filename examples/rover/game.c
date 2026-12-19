@@ -30,12 +30,12 @@ enum {
 };
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
-static const char GAME_REWIND_FLAG[] = "--rewind";
-static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_TRUCK_FLAG[] = "--vehicle=cybertruck";
 static const char GAME_CLASSIC_FLAG[] = "--vehicle=classic";
 static const char GAME_CLASSIC_SHORT[] = "--classic";
 static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
+static const char GAME_REWIND_FLAG[] = "--rewind";
+static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 static const char GAME_FULL_FLAG[] = "--lod=full";
@@ -105,11 +105,11 @@ struct game {
 /* Select play, the fixed LOD tour or the self-test. Unknown arguments are ignored. */
 static game_args_t game_parse_args(int argc, char **argv);
 
-/* Process one non-null argument. Invalid sample indices fail before opening a window. */
-static void game_parse_flag(game_args_t *args, const char *arg);
-
 /* Select a vehicle or its scripted drive. Return false for unrelated arguments. */
 static bool game_parse_vehicle(game_args_t *args, const char *arg);
+
+/* Process one non-null argument. Invalid sample indices fail before opening a window. */
+static void game_parse_flag(game_args_t *args, const char *arg);
 
 /* Read a non-null quality value, returning INVALID outside the supported modes. */
 static game_quality_t game_parse_quality(const char *value);
@@ -152,8 +152,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     game->args = args;
     bool interactive = !args.self_test && !args.run && !args.rewind;
     rover_options_t options = {
-        .interactive = interactive,
         .truck = args.truck,
+        .interactive = interactive,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
     rover_status_t opened = rover_init(&game->rover, options);
@@ -241,10 +241,10 @@ static game_args_t game_parse_args(int argc, char **argv)
 static void game_parse_flag(game_args_t *args, const char *arg)
 {
     assert(args && arg);
-    if (game_parse_vehicle(args, arg))
-        return;
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
     const size_t quality_prefix = sizeof(GAME_QUALITY_FLAG) - 1;
+    if (game_parse_vehicle(args, arg))
+        return;
     if (strncmp(arg, GAME_QUALITY_FLAG, quality_prefix) == 0) {
         args->quality = args->has_quality ? GAME_QUALITY_INVALID :
                         game_parse_quality(arg + quality_prefix);

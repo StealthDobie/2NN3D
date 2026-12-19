@@ -100,9 +100,9 @@ typedef struct {
     camera_t *camera;
     control_t *control;
     input_t *input;
+    bool truck; /* Use the articulated glTF and engine vehicle controls in solo play. */
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
-    bool truck; /* Use the articulated glTF and engine vehicle controls in solo play. */
 } demo_host_t;
 
 /* The game owns these slots as a group. None is individually removed during play.
