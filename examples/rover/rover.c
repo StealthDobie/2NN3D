@@ -1185,12 +1185,12 @@ static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
         .scene = &rover->scene,
         .physics = &rover->physics,
         .camera = &rover->camera,
+        .planar = options.planar,
+        .planar_preset = options.planar_preset,
         .control = &rover->control,
         .input = &rover->input,
         .asset_root = assets,
-        .camera_motion = options.camera_motion,
-        .planar = options.planar,
-        .planar_preset = options.planar_preset
+        .camera_motion = options.camera_motion
     };
     demo_status_t loaded = demo_init(&rover->demo, host);
     if (loaded != DEMO_OK) {
