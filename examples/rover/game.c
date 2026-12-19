@@ -32,7 +32,15 @@ enum {
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
+static const char GAME_PLANAR_FLAG[] = "--planar";
+static const char GAME_PLANAR_QUALITY[] = "--planar=quality";
+static const char GAME_PLANAR_PERFORMANCE[] = "--planar=performance";
+static const char GAME_PLANAR_ULTRA[] = "--planar=ultra";
+static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_BAKED_FLAG[] = "--baked-bounce";
+static const char GAME_LIVE_FLAG[] = "--live-bounce";
+static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
@@ -79,7 +87,11 @@ typedef struct {
     bool has_quality;
     bool quality_check;
     bool self_test;
+    bool planar;
+    planar_preset_t planar_preset;
+    bool wet_track;
     bool grayscale;
+    rover_indirect_t indirect;
     bool multiplayer;
     bool preview;
     bool lean;
@@ -102,6 +114,9 @@ static game_args_t game_parse_args(int argc, char **argv);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
+
+/* Parse preview, run mode and optional self-test output. */
+static void game_parse_run(game_args_t *args, const char *arg);
 
 /* Read a non-null quality value, returning INVALID outside the supported modes. */
 static game_quality_t game_parse_quality(const char *value);
@@ -145,6 +160,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     bool interactive = !args.self_test && !args.run && !args.rewind;
     rover_options_t options = {
         .interactive = interactive,
+        .planar = args.planar,
+        .planar_preset = args.planar_preset,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
     rover_status_t opened = rover_init(&game->rover, options);
@@ -232,7 +249,6 @@ static game_args_t game_parse_args(int argc, char **argv)
 static void game_parse_flag(game_args_t *args, const char *arg)
 {
     assert(args && arg);
-    size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
     const size_t quality_prefix = sizeof(GAME_QUALITY_FLAG) - 1;
     if (strncmp(arg, GAME_QUALITY_FLAG, quality_prefix) == 0) {
         args->quality = args->has_quality ? GAME_QUALITY_INVALID :
@@ -252,6 +268,28 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->motion = true;
     } else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0) {
         args->grayscale = true;
+    } else if (strcmp(arg, GAME_WET_FLAG) == 0) {
+        args->wet_track = true;
+    } else if (strcmp(arg, GAME_BAKED_FLAG) == 0) {
+        args->indirect.baked = true;
+    } else if (strcmp(arg, GAME_LIVE_FLAG) == 0) {
+        args->indirect.live = true;
+    } else if (strcmp(arg, GAME_REFLECTION_FLAG) == 0) {
+        args->indirect.reflection = true;
+    } else {
+        game_parse_run(args, arg);
+    }
+}
+
+static void game_parse_run(game_args_t *args, const char *arg)
+{
+    assert(args && arg);
+    size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
+    if (!strcmp(arg, GAME_PLANAR_FLAG) || !strcmp(arg, GAME_PLANAR_QUALITY) ||
+               !strcmp(arg, GAME_PLANAR_PERFORMANCE) || !strcmp(arg, GAME_PLANAR_ULTRA)) {
+        args->planar = true;
+        args->planar_preset = !strcmp(arg, GAME_PLANAR_ULTRA) ? PLANAR_ULTRA :
+            !strcmp(arg, GAME_PLANAR_PERFORMANCE) ? PLANAR_PERFORMANCE : PLANAR_QUALITY;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
@@ -346,8 +384,16 @@ static game_status_t game_start(game_t *game)
         status = rollback_create(&game->rollback, &game->rover);
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
+    rover_indirect_t indirect = game->args.indirect;
+    if (status == ROVER_OK && (indirect.baked || indirect.live || indirect.reflection))
+        status = rover_enable_indirect(&game->rover, indirect);
     if (status != ROVER_OK)
         return GAME_ERR;
+    if (game->args.wet_track) {
+        game->rover.demo.wet_track = true;
+        game->rover.demo.lights = true;
+        game->rover.demo.show_grass = true;
+    }
     game->rover.lean_lod = game->args.lean;
     game->rover.demo.show_queue = game->args.preview;
     if (game->args.run) {

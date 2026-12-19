@@ -41,6 +41,10 @@ enum {
 static const float DEMO_SHADOW_DISTANCE_M = 50.0f;
 static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
+static const vec3_t DEMO_PANEL_SIZE_M = {4, 0.012f, 8};
+static const vec3_t DEMO_PANEL_TINT = {0.10f, 0.22f, 0.26f};
+static const float DEMO_PANEL_Z_M = 13.5f;
+static const float DEMO_PANEL_MIX = 0.84f;
 static const float DEMO_PENNANT_X_M = 2.4f;
 static const float DEMO_PENNANT_Z_M = 13.5f;
 static const float DEMO_MARKER_X_M = -3.9f;
@@ -260,9 +264,6 @@ static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, c
 /* Load the rover finish into the borrowed demo. demo_deinit releases partial uploads. */
 static demo_status_t demo_load_finish(demo_t *demo);
 
-/* Change the player's finish. A failed assignment preserves the previous HUD state. */
-static demo_status_t demo_set_metal(demo_t *demo, bool enabled);
-
 /* Upload a cutout texture with gaps between boards. The caller owns the GPU handle. */
 static demo_status_t demo_upload_slats(texture_t *out);
 
@@ -283,6 +284,9 @@ static demo_status_t demo_build(demo_t *demo);
 
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
+
+/* Put the top of a thin, non-colliding panel just above the flat starting lane. */
+static demo_status_t demo_add_panel(demo_t *demo);
 
 /* Anchors the marker just beyond the practice step. */
 static demo_status_t demo_add_marker(demo_t *demo);
@@ -542,7 +546,7 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     camera_obstacles_t obstacles = { .world = demo->host.physics, .terrain = &demo->terrain };
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
-    if (demo->show_grass)
+    if (demo->show_grass || demo->wet_track)
         demo->grass_time_s += elapsed_s;
     demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
     if (demo->daylight_active)
@@ -761,9 +765,10 @@ static demo_status_t demo_load_finish(demo_t *demo)
     return demo_load_texture(demo, &finish->emissive_map, "textures/rover_lamps.bmp", TEXTURE_SRGB);
 }
 
-static demo_status_t demo_set_metal(demo_t *demo, bool enabled)
+demo_status_t demo_set_metal(demo_t *demo, bool enabled)
 {
-    assert(demo && demo->host.scene);
+    if (!demo || !demo->host.scene)
+        return DEMO_ERR_ARG;
     scene_material_t finish = enabled ? demo->metal_finish : DEMO_OUTDOOR;
     scene_status_t status = scene_set_material(demo->host.scene, demo->player.node, finish);
     if (status != SCENE_OK)
@@ -883,7 +888,28 @@ static demo_status_t demo_build(demo_t *demo)
     DEMO_TRY(demo_add_mast(demo));
     DEMO_TRY(demo_add_windsock(demo));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
+    if (demo->host.planar)
+        DEMO_TRY(demo_add_panel(demo));
     return demo_reset(demo);
+}
+
+static demo_status_t demo_add_panel(demo_t *demo)
+{
+    scene_t *scene = demo->host.scene;
+    size_t panel = NN_NONE;
+    demo_look_t look = {
+        .scale = DEMO_PANEL_SIZE_M, .mesh = demo->crate_mesh, .texture = demo->rock_tex
+    };
+    DEMO_TRY(demo_add_drawn(demo, &panel, NN_NONE, look));
+    scene_material_t finish = {.tint = DEMO_PANEL_TINT, .no_shadow = true};
+    DEMO_TRY(demo_from_scene(scene_set_material(scene, panel, finish)));
+    vec3_t centre = demo_rest(demo, 0, DEMO_PANEL_Z_M, DEMO_PANEL_SIZE_M.y * DEMO_HALF);
+    DEMO_TRY(demo_from_scene(scene_set_position(scene, panel, centre)));
+    demo->mirror = (planar_surface_t){
+        .point = vec_add(centre, vec_make(0, DEMO_PANEL_SIZE_M.y * DEMO_HALF, 0)),
+        .normal = vec_up(), .strength = DEMO_PANEL_MIX, .preset = demo->host.planar_preset
+    };
+    return demo_from_scene(scene_capture_ref(scene, &demo->mirror.node, panel));
 }
 
 static demo_status_t demo_add_terrain(demo_t *demo)

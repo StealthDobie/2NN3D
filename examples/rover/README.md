@@ -69,6 +69,30 @@ follows the selected sky intensity. The daylight preview supplies its own
 ambient light. Three amber bars use an emissive map and stay lit in shadow.
 Press **M** again to restore the original finish.
 
+## Proxy lighting
+
+Start with one flag at a time or combine all three. In a browser use the matching query
+parameters, for example `?baked-bounce=1&live-bounce=1&local-reflections=1`.
+
+```sh
+./build/examples/rover/rover --baked-bounce
+./build/examples/rover/rover --live-bounce
+./build/examples/rover/rover --local-reflections
+./build/examples/rover/rover --baked-bounce --live-bounce --local-reflections
+```
+
+The bake adds amber light to the left of the starting lane. Live bounce puts a cool patch
+ahead and a warm patch around the push crate that moves with it. Use **H** to vary the
+sun on the crate. Local reflections start with the metal finish enabled. Orbit the camera
+to follow the cool highlight across the roof or use **M** to compare the matte finish.
+The lamp and crate approximations only affect lighting.
+
+For a wet course, run `./build/examples/rover/rover --wet-track`. The terrain receives
+a blue water tint and moving ripples. The rover keeps its paint response. Lane lamps
+and scattered props start enabled. Toggle **L** to check the light on the ground and
+stones, **G** to hide ground cover, and **M** to inspect the paint under the same light.
+The preset changes presentation only. Omit the flag for the usual dry course.
+
 ## Physical controller checks
 
 Run Rover as above. For Chrome, build from the repository root with Emscripten.
@@ -205,6 +229,15 @@ Press **Escape** to cancel a key change, return to the previous page or resume p
   or gold. Click either half of the size row to decrease or increase it.
 
 These changes last until the game exits.
+
+## Planar reflection
+
+Run `rover --planar` to drive over a reflective panel on the starting lane.
+Look for the rover, sky and push crate in the panel. The panel has no collision body.
+The Quality preset reprojects rotations up to 0.35 pixels. Use `--planar=performance`
+for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
+Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
+All three use a full-size target. Leave the option out for the ordinary course.
 
 ## Adaptive graphics
 

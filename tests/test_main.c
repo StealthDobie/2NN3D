@@ -109,7 +109,10 @@ static void test_rendering(void)
 {
     test_shadow_run();
     test_render_samples_run();
+    test_planar_run();
     test_color_run();
+    test_appearance_run();
     test_daylight_run();
     test_light_run();
+    test_indirect_run();
 }
