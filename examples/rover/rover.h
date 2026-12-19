@@ -18,8 +18,10 @@ enum {
     ROVER_SIM_HZ = 60,
     ROVER_PAUSE_KEYS = 2,
     ROVER_PAUSE_COMMANDS = 2, /* Resume and marker settings. */
-    ROVER_PAUSE_ROWS = ROVER_PAUSE_KEYS + ROVER_PAUSE_COMMANDS,
-    ROVER_PAUSE_GLYPHS = 9, /* CAMERA plus A-Z during capture. */
+    ROVER_PAUSE_PADS = 2,
+    ROVER_PAUSE_BINDINGS = ROVER_PAUSE_KEYS + ROVER_PAUSE_PADS,
+    ROVER_PAUSE_ROWS = ROVER_PAUSE_BINDINGS + ROVER_PAUSE_COMMANDS,
+    ROVER_PAUSE_GLYPHS = 15, /* CAMERA PAD with NORTH. */
     ROVER_PAUSE_VERTICES = ROVER_PAUSE_GLYPHS * HUD_GLYPH_VERTICES + HUD_RECT_VERTICES
 };
 
@@ -58,7 +60,8 @@ typedef struct {
     menu_item_t rows[ROVER_PAUSE_ROWS];
     menu_page_t marker;
     menu_item_t options[ROVER_MARKER_ROWS];
-    input_key_t *bindings[ROVER_PAUSE_KEYS];
+    input_key_t *bindings[ROVER_PAUSE_BINDINGS];
+    const menu_binding_rule_t *rules[ROVER_PAUSE_BINDINGS];
     vec3_t vertices[ROVER_PAUSE_ROWS * ROVER_PAUSE_VERTICES];
     float pointer_x;
     float pointer_y;
@@ -68,8 +71,8 @@ typedef struct {
 
 /* The playable program. window is owned. The engine objects live in this
  * struct and the demo borrows them, asset_root included. prev_ns is the
- * last frame's clock sample. titled_chase and titled_colliders are the state the window
- * title last showed. An empty settings_path disables writes for this session. */
+ * last frame's clock sample. The titled fields are the state the window title last showed.
+ * An empty settings_path disables writes for this session. */
 typedef struct {
     struct convoy *convoy;
     window_t *window;
@@ -101,9 +104,11 @@ typedef struct {
     char asset_root[PATH_BYTES];
     char settings_path[PATH_BYTES];
     uint64_t prev_ns;
+    bool settings_persistent; /* On web, require a saved preference or a verified write. */
     bool renderer_ready;
     bool titled_chase;
     bool titled_colliders;
+    bool titled_persistent;
 } rover_t;
 
 /* Startup choices for the game. A zeroed configuration runs a rigid scripted view. */
@@ -113,7 +118,7 @@ typedef struct {
 } rover_options_t;
 
 /* Opens the window and loads the demo. Interactive play captures the mouse and
- * restores camera settings. Scripted runs never access the user directory.
+ * restores preferences. Scripted runs never access the user directory.
  * Reports the cause on stderr when it fails.
  * Fails with ROVER_ERR_ARG on NULL, ROVER_ERR_WINDOW when the window will
  * not open, ROVER_ERR_BOOT when the engine or the demo fails to start.
@@ -145,9 +150,16 @@ rover_status_t rover_tick(rover_t *rover);
  * Fails with ROVER_ERR_ARG on NULL and ROVER_ERR_DRAW when it fails. */
 rover_status_t rover_draw(rover_t *rover, bool colliders);
 
-/* Pause the live Rover with Tab. Invalid arguments give ROVER_ERR_ARG.
- * Menu errors give ROVER_ERR_STEP. The closing frame is consumed. */
-rover_status_t rover_pause_step(rover_t *rover, float elapsed_s);
+/* Pause using the course's mapped action. Set rebound when a keyboard binding changes.
+ * Invalid arguments give ROVER_ERR_ARG. Menu errors give ROVER_ERR_STEP.
+ * The closing frame is consumed. */
+rover_status_t rover_pause_step(rover_t *rover, bool *rebound, float elapsed_s);
+
+/* Borrow the first letter-key field for an action, or return NULL if it has none. */
+input_key_t *rover_pause_binding(course_t *course, size_t action);
+
+/* True when both menu keys can be set together without conflicting with other bindings. */
+bool rover_pause_keys_available(course_t *course, input_key_t camera, input_key_t reset);
 
 /* Paint the pause overlay for the live Rover. A NULL game gives ROVER_ERR_ARG.
  * Overlay failures give ROVER_ERR_DRAW. */
