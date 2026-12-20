@@ -38,6 +38,15 @@ static bool planar_turn(planar_test_t *test);
 /* Compare all presets and change a colour in place with a stationary eye. */
 static bool planar_images(planar_test_t *test);
 
+/* Hide the mirror behind the eye and return to the saved view. */
+static bool planar_hidden(planar_test_t *test);
+
+/* Shift the reflected edge first by moving its card, then by moving the mirror. */
+static bool planar_motion(planar_test_t *test);
+
+/* Verify that refitting the cascades does not defeat subpixel reuse. */
+static bool planar_fitted(planar_test_t *test);
+
 /* Check the three actual GL names on resize, bypass and re-enable. */
 static bool planar_resize(planar_test_t *test);
 
@@ -153,7 +162,7 @@ static bool planar_images(planar_test_t *test)
     if (!planar_sample(test, 2, 0) || test->renderer.planar.target.color)
         return false;
     test->pass.planar = &test->surface;
-    if (!planar_sample(test, 0, 1) || !planar_turn(test))
+    if (!planar_sample(test, 0, 1) || !planar_hidden(test) || !planar_turn(test))
         return false;
     render_target_t target = test->renderer.planar.target;
     scene_t *scene = &test->quad.scene;
@@ -177,6 +186,62 @@ static bool planar_images(planar_test_t *test)
            planar_live(target) == PLANAR_OBJECTS;
 }
 
+static bool planar_hidden(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t eye = test->quad.camera.node.slot;
+    render_target_t target = test->renderer.planar.target;
+    if (scene_set_local(scene, eye, mat_translate(vec_make(0, 0, -5))) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    return gpu_read_pass(&test->renderer, test->frame, &test->pass) == GPU_OK &&
+           planar_live(target) == PLANAR_OBJECTS && test->renderer.planar.captures == 1 &&
+           scene_set_local(scene, eye, mat_identity()) == SCENE_OK &&
+           planar_sample(test, 0, 1) && planar_live(target) == PLANAR_OBJECTS;
+}
+
+static bool planar_motion(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t eye = test->quad.camera.node.slot;
+    uint64_t seen = test->renderer.planar.captures;
+    test->pass.width_px = GPU_WIDTH;
+    test->pass.height_px = GPU_HEIGHT;
+    /* At 7 m virtual depth the right edge moves from 13 to 23 px off centre.
+     * Bringing the mirror 1.5 m closer cuts that depth to 4 m, reaching 40 px. */
+    size_t near_edge = PLANAR_CENTER + 18;
+    size_t far_edge = PLANAR_CENTER + 31;
+    if (scene_set_local(scene, eye, mat_identity()) != SCENE_OK ||
+        scene_set_material(scene, test->card, PLANAR_RED) != SCENE_OK ||
+        !planar_sample(test, 0, seen + 1) || test->frame->pixels[near_edge][0] > 3)
+        return false;
+    mat4_t shift = mat_translate(vec_make(0.35f, 0, 0));
+    mat4_t card = mat_mul(shift, scene->nodes[test->card].local);
+    if (scene_set_local(scene, test->card, card) != SCENE_OK ||
+        !planar_sample(test, 0, seen + 2) || test->frame->pixels[near_edge][0] < 250 ||
+        test->frame->pixels[far_edge][0] > 3)
+        return false;
+    mat4_t mirror = mat_translate(vec_make(0, 0, 1.5f));
+    return scene_set_local(scene, test->quad.surface, mirror) == SCENE_OK &&
+           planar_sample(test, 0, seen + 3) && test->frame->pixels[far_edge][0] >= 250;
+}
+
+static bool planar_fitted(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t eye = test->quad.camera.node.slot;
+    uint64_t seen = test->renderer.planar.captures;
+    test->pass.env.light_dir = vec_normalize(vec_make(1, -1, 0));
+    test->pass.env.shadow = (shadow_cfg_t){
+        .cascades = 2, .strength = 1, .distance_m = 8, .size_px = SHADOW_DEFAULT_SIZE / 2
+    };
+    bool reused = planar_sample(test, 0, seen + 1) &&
+                  scene_set_local(scene, eye, mat_rotate_y(0.0008f)) == SCENE_OK &&
+                  planar_sample(test, 0, seen + 1);
+    test->pass.env.shadow = (shadow_cfg_t){0};
+    return reused && scene_set_material(scene, test->card, PLANAR_GREEN) == SCENE_OK;
+}
+
 static bool planar_resize(planar_test_t *test)
 {
     render_target_t old = test->renderer.planar.target;
@@ -195,7 +260,8 @@ static bool planar_resize(planar_test_t *test)
     test->surface.strength = 1;
     test->surface.preset = PLANAR_QUALITY;
     return planar_sample(test, 1, 8) &&
-           planar_live(test->renderer.planar.target) == PLANAR_OBJECTS && planar_sky(test);
+           planar_live(test->renderer.planar.target) == PLANAR_OBJECTS && planar_sky(test) &&
+           planar_motion(test) && planar_fitted(test);
 }
 
 static size_t planar_live(render_target_t target)
