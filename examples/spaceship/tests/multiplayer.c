@@ -389,7 +389,8 @@ static bool flight_view(const flight_t *flight, spaceship_pilot_t *local,
     remote->gate = seat->remote_gate;
     remote->elapsed_s = (float)(estimate - FLIGHT_PLAYBACK.delay_ticks) * FLIGHT_STEP_S;
     spaceship_controls_t controls = {.input = &FLIGHT_NO_INPUT};
-    spaceship_pilot_step(remote, controls, flight->gates, 0);
+    if (!spaceship_pilot_step(remote, controls, flight->gates, 0))
+        return false;
     /* Prediction runs ahead of authority. The wingman trails its authority by
      * a bounded interval even after the two seats swap presentation roles. */
     float lead = seat->authority.position.z - local->position.z;

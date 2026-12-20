@@ -63,18 +63,24 @@ bool scenario_simulate(scenario_t mode, spaceship_pilot_t *pilot, const spaceshi
 bool scenario_check(size_t frame, const spaceship_pilot_t *pilot, const spaceship_course_t *course,
                     const render_pass_t *pass)
 {
-    assert(pilot && course && pass && pass->scene);
+    assert(pilot && course && pass && pass->scene && pass->camera);
     const windsock_t *wind = &course->wind;
     vec3_t ship = {0};
+    vec3_t eye = {0};
+    size_t camera = pass->camera->node.slot;
     if (scene_world_position(pass->scene, &ship, course->ship) != SCENE_OK ||
+        scene_world_position(pass->scene, &eye, camera) != SCENE_OK ||
+        pass->camera->flight_wide != pilot->wide ||
         pass->env.shadow.strength <= 0 ||
         pass->env.shadow.filtered != (frame >= SCENARIO_RESET_FRAME))
         return false;
     if (frame + 1 == SCENARIO_RESET_FRAME)
         return ship.x > 0.5f && ship.y > 61 && ship.z < -1 &&
+               vec_length(vec_sub(eye, ship)) < 11 &&
                pilot->roll_rad < 0 && !pilot->wide && windsock_label(wind) != NULL;
     if (frame == SCENARIO_RESET_FRAME)
         return ship.x == 0 && ship.y == 60 && ship.z == 0 && pilot->wide &&
+               vec_near(eye, vec_make(0, 63.8f, 13), 0.001f) &&
                pilot->speed_mps == 0 && pilot->gate == 0 && windsock_label(wind) == NULL;
     if (frame <= SCENARIO_RESET_FRAME || pilot->speed_mps < 10)
         return true;
@@ -84,7 +90,8 @@ bool scenario_check(size_t frame, const spaceship_pilot_t *pilot, const spaceshi
            scene_world_position(pass->scene, &last, course->bands[WINDSOCK_BANDS - 1]) ==
                SCENE_OK &&
            first.z > ship.z && last.z - first.z > 0.25f &&
-           pilot->eye.y > ship.y && pilot->eye.z > ship.z + 2 && pilot->target.z < ship.z;
+           eye.y > ship.y && eye.z > ship.z + 2 &&
+           mat_forward(pass->scene->nodes[camera].world).z < 0;
 }
 
 static bool scenario_peer(scene_t *scene, const spaceship_course_t *course,

@@ -1,5 +1,7 @@
 #include "pilot.h"
 
+#include "nn3d/physics.h"
+
 #include <assert.h>
 #include <math.h>
 
@@ -22,7 +24,10 @@ static const float PILOT_BRAKE_ACCEL = 108;
 static const float PILOT_BACK_ACCEL = 35;
 static const float PILOT_COAST_ACCEL = 12;
 static const float PILOT_COAST_DRAG = 0.5f;
-static const float PILOT_BOUNCE = 0.4f;
+static const physics_volume_t PILOT_VOLUME = {
+    .horizontal = {-SPACESHIP_EDGE_M, SPACESHIP_EDGE_M, -SPACESHIP_EDGE_M, SPACESHIP_EDGE_M},
+    .min_y = SPACESHIP_LOW_M, .max_y = SPACESHIP_HIGH_M, .restitution = 0.4f
+};
 
 typedef struct {
     float turn;
@@ -39,9 +44,6 @@ typedef struct {
 /* A unit direction from the pilot angles. */
 static vec3_t pilot_forward(const spaceship_pilot_t *pilot);
 
-/* Follow pitch while keeping the horizon level during a bank. */
-static void pilot_chase(spaceship_pilot_t *pilot);
-
 /* Converts a frame of keyboard, mouse and controller input to a flight command. */
 static pilot_command_t pilot_command(spaceship_pilot_t *pilot, const input_t *input,
                                     spaceship_axes_t axes, float elapsed_s);
@@ -51,7 +53,7 @@ static void pilot_throttle(spaceship_pilot_t *pilot, pilot_command_t *command,
                            const bool *keys, spaceship_axes_t axes);
 
 /* Advance one substep and check the swept path against the next gate. */
-static void pilot_integrate(spaceship_pilot_t *pilot, const vec3_t *gates,
+static bool pilot_integrate(spaceship_pilot_t *pilot, const vec3_t *gates,
                             pilot_command_t command, float step_s);
 
 /* The brake and coast accelerations can change during a substep series. */
@@ -65,24 +67,23 @@ static void pilot_cross_gate(spaceship_pilot_t *pilot, vec3_t from, const vec3_t
                              float step_s);
 
 /* Keep flight within the course boundaries and reflect outbound motion. */
-static void pilot_rebound(spaceship_pilot_t *pilot);
+static bool pilot_rebound(spaceship_pilot_t *pilot);
 
 void spaceship_pilot_reset(spaceship_pilot_t *pilot)
 {
     static const vec3_t launch = {0, 60, 0};
     assert(pilot);
     *pilot = (spaceship_pilot_t){.position = launch, .wide = true};
-    pilot_chase(pilot);
 }
 
-void spaceship_pilot_step(spaceship_pilot_t *pilot, spaceship_controls_t controls,
+bool spaceship_pilot_step(spaceship_pilot_t *pilot, spaceship_controls_t controls,
                           const vec3_t gates[SPACESHIP_GATE_COUNT], float elapsed_s)
 {
     const input_t *input = controls.input;
     assert(pilot && input && gates && isfinite(elapsed_s));
     if (input->pressed[INPUT_KEY_R] || input->pressed[INPUT_PAD_EAST]) {
         spaceship_pilot_reset(pilot);
-        return;
+        return true;
     }
     if (input->pressed[INPUT_KEY_C] || input->pressed[INPUT_PAD_WEST])
         pilot->wide = !pilot->wide;
@@ -93,10 +94,12 @@ void spaceship_pilot_step(spaceship_pilot_t *pilot, spaceship_controls_t control
         steps = 1;
     command.mouse_yaw /= (float)steps;
     command.mouse_pitch /= (float)steps;
-    for (size_t step = 0; step < steps; ++step)
-        pilot_integrate(pilot, gates, command, dt / (float)steps);
+    for (size_t step = 0; step < steps; ++step) {
+        if (!pilot_integrate(pilot, gates, command, dt / (float)steps))
+            return false;
+    }
     pilot->yaw_rad = remainderf(pilot->yaw_rad, PILOT_TURN_RAD);
-    pilot_chase(pilot);
+    return true;
 }
 
 static vec3_t pilot_forward(const spaceship_pilot_t *pilot)
@@ -105,30 +108,6 @@ static vec3_t pilot_forward(const spaceship_pilot_t *pilot)
     float horizontal = cosf(pilot->pitch_rad);
     return vec_make(sinf(pilot->yaw_rad) * horizontal, sinf(pilot->pitch_rad),
                     -cosf(pilot->yaw_rad) * horizontal);
-}
-
-static void pilot_chase(spaceship_pilot_t *pilot)
-{
-    static const float minimum_m = 2;
-    static const float wide_m = 13;
-    static const float close_m = 8.8f;
-    static const float speed_scale = 0.02f;
-    static const float wide_height_m = 3.8f;
-    static const float close_height_m = 2.45f;
-    static const float lead_m = 4;
-    static const float target_height_m = 0.8f;
-
-    assert(pilot);
-    vec3_t forward = pilot_forward(pilot);
-    vec3_t right = vec_make(cosf(pilot->yaw_rad), 0, sinf(pilot->yaw_rad));
-    vec3_t up = vec_cross(right, forward);
-    float distance = (pilot->wide ? wide_m : close_m) + speed_scale * fabsf(pilot->speed_mps);
-    float height = pilot->wide ? wide_height_m : close_height_m;
-    vec3_t offset = vec_sub(vec_scale(up, height), vec_scale(forward, distance));
-    pilot->eye = vec_add(pilot->position, offset);
-    pilot->eye.y = fmaxf(pilot->eye.y, minimum_m);
-    pilot->target = vec_add(pilot->position,
-                            vec_add(vec_scale(forward, lead_m), vec_scale(up, target_height_m)));
 }
 
 static pilot_command_t pilot_command(spaceship_pilot_t *pilot, const input_t *input,
@@ -177,7 +156,7 @@ static void pilot_throttle(spaceship_pilot_t *pilot, pilot_command_t *command,
     }
 }
 
-static void pilot_integrate(spaceship_pilot_t *pilot, const vec3_t *gates,
+static bool pilot_integrate(spaceship_pilot_t *pilot, const vec3_t *gates,
                             pilot_command_t command, float step_s)
 {
     assert(pilot && gates);
@@ -193,8 +172,10 @@ static void pilot_integrate(spaceship_pilot_t *pilot, const vec3_t *gates,
     pilot->position = vec_add(from, vec_scale(pilot_forward(pilot), pilot->speed_mps * step_s));
     pilot->position.y += pilot->vertical_mps * step_s;
     pilot_cross_gate(pilot, from, gates, step_s);
-    pilot_rebound(pilot);
+    if (!pilot_rebound(pilot))
+        return false;
     pilot->elapsed_s += step_s;
+    return true;
 }
 
 static float pilot_acceleration(const spaceship_pilot_t *pilot, pilot_command_t command)
@@ -236,23 +217,18 @@ static void pilot_cross_gate(spaceship_pilot_t *pilot, vec3_t from, const vec3_t
         pilot->finish_s = pilot->elapsed_s + portion * step_s;
 }
 
-static void pilot_rebound(spaceship_pilot_t *pilot)
+static bool pilot_rebound(spaceship_pilot_t *pilot)
 {
-    assert(pilot);
-    if (fabsf(pilot->position.x) > SPACESHIP_EDGE_M) {
-        pilot->position.x = copysignf(SPACESHIP_EDGE_M, pilot->position.x);
-        pilot->yaw_rad = -pilot->yaw_rad;
-    }
-    if (fabsf(pilot->position.z) > SPACESHIP_EDGE_M) {
-        pilot->position.z = copysignf(SPACESHIP_EDGE_M, pilot->position.z);
-        pilot->yaw_rad = PILOT_TURN_RAD / 2 - pilot->yaw_rad;
-    }
-    if (pilot->position.y < SPACESHIP_LOW_M || pilot->position.y > SPACESHIP_HIGH_M) {
-        float direction = pilot->position.y < SPACESHIP_LOW_M ? 1 : -1;
-        pilot->position.y = vec_clampf(pilot->position.y, SPACESHIP_LOW_M, SPACESHIP_HIGH_M);
-        if (direction * pilot->speed_mps * pilot->pitch_rad < 0)
-            pilot->pitch_rad = -pilot->pitch_rad;
-        if (direction * pilot->vertical_mps < 0)
-            pilot->vertical_mps *= -PILOT_BOUNCE;
-    }
+    /* Pilot yaw turns right. The engine measures yaw to the left. */
+    physics_kinematic_t motion = {
+        .position = pilot->position, .yaw_rad = -pilot->yaw_rad, .pitch_rad = pilot->pitch_rad,
+        .speed_mps = pilot->speed_mps, .vertical_mps = pilot->vertical_mps
+    };
+    if (physics_rebound(&motion, &PILOT_VOLUME) != PHYSICS_OK)
+        return false;
+    pilot->position = motion.position;
+    pilot->yaw_rad = -motion.yaw_rad;
+    pilot->pitch_rad = motion.pitch_rad;
+    pilot->vertical_mps = motion.vertical_mps;
+    return true;
 }

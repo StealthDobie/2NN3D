@@ -185,6 +185,17 @@ typedef struct {
     bool script_pressed[INPUT_MAX_ACTIONS];
 } input_t;
 
+enum { INPUT_LETTER_BYTES = sizeof("A") };
+
+/* Decode one uppercase ASCII letter. Return INPUT_KEY_NONE for NULL or invalid text. */
+input_key_t input_decode_letter(const char *text);
+
+/* Write a terminated uppercase letter. Return false for NULL or a non-letter key. */
+bool input_encode_letter(char text[INPUT_LETTER_BYTES], input_key_t key);
+
+/* True for a single uppercase letter suitable for a settings field. */
+bool input_is_letter(const char *text);
+
 /* Clears device state and stores the bindings. Opens no device.
  * Fails with INPUT_ERR_ARG on NULL or a NULL array with a non-zero count.
  * Fails with INPUT_ERR_MAP when a bind names an action or key out of range. */

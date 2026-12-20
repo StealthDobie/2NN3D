@@ -8,6 +8,7 @@
 #include "convoy.h"
 #include "lod.h"
 #include "nn3d/game.h"
+#include "nn3d/runner.h"
 #include "rollback.h"
 #include "rover.h"
 #include "selftest.h"
@@ -29,10 +30,20 @@ enum {
     GAME_RECOVERY_PERCENT = 75
 };
 
+enum {
+    GAME_GRAYSCALE,
+    GAME_FILTERED,
+    GAME_LEAN,
+    GAME_QUEUE,
+    GAME_SETTINGS
+};
+
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_PLANAR_FLAG[] = "--planar";
+static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
@@ -80,6 +91,8 @@ typedef struct {
     bool quality_check;
     bool self_test;
     bool grayscale;
+    bool planar;
+    planar_preset_t planar_preset;
     bool multiplayer;
     bool preview;
     bool lean;
@@ -95,6 +108,7 @@ struct game {
     rollback_t *rollback;
     game_args_t args;
     lod_t *tour;
+    runner_setting_t settings[GAME_SETTINGS];
 };
 
 /* Select play, the fixed LOD tour or the self-test. Unknown arguments are ignored. */
@@ -102,6 +116,9 @@ static game_args_t game_parse_args(int argc, char **argv);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
+
+/* Parse an optional named preset or choose the default for the bare flag. */
+static bool game_parse_planar(planar_preset_t *out, const char *arg);
 
 /* Read a non-null quality value, returning INVALID outside the supported modes. */
 static game_quality_t game_parse_quality(const char *value);
@@ -128,12 +145,34 @@ static game_status_t game_self_test(game_t *game, const char *frame_path);
 /* Exercise both live views in place of the solo golden check. */
 static game_status_t game_check_link(rover_t *rover);
 
+/* Accept only the recorded presentation flags after the runner strips its own options. */
+static bool game_replay_flags(int argc, char **argv);
+
+/* Register the live scene of a borrowed, initialized solo game. */
+static game_status_t game_configure_replay(game_t *game);
+
+/* Advance the borrowed game once, failing on a stale player or failed tick. */
+static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look);
+
+/* Draw the borrowed game's back buffer. False on render failure. */
+static bool game_replay_draw(game_t *game, int32_t width_px, int32_t height_px);
+
+/* Write the borrowed game's world plus pending jump state. False on stale references. */
+static bool game_replay_hash(game_t *game, uint64_t *out_hash);
+
+/* Configure presentation, start the selected mode and register optional playback. */
+static game_status_t game_finish_startup(game_t *game);
+
 game_status_t game_create(game_t **out_game, int argc, char **argv)
 {
     if (out_game == NULL)
         return GAME_ERR;
     *out_game = NULL;
 
+    if (runner_requested() && !game_replay_flags(argc, argv)) {
+        fprintf(stderr, "rover: replay supports only --grayscale and --lod=full or --lod=lean\n");
+        return GAME_ERR;
+    }
     game_args_t args = game_parse_args(argc, argv);
     game_status_t valid = game_validate_args(args);
     if (valid != GAME_OK)
@@ -142,9 +181,11 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     if (game == NULL)
         return GAME_ERR;
     game->args = args;
-    bool interactive = !args.self_test && !args.run && !args.rewind;
+    bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
     rover_options_t options = {
         .interactive = interactive,
+        .planar = args.planar,
+        .planar_preset = args.planar_preset,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
     rover_status_t opened = rover_init(&game->rover, options);
@@ -152,9 +193,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         free(game);
         return GAME_ERR;
     }
-    game_status_t status = game_setup_quality(&game->rover, args.quality);
-    if (status == GAME_OK)
-        status = game_start(game);
+    game_status_t status = game_finish_startup(game);
     if (status != GAME_OK) {
         game_destroy(game);
         return status;
@@ -252,6 +291,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->motion = true;
     } else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0) {
         args->grayscale = true;
+    } else if (game_parse_planar(&args->planar_preset, arg)) {
+        args->planar = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
@@ -263,6 +304,17 @@ static void game_parse_flag(game_args_t *args, const char *arg)
     } else if (args->self_test && !args->frame_path && arg[0] != '-') {
         args->frame_path = arg;
     }
+}
+
+static bool game_parse_planar(planar_preset_t *out, const char *arg)
+{
+    assert(out && arg);
+    if (!strcmp(arg, GAME_PLANAR_FLAG)) {
+        *out = PLANAR_QUALITY;
+        return true;
+    }
+    const size_t prefix = sizeof(GAME_PLANAR_PREFIX) - 1;
+    return !strncmp(arg, GAME_PLANAR_PREFIX, prefix) && planar_preset_parse(out, arg + prefix);
 }
 
 static game_quality_t game_parse_quality(const char *value)
@@ -325,6 +377,17 @@ static game_status_t game_validate_args(game_args_t args)
         return GAME_ERR;
     }
     return GAME_OK;
+}
+
+static game_status_t game_finish_startup(game_t *game)
+{
+    assert(game);
+    game_status_t status = game_setup_quality(&game->rover, game->args.quality);
+    if (status == GAME_OK)
+        status = game_start(game);
+    if (status == GAME_OK && runner_requested())
+        status = game_configure_replay(game);
+    return status;
 }
 
 static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode)
@@ -405,4 +468,82 @@ static game_status_t game_check_link(rover_t *rover)
         return GAME_ERR;
     rover_status_t status = rover_draw(rover, false);
     return status == ROVER_OK ? GAME_DONE : GAME_ERR;
+}
+
+static bool game_replay_flags(int argc, char **argv)
+{
+    assert(argv);
+    for (int idx = GAME_FIRST_ARG; idx < argc; ++idx) {
+        const char *arg = argv[idx];
+        if (!arg || (strcmp(arg, GAME_GRAYSCALE_FLAG) != 0 &&
+                     strcmp(arg, GAME_LEAN_FLAG) != 0 && strcmp(arg, GAME_FULL_FLAG) != 0))
+            return false;
+    }
+    return true;
+}
+
+static game_status_t game_configure_replay(game_t *game)
+{
+    assert(game && game->rover.window);
+    assert(!game->tour && !game->rollback);
+    static const runner_callbacks_t callbacks = {
+        .step = game_replay_step, .draw = game_replay_draw, .hash = game_replay_hash
+    };
+    const rover_t *rover = &game->rover;
+    game->settings[GAME_GRAYSCALE] = (runner_setting_t){
+        .name = "grayscale", .value = render_post_is_live(&rover->grayscale), .boolean = true
+    };
+    game->settings[GAME_FILTERED] = (runner_setting_t){
+        .name = "filtered_shadows", .value = rover->demo.filtered_shadows, .boolean = true
+    };
+    game->settings[GAME_LEAN] = (runner_setting_t){
+        .name = "lean_lod", .value = rover->lean_lod, .boolean = true
+    };
+    game->settings[GAME_QUEUE] = (runner_setting_t){
+        .name = "show_queue", .value = rover->demo.show_queue, .boolean = true
+    };
+    runner_status_t status = runner_configure((runner_config_t){
+        .window = rover->window, .stats = &rover->renderer.stats, .callbacks = &callbacks,
+        .scene = "assets/course.txt", .inventory = "rover-replay-assets.txt",
+        .settings = game->settings, .setting_count = GAME_SETTINGS, .simulation_hz = ROVER_SIM_HZ
+    });
+    if (status != RUNNER_OK) {
+        fputs("rover: RUNNER_ERR_CONFIG: invalid replay configuration\n", stderr);
+        return GAME_ERR;
+    }
+    return GAME_OK;
+}
+
+static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look)
+{
+    assert(game);
+    rover_t *rover = &game->rover;
+    assert(rover->control.cfg.scene == &rover->scene);
+    if (elapsed_s != rover->timestep.cfg.step_s)
+        return false;
+    if (replay_apply_look(&rover->control, look) != REPLAY_OK)
+        return false;
+    return rover_tick(rover) == ROVER_OK;
+}
+
+static bool game_replay_draw(game_t *game, int32_t width_px, int32_t height_px)
+{
+    assert(game);
+    assert(width_px > 0 && height_px > 0);
+    /* rover_draw queries the drawable dimensions itself. */
+    (void)width_px;
+    (void)height_px;
+    return rover_draw(&game->rover, demo_shows_colliders(&game->rover.demo)) == ROVER_OK;
+}
+
+static bool game_replay_hash(game_t *game, uint64_t *out_hash)
+{
+    assert(game);
+    assert(out_hash);
+    const control_t *control = &game->rover.control;
+    replay_status_t status = replay_hash(&game->rover.physics, out_hash);
+    if (status != REPLAY_OK)
+        return false;
+    *out_hash = replay_hash_control(*out_hash, control);
+    return true;
 }

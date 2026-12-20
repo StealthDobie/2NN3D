@@ -43,6 +43,7 @@ void test_menu_run(void);
 void test_shadow_run(void);
 /* Check renderbuffer sample selection with synthetic colour and depth limits. */
 void test_render_samples_run(void);
+void test_planar_run(void);
 void test_color_run(void);
 void test_daylight_run(void);
 void test_light_run(void);
@@ -59,14 +60,17 @@ void test_animation_run(void);
 void test_rig_run(void);
 void test_camera_run(void);
 void test_control_run(const char *dir);
+void test_vehicle_run(void);
 void test_control_replay_run(void);
 void test_physics_run(void);
 
 /* The file suites write their fixtures into dir. */
 void test_terrain_run(const char *dir);
+void test_wheel_run(void);
 void test_particle_run(void);
 
 void test_mesh_run(const char *dir);
+void test_world_run(const char *dir);
 void test_gltf_run(const char *dir);
 void test_asset_pack_run(const char *dir);
 

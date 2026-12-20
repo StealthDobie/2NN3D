@@ -40,7 +40,7 @@ static void test_rig_strip(const gltf_asset_t *asset);
 static void test_rig_play(const anim_clip_t *clip);
 
 /* Commit the skin reference only when all primitives can be placed. */
-static void test_rig_scene(const gltf_asset_t *asset);
+static void test_rig_scene(const gltf_asset_t *asset, bool named);
 
 /* Import a child-first joint list and weights whose sum is one half. */
 static void test_rig_reversed(void);
@@ -83,7 +83,7 @@ void test_rig_run(void)
         test_rig_play(clip);
     }
     test_rig_strip(asset);
-    test_rig_scene(asset);
+    test_rig_scene(asset, false);
     gltf_asset_destroy(asset);
 }
 
@@ -176,7 +176,7 @@ static void test_rig_play(const anim_clip_t *clip)
     }
 }
 
-static void test_rig_scene(const gltf_asset_t *asset)
+static void test_rig_scene(const gltf_asset_t *asset, bool named)
 {
     scene_t *scene = calloc(1, sizeof(*scene));
     if (!test_check(scene && scene_init(scene) == SCENE_OK, "rig fixture")) {
@@ -188,12 +188,22 @@ static void test_rig_scene(const gltf_asset_t *asset)
     gltf_placement_t place = {.parent = NN_NONE, .skin_nodes = &node};
     gltf_status_t status = gltf_scene_add(scene, &needed, asset, place);
     test_check(status == GLTF_ERR_CAPACITY && needed == 1 && !scene->count, "short skin span");
+    gltf_instance_t instance = {0};
+    place.instance = named ? &instance : NULL;
     place.skin_capacity = 1;
     size_t slot = NN_NONE;
     status = gltf_scene_add(scene, &needed, asset, place);
     if (test_check(status == GLTF_OK && needed == 1 && scene->count == 1, "place strip")) {
         scene_status_t resolved = scene_resolve_ref(scene, &slot, node);
         test_check(resolved == SCENE_OK && slot == 0, "one scene slot for the entire strip");
+        if (named) {
+            nn_ref_t found = {0};
+            test_check(gltf_instance_find(&instance, &found, "strip") == GLTF_OK &&
+                       found.slot == node.slot && found.generation == node.generation,
+                       "the mesh name resolves to the placed skin");
+            test_check(gltf_instance_find(&instance, &found, "hip") == GLTF_ERR_MISSING,
+                       "skin joints have no scene names");
+        }
     }
     free(scene);
 }
@@ -204,6 +214,7 @@ static void test_rig_reversed(void)
     gltf_status_t status = gltf_asset_create(&asset, RIG_REVERSED);
     if (!test_check(status == GLTF_OK, "import reversed skin order"))
         return;
+    test_rig_scene(asset, true);
     test_rig_rotations(asset);
     const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
     if (test_check(mesh && mesh->weights && mesh->cpu.vertex_count, "triangle weights")) {

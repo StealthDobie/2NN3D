@@ -12,8 +12,6 @@ enum { SPACESHIP_GATE_COUNT = 6, SPACESHIP_PILOT_HZ = 120 };
 
 typedef struct {
     vec3_t position;
-    vec3_t eye;
-    vec3_t target;
     /* Positive yaw looks to the right. Forward at rest is -Z. */
     float yaw_rad;
     float pitch_rad;
@@ -43,8 +41,8 @@ typedef struct {
 /* Restore the original flight demo's launch pose and clear course progress. */
 void spaceship_pilot_reset(spaceship_pilot_t *pilot);
 
-/* Advance one frame. Axes are normalized; gates are XY discs in course order. */
-void spaceship_pilot_step(spaceship_pilot_t *pilot, spaceship_controls_t controls,
+/* Advance one frame with normalized axes and ordered XY gates. False on invalid motion. */
+bool spaceship_pilot_step(spaceship_pilot_t *pilot, spaceship_controls_t controls,
                           const vec3_t gates[SPACESHIP_GATE_COUNT], float elapsed_s);
 
 #endif

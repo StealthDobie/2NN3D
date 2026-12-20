@@ -6,6 +6,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 ./build/examples/rover/rover
 ```
 
+Run `ctest --test-dir build -R rover_compare_test -V` with a display to compare color and grayscale.
+The [run spec](compare.json) maps the shared push-jump fixture to forward, strafe and jump
+(actions 0, 1 and 5). [Save the captures and measurements](../../docs/run-comparison.md)
+to recheck all 300 ticks without a display.
+
 ## Controls
 
 | Input | Action |
@@ -117,8 +122,9 @@ bank. The rover can follow gentle rises but loses traction on the steep face.
 
 Look just beyond the platform for the yellow double-chevron sign. Press **C** to fly
 around it and see the frame and striped post. The sign is a [Blender model](../../tests/assets/gltf/README.md)
-loaded from `assets/meshes/marker.glb`. Its two nodes share four materials across seven
-primitives. It is a visual marker with no collider.
+loaded from `assets/meshes/marker.glb`. The generated `assets/marker-world.json` places it
+through the engine's [JSON world loader](../../docs/world-loader.md). Its two nodes share
+four materials across seven primitives. It is a visual marker with no collider.
 
 Try tapping **Space**, then holding it through the top of a jump. Releasing early
 cuts the climb. You can steer in the air, and the descent is faster than the climb.
@@ -206,6 +212,15 @@ Press **Escape** to cancel a key change, return to the previous page or resume p
 
 These changes last until the game exits.
 
+## Planar reflection
+
+Run `rover --planar` to drive over a reflective panel on the starting lane.
+Look for the rover, sky and push crate in the panel. The panel has no collision body.
+The Quality preset reprojects rotations up to 0.35 pixels. Use `--planar=performance`
+for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
+Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
+All three use a full-size target. Leave the option out for the ordinary course.
+
 ## Adaptive graphics
 
 Use `--quality=auto120` or `--quality=auto60` for automatic limits during play.
@@ -286,6 +301,7 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | --- | --- |
 | `player` | X, Z in metres, then rotation quaternion X Y Z W |
 | `rock`, `crate`, `push-crate` | X, Z, positive scale, dynamic flag (0 or 1), then quaternion |
+| `panel` | Optional mirror (at most one). X, Z, width, height and depth in metres, then RGB tint and reflection mix in [0, 1] |
 | `step` | X, Z, width and height in metres for a stationary square platform |
 | `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x`, `mouse-y` or a pad source |
 | `edge` | Action and physical key name, for example `edge jump space` |

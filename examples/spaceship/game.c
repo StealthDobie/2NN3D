@@ -56,6 +56,12 @@ static const input_axis_bind_t FLIGHT_AXES[] = {
     {.action = FLIGHT_PAD_BRAKE, .source = INPUT_SOURCE_PAD_LEFT_TRIGGER}
 };
 
+static const camera_flight_cfg_t FLIGHT_CAMERA = {
+    .close_arm = {.distance_m = 8.8f, .height_m = 2.45f},
+    .wide_arm = {.distance_m = 13, .height_m = 3.8f},
+    .speed_s = 0.02f, .lead_m = 4, .look_height_m = 0.8f, .floor_m = 2
+};
+
 static const render_env_t FLIGHT_LIGHT = {
     .clear_color = {0.009f, 0.016f, 0.034f},
     .light_dir = {0.3f, -0.9f, -0.3f},
@@ -336,7 +342,8 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
         .brake = input_axis(input, FLIGHT_PAD_BRAKE) > FLIGHT_TRIGGER_PRESS
     };
     spaceship_controls_t controls = {.input = input, .axes = axes};
-    spaceship_pilot_step(&game->pilot, controls, game->course.route.gates, elapsed);
+    if (!spaceship_pilot_step(&game->pilot, controls, game->course.route.gates, elapsed))
+        return false;
     if (input->pressed[INPUT_KEY_F3])
         game->filtered = !game->filtered;
     if (input->pressed[INPUT_KEY_R] || input->pressed[INPUT_PAD_EAST])
@@ -378,12 +385,14 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     scene_t *scene = &game->scene;
     const spaceship_pilot_t *pilot = &game->pilot;
     vec3_t attitude = vec_make(pilot->pitch_rad, -pilot->yaw_rad, pilot->roll_rad);
-    vec3_t look = camera_euler_from_forward(vec_sub(pilot->target, pilot->eye));
+    camera_flight_t target = {
+        .position_m = pilot->position, .euler_rad = attitude, .speed_mps = pilot->speed_mps,
+        .toggle = pilot->wide != game->camera.flight_wide
+    };
     if (!spaceship_course_wind(&game->course, scene) ||
         scene_set_position_immediate(scene, game->course.ship, pilot->position) != SCENE_OK ||
         scene_set_euler_immediate(scene, game->course.ship, attitude) != SCENE_OK ||
-        scene_set_position_immediate(scene, game->camera_node, pilot->eye) != SCENE_OK ||
-        scene_set_euler_immediate(scene, game->camera_node, look) != SCENE_OK)
+        camera_step_flight(&game->camera, scene, FLIGHT_CAMERA, target) != CAMERA_OK)
         return false;
     scene_update(scene);
     render_pass_t pass = {

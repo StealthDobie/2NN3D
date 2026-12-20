@@ -107,7 +107,8 @@ static bool flight_advance(flight_rewind_t *run, spaceship_axes_t axes, bool rep
     assert(run && run->gates);
     vec3_t start = run->pilot.position;
     spaceship_controls_t controls = {.input = &run->input, .axes = axes};
-    spaceship_pilot_step(&run->pilot, controls, run->gates, STEP_S);
+    if (!spaceship_pilot_step(&run->pilot, controls, run->gates, STEP_S))
+        return false;
     vec3_t velocity = vec_scale(vec_sub(run->pilot.position, start), STEP_HZ);
     if (scene_snapshot(&run->scene) != SCENE_OK ||
         physics_set_velocity(&run->world, run->control.body.slot, velocity) != PHYSICS_OK)
@@ -157,8 +158,8 @@ static bool flight_reconcile(flight_rewind_t *run, const control_state_t *saved)
            vec_near(run->scene.nodes[node].position, expected.position, EPSILON_M) &&
            vec_near(run->pilot.position, expected.position, EPSILON_M) &&
            run->pilot.position.x > checkpoint.position.x &&
-           vec_near(run->pilot.eye, expected.eye, EPSILON_M) &&
-           vec_near(run->pilot.target, expected.target, EPSILON_M) &&
+           run->pilot.yaw_rad == expected.yaw_rad && run->pilot.wide == expected.wide &&
+           run->pilot.pitch_rad == expected.pitch_rad && run->pilot.roll_rad == expected.roll_rad &&
            run->pilot.speed_mps == expected.speed_mps && run->pilot.gate == expected.gate &&
            run->pilot.elapsed_s == expected.elapsed_s && flight_present(run, drawn);
 }

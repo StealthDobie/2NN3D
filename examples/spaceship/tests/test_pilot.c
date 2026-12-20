@@ -19,13 +19,20 @@ static bool check_motion(void);
 /* A reverse step switches to reverse acceleration as speed crosses zero. */
 static bool check_brake_transition(void);
 
-/* Register a swept pass through the course and restore the original chase camera. */
+/* The pilot and engine use opposite yaw signs. Check the return path at the right wall. */
+static bool check_course_bounds(void);
+
+/* Register a swept pass through the course and restore the original camera preset. */
 static bool check_course_and_reset(void);
 
 int main(void)
 {
     if (!check_motion() || !check_brake_transition()) {
         fputs("Spaceship thrust, steer, boost, brake or reverse disagrees with flight.\n", stderr);
+        return 1;
+    }
+    if (!check_course_bounds()) {
+        fputs("Spaceship did not turn back inside the course.\n", stderr);
         return 1;
     }
     if (!check_course_and_reset()) {
@@ -85,6 +92,25 @@ static bool check_brake_transition(void)
     return pilot.speed_mps > -4 && pilot.speed_mps < -3;
 }
 
+static bool check_course_bounds(void)
+{
+    input_t input = {0};
+    spaceship_controls_t controls = {.input = &input};
+    spaceship_pilot_t pilot;
+    spaceship_pilot_reset(&pilot);
+    pilot.position.x = SPACESHIP_EDGE_M;
+    pilot.position.y = SPACESHIP_LOW_M;
+    pilot.yaw_rad = 0.5f;
+    pilot.pitch_rad = -0.25f;
+    pilot.speed_mps = 40;
+    pilot.vertical_mps = -10;
+    if (!spaceship_pilot_step(&pilot, controls, STRAIGHT_GATES, TICK_S))
+        return false;
+    return pilot.position.x < SPACESHIP_EDGE_M && pilot.position.y > SPACESHIP_LOW_M &&
+           pilot.yaw_rad < 0 && pilot.pitch_rad > 0 && pilot.vertical_mps > 0 &&
+           pilot.vertical_mps < 4;
+}
+
 static bool check_course_and_reset(void)
 {
     input_t input = {0};
@@ -93,7 +119,7 @@ static bool check_course_and_reset(void)
     spawn = pilot;
     input_feed_key(&input, INPUT_KEY_C, true);
     run_frames(&pilot, &input, STRAIGHT_GATES, 1);
-    if (pilot.wide || pilot.eye.z >= spawn.eye.z)
+    if (pilot.wide)
         return false;
     input_feed_key(&input, INPUT_KEY_W, true);
     run_frames(&pilot, &input, STRAIGHT_GATES, 3 * TEST_HZ);
@@ -104,5 +130,5 @@ static bool check_course_and_reset(void)
     run_frames(&pilot, &input, STRAIGHT_GATES, 1);
     return pilot.gate == 0 && pilot.speed_mps == 0 && pilot.elapsed_s == 0 &&
            pilot.position.x == spawn.position.x && pilot.position.y == spawn.position.y &&
-           pilot.position.z == spawn.position.z && pilot.eye.z == spawn.eye.z && pilot.wide;
+           pilot.position.z == spawn.position.z && pilot.wide;
 }

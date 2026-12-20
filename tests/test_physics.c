@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "nn3d/mat.h"
 #include "nn3d/replay.h"
 #include "test.h"
 
@@ -69,9 +70,39 @@ typedef struct {
     const char *name;
 } physics_riser_case_t;
 
+/* One second of motion with no gravity and a half-metre sphere. */
+typedef struct {
+    vec3_t start;
+    vec3_t speed;
+    vec3_t end;
+    vec3_t remaining;
+    const char *name;
+} physics_bound_case_t;
+
 /* Adds a unit-mass body of one shape with the test radius or half extent. */
 static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t node,
                              physics_shape_t shape);
+
+/* Stop at each face, slide, and bring an outside body back into the rectangle. */
+static void test_physics_bounds(void);
+
+/* Reflect each crossed side and bounce only the outward vertical components. */
+static void test_physics_rebound(void);
+
+/* Invalid kinematic inputs must fail before changing position or orientation. */
+static void test_physics_rebound_errors(void);
+
+/* Reject one malformed input at a time and accept both pitch endpoints. */
+static void test_physics_rebound_limits(void);
+
+/* Reject bounds that cannot contain a sphere or have nonfinite limits. */
+static void test_physics_invalid_bounds(physics_world_t *world, size_t id);
+
+/* Terrain response at the edge must not restore outward speed. */
+static void test_physics_bound_slope(bool walking);
+
+/* Resolve pair separation within a box's available space, then remove its bound. */
+static void test_physics_bound_pair(void);
 
 /* A sphere dropped on flat ground comes to rest on it. */
 static void test_physics_drop(void);
@@ -199,6 +230,7 @@ static void test_physics_recorded_order(void);
 
 void test_physics_run(void)
 {
+    test_physics_bounds();
     test_physics_rewind();
     test_physics_recorded_order();
     test_physics_stale_node();
@@ -235,6 +267,220 @@ void test_physics_run(void)
     test_physics_stair(PHYSICS_SHAPE_AABB, PHYSICS_TEST_HIGH_STEP_M, false);
     test_physics_stair(PHYSICS_SHAPE_AABB, PHYSICS_TEST_LOW_STEP_M, true);
     test_physics_riser();
+}
+
+static void test_physics_rebound(void)
+{
+    const physics_volume_t volume = {{-2, 3, -4, 5}, 1, 9, 0.25f};
+    static const struct {
+        physics_kinematic_t start;
+        vec3_t end;
+        float x_sign, z_sign, pitch, lift;
+        const char *name;
+    } cases[] = {
+        {{{-3, 2, 0}, 1, 0, 2, 0}, {-2, 2, 0}, -1, 1, 0, 0, "reflect left edge"},
+        {{{4, 2, 0}, -1, 0, 2, 0}, {3, 2, 0}, -1, 1, 0, 0, "reflect right edge"},
+        {{{0, 2, -5}, 1, 0, 2, 0}, {0, 2, -4}, 1, -1, 0, 0, "reflect near edge"},
+        {{{0, 2, 6}, 2, 0, 2, 0}, {0, 2, 5}, 1, -1, 0, 0, "reflect far edge"},
+        {{{-3, 0, -5}, 1, -1, 2, -4}, {-2, 1, -4}, -1, -1, 1, 1, "floor corner"},
+        {{{0, 10, 0}, 0, -1, -2, 8}, {0, 9, 0}, 1, 1, 1, -2, "reverse into ceiling"},
+        {{{0, 0, 0}, 0, 1, 2, -4}, {0, 1, 0}, 1, 1, 1, 1, "keep inward pitch"},
+        {{{0, 10, 0}, 0, 1, 2, -1}, {0, 9, 0}, 1, 1, -1, -1, "keep inward lift"},
+        {{{-2, 1, -4}, 1, -1, 2, -4}, {-2, 1, -4}, 1, 1, -1, -4, "touch without crossing"},
+        {{{0, 1, 0}, 0, 1, 2, 4}, {0, 1, 0}, 1, 1, 1, 4, "climb from the floor"},
+        {{{3, 9, 5}, 1, 1, 2, 4}, {3, 9, 5}, 1, 1, 1, 4, "touch the maximum corner"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        physics_kinematic_t motion = cases[i].start;
+        float yaw = motion.yaw_rad;
+        test_check(physics_rebound(&motion, &volume) == PHYSICS_OK &&
+                   test_near_vec(motion.position, cases[i].end) &&
+                   test_near(sinf(motion.yaw_rad), cases[i].x_sign * sinf(yaw)) &&
+                   test_near(cosf(motion.yaw_rad), cases[i].z_sign * cosf(yaw)) &&
+                   motion.pitch_rad == cases[i].pitch && motion.vertical_mps == cases[i].lift &&
+                   motion.speed_mps == cases[i].start.speed_mps, cases[i].name);
+    }
+}
+
+static void test_physics_rebound_limits(void)
+{
+    physics_volume_t volume = {{-2, 3, -4, 5}, 1, 9, 0.25f};
+    physics_kinematic_t motion = {{-3, 0, -5}, 1, -1, 2, -4};
+    const struct {
+        float *field;
+        float invalid;
+        const char *name;
+    } cases[] = {
+        {&volume.horizontal.min_x, 4, "inverted X"},
+        {&volume.horizontal.min_z, 6, "inverted Z"},
+        {&volume.horizontal.max_x, INFINITY, "infinite X"},
+        {&volume.horizontal.max_z, NAN, "nonfinite Z"},
+        {&volume.max_y, INFINITY, "infinite height"},
+        {&volume.restitution, -0.25f, "negative bounce"},
+        {&volume.restitution, NAN, "nonfinite bounce"},
+        {&motion.position.x, NAN, "nonfinite position"},
+        {&motion.yaw_rad, INFINITY, "infinite heading"},
+        {&motion.pitch_rad, 2, "pitch past vertical"},
+        {&motion.speed_mps, NAN, "nonfinite speed"},
+        {&motion.vertical_mps, INFINITY, "infinite lift"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        float saved = *cases[i].field;
+        *cases[i].field = cases[i].invalid;
+        physics_kinematic_t copy = motion;
+        test_check(physics_rebound(&copy, &volume) == PHYSICS_ERR_ARG, cases[i].name);
+        *cases[i].field = saved;
+    }
+    motion = (physics_kinematic_t){{0, 2, 0}, 0, MAT_PI / 2, 2, 0};
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_OK, "vertical ascent");
+    motion.pitch_rad = -MAT_PI / 2;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_OK, "vertical descent");
+}
+
+static void test_physics_rebound_errors(void)
+{
+    physics_kinematic_t motion = {.position = {-3, 0, -5}, .yaw_rad = 1};
+    physics_volume_t volume = {{-2, 3, -4, 5}, 1, 9, 1};
+    test_check(physics_rebound(NULL, &volume) == PHYSICS_ERR_ARG &&
+               physics_rebound(&motion, NULL) == PHYSICS_ERR_ARG, "require both rebound inputs");
+    volume.restitution = 2;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_ERR_ARG, "reject amplified bounce");
+    volume.restitution = 0;
+    volume.max_y = 0;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_ERR_ARG, "reject inverted height");
+    volume.max_y = 9;
+    motion.pitch_rad = NAN;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_ERR_ARG &&
+               test_near_vec(motion.position, vec_make(-3, 0, -5)) && motion.yaw_rad == 1,
+               "invalid rebound leaves motion alone");
+}
+
+static void test_physics_bounds(void)
+{
+    static const physics_bound_case_t cases[] = {
+        {{0, 0, 0}, {-8, 1, 2}, {-2, 1, 2}, {0, 1, 2}, "slide at minimum X"},
+        {{0, 0, 0}, {3, -1, 0}, {3, -1, 0}, {0, -1, 0}, "stop exactly at maximum X"},
+        {{0, 0, 0}, {1, 0, -8}, {1, 0, -4}, {1, 0, 0}, "slide at minimum Z"},
+        {{0, 0, 0}, {0, 0, 8}, {0, 0, 5}, {0, 0, 0}, "stop at maximum Z"},
+        {{-9, 1, 9}, {0, 0, 0}, {-2, 1, 5}, {0, 0, 0}, "move an outside body inside"},
+        {{9, 0, -9}, {-1, 0, 2}, {2, 0, -2}, {-1, 0, 2}, "retain inward motion"},
+        {{0, 0, 0}, {8, 0, -8}, {3, 0, -4}, {0, 0, 0}, "stop at a corner"}
+    };
+    scene_t *scene = &test_physics_report_scene;
+    physics_world_t *world = &test_physics_report_world;
+    size_t node = NN_NONE;
+    size_t id = NN_NONE;
+    physics_bounds_t bounds = {.min_x = -2.5f, .max_x = 3.5f, .min_z = -4.5f, .max_z = 5.5f};
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &node, vec_zero()) &&
+                    test_physics_add(world, &id, node, PHYSICS_SHAPE_SPHERE) &&
+                    physics_set_bounds(world, id, &bounds) == PHYSICS_OK, "bound a sphere"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    test_physics_invalid_bounds(world, id);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const physics_bound_case_t *row = &cases[i];
+        test_check(scene_set_position(scene, node, row->start) == SCENE_OK &&
+                   physics_set_velocity(world, id, row->speed) == PHYSICS_OK &&
+                   physics_step(world, NULL, 1) == PHYSICS_OK && world->report.count == 0 &&
+                   test_near_vec(scene->nodes[node].position, row->end) &&
+                   test_near_vec(world->bodies[id].velocity_mps, row->remaining), row->name);
+    }
+    test_physics_rebound();
+    test_physics_rebound_errors();
+    test_physics_rebound_limits();
+    test_physics_bound_pair();
+    test_physics_bound_slope(false);
+    test_physics_bound_slope(true);
+}
+
+static void test_physics_invalid_bounds(physics_world_t *world, size_t id)
+{
+    physics_bounds_t bounds = {.min_x = -2.5f, .max_x = 3.5f, .min_z = -4.5f, .max_z = 5.5f};
+    physics_bounds_t narrow = bounds;
+    narrow.max_x = -2;
+    test_check(physics_set_bounds(world, id, &narrow) == PHYSICS_ERR_ARG, "reject a narrow X");
+    physics_bounds_t invalid = bounds;
+    invalid.min_x = NAN;
+    test_check(physics_set_bounds(world, id, &invalid) == PHYSICS_ERR_ARG, "reject NaN at min X");
+    bounds.max_z = bounds.min_z;
+    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject a narrow Z");
+    bounds.max_z = INFINITY;
+    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject infinity");
+}
+
+static void test_physics_bound_slope(bool walking)
+{
+    float heights[] = {
+        -4.5f, -1.5f, 1.5f, 4.5f,
+        -4.5f, -1.5f, 1.5f, 4.5f,
+        -4.5f, -1.5f, 1.5f, 4.5f,
+        -4.5f, -1.5f, 1.5f, 4.5f
+    };
+    terrain_t terrain = {
+        .height_m = heights, .grid = PHYSICS_TEST_SLOPE_GRID, .cell_m = PHYSICS_TEST_SLOPE_CELL_M
+    };
+    physics_bounds_t bounds = {.min_x = -PHYSICS_TEST_RADIUS_M, .max_x = 10,
+                               .min_z = -10, .max_z = 10};
+    scene_t *scene = &test_physics_report_scene;
+    physics_world_t *world = &test_physics_report_world;
+    size_t node = NN_NONE;
+    size_t id = NN_NONE;
+    float ground = 0;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    terrain_surface_height(&terrain, &ground, 0, 0) == TERRAIN_OK &&
+                    test_add_root(scene, &node, vec_make(0, ground + PHYSICS_TEST_RADIUS_M, 0)) &&
+                    test_physics_add(world, &id, node, PHYSICS_SHAPE_SPHERE) &&
+                    physics_set_bounds(world, id, &bounds) == PHYSICS_OK, "bound a slope"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    physics_body_t *body = &world->bodies[id];
+    body->velocity_mps = walking ? vec_make(-3, -1, 0) : vec_make(0, -4, 0);
+    if (walking) {
+        body->on_ground = true;
+        body->motion = (physics_motion_t){
+            .walkable_y = PHYSICS_TEST_WALKABLE_Y, .follow_ground = true, .own_friction = true
+        };
+    }
+    test_check(physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               body->velocity_mps.x >= 0 && scene->nodes[node].position.x >= 0,
+               walking ? "contain downhill walker" : "contain downhill impact");
+}
+
+static void test_physics_bound_pair(void)
+{
+    scene_t *scene = &test_physics_report_scene;
+    physics_world_t *world = &test_physics_report_world;
+    physics_desc_t box = {
+        .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 0.5f}, .inverse_mass = 1
+    };
+    physics_desc_t wall = {.shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1}};
+    physics_bounds_t bounds = {.min_x = -2, .max_x = 2, .min_z = -1, .max_z = 1};
+    size_t id = NN_NONE;
+    size_t fixed = NN_NONE;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &box.node, vec_zero()) &&
+                    physics_add(world, &id, box) == PHYSICS_OK, "free box"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    vec3_t speed = vec_make(3, 0, 3);
+    test_check(physics_set_velocity(world, id, speed) == PHYSICS_OK &&
+               physics_step(world, NULL, 1) == PHYSICS_OK &&
+               test_near_vec(scene->nodes[box.node].position, speed), "no bound by default");
+    if (!test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_OK &&
+                    test_add_root(scene, &wall.node, vec_make(-0.5f, 0, 0.5f)) &&
+                    physics_add(world, &fixed, wall) == PHYSICS_OK, "box at the edge"))
+        return;
+    test_check(physics_set_bounds(world, fixed, &bounds) == PHYSICS_ERR_ARG,
+               "static placements stay fixed");
+    test_check(physics_step(world, NULL, 1) == PHYSICS_OK && world->report.count == 1 &&
+               test_near_vec(scene->nodes[box.node].position, vec_make(1, 0, 0.5f)),
+               "separation respects each box half extent");
+    test_check(physics_set_bounds(world, id, NULL) == PHYSICS_OK &&
+               physics_set_velocity(world, id, speed) == PHYSICS_OK &&
+               physics_step(world, NULL, 1) == PHYSICS_OK &&
+               test_near_vec(scene->nodes[box.node].position, vec_make(4, 0, 3.5f)),
+               "clearing the bound restores free motion");
 }
 
 static void test_physics_riser(void)
