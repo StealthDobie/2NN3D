@@ -230,6 +230,10 @@ the checked-in world corpus, run
 
 ## Fixed-step replay
 
+`nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
+records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
+before opening a window. The GPU test `rover_compare_test` records the actual pair.
+
 `ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)
 on a flat heightfield. A controller moves, pushes a dynamic box and jumps. The test verifies raw
 FNV-1a hashes at all 300 ticks between two frame schedules and against a checked-in hash every

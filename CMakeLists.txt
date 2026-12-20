@@ -125,6 +125,11 @@ endif()
 
 if(NN3D_BUILD_TESTS)
     enable_testing()
+    if(NOT EMSCRIPTEN)
+        find_package(Python3 3.7 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME nn3d_compare_runs_test
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_compare_runs.py")
+    endif()
     add_subdirectory(tests)
 endif()
 
@@ -137,6 +142,7 @@ function(nn3d_stage_assets target copy_target)
         "set(source [[${CMAKE_CURRENT_SOURCE_DIR}/assets]])
 set(destination [[$<TARGET_FILE_DIR:${target}>/assets]])
 set(extras [[${ARGN}]])
+set(replay_inventory [[$<TARGET_PROPERTY:${target},NN3D_REPLAY_INVENTORY>]])
 include([[${nn3d_root}/cmake/stage_assets.cmake]])\n")
     add_custom_target(${copy_target} COMMAND "${CMAKE_COMMAND}" -P "${stage}" VERBATIM)
     add_dependencies(${target} ${copy_target})
@@ -194,6 +200,19 @@ target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
 add_library(nn3d_main STATIC src/platform/entry.c)
 target_compile_options(nn3d_main PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d_main PUBLIC nn3d)
+target_sources(nn3d_main PRIVATE src/platform/runner.c)
+if(NOT EMSCRIPTEN)
+    # Refresh on incremental builds too. Unchanged headers do not trigger a rebuild.
+    add_custom_target(nn3d_stamp
+        COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_SOURCE_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/stamp.cmake"
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/nn3d_revision.h" VERBATIM)
+    add_dependencies(nn3d_main nn3d_stamp)
+    target_include_directories(nn3d_main PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(nn3d_main PRIVATE
+        NN3D_TARGET="${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}"
+        NN3D_BUILD="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>")
+endif()
 
 if(NN3D_BUILD_TESTS)
     add_subdirectory(tests/gpu)

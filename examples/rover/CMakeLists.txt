@@ -73,11 +73,22 @@ if(EMSCRIPTEN)
     target_link_options(rover PRIVATE "--pre-js=${web_options}"
         "--preload-file=${rover_asset_dir}@/assets")
 else()
+    # Update the replay inventory on asset-only builds without relinking the executable.
+    set_property(TARGET rover PROPERTY NN3D_REPLAY_INVENTORY "rover-replay-assets.txt")
     nn3d_stage_assets(rover rover_assets)
 endif()
 
 # Window tests require a display. The audio check uses SDL's dummy driver.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
+    # An invalid game option also stops startup before a window if the parser regresses.
+    add_test(NAME rover_duplicate_actions_test
+        COMMAND rover --nn3d-replay unused.nnrp unused.ppm 0,0,5 --invalid-replay-option)
+    set_tests_properties(rover_duplicate_actions_test PROPERTIES PASS_REGULAR_EXPRESSION
+        "RUNNER_ERR_ARG")
+    add_test(NAME rover_compare_test
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/compare_runs.py"
+            run --spec "${CMAKE_CURRENT_SOURCE_DIR}/compare.json" --binary "$<TARGET_FILE:rover>")
+    set_tests_properties(rover_compare_test PROPERTIES LABELS gpu TIMEOUT 360)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test

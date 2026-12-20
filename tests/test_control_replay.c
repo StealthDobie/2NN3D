@@ -35,6 +35,12 @@ typedef struct {
     physics_world_t scratch;
 } control_replay_fixture_t;
 
+/* Check recorded angles and reject a stale controller without moving its replacement. */
+static void test_control_recorded_look(control_rig_t *rig);
+
+/* Each pending jump field contributes independently to the replay hash. */
+static void test_control_recorded_hash(void);
+
 /* Add a stationary solid to the rig and return its slot. */
 static bool test_control_fixed(control_rig_t *rig, size_t *slot, vec3_t position);
 
@@ -70,6 +76,10 @@ void test_control_replay_run(void)
     if (!test_check(fixture != NULL, "allocate replay fixture"))
         return;
     control_rig_t *rig = &fixture->rig;
+    test_control_recorded_hash();
+    if (test_control_rig_init(rig))
+        test_control_recorded_look(rig);
+    test_control_rig_deinit(rig);
     if (test_control_rig_init(rig)) {
         test_control_saved_fields(rig);
         test_control_resimulate(rig, &fixture->scratch);
@@ -80,6 +90,49 @@ void test_control_replay_run(void)
         test_control_handoff(rig, &fixture->scratch);
     test_control_rig_deinit(rig);
     free(fixture);
+}
+
+static void test_control_recorded_look(control_rig_t *rig)
+{
+    replay_look_t look = {.pitch_rad = -0.25f, .yaw_rad = 0.75f};
+    vec3_t expected = vec_make(look.pitch_rad, look.yaw_rad, 0);
+    vec3_t actual = {0};
+    control_t stale = rig->control;
+    stale.node.generation++;
+    test_check(scene_snapshot(&rig->scene) == SCENE_OK, "snapshot before look");
+    test_check(replay_apply_look(&stale, look) == REPLAY_ERR_SCENE, "reject stale look");
+    test_check(replay_apply_look(&rig->control, (replay_look_t){.yaw_rad = NAN}) ==
+               REPLAY_ERR_ARG, "reject nonfinite look");
+    test_check(replay_apply_look(&rig->control, (replay_look_t){.pitch_rad = NAN}) ==
+               REPLAY_ERR_ARG, "reject nonfinite pitch");
+    control_t sceneless = rig->control;
+    sceneless.cfg.scene = NULL;
+    test_check(replay_apply_look(&sceneless, look) == REPLAY_ERR_ARG, "reject missing scene");
+    test_check(scene_euler(&rig->scene, &actual, rig->node) == SCENE_OK &&
+               test_near_vec(actual, (vec3_t){0}), "invalid look preserves rotation");
+    test_check(replay_apply_look(&rig->control, look) == REPLAY_OK &&
+               scene_euler(&rig->scene, &actual, rig->node) == SCENE_OK &&
+               test_near_vec(actual, expected), "apply recorded pitch and yaw");
+    quat_t previous = rig->scene.nodes[rig->node].previous.rotation;
+    test_check(test_near_vec(quat_euler(previous), expected), "apply look without interpolation");
+}
+
+static void test_control_recorded_hash(void)
+{
+    control_t control = {0};
+    uint64_t base = replay_hash_control(0, &control);
+    control.jump_buffer.remaining = 1;
+    test_check(replay_hash_control(0, &control) != base, "hash jump buffer");
+    control.jump_buffer.remaining = 0;
+    control.coyote_left = 1;
+    test_check(replay_hash_control(0, &control) != base, "hash coyote timer");
+    control.coyote_left = 0;
+    control.jump_latched = true;
+    test_check(replay_hash_control(0, &control) != base, "hash latched jump");
+    control.jump_latched = false;
+    control.rising = true;
+    test_check(replay_hash_control(0, &control) != base, "hash rising state");
+    test_check(replay_hash_control(1, NULL) == 1, "preserve hash without a controller");
 }
 
 static bool test_control_fixed(control_rig_t *rig, size_t *slot, vec3_t position)

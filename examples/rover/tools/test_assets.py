@@ -44,10 +44,14 @@ def build(root):
 
 def check_native(output, assets, linked, local):
     staged = output / "assets"
+    packaged = []
     for asset in assets.rglob("*"):
         if asset.is_file():
+            packaged.append(asset.relative_to(assets.parent).as_posix())
             copy = staged / asset.relative_to(assets)
             require(copy.read_bytes() == asset.read_bytes(), f"stale staged asset {copy}")
+    inventory = (output / "rover-replay-assets.txt").read_text(encoding="utf-8").splitlines()
+    require(sorted(inventory) == sorted(packaged), "replay asset list differs from package")
     require((staged / EXTRA).exists() == (assets / EXTRA).exists(), "stale nested copy")
     require(local.read_bytes() == b"keep", "unrelated file changed")
     require((output / "rover").stat().st_mtime_ns == linked, "asset change relinked Rover")
