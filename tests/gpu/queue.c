@@ -258,7 +258,8 @@ static bool gpu_queue_mirror(game_t *game, render_pass_t pass, scene_t *scene,
                              gpu_queue_pair_t pair)
 {
     assert(game && scene);
-    planar_surface_t surface = {.point = {0, 0, -4}, .normal = {0, 0, 1}, .strength = 1};
+    vec3_t original = mat_translation(scene->nodes[pair.b].local);
+    planar_surface_t surface = {.normal = {0, 0, 1}, .strength = 1};
     if (scene_capture_ref(scene, &surface.node, pair.a) != SCENE_OK ||
         scene_set_material(scene, pair.a, GPU_QUEUE_BLUE) != SCENE_OK ||
         scene_set_material(scene, pair.b, GPU_QUEUE_RED) != SCENE_OK ||
@@ -284,7 +285,7 @@ static bool gpu_queue_mirror(game_t *game, render_pass_t pass, scene_t *scene,
                     game->renderer.planar.captures == saved + 2;
     if (scene_set_detail(scene, pair.b, NULL) != SCENE_OK ||
         scene_set_euler(scene, pair.b, vec_zero()) != SCENE_OK ||
-        scene_set_position(scene, pair.b, surface.point) != SCENE_OK)
+        scene_set_position(scene, pair.b, original) != SCENE_OK)
         return false;
     scene_update(scene);
     return bent && reversed;
