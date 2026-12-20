@@ -49,7 +49,8 @@ def triangle():
         turns.append(stream([(0, 0, 0, maximum), (0, 0, z, half)], "VEC4", code, normalized=True))
     doc = {
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
-        "nodes": [{"mesh": 0, "skin": 0}, {"children": [2]}, {"translation": [0, 1, 0]}],
+        "nodes": [{"mesh": 0, "skin": 0, "name": "strip"}, {"children": [2], "name": "hip"},
+                  {"translation": [0, 1, 0]}],
         "meshes": [{"primitives": [{"attributes": attributes}]}],
         "skins": [{"joints": [2, 1], "inverseBindMatrices": bind}],
         "animations": [{
