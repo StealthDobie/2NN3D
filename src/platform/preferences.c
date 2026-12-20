@@ -5,12 +5,12 @@
 #include "nn3d/host.h"
 #include "../core/preferences_document.h"
 
-/* Clear the required session's write path after an error. */
-static preferences_status_t preferences_fail(preferences_t *prefs, preferences_status_t error);
 /* Resolve the required session path from borrowed names. Report invalid names or host errors. */
 static preferences_status_t preferences_resolve(preferences_t *prefs, preferences_cfg_t cfg);
-/* Read a bounded document into required storage. Report host errors. */
-static preferences_status_t preferences_read(const preferences_t *prefs, preferences_text_t *doc);
+/* Transfer the resolved path's bytes without interpreting the document. */
+static bool preferences_read(void *context, preferences_text_t *doc);
+/* Write an already validated and bounded document to the resolved path. */
+static bool preferences_write(void *context, const preferences_text_t *doc);
 
 preferences_status_t preferences_load(preferences_t *prefs, settings_schema_t schema,
                                       preferences_cfg_t cfg)
@@ -22,55 +22,20 @@ preferences_status_t preferences_load(preferences_t *prefs, settings_schema_t sc
     if (status != PREFERENCES_OK)
         return status;
     status = preferences_resolve(prefs, cfg);
-    if (status != PREFERENCES_OK)
-        return preferences_fail(prefs, status);
-    preferences_text_t doc = {0};
-    status = preferences_read(prefs, &doc);
-    if (status != PREFERENCES_OK)
-        return preferences_fail(prefs, status);
-    status = preferences_parse(prefs, schema, &doc);
-    if (status != PREFERENCES_OK)
-        return preferences_fail(prefs, status);
-    prefs->persistent = doc.size != 0;
-    return PREFERENCES_OK;
-}
-
-bool preferences_can_save(const preferences_t *prefs)
-{
-    return prefs && prefs->path[0];
+    if (status != PREFERENCES_OK) {
+        prefs->path[0] = 0;
+        return status;
+    }
+    preferences_store_t store = {prefs->path, preferences_read, preferences_write};
+    return preferences_load_from(prefs, schema, store);
 }
 
 preferences_status_t preferences_save(preferences_t *prefs, settings_schema_t schema)
 {
     if (!prefs)
         return PREFERENCES_ERR_ARG;
-    if (!preferences_can_save(prefs))
-        return PREFERENCES_ERR_DISABLED;
-    preferences_text_t current = {0};
-    preferences_status_t status = preferences_read(prefs, &current);
-    if (status != PREFERENCES_OK)
-        return preferences_fail(prefs, status);
-    preferences_text_t out = {0};
-    status = preferences_prepare(prefs, &out, schema, &current);
-    if (status != PREFERENCES_OK)
-        return preferences_fail(prefs, status);
-    host_status_t written = host_write_preferences(prefs->path, out.text, out.size);
-    if (written != HOST_OK)
-        return preferences_fail(prefs, PREFERENCES_ERR_STORAGE);
-    status = preferences_parse(prefs, schema, &out);
-    if (status != PREFERENCES_OK)
-        return preferences_fail(prefs, status);
-    prefs->persistent = true;
-    return PREFERENCES_OK;
-}
-
-static preferences_status_t preferences_fail(preferences_t *prefs, preferences_status_t error)
-{
-    assert(prefs);
-    assert(error != PREFERENCES_OK);
-    prefs->path[0] = 0;
-    prefs->persistent = false;
-    return error;
+    preferences_store_t store = {prefs->path, preferences_read, preferences_write};
+    return preferences_save_to(prefs, schema, store);
 }
 
 static preferences_status_t preferences_resolve(preferences_t *prefs, preferences_cfg_t cfg)
@@ -89,11 +54,12 @@ static preferences_status_t preferences_resolve(preferences_t *prefs, preference
     return joined == PATH_OK ? PREFERENCES_OK : PREFERENCES_ERR_LIMIT;
 }
 
-static preferences_status_t preferences_read(const preferences_t *prefs, preferences_text_t *doc)
+static bool preferences_read(void *context, preferences_text_t *doc)
 {
-    assert(prefs && prefs->path[0]);
-    assert(doc);
-    host_status_t read = host_read_preferences(doc->text, &doc->size, PREFERENCES_BYTES,
-                                               prefs->path);
-    return read == HOST_OK ? PREFERENCES_OK : PREFERENCES_ERR_STORAGE;
+    return host_read_preferences(doc->text, &doc->size, PREFERENCES_BYTES, context) == HOST_OK;
+}
+
+static bool preferences_write(void *context, const preferences_text_t *doc)
+{
+    return host_write_preferences(context, doc->text, doc->size) == HOST_OK;
 }

@@ -9,6 +9,21 @@ typedef struct {
     size_t size;
 } preferences_text_t;
 
+/* Borrow the context for one call. Read reports the full size, even when over budget. */
+typedef struct {
+    void *context;
+    bool (*read)(void *context, preferences_text_t *doc);
+    bool (*write)(void *context, const preferences_text_t *doc);
+} preferences_store_t;
+
+/* Load validated defaults from a store after the platform resolves the session path. */
+preferences_status_t preferences_load_from(preferences_t *prefs, settings_schema_t schema,
+                                           preferences_store_t store);
+
+/* Recheck the stored document before committing changes. Failure disables writes. */
+preferences_status_t preferences_save_to(preferences_t *prefs, settings_schema_t schema,
+                                         preferences_store_t store);
+
 /* Validate the supplied defaults before the host tries to resolve or read a file. */
 preferences_status_t preferences_validate_defaults(settings_schema_t schema);
 

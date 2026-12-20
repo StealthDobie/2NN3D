@@ -26,6 +26,68 @@ static size_t preferences_line_size(const char *text, size_t size);
 /* True if the required validated line's key belongs to this schema. */
 static bool preferences_is_owned(settings_schema_t schema, const char *line, size_t size);
 
+/* Clear the required session's write path after an error. */
+static preferences_status_t preferences_fail(preferences_t *prefs, preferences_status_t error);
+
+preferences_status_t preferences_load_from(preferences_t *prefs, settings_schema_t schema,
+                                           preferences_store_t store)
+{
+    if (!preferences_can_save(prefs) || !store.read || !store.write)
+        return PREFERENCES_ERR_ARG;
+    preferences_text_t doc = {0};
+    if (!store.read(store.context, &doc))
+        return preferences_fail(prefs, PREFERENCES_ERR_STORAGE);
+    preferences_status_t status = preferences_parse(prefs, schema, &doc);
+    if (status != PREFERENCES_OK)
+        return preferences_fail(prefs, status);
+    prefs->persistent = doc.size != 0;
+    return PREFERENCES_OK;
+}
+
+void preferences_disable(preferences_t *prefs)
+{
+    if (!prefs)
+        return;
+    prefs->path[0] = 0;
+    prefs->persistent = false;
+}
+
+bool preferences_can_save(const preferences_t *prefs)
+{
+    return prefs && prefs->path[0];
+}
+
+preferences_status_t preferences_save_to(preferences_t *prefs, settings_schema_t schema,
+                                         preferences_store_t store)
+{
+    if (!prefs || !store.read || !store.write)
+        return PREFERENCES_ERR_ARG;
+    if (!preferences_can_save(prefs))
+        return PREFERENCES_ERR_DISABLED;
+    preferences_text_t current = {0};
+    if (!store.read(store.context, &current))
+        return preferences_fail(prefs, PREFERENCES_ERR_STORAGE);
+    preferences_text_t out = {0};
+    preferences_status_t status = preferences_prepare(prefs, &out, schema, &current);
+    if (status != PREFERENCES_OK)
+        return preferences_fail(prefs, status);
+    if (!store.write(store.context, &out))
+        return preferences_fail(prefs, PREFERENCES_ERR_STORAGE);
+    status = preferences_parse(prefs, schema, &out);
+    if (status != PREFERENCES_OK)
+        return preferences_fail(prefs, status);
+    prefs->persistent = true;
+    return PREFERENCES_OK;
+}
+
+static preferences_status_t preferences_fail(preferences_t *prefs, preferences_status_t error)
+{
+    assert(prefs);
+    assert(error != PREFERENCES_OK);
+    preferences_disable(prefs);
+    return error;
+}
+
 preferences_status_t preferences_validate_defaults(settings_schema_t schema)
 {
     preferences_text_t doc = {0};

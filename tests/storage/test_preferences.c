@@ -18,6 +18,21 @@ static void test_conflicts(preferences_t *prefs, settings_schema_t schema);
 /* Reject invalid input or oversized documents without truncation. */
 static void test_limits(preferences_t *prefs, settings_schema_t schema);
 
+typedef struct {
+    preferences_text_t doc;
+    size_t reads;
+    size_t writes;
+    size_t reads_at_write;
+    bool fail;
+} memory_store_t;
+
+/* Count each read of the current document. */
+static bool memory_read(void *context, preferences_text_t *doc);
+/* Remember the read count at each attempted write, including failures. */
+static bool memory_write(void *context, const preferences_text_t *doc);
+/* Exercise the same session policy used by the platform adapter. */
+static void test_session(settings_schema_t schema);
+
 int main(void)
 {
     preferences_t prefs = {0};
@@ -46,6 +61,7 @@ int main(void)
     CHECK(current.size == out.size && memcmp(current.text, out.text, out.size) == 0);
     test_conflicts(&prefs, schema);
     test_limits(&prefs, schema);
+    test_session(schema);
     return EXIT_SUCCESS;
 }
 
@@ -108,4 +124,60 @@ static void test_limits(preferences_t *prefs, settings_schema_t schema)
     current.size = 4097;
     CHECK(preferences_parse(prefs, schema, &current) == PREFERENCES_ERR_LIMIT);
     CHECK(preferences_prepare(prefs, &out, schema, &current) == PREFERENCES_ERR_LIMIT);
+}
+
+static bool memory_read(void *context, preferences_text_t *doc)
+{
+    memory_store_t *memory = context;
+    memory->reads++;
+    *doc = memory->doc;
+    return true;
+}
+
+static bool memory_write(void *context, const preferences_text_t *doc)
+{
+    memory_store_t *memory = context;
+    memory->writes++;
+    memory->reads_at_write = memory->reads;
+    if (memory->fail)
+        return false;
+    memory->doc = *doc;
+    return true;
+}
+
+static void test_session(settings_schema_t schema)
+{
+    preferences_t prefs = {.path = "memory"};
+    memory_store_t memory = {0};
+    preferences_store_t store = {&memory, memory_read, memory_write};
+    CHECK(preferences_load_from(&prefs, schema, store) == PREFERENCES_OK);
+    CHECK(!prefs.persistent && preferences_can_save(&prefs) && memory.reads == 1);
+    memory.doc = document("version=1\nextra=kept\n");
+    CHECK(preferences_save_to(&prefs, schema, store) == PREFERENCES_OK);
+    CHECK(prefs.persistent && memory.writes == 1 && memory.reads_at_write == 2);
+    CHECK(strstr(memory.doc.text, "extra=kept\n"));
+    prefs = (preferences_t){.path = "memory"};
+    CHECK(preferences_load_from(&prefs, schema, store) == PREFERENCES_OK);
+    CHECK(prefs.persistent && memory.reads == 3);
+    preferences_t rejected = prefs;
+    preferences_disable(&rejected);
+    CHECK(!rejected.persistent && !preferences_can_save(&rejected));
+    CHECK(preferences_save_to(&rejected, schema, store) == PREFERENCES_ERR_DISABLED);
+    memory.fail = true;
+    CHECK(preferences_save_to(&prefs, schema, store) == PREFERENCES_ERR_STORAGE);
+    CHECK(!prefs.persistent && memory.writes == 2 && memory.reads_at_write == 4);
+    CHECK(preferences_save_to(&prefs, schema, store) == PREFERENCES_ERR_DISABLED);
+    CHECK(memory.reads == 4 && memory.writes == 2);
+
+    memory.fail = false;
+    prefs = (preferences_t){.path = "memory"};
+    CHECK(preferences_load_from(&prefs, schema, store) == PREFERENCES_OK);
+    memory.doc = document("version=1\nlevel=max\n");
+    CHECK(preferences_save_to(&prefs, schema, store) == PREFERENCES_ERR_CONFLICT);
+    CHECK(memory.writes == 2 && !preferences_can_save(&prefs));
+    prefs = (preferences_t){.path = "memory"};
+    CHECK(preferences_load_from(&prefs, schema, store) == PREFERENCES_OK);
+    memory.doc.size = PREFERENCES_BYTES + 1;
+    CHECK(preferences_save_to(&prefs, schema, store) == PREFERENCES_ERR_LIMIT);
+    CHECK(memory.writes == 2 && !preferences_can_save(&prefs));
 }

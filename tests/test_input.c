@@ -86,6 +86,7 @@ static void test_input_letters(void)
     }
     test_check(!input_encode_letter(NULL, INPUT_KEY_A), "missing destination");
     test_check(!input_encode_letter(text, INPUT_KEY_NONE) &&
+               !input_encode_letter(text, INPUT_KEY_1) &&
                !input_encode_letter(text, INPUT_PAD_START), "non-letter bindings");
     test_check(!input_is_letter(NULL) && !input_is_letter("") && !input_is_letter("AA") &&
                !input_is_letter("a") && !input_is_letter("@") && !input_is_letter("["),
