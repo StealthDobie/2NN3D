@@ -5,6 +5,8 @@ if (typeof window !== 'undefined') {
     if (query.get('multiplayer') === '1') args.push('--multiplayer');
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
+    const vehicle = query.get('vehicle');
+    if (vehicle === 'classic' || vehicle === 'cybertruck') args.push('--vehicle=' + vehicle);
     if (query.get('grayscale') === '1') args.push('--grayscale');
     const planar = query.get('planar');
     if (planar === '1') args.push('--planar');

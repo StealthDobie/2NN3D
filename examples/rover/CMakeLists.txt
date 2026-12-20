@@ -19,6 +19,16 @@ if(NN3D_BUILD_TESTS)
     endif()
     add_test(NAME rover_course_test COMMAND rover_course_test
         "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_asset_dir}/course.txt")
+    add_executable(rover_truck_core_test test_truck.c)
+    target_link_libraries(rover_truck_core_test PRIVATE nn3d_core)
+    target_compile_options(rover_truck_core_test PRIVATE ${NN3D_WARNINGS})
+    if(EMSCRIPTEN)
+        target_link_options(rover_truck_core_test PRIVATE -sSTACK_OVERFLOW_CHECK=2 -sNODERAWFS=1)
+    endif()
+    add_test(NAME rover_truck_core_test COMMAND rover_truck_core_test
+        "${rover_asset_dir}/meshes/public-truck.glb"
+        "${rover_asset_dir}/meshes/fir.glb" "${rover_asset_dir}/meshes/boulder.glb"
+        "${rover_asset_dir}/meshes/trail-post.glb")
     add_test(NAME rover_windsock_test COMMAND rover_windsock_test)
 endif()
 
@@ -90,15 +100,16 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
             run --spec "${CMAKE_CURRENT_SOURCE_DIR}/compare.json" --binary "$<TARGET_FILE:rover>")
     set_tests_properties(rover_compare_test PROPERTIES LABELS gpu TIMEOUT 360)
     add_test(NAME rover_self_test COMMAND rover --self-test)
+    add_test(NAME rover_truck_test COMMAND rover --vehicle=cybertruck --self-test)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test
         COMMAND rover --quality=auto60 --quality-check --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
-    set_tests_properties(rover_self_test rover_low_quality_test rover_grayscale_test
-                         rover_adaptive_quality_test rover_multiplayer_test rover_rewind_test
-                         PROPERTIES LABELS gpu)
+    set_tests_properties(rover_self_test rover_truck_test rover_low_quality_test
+                         rover_grayscale_test rover_adaptive_quality_test rover_multiplayer_test
+                         rover_rewind_test PROPERTIES LABELS gpu)
 
     add_executable(rover_audio_test audio_test.c)
     target_link_libraries(rover_audio_test PRIVATE nn3d)

@@ -60,6 +60,8 @@ def check_native(output, assets, linked, local):
 def check_web(output, assets):
     preload = (output / "rover.data").read_bytes()
     require((assets / "course.txt").read_bytes() in preload, "stale course in preload")
+    truck = (assets / "meshes/public-truck.glb").read_bytes()
+    require(truck in preload, "missing or stale truck in preload")
     require((EXTRA_BYTES in preload) == (assets / EXTRA).exists(), "stale preload membership")
     require((assets / "meshes/crate-fine.obj").read_bytes() not in preload, "thin preload grew")
     pack = (assets / PACK).read_bytes()
