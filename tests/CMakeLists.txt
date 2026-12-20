@@ -1,5 +1,4 @@
-# Headless tests: they link only nn3d_core, so they need no window, no GPU,
-# and no SDL. The argument is a scratch directory for generated fixtures.
+# Headless tests need no window, GPU or SDL. The core suite takes a scratch directory.
 
 if(EMSCRIPTEN)
     # Check the default stack in every Node and browser test in this directory tree.
@@ -65,6 +64,11 @@ if(EMSCRIPTEN)
 endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
+
+add_executable(nn3d_dogeos_test test_dogeos.c)
+target_link_libraries(nn3d_dogeos_test PRIVATE nn3d_dogeos)
+target_compile_options(nn3d_dogeos_test PRIVATE ${NN3D_WARNINGS})
+add_test(NAME nn3d_dogeos_test COMMAND nn3d_dogeos_test)
 
 # A second public core client plays the checked-in input through a small simulation.
 add_executable(nn3d_replay_test replay/driver.c)

@@ -406,6 +406,9 @@ static rover_status_t pause_format_prompt(const rover_t *rover, char *out, size_
 {
     assert(rover && out);
     assert(capacity > 0);
+    const dogeos_event_t *login = &rover->login.shown;
+    if (login->kind != DOGEOS_INACTIVE)
+        return rover_login_prompt(out, capacity, login);
     char bearing[PAUSE_BEARING_BYTES] = {0};
     if (rover->demo.course.push_prop < rover->demo.course.prop_count)
         ROVER_TRY(pause_bearing(rover, bearing, sizeof(bearing)));

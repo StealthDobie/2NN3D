@@ -343,6 +343,7 @@ void rover_deinit(rover_t *rover)
 {
     if (rover == NULL || rover->window == NULL)
         return;
+    rover_login_deinit(&rover->login);
     turf_destroy(rover->turf);
     rover->turf = NULL;
     convoy_destroy(rover->convoy);
@@ -372,8 +373,10 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
     float elapsed_s = rover_elapsed_s(rover);
     if (!rover->convoy)
         ROVER_TRY(rover_pause_step(rover, elapsed_s));
-    if (!paused && !rover->pause.open)
+    if (!paused && !rover->pause.open) {
+        ROVER_TRY(rover_login_step(&rover->login, in));
         ROVER_TRY(rover_simulate(rover, elapsed_s));
+    }
     if (rover->settings_path[0] && chase != demo_is_chasing(&rover->demo)) {
         if (rover_save_settings(rover) != ROVER_OK)
             rover_disable_settings(rover);

@@ -31,6 +31,7 @@ enum {
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
+static const char GAME_LOGIN_FLAG[] = "--dogeos-offline";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
@@ -81,6 +82,7 @@ typedef struct {
     bool self_test;
     bool grayscale;
     bool multiplayer;
+    bool offline_login;
     bool preview;
     bool lean;
     bool run;
@@ -246,6 +248,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->self_test = true;
     } else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0) {
         args->multiplayer = true;
+    } else if (strcmp(arg, GAME_LOGIN_FLAG) == 0) {
+        args->offline_login = true;
     } else if (strcmp(arg, GAME_REWIND_FLAG) == 0) {
         args->rewind = true;
     } else if (strcmp(arg, GAME_MOTION_FLAG) == 0) {
@@ -320,6 +324,10 @@ static game_status_t game_validate_args(game_args_t args)
         fprintf(stderr, "rover: run the LOD tour separately from other modes\n");
         return GAME_ERR;
     }
+    if (args.offline_login && (args.run || args.self_test || args.rewind || args.multiplayer)) {
+        fprintf(stderr, "rover: --dogeos-offline requires interactive solo play\n");
+        return GAME_ERR;
+    }
     if (args.rewind && args.multiplayer) {
         fprintf(stderr, "rover: choose either --rewind or --multiplayer\n");
         return GAME_ERR;
@@ -344,6 +352,8 @@ static game_status_t game_start(game_t *game)
         status = rover_enable_multiplayer(&game->rover);
     else if (game->args.rewind)
         status = rollback_create(&game->rollback, &game->rover);
+    else if (game->args.offline_login)
+        status = rover_login_init(&game->rover.login);
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
     if (status != ROVER_OK)

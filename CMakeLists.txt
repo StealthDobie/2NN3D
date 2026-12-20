@@ -109,6 +109,12 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m PRIVATE nn3d_cgltf)
 
+# Games opt in by linking this target. No SDK runtime is needed by the C interface.
+add_library(nn3d_dogeos STATIC EXCLUDE_FROM_ALL src/dogeos/dogeos.c)
+target_include_directories(nn3d_dogeos PRIVATE src/core)
+target_link_libraries(nn3d_dogeos PUBLIC nn3d_core)
+target_compile_options(nn3d_dogeos PRIVATE ${NN3D_WARNINGS})
+
 add_subdirectory(src/net)
 
 if(NN3D_BUILD_FUZZERS)

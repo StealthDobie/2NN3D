@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "demo.h"
+#include "nn3d/dogeos.h"
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
 #include "nn3d/path.h"
@@ -66,6 +67,12 @@ typedef struct {
     bool open;
 } rover_pause_t;
 
+/* Offline sign-in is disabled while shown.kind is DOGEOS_INACTIVE. */
+typedef struct {
+    dogeos_t session;
+    dogeos_event_t shown;
+} rover_login_t;
+
 /* The playable program. window is owned. The engine objects live in this
  * struct and the demo borrows them, asset_root included. prev_ns is the
  * last frame's clock sample. titled_chase and titled_colliders are the state the window
@@ -98,6 +105,7 @@ typedef struct {
     timestep_t timestep;
     demo_t demo;
     rover_pause_t pause;
+    rover_login_t login;
     char asset_root[PATH_BYTES];
     char settings_path[PATH_BYTES];
     uint64_t prev_ns;
@@ -144,6 +152,20 @@ rover_status_t rover_tick(rover_t *rover);
 /* Draws the scene to the back buffer without presenting it.
  * Fails with ROVER_ERR_ARG on NULL and ROVER_ERR_DRAW when it fails. */
 rover_status_t rover_draw(rover_t *rover, bool colliders);
+
+/* Start the offline fixture in required caller storage. NULL gives ROVER_ERR_ARG. */
+rover_status_t rover_login_init(rover_login_t *login);
+
+/* Clear the fixture before releasing the game. NULL is harmless. */
+void rover_login_deinit(rover_login_t *login);
+
+/* Handle the current frame on the game thread. Both pointers are required.
+ * A failed sign-in transition gives ROVER_ERR_STEP. */
+rover_status_t rover_login_step(rover_login_t *login, const input_t *input);
+
+/* Format the offline prompt from the required event. A short buffer gives ROVER_ERR_DRAW.
+ * NULL or unsupported events give ROVER_ERR_ARG. */
+rover_status_t rover_login_prompt(char *out, size_t capacity, const dogeos_event_t *event);
 
 /* Pause the live Rover with Tab. Invalid arguments give ROVER_ERR_ARG.
  * Menu errors give ROVER_ERR_STEP. The closing frame is consumed. */

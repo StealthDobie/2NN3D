@@ -1,5 +1,5 @@
 # The rover example. Outside this repository the same file works after
-# add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
+# add_subdirectory(nn3d) or FetchContent: link nn3d_main, nn3d and nn3d_dogeos.
 
 set(rover_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 
@@ -27,8 +27,8 @@ if(NN3D_HEADLESS)
 endif()
 
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
-               selftest.c turf.c windsock.c pennant.c)
-target_link_libraries(rover PRIVATE nn3d_main nn3d)
+               selftest.c turf.c windsock.c pennant.c login.c)
+target_link_libraries(rover PRIVATE nn3d_main nn3d nn3d_dogeos)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 
 # The rover loads assets/ from the directory it runs in.
