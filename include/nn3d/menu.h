@@ -2,6 +2,7 @@
 #define NN_MENU_H
 
 #include "nn3d/hud.h"
+#include "nn3d/id.h"
 
 enum { MENU_MAX_DEPTH = 8 };
 
@@ -61,9 +62,29 @@ struct menu_page {
     size_t count;
 };
 
+/* A row edits the first edge for action whose code is in the borrowed keys array. */
+typedef struct {
+    size_t action;
+    size_t label;
+    const input_key_t *keys;
+    size_t key_count;
+} menu_binding_rule_t;
+
+/* Start at count zero. Each writable array has capacity slots. Items may point
+ * into a larger page. Bindings and rules start at index zero in the menu config. */
+typedef struct {
+    menu_item_t *items;
+    input_key_t **bindings;
+    const menu_binding_rule_t **rules;
+    size_t capacity;
+    size_t count;
+} menu_binding_rows_t;
+
 /* Point bindings at mutable key fields of the arrays borrowed by the live input map.
  * Include each named key once. Unknown codes fail setup and are ignored during capture.
- * Capture swaps with the holder of a conflicting key.
+ * Capture swaps with the holder of a conflicting key. For restricted rows, supply
+ * one rule per binding and the map borrowing the same edges. Axis keys and edges
+ * outside the editable fields stay reserved. Both rows must allow a swap.
  * Keep the strings and page structure live until the menu is closed. */
 typedef struct {
     const char *const *strings;
@@ -73,6 +94,8 @@ typedef struct {
     size_t binding_count;
     float delay_s;
     float repeat_s;
+    const menu_binding_rule_t *const *rules;
+    const input_map_t *map;
 } menu_cfg_t;
 
 typedef struct {
@@ -121,11 +144,32 @@ typedef struct {
     hud_batch_t disabled;
 } menu_layers_t;
 
+/* Borrow the first matching edge key, or return NULL for invalid input or no match. */
+input_key_t *menu_find_binding(input_edge_bind_t *edges, size_t edge_count,
+                               const menu_binding_rule_t *rule);
+
+/* Append one row, borrowing the rule and mutable edge field until the menu closes.
+ * A missing action or already displayed key adds nothing and returns MENU_OK.
+ * An invalid argument or insufficient space leaves the rows unchanged. */
+menu_status_t menu_add_binding(menu_binding_rows_t *rows, input_edge_bind_t *edges,
+                               size_t edge_count, const menu_binding_rule_t *rule);
+
+/* Check one proposed code without changing the map. Only bindings, binding_count,
+ * rules and map are needed. Another editable slot may hold this code during a swap. */
+bool menu_can_bind(menu_cfg_t cfg, size_t binding, input_key_t key);
+
+/* Restore exactly binding_count codes in slot order. Supply rules and map for reserved
+ * inputs. Invalid codes, duplicates and missing or aliased slots leave all fields intact. */
+bool menu_apply_bindings(menu_cfg_t cfg, const input_key_t *keys, size_t count);
+
+/* Immediately after menu_step, report the binding edited by capture, otherwise NN_NONE. */
+size_t menu_changed_binding(const menu_t *menu, menu_event_t event);
+
 /* Write the first enabled row of borrowed root to menu. NULL, malformed tables or
  * nonpositive repeat intervals fail with MENU_ERR_ARG. No resources to release. */
 menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root);
 
-/* Optional physical input adapter. Arrows move, Enter accepts, Escape goes back.
+/* Arrows or the D-pad move focus. Enter or South accepts. Escape or East goes back.
  * Cursor coordinates initially use input units. Scale x and y by
  * window_hud_units_per_point when using window_display_scale for the HUD. Pass a custom
  * frame to remap navigation or supply scripted input. A NULL input gives an empty
