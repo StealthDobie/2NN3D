@@ -11,6 +11,8 @@ import zlib
 from pathlib import Path
 
 from pennant import write_pennant
+from public_scenery import write_scenery
+from public_truck import write_truck
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parents[1] / "tools"))
@@ -354,6 +356,8 @@ axis strafe pad-left-x
 axis look-x pad-right-x
 axis look-y pad-right-y
 axis jump keys pad-south none
+axis brake keys lshift none
+axis brake pad-left-trigger
 edge jump space
 edge jump pad-south
 edge rumble pad-west
@@ -406,6 +410,8 @@ def main():
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
     write_pennant(MESHES / "pennant.gltf")
+    write_scenery(MESHES)
+    write_truck(MESHES / "public-truck.glb")
     write_wind("breeze.wav", 17, 24)
     write_wind("gust.wav", 51, 12)
 

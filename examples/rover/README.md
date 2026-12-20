@@ -113,6 +113,44 @@ The physical run used one USB controller. The unsupported-device return was
 checked with a virtual SDL joystick and a simulated browser controller without
 a vibration actuator.
 
+## Drive the Cybertruck
+
+Run `./build/examples/rover/rover --vehicle=cybertruck` or load
+[`rover.html?vehicle=cybertruck`](http://localhost:8765/rover.html?vehicle=cybertruck)
+after following the [browser instructions](#browser). Click the canvas for mouse capture.
+Use **R** to start from the course spawn in chase view.
+
+| In chase view | Truck control |
+| --- | --- |
+| W / S, Up / Down or left stick vertical | Accelerate forward or reverse |
+| A / D, Left / Right or left stick horizontal | Steer the front wheels |
+| Left Shift or left trigger | Brake |
+| Space or South button | Parking brake |
+| Mouse or right stick | Orbit and tilt the camera independently of steering |
+
+Hold **W** to push the crate. Park and orbit to inspect the front wheels as you
+steer, then drive over a rise to see the suspension move. The camera recentres
+as you drive. **C** still switches to free flight. **M** switches the steel panels
+between their authored finish and a nonmetallic preview. The other preview keys below
+work in both vehicles.
+
+The truck uses the engine's vehicle controls, wheel rig and bounded physics body.
+The rig reads the four hub positions from the [model](assets/meshes/README.md) and
+rolls the wheels by actual travel after collision response. **F1** shows the single
+axis-aligned box used for contacts. It matches the starting heading most closely.
+The body tilts and the wheels follow terrain visually, without individual tire colliders.
+The course's positive strafe axis points right, so the drive preset enables
+`steer_positive_right` for both keys and gamepads.
+
+Run `./build/examples/rover/rover --vehicle=cybertruck --self-test truck.ppm` with a
+display to exercise a turn, wheel rotation, braking and crate contact and save a frame.
+The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
+`rover_truck_test` without the picture file.
+The [asset generator](assets/README.md) rebuilds the GLB with the course.
+
+The classic rover remains the default. Select it explicitly with `--classic`,
+`--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
+
 ## Movement practice
 
 Press **R** to face down the track. Hold **A** to drive left onto the low wooden
@@ -308,6 +346,8 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 
 A course needs one player, at least one prop, one axis and one edge. Quaternions are
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
+For the truck brake, use a one-sided key such as `axis brake keys lshift none`
+or a trigger such as `axis brake pad-left-trigger`.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
 For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.

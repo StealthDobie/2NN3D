@@ -39,6 +39,10 @@ enum {
 };
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
+static const char GAME_TRUCK_FLAG[] = "--vehicle=cybertruck";
+static const char GAME_CLASSIC_FLAG[] = "--vehicle=classic";
+static const char GAME_CLASSIC_SHORT[] = "--classic";
+static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
@@ -100,6 +104,7 @@ typedef struct {
     size_t hold;
     bool rewind;
     bool motion;
+    bool truck;
     const char *frame_path;
 } game_args_t;
 
@@ -113,6 +118,9 @@ struct game {
 
 /* Select play, the fixed LOD tour or the self-test. Unknown arguments are ignored. */
 static game_args_t game_parse_args(int argc, char **argv);
+
+/* Select a vehicle or its scripted drive. Return false for unrelated arguments. */
+static bool game_parse_vehicle(game_args_t *args, const char *arg);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
@@ -183,6 +191,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     game->args = args;
     bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
     rover_options_t options = {
+        .truck = args.truck,
         .interactive = interactive,
         .planar = args.planar,
         .planar_preset = args.planar_preset,
@@ -273,6 +282,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
     const size_t quality_prefix = sizeof(GAME_QUALITY_FLAG) - 1;
+    if (game_parse_vehicle(args, arg))
+        return;
     if (strncmp(arg, GAME_QUALITY_FLAG, quality_prefix) == 0) {
         args->quality = args->has_quality ? GAME_QUALITY_INVALID :
                         game_parse_quality(arg + quality_prefix);
@@ -327,6 +338,22 @@ static game_quality_t game_parse_quality(const char *value)
     return GAME_QUALITY_INVALID;
 }
 
+static bool game_parse_vehicle(game_args_t *args, const char *arg)
+{
+    assert(args && arg);
+    if (strcmp(arg, GAME_TRUCK_TEST_FLAG) == 0) {
+        args->truck = true;
+        args->self_test = true;
+    } else if (strcmp(arg, GAME_TRUCK_FLAG) == 0) {
+        args->truck = true;
+    } else if (strcmp(arg, GAME_CLASSIC_FLAG) == 0 || strcmp(arg, GAME_CLASSIC_SHORT) == 0) {
+        args->truck = false;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 static size_t game_parse_hold(const char *value)
 {
     assert(value);
@@ -345,6 +372,10 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.truck && (args.multiplayer || args.rewind)) {
+        fprintf(stderr, "rover: multiplayer and rewind require --vehicle=classic\n");
+        return GAME_ERR;
+    }
     if (args.quality == GAME_QUALITY_INVALID) {
         fprintf(stderr, "rover: choose one quality preset: auto120, auto60, low or high\n");
         return GAME_ERR;
