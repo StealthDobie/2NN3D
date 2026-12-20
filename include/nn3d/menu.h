@@ -162,7 +162,9 @@ bool menu_can_bind(menu_cfg_t cfg, size_t binding, input_key_t key);
  * inputs. Invalid codes, duplicates and missing or aliased slots leave all fields intact. */
 bool menu_apply_bindings(menu_cfg_t cfg, const input_key_t *keys, size_t count);
 
-/* Immediately after menu_step, report the binding edited by capture, otherwise NN_NONE. */
+/* Immediately after menu_step, report only the focused slot changed by capture, or NN_NONE.
+ * A swap also updates the slot that held the captured code. Its rule must allow the focused
+ * slot's old code, which it receives. Save both slots when persisting a swap. */
 size_t menu_changed_binding(const menu_t *menu, menu_event_t event);
 
 /* Write the first enabled row of borrowed root to menu. NULL, malformed tables or

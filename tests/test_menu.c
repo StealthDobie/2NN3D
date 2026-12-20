@@ -170,6 +170,7 @@ static void test_menu_repeat(menu_t *menu, const menu_page_t *root, const menu_p
                     "the direction held entering a page does not skip its first row"))
         return;
     test_check(test_menu_frame(menu, accept, 0, MENU_CHANGED) && child->items[0].value == 1 &&
+               menu_changed_binding(menu, MENU_CHANGED) == NN_NONE &&
                test_menu_frame(menu, down, 0, MENU_NONE) &&
                test_menu_frame(menu, accept, 0, MENU_CHANGED) && child->items[1].value == 1 &&
                test_menu_frame(menu, accept, 0, MENU_CHANGED) && child->items[1].value == 0,
@@ -316,6 +317,13 @@ static void test_menu_bindings(void)
     menu_t menu = {0};
     menu_status_t status = menu_init(&menu, cfg, &page);
     test_check(status == MENU_ERR_ARG, "duplicate bindings have no unique swap target");
+    input_key_t *alias[] = {&first, &first};
+    menu_cfg_t invalid = {.bindings = alias, .binding_count = 2};
+    const input_key_t keys[] = {INPUT_KEY_B, INPUT_KEY_C};
+    test_check(!menu_apply_bindings(invalid, keys, 2) && first == INPUT_KEY_A,
+               "aliased slots reject the entire group without writing");
+    invalid.binding_count = INPUT_DIGITAL_COUNT + 1;
+    test_check(!menu_can_bind(invalid, 0, INPUT_KEY_B), "reject an oversized binding table");
     second = (input_key_t)-1;
     status = menu_init(&menu, cfg, &page);
     test_check(status == MENU_ERR_ARG, "reject an out-of-range key");
@@ -503,8 +511,9 @@ static void test_menu_reservations(menu_t *menu, input_edge_bind_t *edges)
         test_check(test_menu_frame(menu, frame, 0, MENU_NONE) && menu->capturing &&
                    edges[0].key == INPUT_KEY_A, "reserve both axis keys, outside edges and pads");
     }
-    test_check(test_menu_frame(menu, letter, 0, MENU_CHANGED) && edges[0].key == INPUT_KEY_B &&
-               edges[1].key == INPUT_KEY_A, "swap the visible letter fields");
+    test_check(test_menu_frame(menu, letter, 0, MENU_CHANGED) &&
+               menu_changed_binding(menu, MENU_CHANGED) == 2 &&
+               edges[0].key == INPUT_KEY_B && edges[1].key == INPUT_KEY_A, "report slot and swap");
 }
 
 static void test_menu_direction(menu_t *menu, input_t *input)

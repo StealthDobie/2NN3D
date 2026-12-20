@@ -51,6 +51,7 @@ add_executable(nn3d_core_test
     test_wheel.c
     test_particle.c
     test_mesh.c
+    test_world.c
     test_gltf.c
     test_asset_pack.c
 )

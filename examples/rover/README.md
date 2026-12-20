@@ -6,6 +6,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 ./build/examples/rover/rover
 ```
 
+Run `ctest --test-dir build -R rover_compare_test -V` with a display to compare color and grayscale.
+The [run spec](compare.json) maps the shared push-jump fixture to forward, strafe and jump
+(actions 0, 1 and 5). [Save the captures and measurements](../../docs/run-comparison.md)
+to recheck all 300 ticks without a display.
+
 ## Controls
 
 | Input | Action |
@@ -117,8 +122,9 @@ bank. The rover can follow gentle rises but loses traction on the steep face.
 
 Look just beyond the platform for the yellow double-chevron sign. Press **C** to fly
 around it and see the frame and striped post. The sign is a [Blender model](../../tests/assets/gltf/README.md)
-loaded from `assets/meshes/marker.glb`. Its two nodes share four materials across seven
-primitives. It is a visual marker with no collider.
+loaded from `assets/meshes/marker.glb`. The generated `assets/marker-world.json` places it
+through the engine's [JSON world loader](../../docs/world-loader.md). Its two nodes share
+four materials across seven primitives. It is a visual marker with no collider.
 
 Try tapping **Space**, then holding it through the top of a jump. Releasing early
 cuts the climb. You can steer in the air, and the descent is faster than the climb.

@@ -221,7 +221,18 @@ and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies t
 block from `tests/assets/gltf/` into the build directory alongside the generated inputs.
 The self-contained JSON triangle lives in `tests/fuzz/corpus/gltf/`.
 
+## JSON world validation
+
+The core tests check the manifest version, paths, transforms and size limits, then
+verify that failed placements preserve a populated scene. To fuzz the parser with
+the checked-in world corpus, run
+`cmake --build build-fuzz --target smoke_nn3d_fuzz_world` from the Clang build above.
+
 ## Fixed-step replay
+
+`nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
+records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
+before opening a window. The GPU test `rover_compare_test` records the actual pair.
 
 `ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)
 on a flat heightfield. A controller moves, pushes a dynamic box and jumps. The test verifies raw
