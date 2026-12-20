@@ -9,18 +9,6 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
-/* A compact arrowhead hull with two-sided winglets, authored for this fixture. */
-static const char COURSE_HULL[] =
-    "v 0 0 -3.6\nv -2.5 0 1.3\nv 2.5 0 1.3\nv 0 0.65 0.6\n"
-    "v 0 -0.4 0.6\nv -3.4 -0.1 0.7\nv 3.4 -0.1 0.7\n"
-    "f 1 2 4\nf 1 4 3\nf 2 3 4\nf 1 5 2\nf 1 3 5\nf 2 5 3\n"
-    "f 1 6 2\nf 2 6 1\nf 1 3 7\nf 7 3 1\n";
-
-static const char COURSE_RAIL[] =
-    "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n"
-    "v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n"
-    "f 4 3 2 1\nf 5 6 7 8\nf 1 5 8 4\nf 2 3 7 6\nf 1 2 6 5\nf 4 8 7 3\n";
-
 typedef struct {
     mesh_t mesh;
     texture_t texture;
@@ -32,8 +20,8 @@ typedef struct {
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
-/* Upload a small in-memory OBJ and release the temporary parser allocation. */
-static bool course_upload(mesh_t *mesh, const char *obj, size_t bytes);
+/* Load an OBJ from the asset directory and release the CPU mesh after upload. */
+static bool course_upload(mesh_t *mesh, const char *relative);
 
 /* Place an illuminated octagon around one checkpoint. */
 static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, vec3_t center);
@@ -50,8 +38,8 @@ bool spaceship_course_init(spaceship_course_t *course)
     texture_rgba8_t white = {.pixels = rgba, .bytes = sizeof(rgba), .width_px = 1, .height_px = 1};
     if (texture_upload_rgba(&course->white, white, TEXTURE_SRGB) != TEXTURE_OK)
         return false;
-    return course_upload(&course->hull, COURSE_HULL, sizeof(COURSE_HULL) - 1) &&
-           course_upload(&course->rail, COURSE_RAIL, sizeof(COURSE_RAIL) - 1);
+    return course_upload(&course->hull, "assets/meshes/hull.obj") &&
+           course_upload(&course->rail, "assets/meshes/rail.obj");
 }
 
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
@@ -127,11 +115,14 @@ static bool course_load_route(spaceship_route_t *route)
     return status == ROUTE_OK;
 }
 
-static bool course_upload(mesh_t *mesh, const char *obj, size_t bytes)
+static bool course_upload(mesh_t *mesh, const char *relative)
 {
-    assert(mesh && obj && bytes);
+    assert(mesh && relative);
+    char path[PATH_BYTES];
+    if (path_join(path, sizeof(path), host_base_path(), relative) != PATH_OK)
+        return false;
     mesh_cpu_t cpu = {0};
-    if (mesh_cpu_parse_obj_buffer(&cpu, (const uint8_t *)obj, bytes) != MESH_OK)
+    if (mesh_cpu_parse_obj(&cpu, path) != MESH_OK)
         return false;
     mesh_status_t status = mesh_upload(mesh, &cpu);
     mesh_cpu_deinit(&cpu);

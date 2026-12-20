@@ -39,7 +39,7 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
-The [route and camera cue](assets/README.md) ship beside the executable. The web build
+The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
 ## Test Spaceship

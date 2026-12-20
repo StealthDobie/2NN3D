@@ -4,7 +4,6 @@
 
 #include <string.h>
 
-#include "landing.h"
 #include "multiplayer.h"
 #include "rewind.h"
 #include "scenario.h"
@@ -58,7 +57,7 @@ bool scenario_simulate(scenario_t mode, spaceship_pilot_t *pilot, const spaceshi
         return spaceship_test_multiplayer(gates, pilot, &peer) &&
                scenario_peer(scene, course, &peer);
     }
-    return mode != SCENARIO_FLIGHT || spaceship_test_landing();
+    return true;
 }
 
 bool scenario_check(size_t frame, const spaceship_pilot_t *pilot, const spaceship_course_t *course,

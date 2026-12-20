@@ -49,16 +49,6 @@ static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
 static const float FLIGHT_TRIGGER_PRESS = 0.5f;
 
-static const char FLIGHT_GRAYSCALE[] =
-    "in vec2 v_uv;\n"
-    "uniform sampler2D u_scene;\n"
-    "out vec4 f_color;\n"
-    "void main() {\n"
-    "    vec4 scene = texture(u_scene, v_uv);\n"
-    "    float luminance = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));\n"
-    "    f_color = vec4(vec3(luminance), scene.a);\n"
-    "}\n";
-
 static const input_axis_bind_t FLIGHT_AXES[] = {
     {.action = FLIGHT_PAD_TURN, .source = INPUT_SOURCE_PAD_LEFT_X},
     {.action = FLIGHT_PAD_TILT, .source = INPUT_SOURCE_PAD_LEFT_Y},
@@ -117,6 +107,9 @@ struct game {
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
 
+/* Load and compile the optional grayscale effect from the game assets. */
+static bool flight_grayscale(render_post_t *post);
+
 /* Set up the scene, the chase eye and the input map. */
 static bool flight_setup(game_t *game);
 
@@ -173,7 +166,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     }
     game->renderer_ready = true;
-    if (game->monochrome && render_post_init(&game->grayscale, FLIGHT_GRAYSCALE) != RENDER_OK)
+    if (game->monochrome && !flight_grayscale(&game->grayscale))
         return GAME_ERR;
     if (!flight_setup(game)) {
         fputs("Spaceship course failed to initialize.\n", stderr);
@@ -263,6 +256,23 @@ static bool flight_options(game_t *game, int argc, char **argv)
     }
 #endif
     return false;
+}
+
+static bool flight_grayscale(render_post_t *post)
+{
+    enum { FLIGHT_SHADER_BYTES = 4096 };
+    assert(post);
+    char path[PATH_BYTES];
+    char source[FLIGHT_SHADER_BYTES];
+    size_t bytes = 0;
+    if (path_join(path, sizeof(path), host_base_path(), "assets/grayscale.frag") != PATH_OK ||
+        host_read_file(source, &bytes, sizeof(source) - 1, path) != HOST_OK || !bytes ||
+        memchr(source, 0, bytes)) {
+        fputs("Spaceship grayscale shader could not be read.\n", stderr);
+        return false;
+    }
+    source[bytes] = 0;
+    return render_post_init(post, source) == RENDER_OK;
 }
 
 static bool flight_setup(game_t *game)

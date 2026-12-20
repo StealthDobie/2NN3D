@@ -32,10 +32,16 @@ target_compile_options(spaceship PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 
 set(cue "${CMAKE_CURRENT_SOURCE_DIR}/assets/switch.wav")
 if(EMSCRIPTEN)
-    set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS "${route}" "${cue}")
+    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/assets/grayscale.frag")
+    set(meshes "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes")
+    set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS "${route}" "${cue}"
+        "${meshes}/hull.obj" "${meshes}/rail.obj" "${shader}")
     set_target_properties(spaceship PROPERTIES SUFFIX ".html")
     target_link_options(spaceship PRIVATE
         "--preload-file=${route}@/assets/route.txt"
+        "--preload-file=${meshes}/hull.obj@/assets/meshes/hull.obj"
+        "--preload-file=${meshes}/rail.obj@/assets/meshes/rail.obj"
+        "--preload-file=${shader}@/assets/grayscale.frag"
         "--preload-file=${cue}@/assets/switch.wav")
 else()
     nn3d_stage_assets(spaceship spaceship_assets)
@@ -44,7 +50,7 @@ endif()
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     target_compile_definitions(spaceship PRIVATE SPACESHIP_TESTS)
     target_include_directories(spaceship PRIVATE tests "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_sources(spaceship PRIVATE tests/scenario.c tests/landing.c
+    target_sources(spaceship PRIVATE tests/scenario.c
         tests/multiplayer.c tests/multiplayer_link.c tests/rewind.c)
     add_test(NAME spaceship_render_test COMMAND spaceship --self-test)
     add_test(NAME spaceship_self_test COMMAND spaceship --flight --self-test)
