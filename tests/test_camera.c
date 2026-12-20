@@ -156,6 +156,9 @@ static void test_camera_motion(camera_test_rig_t *rig, mat4_t *pose,
 /* An obstacle beside the eye must block translation even when the nominal boom is clear. */
 static void test_camera_shake_wall(camera_test_rig_t *rig);
 
+/* A quarter turn moves the lateral shake and its wall probe onto +Z. */
+static void test_camera_orbit_shake(camera_test_rig_t *rig);
+
 /* A corner can obstruct the final sightline without touching the eye or the nominal arm. */
 static void test_camera_shake_corner(camera_test_rig_t *rig);
 
@@ -767,6 +770,7 @@ static void test_camera_timed_cases(void)
     test_camera_shake(rig);
     test_camera_lag_wall(rig);
     test_camera_shake_wall(rig);
+    test_camera_orbit_shake(rig);
     test_camera_shake_corner(rig);
     test_camera_shake_contact(rig);
     test_camera_shake_turn(rig);
@@ -993,6 +997,37 @@ static void test_camera_shake_wall(camera_test_rig_t *rig)
                    fabsf(eye.x) <= rig->camera.extension,
                    "front wall limits the eye and scales lateral movement");
     }
+}
+
+static void test_camera_orbit_shake(camera_test_rig_t *rig)
+{
+    if (!test_check(test_camera_motion_rig(rig, CAMERA_TEST_MOTION.seed), "orbit shake setup"))
+        return;
+    camera_t *camera = &rig->camera;
+    camera_obstacles_t clear = {0};
+    camera->yaw_rad = -CAMERA_TEST_PI * CAMERA_TEST_MIDPOINT;
+    if (!test_check(camera_step_chase(camera, &rig->scene, clear, 0) == CAMERA_OK,
+                    "unshaken orbit"))
+        return;
+    vec3_t base = mat_translation(rig->scene.nodes[rig->eye].local);
+    test_check(camera_add_trauma(camera, 1) == CAMERA_OK &&
+               camera_step_chase(camera, &rig->scene, clear, CAMERA_TEST_STEP_S) == CAMERA_OK,
+               "shake the orbited camera");
+    vec3_t eye = mat_translation(rig->scene.nodes[rig->eye].local);
+    test_check(test_near(camera->motion.shift_m, CAMERA_TEST_FIRST_SHIFT_M) &&
+               test_near(eye.x, base.x) && test_near(eye.z - base.z, camera->motion.shift_m),
+               "orbited shake follows the rotated right axis");
+    camera->cfg.motion.shake_m = 1;
+    camera->cfg.motion.decay_s = 60;
+    float face = CAMERA_TEST_WALL_X_M - rig->box.half_m.z - camera->cfg.chase.clearance_m;
+    bool blocked = false;
+    for (size_t i = 0; i < 90; i++) {
+        eye = test_camera_wall_eye(rig, vec_make(base.x, base.y, CAMERA_TEST_WALL_X_M));
+        test_check(eye.z <= face + CAMERA_TEST_EPS && test_near(eye.x, base.x),
+                   "rotated side wall clips the shift without shortening the arm");
+        blocked |= fabsf(eye.z - face) < CAMERA_TEST_EPS;
+    }
+    test_check(blocked, "orbited shake reaches the rotated wall");
 }
 
 static vec3_t test_camera_wall_eye(camera_test_rig_t *rig, vec3_t box)
