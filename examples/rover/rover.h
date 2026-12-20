@@ -19,7 +19,8 @@ enum {
     ROVER_SIM_HZ = 60,
     ROVER_PAUSE_KEYS = 2,
     ROVER_PAUSE_COMMANDS = 2, /* Resume and marker settings. */
-    ROVER_PAUSE_ROWS = ROVER_PAUSE_KEYS + ROVER_PAUSE_COMMANDS,
+    ROVER_PAUSE_BINDINGS = ROVER_PAUSE_KEYS,
+    ROVER_PAUSE_ROWS = ROVER_PAUSE_BINDINGS + ROVER_PAUSE_COMMANDS,
     ROVER_PAUSE_GLYPHS = 9, /* CAMERA plus A-Z during capture. */
     ROVER_PAUSE_VERTICES = ROVER_PAUSE_GLYPHS * HUD_GLYPH_VERTICES + HUD_RECT_VERTICES
 };
@@ -62,7 +63,8 @@ typedef struct {
     menu_item_t rows[ROVER_PAUSE_ROWS];
     menu_page_t marker;
     menu_item_t options[ROVER_MARKER_ROWS];
-    input_key_t *bindings[ROVER_PAUSE_KEYS];
+    input_key_t *bindings[ROVER_PAUSE_BINDINGS];
+    const menu_binding_rule_t *rules[ROVER_PAUSE_BINDINGS];
     vec3_t vertices[ROVER_PAUSE_ROWS * ROVER_PAUSE_VERTICES];
     float pointer_x;
     float pointer_y;
@@ -162,11 +164,8 @@ void rover_update_settings(rover_t *rover, bool before, bool chase, bool rebound
  * The closing frame is consumed. */
 rover_status_t rover_pause_step(rover_t *rover, bool *rebound, float elapsed_s);
 
-/* Borrow the first letter-key field for an action, or return NULL if it has none. */
-input_key_t *rover_pause_binding(course_t *course, size_t action);
-
-/* True when both menu keys can be set together without conflicting with other bindings. */
-bool rover_pause_keys_available(course_t *course, input_key_t camera, input_key_t reset);
+/* The first ROVER_PAUSE_KEYS rules are saved with the camera mode. */
+extern const menu_binding_rule_t ROVER_PAUSE_RULES[ROVER_PAUSE_BINDINGS];
 
 /* Paint the pause overlay for the live Rover. A NULL game gives ROVER_ERR_ARG.
  * Overlay failures give ROVER_ERR_DRAW. */

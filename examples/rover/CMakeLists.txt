@@ -7,10 +7,8 @@ set(rover_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 if(NN3D_BUILD_TESTS)
     add_executable(rover_course_test test_course.c course.c)
     add_executable(rover_windsock_test test_windsock.c windsock.c)
-    # Exercise the production storage adapter with the game's in-memory host.
-    get_target_property(nn3d_root nn3d_core SOURCE_DIR)
-    add_executable(rover_preferences_test test_preferences.c preferences_host.c
-        preferences.c pause.c course.c "${nn3d_root}/src/platform/preferences.c")
+    add_executable(rover_preferences_test test_preferences.c preferences.c pause.c course.c)
+    target_link_libraries(rover_preferences_test PRIVATE nn3d_preferences_fixture)
     foreach(check IN ITEMS rover_course_test rover_windsock_test rover_preferences_test)
         target_link_libraries(${check} PRIVATE nn3d_core)
         target_compile_options(${check} PRIVATE ${NN3D_WARNINGS})

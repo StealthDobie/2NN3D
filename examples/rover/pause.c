@@ -39,6 +39,20 @@ static const char *const PAUSE_WORDS[PAUSE_TEXTS] = {
     [PAUSE_OFF] = "OFF", [PAUSE_ON] = "ON", [PAUSE_SIZE] = "SIZE", [PAUSE_TINT] = "TINT",
     [PAUSE_COLOR_CYAN] = "CYAN", [PAUSE_COLOR_GOLD] = "GOLD", [PAUSE_BACK] = "BACK"
 };
+static const input_key_t PAUSE_LETTERS[] = {
+    INPUT_KEY_A, INPUT_KEY_B, INPUT_KEY_C, INPUT_KEY_D, INPUT_KEY_E, INPUT_KEY_F,
+    INPUT_KEY_G, INPUT_KEY_H, INPUT_KEY_I, INPUT_KEY_J, INPUT_KEY_K, INPUT_KEY_L,
+    INPUT_KEY_M, INPUT_KEY_N, INPUT_KEY_O, INPUT_KEY_P, INPUT_KEY_Q, INPUT_KEY_R,
+    INPUT_KEY_S, INPUT_KEY_T, INPUT_KEY_U, INPUT_KEY_V, INPUT_KEY_W, INPUT_KEY_X,
+    INPUT_KEY_Y, INPUT_KEY_Z
+};
+enum { PAUSE_LETTER_COUNT = sizeof(PAUSE_LETTERS) / sizeof(PAUSE_LETTERS[0]) };
+const menu_binding_rule_t ROVER_PAUSE_RULES[ROVER_PAUSE_BINDINGS] = {
+    {.action = DEMO_ACTION_TOGGLE, .label = PAUSE_CAMERA,
+     .keys = PAUSE_LETTERS, .key_count = PAUSE_LETTER_COUNT},
+    {.action = DEMO_ACTION_RESET, .label = PAUSE_RESET,
+     .keys = PAUSE_LETTERS, .key_count = PAUSE_LETTER_COUNT},
+};
 static const float PAUSE_DELAY_S = 0.4f;
 static const float PAUSE_REPEAT_S = 0.12f;
 static const float PAUSE_DEGREES_PER_RAD = 57.2957795f;
@@ -64,17 +78,12 @@ typedef struct {
 } pause_layout_t;
 
 /* Prepare the root page with only the supported bindings in this course. */
-static rover_status_t pause_start(rover_pause_t *pause, course_t *course);
+static rover_status_t pause_start(rover_t *rover);
 /* Create the marker settings the first time the borrowed pause menu opens. */
 static void pause_init_marker(rover_pause_t *pause);
 /* Dispatch the active page's action. Propagate navigation failures as step errors. */
 static rover_status_t pause_dispatch(rover_pause_t *pause, bool *rebound, menu_frame_t frame,
                                      menu_layout_t rows);
-/* Offer the first keyboard letter bound to this action once. */
-static void pause_add_key(rover_pause_t *pause, course_t *course, size_t action, size_t label);
-/* Preserve keys assigned to movement or to actions outside this menu. */
-static bool pause_is_available(const course_t *course, input_key_t key,
-                               input_key_t *const bindings[ROVER_PAUSE_KEYS]);
 /* Read safe insets from the required live window for both overlays. */
 static hud_layout_cfg_t pause_layout_config(const window_t *window);
 /* Use one safe rectangle for both hit testing and drawing. */
@@ -110,7 +119,7 @@ rover_status_t rover_pause_step(rover_t *rover, bool *rebound, float elapsed_s)
     rover_pause_t *pause = &rover->pause;
     if (!pause->open) {
         if (rover->input.pressed[INPUT_KEY_TAB])
-            return pause_start(pause, &rover->demo.course);
+            return pause_start(rover);
         return ROVER_OK;
     }
     menu_frame_t frame = menu_read_input(&rover->input);
@@ -128,34 +137,8 @@ rover_status_t rover_pause_step(rover_t *rover, bool *rebound, float elapsed_s)
         return ROVER_OK;
     }
     pause_pointer(rover, &frame, layout.rows.bounds);
-    if (pause->menu.capturing &&
-        !pause_is_available(&rover->demo.course, frame.key, pause->bindings))
-        frame.key = INPUT_KEY_NONE;
     frame.elapsed_s = elapsed_s;
     return pause_dispatch(pause, rebound, frame, layout.rows);
-}
-
-input_key_t *rover_pause_binding(course_t *course, size_t action)
-{
-    assert(course);
-    for (size_t i = 0; i < course->edge_count; ++i) {
-        input_edge_bind_t *edge = &course->edges[i];
-        if (edge->action == action && edge->key >= INPUT_KEY_A && edge->key <= INPUT_KEY_Z)
-            return &edge->key;
-    }
-    return NULL;
-}
-
-bool rover_pause_keys_available(course_t *course, input_key_t camera, input_key_t reset)
-{
-    assert(course);
-    input_key_t *bindings[ROVER_PAUSE_KEYS] = {
-        rover_pause_binding(course, DEMO_ACTION_TOGGLE),
-        rover_pause_binding(course, DEMO_ACTION_RESET)
-    };
-    return bindings[0] && bindings[1] && camera != reset &&
-           pause_is_available(course, camera, bindings) &&
-           pause_is_available(course, reset, bindings);
 }
 
 rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view)
@@ -218,17 +201,23 @@ rover_status_t rover_draw_prompt(rover_t *rover, hud_view_t view)
     return draw == RENDER_OK ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
-static rover_status_t pause_start(rover_pause_t *pause, course_t *course)
+static rover_status_t pause_start(rover_t *rover)
 {
-    assert(pause != NULL);
-    assert(course != NULL);
-    for (size_t i = 0; i < ROVER_PAUSE_KEYS; ++i) {
-        pause->bindings[i] = NULL;
-    }
+    assert(rover != NULL);
+    rover_pause_t *pause = &rover->pause;
+    course_t *course = &rover->demo.course;
     pause->rows[0] = (menu_item_t){.kind = MENU_ACTION, .label = PAUSE_RESUME};
-    pause->page = (menu_page_t){.items = pause->rows, .count = 1};
-    pause_add_key(pause, course, DEMO_ACTION_TOGGLE, PAUSE_CAMERA);
-    pause_add_key(pause, course, DEMO_ACTION_RESET, PAUSE_RESET);
+    menu_binding_rows_t rows = {
+        .items = pause->rows + 1, .bindings = pause->bindings, .rules = pause->rules,
+        .capacity = ROVER_PAUSE_BINDINGS
+    };
+    for (size_t i = 0; i < ROVER_PAUSE_BINDINGS; ++i) {
+        menu_status_t added = menu_add_binding(&rows, course->edges, course->edge_count,
+                                               &ROVER_PAUSE_RULES[i]);
+        if (added != MENU_OK)
+            return ROVER_ERR_STEP;
+    }
+    pause->page = (menu_page_t){.items = pause->rows, .count = 1 + rows.count};
     if (pause->marker.count == 0)
         pause_init_marker(pause);
     pause->rows[pause->page.count] = (menu_item_t){
@@ -237,7 +226,8 @@ static rover_status_t pause_start(rover_pause_t *pause, course_t *course)
     ++pause->page.count;
     menu_cfg_t cfg = {
         .strings = PAUSE_WORDS, .string_count = PAUSE_TEXTS, .capture_text = PAUSE_CAPTURE,
-        .bindings = pause->bindings, .binding_count = pause->page.count - ROVER_PAUSE_COMMANDS,
+        .bindings = rows.bindings, .binding_count = rows.count,
+        .rules = rows.rules, .map = &rover->input.map,
         .delay_s = PAUSE_DELAY_S, .repeat_s = PAUSE_REPEAT_S
     };
     menu_status_t status = menu_init(&pause->menu, cfg, &pause->page);
@@ -285,44 +275,12 @@ static rover_status_t pause_dispatch(rover_pause_t *pause, bool *rebound, menu_f
     }
     if (event == MENU_ACTIVATED || event == MENU_CLOSE)
         pause->open = false;
-    if (event == MENU_CHANGED) {
-        menu_level_t active = pause->menu.current;
-        *rebound = active.page->items[active.focus].kind == MENU_BINDING;
+    size_t changed = menu_changed_binding(&pause->menu, event);
+    if (changed != NN_NONE) {
+        for (size_t i = 0; i < ROVER_PAUSE_KEYS; ++i)
+            *rebound |= pause->rules[changed] == &ROVER_PAUSE_RULES[i];
     }
     return ROVER_OK;
-}
-
-static void pause_add_key(rover_pause_t *pause, course_t *course, size_t action, size_t label)
-{
-    assert(pause && course);
-    assert(pause->page.count < ROVER_PAUSE_ROWS);
-    size_t row = pause->page.count;
-    input_key_t *key = rover_pause_binding(course, action);
-    if (!key || (row > 1 && *pause->bindings[0] == *key))
-        return;
-    pause->bindings[row - 1] = key;
-    pause->rows[row] = (menu_item_t){.kind = MENU_BINDING, .label = label, .binding = row - 1};
-    ++pause->page.count;
-}
-
-static bool pause_is_available(const course_t *course, input_key_t key,
-                               input_key_t *const bindings[ROVER_PAUSE_KEYS])
-{
-    assert(bindings != NULL);
-    assert(course != NULL);
-    if (key < INPUT_KEY_A || key > INPUT_KEY_Z)
-        return false;
-    for (size_t i = 0; i < course->axis_count; ++i) {
-        const input_axis_bind_t *axis = &course->axes[i];
-        if (axis->positive == key || axis->negative == key)
-            return false;
-    }
-    for (size_t i = 0; i < course->edge_count; ++i) {
-        const input_key_t *field = &course->edges[i].key;
-        if (*field == key && field != bindings[0] && field != bindings[1])
-            return false;
-    }
-    return true;
 }
 
 static hud_layout_cfg_t pause_layout_config(const window_t *window)

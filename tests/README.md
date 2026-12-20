@@ -347,11 +347,11 @@ Open [the harness](http://localhost:8000/nn3d_gpu_test.html) in Chrome. The page
 Run `ctest --test-dir build -R preferences --output-on-failure` without a window.
 `nn3d_preferences_test` links only the core library and checks document round trips,
 unknown fields, version and concurrent changes, and the 4096-byte limit.
-With examples enabled, `rover_preferences_test` uses an in-memory host to check fresh
-reads, failed writes, and rejection of a 4097-byte result before any write. It also drives
-the shipped course's pause menu, checks keyboard remapping,
-and reloads the course to verify that only the keyboard swap survives.
-Both run on native and WebAssembly builds.
+It also checks read-before-write order, persistence and disabled saves using callbacks.
+`nn3d_preferences_adapter_test` exercises path resolution, host failures, conflicts
+and the 4096/4097-byte boundary using a memory host. Neither test needs examples.
+With examples enabled, `rover_preferences_test` drives the shipped pause menu
+and checks keyboard remaps, invalid bindings and restoration after reload.
 
 ## Browser preferences
 

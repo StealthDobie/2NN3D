@@ -177,9 +177,16 @@ const char *hud_key_name(input_key_t key)
         "F11", "F12",
         [INPUT_KEY_RIGHT] = "Right", "Left", "Down", "Up",
         [INPUT_KEY_LCTRL] = "Left Ctrl", "Left Shift", "Left Alt",
-        [INPUT_KEY_RCTRL] = "Right Ctrl", "Right Shift", "Right Alt"
+        [INPUT_KEY_RCTRL] = "Right Ctrl", "Right Shift", "Right Alt",
+        [INPUT_PAD_SOUTH] = "South", [INPUT_PAD_EAST] = "East",
+        [INPUT_PAD_WEST] = "West", [INPUT_PAD_NORTH] = "North",
+        [INPUT_PAD_BACK] = "Back", [INPUT_PAD_GUIDE] = "Guide", [INPUT_PAD_START] = "Start",
+        [INPUT_PAD_LEFT_STICK] = "Left Stick", [INPUT_PAD_RIGHT_STICK] = "Right Stick",
+        [INPUT_PAD_LEFT_SHOULDER] = "LB", [INPUT_PAD_RIGHT_SHOULDER] = "RB",
+        [INPUT_PAD_UP] = "Pad Up", [INPUT_PAD_DOWN] = "Pad Down",
+        [INPUT_PAD_LEFT] = "Pad Left", [INPUT_PAD_RIGHT] = "Pad Right"
     };
-    _Static_assert(sizeof(keys) / sizeof(keys[0]) <= INPUT_KEY_COUNT,
+    _Static_assert(sizeof(keys) / sizeof(keys[0]) <= INPUT_DIGITAL_COUNT,
                    "Every named binding must fit the live input array");
     return (size_t)key < sizeof(keys) / sizeof(keys[0]) ? keys[key] : NULL;
 }

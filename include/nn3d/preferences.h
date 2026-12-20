@@ -37,6 +37,10 @@ typedef struct {
 preferences_status_t preferences_load(preferences_t *prefs, settings_schema_t schema,
                                       preferences_cfg_t cfg);
 
+/* Reject an incompatible group of values. Disable writes until the next load.
+ * A NULL session is ignored. */
+void preferences_disable(preferences_t *prefs);
+
 /* True for a loaded session that can still attempt writes. NULL returns false. */
 bool preferences_can_save(const preferences_t *prefs);
 
