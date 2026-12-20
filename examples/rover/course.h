@@ -34,6 +34,15 @@ typedef struct {
     bool dynamic;
 } course_prop_t;
 
+/* A non-colliding receiver resting on the terrain. */
+typedef struct {
+    float x_m;
+    float z_m;
+    vec3_t size_m;
+    vec3_t tint;
+    float mix;
+} course_panel_t;
+
 /* Course storage outlives the input map that borrows its bindings. */
 typedef struct {
     course_prop_t props[COURSE_MAX_PROPS];
@@ -43,6 +52,8 @@ typedef struct {
     size_t prop_count;
     size_t axis_count;
     size_t edge_count;
+    bool has_panel;
+    course_panel_t panel;
     bool has_player;
     quat_t player_rotation;
     float player_x;

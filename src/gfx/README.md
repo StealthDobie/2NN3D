@@ -39,8 +39,9 @@ and metallic-roughness properties name the same texture and base UV set.
 ## Planar reflections
 
 To reflect the scene on one flat mesh, give the renderer a live node reference, a
-world-space point on its plane and a unit normal facing the reflective side. For a
-horizontal surface at height zero with an existing `nn_ref_t floor_node`, use
+point and unit normal in the mesh's local coordinates. The normal faces the reflective
+side. The plane follows the node's world transform, which must be invertible.
+For a mesh with a local plane at y = 0 and an existing `nn_ref_t floor_node`, use
 
 ```c
 planar_surface_t mirror = {
@@ -51,14 +52,16 @@ pass.planar = &mirror;
 
 Keep the descriptor alive through `render_draw`. Only the selected node mixes the
 linear image into its shaded material. A NULL descriptor or zero strength disables
-the effect and releases its target. Specular probes remain independent. The capture
+the effect and releases its target. A hidden or back-facing receiver retains its target
+and capture for the next visibility check. Specular probes remain independent. The capture
 uses the scene's colour format and drawable size, its own depth buffer and LOD history,
 and the main view's shadows. It omits the receiver, geometry behind the plane, debug
 lines, post effects and HUD. The mirror uses one sample per pixel at every preset.
 
 Quality (default) allows 0.35 pixels of corner motion and Performance allows 0.75.
 Small turns reproject world points through the last capture's matrix. Motion accumulates
-against that capture. `PLANAR_ULTRA` redraws on every visible draw. Translation, a
+against that capture, including the small drift of fitted shadow grids.
+`PLANAR_ULTRA` redraws on every visible draw. Translation, a
 changed projection, plane or target, changes to reflected drawables, palettes, lighting
 or wind also trigger a new capture. Advance `mirror.revision` when changing instance
 arrays, cell data, the contents behind an existing GPU handle, or other external input.

@@ -26,6 +26,40 @@ bool planar_is_valid(const planar_surface_t *surface)
     return fabsf(vec_length(n) - 1) <= PLANAR_TOLERANCE && isfinite(PLANAR_DOUBLE * offset);
 }
 
+bool planar_preset_parse(planar_preset_t *out, const char *name)
+{
+    if (!out || !name)
+        return false;
+    if (!strcmp(name, "quality"))
+        *out = PLANAR_QUALITY;
+    else if (!strcmp(name, "performance"))
+        *out = PLANAR_PERFORMANCE;
+    else if (!strcmp(name, "ultra"))
+        *out = PLANAR_ULTRA;
+    else
+        return false;
+    return true;
+}
+
+bool planar_world(planar_surface_t *out, const planar_surface_t *local, mat4_t world)
+{
+    float m[MAT_NORMAL_FLOATS];
+    if (!out || !planar_is_valid(local) || mat_normal(m, MAT_NORMAL_FLOATS, world) != MAT_OK)
+        return false;
+    /* The inverse transpose preserves perpendicularity under unequal axis scales. */
+    vec3_t n = local->normal;
+    vec3_t normal = vec_make(m[0] * n.x + m[3] * n.y + m[6] * n.z,
+                             m[1] * n.x + m[4] * n.y + m[7] * n.z,
+                             m[2] * n.x + m[5] * n.y + m[8] * n.z);
+    planar_surface_t surface = *local;
+    surface.normal = vec_normalize(normal);
+    surface.point = mat_mul_point(world, local->point);
+    if (!planar_is_valid(&surface))
+        return false;
+    *out = surface;
+    return true;
+}
+
 mat4_t planar_reflection(const planar_surface_t *surface)
 {
     assert(planar_is_valid(surface));
@@ -67,7 +101,7 @@ static bool planar_within_budget(const planar_view_t *saved, const planar_view_t
     float fx = now->projection.m[0];
     float fy = now->projection.m[PLANAR_FOCAL_Y];
     mat4_t view = mat_identity();
-    if (!(fx > 0 && fy > 0) || mat_rigid_inverse(&view, saved->camera) != MAT_OK)
+    if (!(fx != 0 && fy > 0) || mat_rigid_inverse(&view, saved->camera) != MAT_OK)
         return false;
     /* The same reflection occurs on both sides of this relative transform, cancelling
      * exactly. A pixel at fixed eye position therefore needs no depth estimate. */

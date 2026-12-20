@@ -126,9 +126,9 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
 
-/* Capture only a visible receiver viewed from the reflective side of its plane. */
-static bool render_planar_visible(const draw_queue_t *queue, const planar_surface_t *surface,
-                                  vec3_t eye);
+/* Bind the transformed receiver only while visible from the reflective side. */
+static render_status_t render_select_plane(render_mesh_batch_t *batch, planar_surface_t *surface,
+                                           const draw_queue_t *queue, vec3_t eye);
 
 /* Draw a nonrecursive reflected view if its saved image cannot be reprojected. */
 static render_status_t render_capture(renderer_t *renderer, render_mesh_batch_t batch,
@@ -461,7 +461,6 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     render_day_view_t day = {.eye = render_eye(view)};
     mat4_t camera = mat_identity();
     if (pass->daylight != NULL || pass->batch_count || planar) {
-        /* Read the exact eye. Inverting view loses precision far from the origin. */
         if (scene_world(pass->scene, &camera, pass->camera->node.slot) != SCENE_OK)
             return RENDER_ERR_CAMERA;
         day = render_day_view(pass, camera, projection);
@@ -471,10 +470,11 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     RENDER_TRY(render_collect(renderer, &batch, view, projection));
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
-    if (planar && render_planar_visible(&renderer->queue, pass->planar, day.eye))
-        batch.surface = pass->planar;
+    planar_surface_t surface;
+    if (planar)
+        RENDER_TRY(render_select_plane(&batch, &surface, &renderer->queue, day.eye));
     int32_t destination = 0;
-    RENDER_TRY(render_target_begin(renderer, &destination, pass, batch.surface != NULL));
+    RENDER_TRY(render_target_begin(renderer, &destination, pass, planar));
     render_viewport(pass->width_px, pass->height_px);
     render_status_t status = render_capture(renderer, batch, view, camera);
     if (status != RENDER_OK) {
@@ -490,17 +490,23 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     return RENDER_OK;
 }
 
-static bool render_planar_visible(const draw_queue_t *queue, const planar_surface_t *surface,
-                                  vec3_t eye)
+static render_status_t render_select_plane(render_mesh_batch_t *batch, planar_surface_t *surface,
+                                           const draw_queue_t *queue, vec3_t eye)
 {
-    assert(queue && surface);
+    assert(batch && surface && queue);
+    const render_pass_t *pass = batch->pass;
+    mat4_t world = pass->scene->nodes[pass->planar->node.slot].world;
+    if (!planar_world(surface, pass->planar, world))
+        return RENDER_ERR_ARG;
     if (vec_dot(vec_sub(eye, surface->point), surface->normal) <= 0)
-        return false;
+        return RENDER_OK;
     for (size_t i = 0; i < queue->count; i++) {
-        if (queue->entries[i].node == surface->node.slot)
-            return queue->entries[i].visible;
+        if (queue->entries[i].node == surface->node.slot && queue->entries[i].visible) {
+            batch->surface = surface;
+            break;
+        }
     }
-    return false;
+    return RENDER_OK;
 }
 
 static render_status_t render_capture(renderer_t *renderer, render_mesh_batch_t batch,

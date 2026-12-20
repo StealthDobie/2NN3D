@@ -295,6 +295,7 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | --- | --- |
 | `player` | X, Z in metres, then rotation quaternion X Y Z W |
 | `rock`, `crate`, `push-crate` | X, Z, positive scale, dynamic flag (0 or 1), then quaternion |
+| `panel` | Optional mirror (at most one). X, Z, width, height and depth in metres, then RGB tint and reflection mix in [0, 1] |
 | `step` | X, Z, width and height in metres for a stationary square platform |
 | `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x`, `mouse-y` or a pad source |
 | `edge` | Action and physical key name, for example `edge jump space` |
