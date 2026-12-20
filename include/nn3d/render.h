@@ -12,6 +12,7 @@
 #include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
+#include "nn3d/planar.h"
 #include "nn3d/render_samples.h"
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
@@ -183,7 +184,18 @@ typedef struct {
      * to draw the mesh in bind pose. */
     const render_skin_t *skins;
     size_t skin_count;
+    /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
+    const planar_surface_t *planar;
 } render_pass_t;
+
+/* A single renderer-owned capture. Its draw history is independent of the main view. */
+typedef struct {
+    draw_queue_t queue;
+    render_target_t target;
+    planar_view_t captured;
+    mat4_t clip;
+    uint64_t captures;
+} render_planar_t;
 
 /* Private uniform locations for one program that samples the shadow atlas. */
 typedef struct {
@@ -216,6 +228,7 @@ typedef struct {
     int32_t sun;
     int32_t ambient;
     int32_t fog_color;
+    int32_t clip_plane;
 } render_lighting_t;
 
 /* The two mesh variants have separate uniform locations. */
@@ -235,6 +248,9 @@ typedef struct {
     int32_t reflection_probe;
     int32_t reflection_strength;
     int32_t reflection_intensity;
+    int32_t planar_map;
+    int32_t planar_clip;
+    int32_t planar_strength;
     int32_t occlusion_strength;
     int32_t cutoff;
     int32_t opacity;
@@ -305,6 +321,7 @@ typedef struct {
     render_msaa_t msaa;
     render_post_t fxaa;
     draw_queue_t queue;
+    render_planar_t planar;
     render_instances_t instances;
     render_target_t scene_target;
     render_target_t post_target;

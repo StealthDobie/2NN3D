@@ -281,6 +281,9 @@ static demo_status_t demo_load_sky(demo_t *demo);
 /* Spawns the world after assets are loaded. */
 static demo_status_t demo_build(demo_t *demo);
 
+/* Use the top face of the unit crate mesh as the local reflection plane. */
+static demo_status_t demo_add_panel(demo_t *demo);
+
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
 
@@ -883,7 +886,30 @@ static demo_status_t demo_build(demo_t *demo)
     DEMO_TRY(demo_add_mast(demo));
     DEMO_TRY(demo_add_windsock(demo));
     DEMO_TRY(demo_from_scene(scene_add(scene, &demo->camera_node, NN_NONE)));
+    demo->host.planar = demo->host.planar && demo->course.has_panel;
+    if (demo->host.planar)
+        DEMO_TRY(demo_add_panel(demo));
     return demo_reset(demo);
+}
+
+static demo_status_t demo_add_panel(demo_t *demo)
+{
+    scene_t *scene = demo->host.scene;
+    const course_panel_t layout = demo->course.panel;
+    size_t panel = NN_NONE;
+    demo_look_t look = {
+        .scale = layout.size_m, .mesh = demo->crate_mesh, .texture = demo->rock_tex
+    };
+    DEMO_TRY(demo_add_drawn(demo, &panel, NN_NONE, look));
+    scene_material_t finish = {.tint = layout.tint, .no_shadow = true};
+    DEMO_TRY(demo_from_scene(scene_set_material(scene, panel, finish)));
+    vec3_t centre = demo_rest(demo, layout.x_m, layout.z_m, layout.size_m.y * DEMO_HALF);
+    DEMO_TRY(demo_from_scene(scene_set_position(scene, panel, centre)));
+    demo->mirror = (planar_surface_t){
+        .point = vec_make(0, DEMO_HALF, 0),
+        .normal = vec_up(), .strength = layout.mix, .preset = demo->host.planar_preset
+    };
+    return demo_from_scene(scene_capture_ref(scene, &demo->mirror.node, panel));
 }
 
 static demo_status_t demo_add_terrain(demo_t *demo)

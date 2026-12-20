@@ -27,6 +27,7 @@ add_executable(nn3d_core_test
     test_menu.c
     test_shadow.c
     test_render_samples.c
+    test_planar.c
     test_color.c
     test_daylight.c
     test_light.c
@@ -43,9 +44,11 @@ add_executable(nn3d_core_test
     test_rig.c
     test_camera.c
     test_control.c
+    test_vehicle.c
     test_control_replay.c
     test_physics.c
     test_terrain.c
+    test_wheel.c
     test_particle.c
     test_mesh.c
     test_gltf.c

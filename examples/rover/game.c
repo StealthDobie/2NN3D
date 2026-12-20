@@ -33,6 +33,8 @@ static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_PLANAR_FLAG[] = "--planar";
+static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
@@ -80,6 +82,8 @@ typedef struct {
     bool quality_check;
     bool self_test;
     bool grayscale;
+    bool planar;
+    planar_preset_t planar_preset;
     bool multiplayer;
     bool preview;
     bool lean;
@@ -102,6 +106,9 @@ static game_args_t game_parse_args(int argc, char **argv);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
+
+/* Parse an optional named preset or choose the default for the bare flag. */
+static bool game_parse_planar(planar_preset_t *out, const char *arg);
 
 /* Read a non-null quality value, returning INVALID outside the supported modes. */
 static game_quality_t game_parse_quality(const char *value);
@@ -145,6 +152,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     bool interactive = !args.self_test && !args.run && !args.rewind;
     rover_options_t options = {
         .interactive = interactive,
+        .planar = args.planar,
+        .planar_preset = args.planar_preset,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
     rover_status_t opened = rover_init(&game->rover, options);
@@ -252,6 +261,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->motion = true;
     } else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0) {
         args->grayscale = true;
+    } else if (game_parse_planar(&args->planar_preset, arg)) {
+        args->planar = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
@@ -263,6 +274,17 @@ static void game_parse_flag(game_args_t *args, const char *arg)
     } else if (args->self_test && !args->frame_path && arg[0] != '-') {
         args->frame_path = arg;
     }
+}
+
+static bool game_parse_planar(planar_preset_t *out, const char *arg)
+{
+    assert(out && arg);
+    if (!strcmp(arg, GAME_PLANAR_FLAG)) {
+        *out = PLANAR_QUALITY;
+        return true;
+    }
+    const size_t prefix = sizeof(GAME_PLANAR_PREFIX) - 1;
+    return !strncmp(arg, GAME_PLANAR_PREFIX, prefix) && planar_preset_parse(out, arg + prefix);
 }
 
 static game_quality_t game_parse_quality(const char *value)
