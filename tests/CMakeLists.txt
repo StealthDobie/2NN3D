@@ -6,6 +6,15 @@ if(EMSCRIPTEN)
     add_link_options(-sSTACK_OVERFLOW_CHECK=2)
 endif()
 
+# The browser package selector needs no GPU, SDL or compiled WebAssembly.
+find_program(NN3D_NODE NAMES node nodejs NO_CMAKE_FIND_ROOT_PATH)
+if(NN3D_NODE)
+    add_test(NAME nn3d_web_build_test
+        COMMAND "${NN3D_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/web_build.mjs")
+else()
+    message(STATUS "Skipping nn3d_web_build_test because Node.js was not found")
+endif()
+
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c
@@ -36,11 +45,14 @@ add_executable(nn3d_core_test
     test_rig.c
     test_camera.c
     test_control.c
+    test_vehicle.c
     test_control_replay.c
     test_physics.c
     test_terrain.c
+    test_wheel.c
     test_particle.c
     test_mesh.c
+    test_world.c
     test_gltf.c
     test_asset_pack.c
 )
@@ -56,6 +68,22 @@ if(EMSCRIPTEN)
 endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
+
+add_executable(nn3d_preferences_test storage/test_preferences.c)
+target_link_libraries(nn3d_preferences_test PRIVATE nn3d_core)
+target_compile_options(nn3d_preferences_test PRIVATE ${NN3D_WARNINGS})
+add_test(NAME nn3d_preferences_test COMMAND nn3d_preferences_test)
+
+# Exercise the platform adapter separately from the core-only policy tests.
+add_library(nn3d_preferences_fixture STATIC storage/preferences_host.c
+    ../src/platform/preferences.c)
+target_include_directories(nn3d_preferences_fixture PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/storage")
+target_compile_options(nn3d_preferences_fixture PRIVATE ${NN3D_WARNINGS})
+target_link_libraries(nn3d_preferences_fixture PUBLIC nn3d_core)
+add_executable(nn3d_preferences_adapter_test storage/test_preferences_adapter.c)
+target_compile_options(nn3d_preferences_adapter_test PRIVATE ${NN3D_WARNINGS})
+target_link_libraries(nn3d_preferences_adapter_test PRIVATE nn3d_preferences_fixture)
+add_test(NAME nn3d_preferences_adapter_test COMMAND nn3d_preferences_adapter_test)
 
 # A second public core client plays the checked-in input through a small simulation.
 add_executable(nn3d_replay_test replay/driver.c)

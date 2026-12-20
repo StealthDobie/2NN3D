@@ -11,6 +11,9 @@
 
 enum { PHYSICS_SOLVE_ITERS = 4 };
 
+static const float PHYSICS_PI = 3.14159265f;
+static const float PHYSICS_HALF_PI = 1.57079633f;
+
 static const float PHYSICS_GRAVITY_MPS2 = -9.81f;
 static const float PHYSICS_SLOP_M = 0.01f;
 static const float PHYSICS_GAP_MIN = 0.0001f;
@@ -188,6 +191,12 @@ static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_
 /* Limits horizontal speed when the body asks for a cap. */
 static void physics_clamp_horizontal(physics_body_t *body);
 
+/* Keep a dynamic collider inside its configured rectangle, including after separation. */
+static void physics_confine(physics_body_t *body, vec3_t *position);
+
+/* Preserve inward motion. If the body exactly fills this axis, both directions stop. */
+static void physics_confine_axis(float *position, float *speed, float low, float high);
+
 /* Damps horizontal speed while coasting on the ground. */
 static void physics_damp_ground(physics_body_t *body, float dt_s);
 
@@ -340,6 +349,73 @@ physics_status_t physics_set_velocity(physics_world_t *world, size_t body, vec3_
 {
     PHYSICS_TRY(physics_validate_body(world, body));
     world->bodies[body].velocity_mps = velocity_mps;
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_rebound(physics_kinematic_t *motion, const physics_volume_t *volume)
+{
+    if (!motion || !volume)
+        return PHYSICS_ERR_ARG;
+    physics_bounds_t box = volume->horizontal;
+    vec3_t p = motion->position;
+    if (!isfinite(box.min_x) || !isfinite(box.max_x) || box.min_x > box.max_x ||
+        !isfinite(box.min_z) || !isfinite(box.max_z) || box.min_z > box.max_z ||
+        !isfinite(volume->min_y) || !isfinite(volume->max_y) || volume->min_y > volume->max_y ||
+        !isfinite(volume->restitution) || volume->restitution < 0 || volume->restitution > 1 ||
+        !isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) || !isfinite(motion->yaw_rad) ||
+        !isfinite(motion->pitch_rad) || fabsf(motion->pitch_rad) > PHYSICS_HALF_PI ||
+        !isfinite(motion->speed_mps) || !isfinite(motion->vertical_mps))
+        return PHYSICS_ERR_ARG;
+
+    if (p.x < box.min_x || p.x > box.max_x) {
+        motion->position.x = vec_clampf(p.x, box.min_x, box.max_x);
+        motion->yaw_rad = -motion->yaw_rad;
+    }
+    if (p.z < box.min_z || p.z > box.max_z) {
+        motion->position.z = vec_clampf(p.z, box.min_z, box.max_z);
+        motion->yaw_rad = PHYSICS_PI - motion->yaw_rad;
+    }
+    if (p.y < volume->min_y || p.y > volume->max_y) {
+        float inward = p.y < volume->min_y ? 1 : -1;
+        motion->position.y = vec_clampf(p.y, volume->min_y, volume->max_y);
+        float speed = inward * motion->speed_mps;
+        if ((speed < 0 && motion->pitch_rad > 0) || (speed > 0 && motion->pitch_rad < 0))
+            motion->pitch_rad = -motion->pitch_rad;
+        if (inward * motion->vertical_mps < 0)
+            motion->vertical_mps *= -volume->restitution;
+    }
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_set_bounds(physics_world_t *world, size_t body,
+                                    const physics_bounds_t *bounds)
+{
+    PHYSICS_TRY(physics_validate_body(world, body));
+    physics_body_t *target = &world->bodies[body];
+    if (!(target->inverse_mass > 0))
+        return PHYSICS_ERR_ARG;
+    if (bounds == NULL) {
+        target->centre_bounds = (physics_bounds_t){0};
+        target->bounded = false;
+        return PHYSICS_OK;
+    }
+    if (!isfinite(bounds->min_x) || !isfinite(bounds->max_x) ||
+        !isfinite(bounds->min_z) || !isfinite(bounds->max_z))
+        return PHYSICS_ERR_ARG;
+    bool box = target->shape == PHYSICS_SHAPE_AABB;
+    float x = box ? target->half_m.x : target->radius_m;
+    float z = box ? target->half_m.z : target->radius_m;
+    if ((!box && target->shape != PHYSICS_SHAPE_SPHERE) ||
+        !isfinite(x) || !isfinite(z) || x < 0 || z < 0)
+        return PHYSICS_ERR_ARG;
+    physics_bounds_t limits = {
+        .min_x = bounds->min_x + x, .max_x = bounds->max_x - x,
+        .min_z = bounds->min_z + z, .max_z = bounds->max_z - z
+    };
+    if (limits.min_x > limits.max_x || limits.min_z > limits.max_z)
+        return PHYSICS_ERR_ARG;
+    target->centre_bounds = limits;
+    target->bounded = true;
     return PHYSICS_OK;
 }
 
@@ -696,10 +772,12 @@ static void physics_integrate_one(physics_world_t *world, vec3_t *positions, siz
 {
     assert(world && positions && idx < world->count);
     physics_body_t *body = &world->bodies[idx];
+    physics_confine(body, &positions[idx]);
     physics_step_query_t query = {
         .world = world, .positions = positions, .before = positions[idx]
     };
     physics_integrate_body(body, &positions[idx], world->gravity_mps2, dt_s);
+    physics_confine(body, &positions[idx]);
     if (!body->trigger && body->inverse_mass > 0 && body->motion.follow_ground &&
         (body->motion.step_height_m > 0 || body->motion.snap_m > 0))
         physics_step_boxes(body, &positions[idx], query);
@@ -842,6 +920,7 @@ static void physics_walk_ground(physics_world_t *world, physics_participant_t ac
     body->on_ground = !steep;
     position->y += sink;
     body->velocity_mps = physics_ground_velocity(body, follow, steep);
+    physics_confine(body, position);
 }
 
 static vec3_t physics_ground_velocity(const physics_body_t *body, bool follow, bool steep)
@@ -984,8 +1063,10 @@ static void physics_resolve_terrain(physics_world_t *world, vec3_t *position, si
         return;
     }
     float into = vec_dot(body->velocity_mps, normal);
-    if (into < 0.0f)
+    if (into < 0.0f) {
         body->velocity_mps = vec_sub(body->velocity_mps, vec_scale(normal, into));
+        physics_confine(body, position);
+    }
     assert(physics_bottom(*position, body) + PHYSICS_SLOP_M >= ground - PHYSICS_SLOP_M);
 }
 
@@ -1009,6 +1090,31 @@ static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, s
             continue;
         physics_participant_t b = { .body = &world->bodies[next], .position = &positions[next] };
         physics_solve_pair(world, a, b, terrain);
+    }
+}
+
+static void physics_confine(physics_body_t *body, vec3_t *position)
+{
+    assert(body && body->occupied && position);
+    if (!body->bounded || body->inverse_mass == 0)
+        return;
+    physics_bounds_t limits = body->centre_bounds;
+    physics_confine_axis(&position->x, &body->velocity_mps.x, limits.min_x, limits.max_x);
+    physics_confine_axis(&position->z, &body->velocity_mps.z, limits.min_z, limits.max_z);
+}
+
+static void physics_confine_axis(float *position, float *speed, float low, float high)
+{
+    assert(position && speed && low <= high);
+    if (*position <= low) {
+        *position = low;
+        if (*speed < 0)
+            *speed = 0;
+    }
+    if (*position >= high) {
+        *position = high;
+        if (*speed > 0)
+            *speed = 0;
     }
 }
 
@@ -1066,6 +1172,8 @@ static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
     physics_apply_impulse(a.body, b.body, hit.normal, restitution);
     physics_apply_friction(a.body, b.body, hit.normal);
     physics_mark_ground(a.body, b.body, hit.normal);
+    physics_confine(a.body, a.position);
+    physics_confine(b.body, b.position);
     if (terrain != NULL && hit.penetration_m > PHYSICS_SLOP_M) {
         physics_recheck_terrain(world, a, first.position, terrain);
         physics_recheck_terrain(world, b, second.position, terrain);

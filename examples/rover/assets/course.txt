@@ -22,6 +22,8 @@ axis strafe pad-left-x
 axis look-x pad-right-x
 axis look-y pad-right-y
 axis jump keys pad-south none
+axis brake keys lshift none
+axis brake pad-left-trigger
 edge jump space
 edge jump pad-south
 edge rumble pad-west
@@ -31,6 +33,10 @@ edge stop-rumble 0
 edge sample enter
 edge toggle c
 edge reset r
+edge toggle pad-north
+edge reset pad-right-shoulder
+edge pause tab
+edge pause pad-start
 edge grass g
 edge queue y
 edge debug f1
