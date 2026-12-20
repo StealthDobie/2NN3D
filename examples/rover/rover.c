@@ -104,7 +104,6 @@ static const indirect_scene_t ROVER_STATIC_LIGHT = {
     .spheres = {{.center = {-2.5f, 3.3f, 15}, .radius_m = 1.2f,
                  .emission = {4, 0.9f, 0.08f}}}
 };
-enum { ROVER_PUSH_PROXY = 1 };
 static const indirect_scene_t ROVER_LIVE_LIGHT = {
     .count = 2,
     .spheres = {
@@ -358,6 +357,19 @@ rover_status_t rover_enable_grayscale(rover_t *rover)
     return ROVER_OK;
 }
 
+rover_status_t rover_attach_push_proxy(const rover_t *rover, indirect_t *light)
+{
+    if (!rover || !light || light->scene.count <= ROVER_PUSH_PROXY)
+        return ROVER_ERR_ARG;
+    size_t push = rover->demo.course.push_prop;
+    nn_ref_t *node = &light->scene.spheres[ROVER_PUSH_PROXY].node;
+    *node = NN_REF_NONE;
+    if (push < rover->demo.course.prop_count &&
+        scene_capture_ref(&rover->scene, node, rover->demo.props[push].node) != SCENE_OK)
+        return ROVER_ERR_BOOT;
+    return ROVER_OK;
+}
+
 rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options)
 {
     if (!rover || !rover->renderer_ready)
@@ -371,11 +383,7 @@ rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options)
     }
     if (options.live || options.reflection) {
         light.scene = ROVER_LIVE_LIGHT;
-        size_t push = rover->demo.course.push_prop;
-        nn_ref_t *node = &light.scene.spheres[ROVER_PUSH_PROXY].node;
-        if (push < rover->demo.course.prop_count &&
-            scene_capture_ref(&rover->scene, node, rover->demo.props[push].node) != SCENE_OK)
-            return ROVER_ERR_BOOT;
+        ROVER_TRY(rover_attach_push_proxy(rover, &light));
         light.live = options.live ? 1 : 0;
         light.reflection = options.reflection ? 1 : 0;
     }

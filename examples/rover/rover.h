@@ -136,6 +136,11 @@ typedef struct {
     bool reflection;
 } rover_indirect_t;
 
+enum { ROVER_PUSH_PROXY = 1 };
+
+/* Bind the live proxy to the current course on startup or after a scene rebuild. */
+rover_status_t rover_attach_push_proxy(const rover_t *rover, indirect_t *light);
+
 /* Configure the starting lane once after boot. Reflection starts with a metallic finish. */
 rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options);
 

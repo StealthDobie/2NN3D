@@ -145,6 +145,9 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     /* Exercise the uploaded mesh and texture handles in a second scene. */
     if (demo_rebuild(&rover->demo) != DEMO_OK)
         return SELFTEST_ERR_RUN;
+    if ((rover->indirect.live > 0 || rover->indirect.reflection > 0) &&
+        rover_attach_push_proxy(rover, &rover->indirect) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_forward(rover));
     SELFTEST_TRY(selftest_strafe(rover));
     SELFTEST_TRY(selftest_jump_binding(rover));
@@ -307,6 +310,15 @@ static selftest_status_t selftest_push(rover_t *rover)
         return SELFTEST_ERR_MOTION;
     }
     demo_slot_t crate = rover->demo.props[index];
+    if (rover->indirect.live > 0 || rover->indirect.reflection > 0) {
+        const indirect_scene_t *scene = &rover->indirect.scene;
+        const indirect_sphere_t *proxy = &scene->spheres[ROVER_PUSH_PROXY];
+        size_t node = NN_NONE;
+        if (scene->count <= ROVER_PUSH_PROXY || !proxy->attached ||
+            scene_resolve_ref(&rover->scene, &node, proxy->node) != SCENE_OK ||
+            node != crate.node)
+            return SELFTEST_ERR_RUN;
+    }
 
     SELFTEST_TRY(selftest_reset(rover));
     SELFTEST_TRY(selftest_hold(rover, DEMO_ACTION_FORWARD, (size_t)SELFTEST_PUSH_STEPS));
