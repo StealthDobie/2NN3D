@@ -198,6 +198,9 @@ static void world_check_file(world_t *world, const char *dir)
     test_check(remove(path) == 0 && world_read_file(world, &error, path) == WORLD_ERR_IO &&
                error.message && !error.line && error.object == NN_NONE && world->count == 2,
                "missing manifest reports a file error and keeps the previous world");
+    test_check(world_read_file(world, &error, dir) == WORLD_ERR_IO && world->count == 2,
+               "reading a directory fails without replacing the world");
+    test_check(world_read_file(world, &error, "") == WORLD_ERR_ARG, "reject empty path");
 }
 
 static void world_check_format(void)
@@ -215,6 +218,8 @@ static void world_check_format(void)
     error.object = NN_NONE;
     test_check(world_format_error(text, sizeof(text), "map.json", &error) &&
                strcmp(text, "map.json: missing model") == 0, "format file-level error");
+    test_check(!world_format_error(text, sizeof(text), "map.json", &(world_error_t){0}),
+               "reject a diagnostic without a message");
 }
 
 static void world_check_invalid(world_t *world)
