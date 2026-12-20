@@ -10,6 +10,21 @@ static const vec3_t WHEEL_HUBS[] = {
     { -1, 0, -1 }, { 1, 0, -1 }, { -1, 0, 1 }, { 1, 0, 1 }
 };
 
+typedef enum {
+    DUPLICATE_NODE, PITCHED_ROOT, DETACHED_BODY, SCALED_ROOT, SCALED_BODY,
+    RIGHT_ANGLE, NAN_STEER, ZERO_BASE, NEGATIVE_TRAVEL, NO_TERRAIN
+} wheel_fault_t;
+
+/* Check simultaneous tilt and free suspension travel. */
+static void wheel_uneven(scene_t *scene, wheel_rig_t rig, terrain_t *terrain);
+
+/* Each rejected step must leave the chassis and wheel pivots untouched. */
+static void wheel_guards(scene_t *scene, terrain_t *terrain);
+
+/* Introduce one invalid transform, reference or motion sample. */
+static bool wheel_fault(scene_t *scene, wheel_rig_t *rig, wheel_motion_t *motion,
+                        wheel_fault_t fault);
+
 /* Construct an upright movement root and separate visual pivots. */
 static bool wheel_setup(scene_t *scene, wheel_rig_t *rig);
 
@@ -52,9 +67,11 @@ void test_wheel_run(void)
     wheel_saddle(&scene, &rig, &terrain);
     wheel_slope(&scene, &rig, &terrain);
     wheel_tandem(&scene, &rig, &terrain);
+    wheel_uneven(&scene, rig, &terrain);
     wheel_bump(&scene, &rig, &terrain);
     wheel_rewind(&scene, &rig, &terrain);
     wheel_reject(&scene, &rig, &terrain);
+    wheel_guards(&scene, &terrain);
     terrain_deinit(&terrain);
 }
 
@@ -252,4 +269,97 @@ static void wheel_reject(scene_t *scene, wheel_rig_t *rig, terrain_t *terrain)
     rig->count = WHEEL_MAX_COUNT + 1;
     test_check(wheel_rig_step(scene, terrain, rig, motion) == WHEEL_ERR_ARG,
                "wheel count over capacity");
+}
+
+static void wheel_uneven(scene_t *scene, wheel_rig_t rig, terrain_t *terrain)
+{
+    rig.pitch_limit_rad = 1.5f;
+    rig.roll_limit_rad = 1.5f;
+    for (size_t i = 0; i < rig.count; ++i)
+        rig.wheels[i].travel_m = 2;
+    for (size_t i = 0; i < WHEEL_GRID * WHEEL_GRID; ++i)
+        terrain->height_m[i] = 0.75f * ((float)(i % WHEEL_GRID) - (float)(i / WHEEL_GRID));
+    const scene_node_t *body = &scene->nodes[rig.body.slot];
+    vec3_t angles = vec_make(atanf(0.75f), 0, atanf(0.75f * 0.8f));
+    test_check(wheel_rig_step(scene, terrain, &rig, (wheel_motion_t){0}) == WHEEL_OK &&
+               test_near_vec(quat_euler(body->rotation), angles), "wheel roll accounts for pitch");
+    for (size_t i = 0; i < WHEEL_GRID * WHEEL_GRID; ++i)
+        terrain->height_m[i] = 0;
+    terrain->height_m[WHEEL_RAISED] = 2;
+    test_check(wheel_rig_step(scene, terrain, &rig, (wheel_motion_t){0}) == WHEEL_OK,
+               "wheel fit over one raised corner");
+    scene_update(scene);
+    for (size_t i = 1; i < rig.count; ++i) {
+        const wheel_cfg_t *wheel = &rig.wheels[i];
+        vec3_t hub = mat_translation(scene->nodes[wheel->node.slot].world);
+        test_check(test_near(hub.y, wheel->radius_m), "flat-side wheel touches ground");
+    }
+}
+
+static bool wheel_fault(scene_t *scene, wheel_rig_t *rig, wheel_motion_t *motion,
+                        wheel_fault_t fault)
+{
+    vec3_t scale = vec_make(2, 2, 2);
+    size_t root = rig->anchor.slot;
+    size_t body = rig->body.slot;
+    switch (fault) {
+    case DUPLICATE_NODE:
+        rig->wheels[3].node = rig->wheels[0].node;
+        break;
+    case PITCHED_ROOT:
+        return scene_set_euler(scene, root, vec_make(0.1f, 0, 0)) == SCENE_OK;
+    case DETACHED_BODY:
+        return scene_set_parent(scene, body, NN_NONE) == SCENE_OK;
+    case SCALED_ROOT:
+        return scene_set_scale(scene, root, scale) == SCENE_OK;
+    case SCALED_BODY:
+        return scene_set_scale(scene, body, scale) == SCENE_OK;
+    case RIGHT_ANGLE:
+        motion->steer_rad = MAT_PI * 0.5f;
+        break;
+    case NAN_STEER:
+        motion->steer_rad = NAN;
+        break;
+    case ZERO_BASE:
+        rig->wheelbase_m = 0;
+        break;
+    case NEGATIVE_TRAVEL:
+        rig->wheels[3].travel_m = -0.1f;
+        break;
+    case NO_TERRAIN:
+        break;
+    }
+    return true;
+}
+
+static void wheel_guards(scene_t *scene, terrain_t *terrain)
+{
+    const struct {
+        wheel_fault_t fault;
+        wheel_status_t expected;
+    } cases[] = {
+        {DUPLICATE_NODE, WHEEL_ERR_SCENE}, {PITCHED_ROOT, WHEEL_ERR_SCENE},
+        {DETACHED_BODY, WHEEL_ERR_SCENE}, {SCALED_ROOT, WHEEL_ERR_SCENE},
+        {SCALED_BODY, WHEEL_ERR_SCENE}, {RIGHT_ANGLE, WHEEL_ERR_ARG},
+        {NAN_STEER, WHEEL_ERR_ARG}, {ZERO_BASE, WHEEL_ERR_ARG},
+        {NEGATIVE_TRAVEL, WHEEL_ERR_ARG}, {NO_TERRAIN, WHEEL_ERR_TERRAIN}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        wheel_rig_t rig = {0};
+        wheel_motion_t motion = { .distance_m = 0.5f };
+        if (!test_check(scene_init(scene) == SCENE_OK && wheel_setup(scene, &rig) &&
+                        wheel_fault(scene, &rig, &motion, cases[i].fault), "wheel fault setup"))
+            return;
+        const terrain_t empty = {0};
+        const terrain_t *ground = cases[i].fault == NO_TERRAIN ? &empty : terrain;
+        test_check(wheel_rig_step(scene, ground, &rig, motion) == cases[i].expected,
+                   "reject bad wheel scene, motion or terrain");
+        for (size_t j = 0; j <= rig.count; ++j) {
+            size_t slot = j == 0 ? rig.body.slot : rig.wheels[j - 1].node.slot;
+            const scene_node_t *node = &scene->nodes[slot];
+            test_check(test_near_vec(node->position, vec_zero()) &&
+                       test_near_vec(quat_euler(node->rotation), vec_zero()),
+                       "rejected wheel step leaves pivots untouched");
+        }
+    }
 }
