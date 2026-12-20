@@ -103,6 +103,11 @@ static void test_control_recorded_look(control_rig_t *rig)
     test_check(replay_apply_look(&stale, look) == REPLAY_ERR_SCENE, "reject stale look");
     test_check(replay_apply_look(&rig->control, (replay_look_t){.yaw_rad = NAN}) ==
                REPLAY_ERR_ARG, "reject nonfinite look");
+    test_check(replay_apply_look(&rig->control, (replay_look_t){.pitch_rad = NAN}) ==
+               REPLAY_ERR_ARG, "reject nonfinite pitch");
+    control_t sceneless = rig->control;
+    sceneless.cfg.scene = NULL;
+    test_check(replay_apply_look(&sceneless, look) == REPLAY_ERR_ARG, "reject missing scene");
     test_check(scene_euler(&rig->scene, &actual, rig->node) == SCENE_OK &&
                test_near_vec(actual, (vec3_t){0}), "invalid look preserves rotation");
     test_check(replay_apply_look(&rig->control, look) == REPLAY_OK &&
@@ -127,6 +132,7 @@ static void test_control_recorded_hash(void)
     control.jump_latched = false;
     control.rising = true;
     test_check(replay_hash_control(0, &control) != base, "hash rising state");
+    test_check(replay_hash_control(1, NULL) == 1, "preserve hash without a controller");
 }
 
 static bool test_control_fixed(control_rig_t *rig, size_t *slot, vec3_t position)
