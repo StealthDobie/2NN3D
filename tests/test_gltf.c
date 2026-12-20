@@ -418,6 +418,12 @@ static void test_gltf_name_limits(const gltf_instance_t *instance)
                "match an escaped surrogate pair as one UTF-8 scalar inside a name");
     test_check(gltf_instance_find(instance, &ref, "Pin") == GLTF_ERR_MISSING &&
                nn_ref_is_none(ref), "wrong case clears the previous result");
+    test_check(gltf_instance_find(instance, &ref, "") == GLTF_ERR_ARG,
+               "reject an empty query even with unnamed nodes");
+    test_check(gltf_instance_find(instance, &ref, "lone-\xed\xa0\xbd") == GLTF_ERR_MISSING,
+               "omit an unpaired surrogate");
+    test_check(gltf_instance_find(instance, &ref, "wide-\xef\xbc\x81\xc3\xa9") == GLTF_OK,
+               "decode adjacent non-surrogate escapes independently");
     test_check(gltf_instance_find(instance, &ref, "unplaced") == GLTF_ERR_MISSING,
                "nodes outside the chosen scene have no placement");
     test_check(gltf_instance_find(instance, &ref, "port") == GLTF_ERR_MISSING,

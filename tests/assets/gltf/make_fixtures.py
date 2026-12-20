@@ -111,13 +111,15 @@ def named_nodes():
             {"name": "pin", "translation": [1, 0, 0]},
             {"name": "pin", "translation": [2, 0, 0]},
             {"name": "hinge", "children": [1, 0]},
-            {"name": "frame", "children": [2, 4, 5, 6, 7, 9]},
+            {"name": "frame", "children": [2, 4, 5, 6, 7, 9, 10, 11]},
             {"name": "piv\u00f4t"},
             {"name": "a" * 63},
             {"name": "b" * 64},
             {"name": "port\u0000suffix"},
             {"name": "unplaced"},
             {"name": "pin-\U0001f4cd-top"},
+            {"name": "lone-\ud83d"},
+            {"name": "wide-\uff01\u00e9"},
         ],
     }
     (HERE / "named.gltf").write_text(json.dumps(doc, indent=2) + "\n")
