@@ -50,7 +50,7 @@ struct course_record {
 
 static const course_name_t COURSE_AXES[] = {
     {"forward", DEMO_ACTION_FORWARD}, {"strafe", DEMO_ACTION_STRAFE},
-    {"jump", DEMO_ACTION_JUMP},
+    {"jump", DEMO_ACTION_JUMP}, {"brake", DEMO_ACTION_BRAKE},
     {"rise", DEMO_ACTION_RISE}, {"look-x", DEMO_ACTION_LOOK_X}, {"look-y", DEMO_ACTION_LOOK_Y}
 };
 static const course_name_t COURSE_EDGES[] = {
@@ -59,7 +59,7 @@ static const course_name_t COURSE_EDGES[] = {
     {"grass", DEMO_ACTION_GRASS}, {"daylight", DEMO_ACTION_DAYLIGHT},
     {"shadows", DEMO_ACTION_SHADOWS}, {"impacts", DEMO_ACTION_IMPACTS},
     {"rumble", DEMO_ACTION_RUMBLE}, {"stop-rumble", DEMO_ACTION_STOP_RUMBLE},
-    {"sample", DEMO_ACTION_SAMPLE},
+    {"sample", DEMO_ACTION_SAMPLE}, {"pause", DEMO_ACTION_PAUSE},
     {"cascades", DEMO_ACTION_CASCADES}, {"output", DEMO_ACTION_OUTPUT},
     {"bloom", DEMO_ACTION_BLOOM}, {"filter", DEMO_ACTION_FILTER},
     {"material", DEMO_ACTION_MATERIAL}, {"lights", DEMO_ACTION_LIGHTS},
@@ -471,9 +471,12 @@ static course_status_t course_add_axis(course_t *out, const course_words_t *word
     } else if (words->count != COURSE_SINGLE_AXIS_FIELDS) {
         return COURSE_ERR_FIELDS;
     }
-    /* Jump duration is a one-sided held signal paired with the jump edge. */
-    if (bind.action == DEMO_ACTION_JUMP &&
-        (bind.source != INPUT_SOURCE_KEYS || bind.negative != INPUT_KEY_NONE))
+    /* A signed axis or a mouse delta can leave the vehicle brake's [0, 1] range. */
+    bool button = bind.source == INPUT_SOURCE_KEYS && bind.negative == INPUT_KEY_NONE;
+    bool trigger = bind.source == INPUT_SOURCE_PAD_LEFT_TRIGGER ||
+                   bind.source == INPUT_SOURCE_PAD_RIGHT_TRIGGER;
+    if ((bind.action == DEMO_ACTION_JUMP && !button) ||
+        (bind.action == DEMO_ACTION_BRAKE && !button && !trigger))
         return COURSE_ERR_FIELDS;
     out->axes[out->axis_count++] = bind;
     return COURSE_OK;

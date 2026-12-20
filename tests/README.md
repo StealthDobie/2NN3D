@@ -227,7 +227,18 @@ and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies t
 block from `tests/assets/gltf/` into the build directory alongside the generated inputs.
 The self-contained JSON triangle lives in `tests/fuzz/corpus/gltf/`.
 
+## JSON world validation
+
+The core tests check the manifest version, paths, transforms and size limits, then
+verify that failed placements preserve a populated scene. To fuzz the parser with
+the checked-in world corpus, run
+`cmake --build build-fuzz --target smoke_nn3d_fuzz_world` from the Clang build above.
+
 ## Fixed-step replay
+
+`nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
+records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
+before opening a window. The GPU test `rover_compare_test` records the actual pair.
 
 `ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)
 on a flat heightfield. A controller moves, pushes a dynamic box and jumps. The test verifies raw
@@ -347,3 +358,31 @@ python3 -m http.server 8000 --directory build-web/tests/gpu
 ```
 
 Open [the harness](http://localhost:8000/nn3d_gpu_test.html) in Chrome. The page and the developer console report each check and the final verdict. The golden comparison is advisory on WebGL unless you open the page with `?strict=1`. Record the browser result in a PR that changes rendering.
+
+## Headless preferences
+
+Run `ctest --test-dir build -R preferences --output-on-failure` without a window.
+`nn3d_preferences_test` links only the core library and checks document round trips,
+unknown fields, version and concurrent changes, and the 4096-byte limit.
+It also checks read-before-write order, persistence and disabled saves using callbacks.
+`nn3d_preferences_adapter_test` exercises path resolution, host failures, conflicts
+and the 4096/4097-byte boundary using a memory host. Neither test needs examples.
+With examples enabled, `rover_preferences_test` drives the shipped pause menu
+and checks keyboard remaps, invalid bindings and restoration after reload.
+
+## Browser preferences
+
+Build and [serve Rover](../examples/rover/README.md#browser) with examples enabled.
+Use a Python environment with Playwright and its Chromium browser installed, or
+set `CHROMIUM` to a compatible executable. Run
+
+```sh
+python3 tests/storage/browser.py http://127.0.0.1:8765/rover.html
+```
+
+The check uses a fresh browser profile. It restores camera and keyboard remaps
+across reloads and new pages, including swaps and older camera-only settings.
+It checks that restoration fires no bound action, exercises failed writes, failed
+readback and denied storage, and verifies that malformed, reserved, duplicate,
+newer and oversized preferences survive a camera change, including when a second
+tab writes an incompatible value during play.

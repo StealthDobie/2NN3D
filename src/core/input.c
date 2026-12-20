@@ -62,6 +62,27 @@ static void input_add_bind(const input_t *in, input_sample_t *sample,
 /* +1, -1, or 0 from the two keys of a key bind. */
 static float input_key_pair(const input_t *in, input_key_t positive, input_key_t negative);
 
+input_key_t input_decode_letter(const char *text)
+{
+    if (!text || text[0] < 'A' || text[0] > 'Z' || text[1])
+        return INPUT_KEY_NONE;
+    return (input_key_t)(INPUT_KEY_A + text[0] - 'A');
+}
+
+bool input_encode_letter(char text[INPUT_LETTER_BYTES], input_key_t key)
+{
+    if (!text || key < INPUT_KEY_A || key > INPUT_KEY_Z)
+        return false;
+    text[0] = (char)('A' + key - INPUT_KEY_A);
+    text[1] = 0;
+    return true;
+}
+
+bool input_is_letter(const char *text)
+{
+    return input_decode_letter(text) != INPUT_KEY_NONE;
+}
+
 input_status_t input_init(input_t *in, input_map_t map)
 {
     INPUT_TRY(input_validate_args(in, map));

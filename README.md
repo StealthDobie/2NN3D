@@ -31,6 +31,7 @@ result to nearby players.
 ## Requirements
 
 - CMake 3.16 or newer and a C11 compiler
+- Python 3.7 or newer for native tests, including the headless run comparison checks
 - SDL3 for native clients (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
 
 The source tree includes [stb_image and cgltf](third_party/README.md).
@@ -66,7 +67,7 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), packet handling, replication and prediction. |
+| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), [JSON worlds](docs/world-loader.md), packet handling, replication and prediction. |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
@@ -116,6 +117,18 @@ void game_destroy(game_t *game);            /* release everything */
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
+For a wheeled body, call [`control_vehicle_bind`](include/nn3d/control.h) after attaching
+a dynamic root with `CONTROL_DRIVE_PHYSICS`. Pass action IDs and vehicle limits in
+`control_vehicle_cfg_t`. Positive throttle drives forward, negative throttle reverses and
+positive steer turns left going forward. Call `control_latch` each frame and `control_drive`
+before each `physics_step`. Steering controls yaw, so use a separate node for mouse look.
+Set `steer_positive_right` for a right-positive input map. `control.vehicle` contains the
+steering angle and commanded distance. For wheel roll accumulate `control_vehicle_moved`
+using the positions before and after physics and the final yaw, excluding resets.
+For replay, record the command about to run (`control.vehicle.command`) as scripted axes,
+including the parking brake as 0 or 1. Pass each playback tick through the same latch.
+The local controller checkpoint includes steering, travel and pending input.
+
 Games can configure adaptive rendering budgets with [`quality_cfg_t`](include/nn3d/quality.h).
 Each game chooses the effects to limit at each tier.
 
@@ -124,6 +137,18 @@ target, smooth its vertical motion or widen the field of view at speed. Call
 `camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
 shake and lens changes while keeping the springs. A zeroed motion configuration
 keeps the original rigid boom.
+
+For a horizontal orbit, set `camera_cfg_t.chase.yaw_per_px` and pass horizontal
+look pixels to `camera_add_yaw` before `camera_step_chase`. Positive input turns
+the view right without turning the target. Set `recentre_rad_s` for a gradual
+return behind a moving target at or above `recentre_min_mps`. A zero rate holds
+the chosen angle.
+
+For flight, call `camera_step_flight` on a free root camera before `scene_update`.
+Pass the target's world position, Euler angles, speed and a toggle press edge.
+Both arm presets follow pitch and yaw while keeping the horizon level. Set
+`speed_s` to extend the arm at speed, `lead_m` to aim ahead and `floor_m` to
+keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
@@ -161,6 +186,11 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 4. Once the instances are gone, call `gltf_gpu_destroy` with the context current, then
    `gltf_asset_destroy`.
 
+To control a named part, supply a separate `gltf_instance_t` through `placement.instance`
+for each placement. After `gltf_scene_add`, call `gltf_instance_find(&instance, &ref, "hinge")`.
+Keep the asset and scene alive for lookups. The first matching transform in breadth-first
+order wins. Check for `GLTF_OK` and use `scene_resolve_ref` before editing the node.
+
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
 generates missing ones from UVs, accounting for the top-first image origin. Read
@@ -170,6 +200,9 @@ Base colour and emission use sRGB. Normal maps and packed roughness (green) and 
 (blue) use linear data. Each image uploads once per encoding, even when several materials
 share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
 accessors, compressed geometry and KTX2 are unsupported.
+
+For static level geometry, [load a JSON world](docs/world-loader.md) to place glTF models
+through your game's asset resolver.
 
 ### Animating a skin
 
@@ -282,6 +315,8 @@ IDs. The recording and playback games must agree on the action order and initial
   use `replay_hash_nodes` with references to the nodes whose local transforms affect gameplay.
   Include their gameplay ancestors. All live bodies still contribute pose, velocity, and ground
   flags. Passing `NULL, 0` hashes just those body fields.
+
+For measured native runs, [compare two replays](docs/run-comparison.md) using a JSON spec.
 
 The [headless replay test](tests/README.md#fixed-step-replay) shows a complete playback loop.
 
@@ -415,6 +450,9 @@ ctest --test-dir build-web --output-on-failure
 ```
 
 The build uses Emscripten's SDL3 port and targets WebGL 2. CTest runs the core tests under Node.
+
+Games with separate asset packages can [select a Lite browser build](src/platform/web_build.md)
+before downloading the runtime and textures.
 
 ## Contributing
 

@@ -28,6 +28,9 @@ static void test_indirect_invalid(void);
 /* Check generation-safe attachments with a rotating parent. */
 static void test_indirect_attachment(void);
 
+/* Reject bad attachments atomically and ignore dormant references. */
+static void test_indirect_attachment_errors(void);
+
 /* Exercise the exit root and the documented X-major probe order. */
 static void test_indirect_probes(void);
 
@@ -41,6 +44,7 @@ void test_indirect_run(void)
     test_indirect_proxy_key();
     test_indirect_invalid();
     test_indirect_attachment();
+    test_indirect_attachment_errors();
     test_indirect_probes();
     test_indirect_limits();
 }
@@ -195,6 +199,37 @@ static void test_indirect_attachment(void)
                indirect_resolve(&light, &scene, &world) == INDIRECT_OK &&
                world.scene.count == 1 && world.scene.spheres[0].center.z == 1,
                "skip stale attachments while keeping later world spheres");
+}
+
+static void test_indirect_attachment_errors(void)
+{
+    scene_t scene;
+    size_t node = NN_NONE;
+    indirect_t light = {.live = 1, .scene = RED};
+    indirect_sphere_t *sphere = &light.scene.spheres[0];
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &node, vec_make(2e6f, 0, 0)) &&
+                    scene_capture_ref(&scene, &sphere->node, node) == SCENE_OK,
+                    "capture a distant proxy node"))
+        return;
+    scene_update(&scene);
+    const float sentinel = 0.75f;
+    indirect_t world = {.reflection = sentinel};
+    light.live = 1.5f;
+    test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_ERR_ARG &&
+               world.reflection == sentinel, "reject invalid gain before writing");
+    light.live = 1;
+    sphere->attached = true;
+    test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_ERR_ARG &&
+               world.reflection == sentinel, "reject distant world centre before writing");
+    indirect_field_t field = {.spacing_m = sentinel};
+    test_check(indirect_bake(&field, &light.scene, GRID) == INDIRECT_ERR_ARG &&
+               field.spacing_m == sentinel, "reject unresolved bake without changing field");
+    sphere->attached = false;
+    test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_OK &&
+               world.scene.count == 1 &&
+               test_near_vec(world.scene.spheres[0].center, sphere->center),
+               "a dormant reference leaves the world centre unchanged");
 }
 
 static void test_indirect_probes(void)
