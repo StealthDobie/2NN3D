@@ -70,6 +70,7 @@ void test_wheel_run(void);
 void test_particle_run(void);
 
 void test_mesh_run(const char *dir);
+void test_world_run(const char *dir);
 void test_gltf_run(const char *dir);
 void test_asset_pack_run(const char *dir);
 

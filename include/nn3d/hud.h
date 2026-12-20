@@ -137,8 +137,9 @@ float hud_bearing(vec3_t eye, vec3_t forward, vec3_t target);
 /* Static label of a named key or pad button. Codes outside the input array return NULL. */
 const char *hud_key_name(input_key_t key);
 
-/* Borrow the live map. Return a static edge label first, then a positive or negative
- * key. Missing bindings, invalid actions or a NULL map give NULL. */
+/* Borrow the live map. Return the first named edge in map order, even if a pad button
+ * precedes a keyboard key. Fall back to a positive or negative axis key. Labels are static.
+ * Missing bindings, invalid actions or a NULL map give NULL. */
 const char *hud_binding_label(const input_map_t *map, size_t action);
 
 /* Maps logical coordinates to clip space. Requires positive dimensions and display scale. */

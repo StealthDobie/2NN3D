@@ -14,6 +14,7 @@
 #include "nn3d/id.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
+#include "nn3d/world.h"
 
 enum { DEMO_PULSE_MS = 250, DEMO_STRIPE_COLORS = 2 };
 enum { DEMO_PANEL_PX = 16, DEMO_PLANK_PX = 4, DEMO_ALPHA = 3, DEMO_RGBA = DEMO_ALPHA + 1 };
@@ -43,8 +44,7 @@ static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_PENNANT_X_M = 2.4f;
 static const float DEMO_PENNANT_Z_M = 13.5f;
-static const float DEMO_MARKER_X_M = -3.9f;
-static const float DEMO_MARKER_Z_M = 14.3f;
+static const char DEMO_MARKER_MODEL[] = "meshes/marker.glb";
 static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
     [DEMO_FILTER_OFF] = {0},
     [DEMO_FILTER_MSAA] = {
@@ -287,8 +287,10 @@ static demo_status_t demo_add_panel(demo_t *demo);
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
 
-/* Anchors the marker just beyond the practice step. */
+/* Appends the static trail marker from the game-authored world manifest. */
 static demo_status_t demo_add_marker(demo_t *demo);
+/* Borrows the marker assets for world placement. */
+static world_model_t demo_resolve_marker(void *user, const char *relative_path);
 
 /* Spawns one crate-mesh body from the prop table. */
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop);
@@ -800,7 +802,7 @@ static demo_status_t demo_load_marker(demo_t *demo)
 {
     assert(demo && !demo->marker && !demo->marker_gpu);
     char path[PATH_BYTES] = {0};
-    DEMO_TRY(demo_path(demo, path, "meshes/marker.glb"));
+    DEMO_TRY(demo_path(demo, path, DEMO_MARKER_MODEL));
     gltf_status_t status = gltf_asset_create(&demo->marker, path);
     if (status == GLTF_OK)
         status = gltf_gpu_create(&demo->marker_gpu, demo->marker);
@@ -926,17 +928,40 @@ static demo_status_t demo_add_terrain(demo_t *demo)
 static demo_status_t demo_add_marker(demo_t *demo)
 {
     assert(demo && demo->marker_gpu);
-    scene_t *scene = demo->host.scene;
-    size_t anchor = NN_NONE;
-    DEMO_TRY(demo_from_scene(scene_add(scene, &anchor, NN_NONE)));
-    vec3_t base = demo_rest(demo, DEMO_MARKER_X_M, DEMO_MARKER_Z_M, 0);
-    DEMO_TRY(demo_from_scene(scene_set_position(scene, anchor, base)));
-    gltf_placement_t place = { .parent = anchor, .gpu = demo->marker_gpu };
-    size_t needed = 0;
-    gltf_status_t status = gltf_scene_add(scene, &needed, demo->marker, place);
-    if (status == GLTF_ERR_CAPACITY)
-        return DEMO_ERR_LIMIT;
-    return status == GLTF_OK ? DEMO_OK : DEMO_ERR_SCENE;
+    char path[PATH_BYTES] = {0};
+    demo_status_t status = demo_path(demo, path, "marker-world.json");
+    if (status != DEMO_OK)
+        return status;
+    world_t *world = malloc(sizeof(*world));
+    if (world == NULL)
+        return DEMO_ERR_IO;
+    world_error_t error = {0};
+    world_status_t result = world_read_file(world, &error, path);
+    status = DEMO_ERR_IO;
+    if (result == WORLD_OK) {
+        world_assets_t assets = {.resolve = demo_resolve_marker, .user = demo};
+        result = world_place(demo->host.scene, &error, world, assets);
+        status = result == WORLD_ERR_CAPACITY ? DEMO_ERR_LIMIT : DEMO_ERR_SCENE;
+    }
+    free(world);
+    if (result == WORLD_OK)
+        return DEMO_OK;
+    enum { DEMO_DIAGNOSTIC_BYTES = PATH_BYTES + 256 };
+    char diagnostic[DEMO_DIAGNOSTIC_BYTES];
+    if (world_format_error(diagnostic, sizeof(diagnostic), path, &error))
+        fprintf(stderr, "%s\n", diagnostic);
+    else
+        fprintf(stderr, "%s\n", error.message);
+    return status;
+}
+
+static world_model_t demo_resolve_marker(void *user, const char *relative_path)
+{
+    const demo_t *demo = user;
+    assert(demo && relative_path);
+    if (strcmp(relative_path, DEMO_MARKER_MODEL) != 0)
+        return (world_model_t){0};
+    return (world_model_t){.asset = demo->marker, .gpu = demo->marker_gpu};
 }
 
 static demo_status_t demo_add_prop(demo_t *demo, demo_slot_t *slot, course_prop_t prop)

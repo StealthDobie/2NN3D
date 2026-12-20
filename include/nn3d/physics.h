@@ -77,6 +77,32 @@ typedef struct {
     bool follow_ground;
 } physics_motion_t;
 
+/* Closed rectangle in world metres. The vertical axis stays free. */
+typedef struct {
+    float min_x;
+    float max_x;
+    float min_z;
+    float max_z;
+} physics_bounds_t;
+
+/* Point limits for kinematic motion. Vertical restitution ranges from 0 to 1. */
+typedef struct {
+    physics_bounds_t horizontal;
+    float min_y;
+    float max_y;
+    float restitution;
+} physics_volume_t;
+
+/* Yaw zero faces -Z, positive yaw turns left. Positive pitch raises the nose.
+ * Signed forward speed and independent vertical speed both contribute to climb. */
+typedef struct {
+    vec3_t position;
+    float yaw_rad;
+    float pitch_rad;
+    float speed_mps;
+    float vertical_mps;
+} physics_kinematic_t;
+
 /* node is a scene root. inverse_mass is 0 for a static body.
  * The centre follows the root's active translation (TRS or manual matrix).
  * Radii and axis-aligned half extents are world distances, independent of rotation and scale.
@@ -102,7 +128,9 @@ typedef struct {
     bool trigger; /* May change between steps. */
     /* Internal. Solid rows deduplicate this step. Trigger rows persist between steps. */
     bool was_trigger;
+    bool bounded; /* Group flags to avoid trailing padding in prediction checkpoints. */
     uint32_t pairs[PHYSICS_PAIR_WORDS];
+    physics_bounds_t centre_bounds; /* Internal. Inset by the collider's half extents. */
 } physics_body_t;
 
 typedef struct {
@@ -241,6 +269,21 @@ physics_status_t physics_set_accel(physics_world_t *world, size_t body, vec3_t a
 
 /* Replaces the velocity. */
 physics_status_t physics_set_velocity(physics_world_t *world, size_t body, vec3_t velocity_mps);
+
+/* Copy an optional XZ bound for one dynamic body. NULL clears it. New bodies have none.
+ * The whole sphere or box must fit. Static bodies, nonfinite limits and impossible fits
+ * return PHYSICS_ERR_ARG without replacing an existing bound. Both step functions move
+ * outside bodies inside before integration and remove only outward velocity at each edge.
+ * Bounds follow the body through local checkpoints and produce no contact events. */
+physics_status_t physics_set_bounds(physics_world_t *world, size_t body,
+                                    const physics_bounds_t *bounds);
+
+/* After a kinematic step from inside the volume, clamp overshoot and reflect yaw at
+ * each crossed side. At the floor or ceiling, reverse outward pitch motion and damp
+ * only outward vertical speed. Touching a face exactly does not bounce. No world needed.
+ * NULL, nonfinite input, inverted limits, pitch outside +/- pi/2 or restitution outside
+ * [0, 1] returns PHYSICS_ERR_ARG without changing motion. */
+physics_status_t physics_rebound(physics_kinematic_t *motion, const physics_volume_t *volume);
 
 /* Copies the velocity. */
 physics_status_t physics_velocity(const physics_world_t *world, vec3_t *out_velocity, size_t body);
