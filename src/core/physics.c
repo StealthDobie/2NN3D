@@ -11,6 +11,9 @@
 
 enum { PHYSICS_SOLVE_ITERS = 4 };
 
+static const float PHYSICS_PI = 3.14159265f;
+static const float PHYSICS_HALF_PI = 1.57079633f;
+
 static const float PHYSICS_GRAVITY_MPS2 = -9.81f;
 static const float PHYSICS_SLOP_M = 0.01f;
 static const float PHYSICS_GAP_MIN = 0.0001f;
@@ -346,6 +349,41 @@ physics_status_t physics_set_velocity(physics_world_t *world, size_t body, vec3_
 {
     PHYSICS_TRY(physics_validate_body(world, body));
     world->bodies[body].velocity_mps = velocity_mps;
+    return PHYSICS_OK;
+}
+
+physics_status_t physics_rebound(physics_kinematic_t *motion, const physics_volume_t *volume)
+{
+    if (!motion || !volume)
+        return PHYSICS_ERR_ARG;
+    physics_bounds_t box = volume->horizontal;
+    vec3_t p = motion->position;
+    if (!isfinite(box.min_x) || !isfinite(box.max_x) || box.min_x > box.max_x ||
+        !isfinite(box.min_z) || !isfinite(box.max_z) || box.min_z > box.max_z ||
+        !isfinite(volume->min_y) || !isfinite(volume->max_y) || volume->min_y > volume->max_y ||
+        !isfinite(volume->restitution) || volume->restitution < 0 || volume->restitution > 1 ||
+        !isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z) || !isfinite(motion->yaw_rad) ||
+        !isfinite(motion->pitch_rad) || fabsf(motion->pitch_rad) > PHYSICS_HALF_PI ||
+        !isfinite(motion->speed_mps) || !isfinite(motion->vertical_mps))
+        return PHYSICS_ERR_ARG;
+
+    if (p.x < box.min_x || p.x > box.max_x) {
+        motion->position.x = vec_clampf(p.x, box.min_x, box.max_x);
+        motion->yaw_rad = -motion->yaw_rad;
+    }
+    if (p.z < box.min_z || p.z > box.max_z) {
+        motion->position.z = vec_clampf(p.z, box.min_z, box.max_z);
+        motion->yaw_rad = PHYSICS_PI - motion->yaw_rad;
+    }
+    if (p.y < volume->min_y || p.y > volume->max_y) {
+        float inward = p.y < volume->min_y ? 1 : -1;
+        motion->position.y = vec_clampf(p.y, volume->min_y, volume->max_y);
+        float speed = inward * motion->speed_mps;
+        if ((speed < 0 && motion->pitch_rad > 0) || (speed > 0 && motion->pitch_rad < 0))
+            motion->pitch_rad = -motion->pitch_rad;
+        if (inward * motion->vertical_mps < 0)
+            motion->vertical_mps *= -volume->restitution;
+    }
     return PHYSICS_OK;
 }
 

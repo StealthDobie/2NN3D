@@ -85,6 +85,12 @@ static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t no
 /* Stop at each face, slide, and bring an outside body back into the rectangle. */
 static void test_physics_bounds(void);
 
+/* Reflect each crossed side and bounce only the outward vertical components. */
+static void test_physics_rebound(void);
+
+/* Invalid kinematic inputs must fail before changing position or orientation. */
+static void test_physics_rebound_errors(void);
+
 /* Reject bounds that cannot contain a sphere or have nonfinite limits. */
 static void test_physics_invalid_bounds(physics_world_t *world, size_t id);
 
@@ -259,6 +265,55 @@ void test_physics_run(void)
     test_physics_riser();
 }
 
+static void test_physics_rebound(void)
+{
+    const physics_volume_t volume = {{-2, 3, -4, 5}, 1, 9, 0.25f};
+    static const struct {
+        physics_kinematic_t start;
+        vec3_t end;
+        float x_sign, z_sign, pitch, lift;
+        const char *name;
+    } cases[] = {
+        {{{-3, 2, 0}, 1, 0, 2, 0}, {-2, 2, 0}, -1, 1, 0, 0, "reflect left edge"},
+        {{{4, 2, 0}, -1, 0, 2, 0}, {3, 2, 0}, -1, 1, 0, 0, "reflect right edge"},
+        {{{0, 2, -5}, 1, 0, 2, 0}, {0, 2, -4}, 1, -1, 0, 0, "reflect near edge"},
+        {{{0, 2, 6}, 2, 0, 2, 0}, {0, 2, 5}, 1, -1, 0, 0, "reflect far edge"},
+        {{{-3, 0, -5}, 1, -1, 2, -4}, {-2, 1, -4}, -1, -1, 1, 1, "floor corner"},
+        {{{0, 10, 0}, 0, -1, -2, 8}, {0, 9, 0}, 1, 1, 1, -2, "reverse into ceiling"},
+        {{{0, 0, 0}, 0, 1, 2, -4}, {0, 1, 0}, 1, 1, 1, 1, "keep inward pitch"},
+        {{{0, 10, 0}, 0, 1, 2, -1}, {0, 9, 0}, 1, 1, -1, -1, "keep inward lift"},
+        {{{-2, 1, -4}, 1, -1, 2, -4}, {-2, 1, -4}, 1, 1, -1, -4, "touch without crossing"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        physics_kinematic_t motion = cases[i].start;
+        float yaw = motion.yaw_rad;
+        test_check(physics_rebound(&motion, &volume) == PHYSICS_OK &&
+                   test_near_vec(motion.position, cases[i].end) &&
+                   test_near(sinf(motion.yaw_rad), cases[i].x_sign * sinf(yaw)) &&
+                   test_near(cosf(motion.yaw_rad), cases[i].z_sign * cosf(yaw)) &&
+                   motion.pitch_rad == cases[i].pitch && motion.vertical_mps == cases[i].lift &&
+                   motion.speed_mps == cases[i].start.speed_mps, cases[i].name);
+    }
+}
+
+static void test_physics_rebound_errors(void)
+{
+    physics_kinematic_t motion = {.position = {-3, 0, -5}, .yaw_rad = 1};
+    physics_volume_t volume = {{-2, 3, -4, 5}, 1, 9, 1};
+    test_check(physics_rebound(NULL, &volume) == PHYSICS_ERR_ARG &&
+               physics_rebound(&motion, NULL) == PHYSICS_ERR_ARG, "require both rebound inputs");
+    volume.restitution = 2;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_ERR_ARG, "reject amplified bounce");
+    volume.restitution = 0;
+    volume.max_y = 0;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_ERR_ARG, "reject inverted height");
+    volume.max_y = 9;
+    motion.pitch_rad = NAN;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_ERR_ARG &&
+               test_near_vec(motion.position, vec_make(-3, 0, -5)) && motion.yaw_rad == 1,
+               "invalid rebound leaves motion alone");
+}
+
 static void test_physics_bounds(void)
 {
     static const physics_bound_case_t cases[] = {
@@ -290,6 +345,8 @@ static void test_physics_bounds(void)
                    test_near_vec(scene->nodes[node].position, row->end) &&
                    test_near_vec(world->bodies[id].velocity_mps, row->remaining), row->name);
     }
+    test_physics_rebound();
+    test_physics_rebound_errors();
     test_physics_bound_pair();
     test_physics_bound_slope(false);
     test_physics_bound_slope(true);
