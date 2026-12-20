@@ -116,6 +116,18 @@ void game_destroy(game_t *game);            /* release everything */
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
+For a wheeled body, call [`control_vehicle_bind`](include/nn3d/control.h) after attaching
+a dynamic root with `CONTROL_DRIVE_PHYSICS`. Pass action IDs and vehicle limits in
+`control_vehicle_cfg_t`. Positive throttle drives forward, negative throttle reverses and
+positive steer turns left going forward. Call `control_latch` each frame and `control_drive`
+before each `physics_step`. Steering controls yaw, so use a separate node for mouse look.
+Set `steer_positive_right` for a right-positive input map. `control.vehicle` contains the
+steering angle and commanded distance. For wheel roll accumulate `control_vehicle_moved`
+using the positions before and after physics and the final yaw, excluding resets.
+For replay, record the command about to run (`control.vehicle.command`) as scripted axes,
+including the parking brake as 0 or 1. Pass each playback tick through the same latch.
+The local controller checkpoint includes steering, travel and pending input.
+
 Games can configure adaptive rendering budgets with [`quality_cfg_t`](include/nn3d/quality.h).
 Each game chooses the effects to limit at each tier.
 
