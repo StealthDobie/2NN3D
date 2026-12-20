@@ -59,7 +59,7 @@ static const course_name_t COURSE_EDGES[] = {
     {"grass", DEMO_ACTION_GRASS}, {"daylight", DEMO_ACTION_DAYLIGHT},
     {"shadows", DEMO_ACTION_SHADOWS}, {"impacts", DEMO_ACTION_IMPACTS},
     {"rumble", DEMO_ACTION_RUMBLE}, {"stop-rumble", DEMO_ACTION_STOP_RUMBLE},
-    {"sample", DEMO_ACTION_SAMPLE},
+    {"sample", DEMO_ACTION_SAMPLE}, {"pause", DEMO_ACTION_PAUSE},
     {"cascades", DEMO_ACTION_CASCADES}, {"output", DEMO_ACTION_OUTPUT},
     {"bloom", DEMO_ACTION_BLOOM}, {"filter", DEMO_ACTION_FILTER},
     {"material", DEMO_ACTION_MATERIAL}, {"lights", DEMO_ACTION_LIGHTS},

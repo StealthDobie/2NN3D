@@ -361,3 +361,22 @@ unknown fields, version and concurrent changes, and the 4096-byte limit.
 It also checks read-before-write order, persistence and disabled saves using callbacks.
 `nn3d_preferences_adapter_test` exercises path resolution, host failures, conflicts
 and the 4096/4097-byte boundary using a memory host. Neither test needs examples.
+With examples enabled, `rover_preferences_test` drives the shipped pause menu
+and checks keyboard remaps, invalid bindings and restoration after reload.
+
+## Browser preferences
+
+Build and [serve Rover](../examples/rover/README.md#browser) with examples enabled.
+Use a Python environment with Playwright and its Chromium browser installed, or
+set `CHROMIUM` to a compatible executable. Run
+
+```sh
+python3 tests/storage/browser.py http://127.0.0.1:8765/rover.html
+```
+
+The check uses a fresh browser profile. It restores camera and keyboard remaps
+across reloads and new pages, including swaps and older camera-only settings.
+It checks that restoration fires no bound action, exercises failed writes, failed
+readback and denied storage, and verifies that malformed, reserved, duplicate,
+newer and oversized preferences survive a camera change, including when a second
+tab writes an incompatible value during play.
