@@ -1,6 +1,7 @@
 /* test_camera.c: chase attach, free detach, boom limits, and lens checks. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,6 +88,13 @@ static void test_camera_partial_boom(void);
 
 /* Free flight follows the target but ignores bank and keeps the eye above the floor. */
 static void test_camera_flight(void);
+
+/* Exercise early and late failures while the close preset is active. */
+static void test_camera_flight_errors(scene_t *scene, camera_flight_cfg_t cfg);
+
+/* A rejected flight step preserves both the pose and the selected arm. */
+static void test_camera_flight_reject(camera_t *camera, scene_t *scene,
+                                      camera_flight_cfg_t cfg, camera_status_t expected);
 
 /* Check speed, aim and floor with simultaneous pitch, yaw and bank. */
 static void test_camera_flight_pose(camera_t *camera, scene_t *scene, camera_flight_cfg_t cfg);
@@ -281,6 +289,54 @@ static void test_camera_flight(void)
     test_check(scene_remove(&scene, node) == SCENE_OK &&
                camera_step_flight(&camera, &scene, cfg, target) == CAMERA_ERR_SCENE,
                "stale flight camera");
+    test_camera_flight_errors(&scene, cfg);
+}
+
+static void test_camera_flight_errors(scene_t *scene, camera_flight_cfg_t cfg)
+{
+    size_t root, eye;
+    camera_t camera;
+    if (!test_check(test_add_root(scene, &root, vec_zero()) &&
+                    test_add_root(scene, &eye, vec_zero()) &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    scene_capture_ref(scene, &camera.node, eye) == SCENE_OK,
+                    "flight validation setup"))
+        return;
+    const struct {
+        float *field;
+        float value;
+    } cases[] = {
+        {&cfg.close_arm.distance_m, 0}, {&cfg.wide_arm.distance_m, 0},
+        {&cfg.speed_s, -1}, {&cfg.lead_m, -1}, {&cfg.floor_m, NAN}, {&cfg.floor_m, -INFINITY}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        float saved = *cases[i].field;
+        *cases[i].field = cases[i].value;
+        test_camera_flight_reject(&camera, scene, cfg, CAMERA_ERR_ARG);
+        *cases[i].field = saved;
+    }
+    camera_flight_t overflow = { .position_m = {0, FLT_MAX, 0}, .toggle = true };
+    mat4_t before = scene->nodes[eye].local;
+    test_check(camera_step_flight(&camera, scene, cfg, overflow) == CAMERA_ERR_ARG &&
+               !camera.flight_wide &&
+               memcmp(&before, &scene->nodes[eye].local, sizeof(before)) == 0,
+               "overflow after arm selection preserves close preset and pose");
+    test_check(scene_set_parent(scene, eye, root) == SCENE_OK, "parent the free camera");
+    test_camera_flight_reject(&camera, scene, cfg, CAMERA_ERR_SCENE);
+    test_check(camera_attach(&camera, scene, eye, root) == CAMERA_OK, "attach the flight camera");
+    test_camera_flight_reject(&camera, scene, cfg, CAMERA_ERR_ARG);
+}
+
+static void test_camera_flight_reject(camera_t *camera, scene_t *scene,
+                                      camera_flight_cfg_t cfg, camera_status_t expected)
+{
+    const mat4_t *pose = &scene->nodes[camera->node.slot].local;
+    mat4_t before = *pose;
+    bool wide = camera->flight_wide;
+    camera_flight_t target = { .position_m = {1, 10, 3} };
+    test_check(camera_step_flight(camera, scene, cfg, target) == expected &&
+               camera->flight_wide == wide && memcmp(&before, pose, sizeof(before)) == 0,
+               "rejected flight step preserves pose and arm");
 }
 
 static void test_camera_flight_pose(camera_t *camera, scene_t *scene, camera_flight_cfg_t cfg)
