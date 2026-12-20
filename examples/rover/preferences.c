@@ -17,12 +17,16 @@ typedef struct {
     char mode[sizeof(ROVER_CHASE)];
     char camera_key[INPUT_LETTER_BYTES];
     char reset_key[INPUT_LETTER_BYTES];
+    input_key_t *bindings[ROVER_PAUSE_KEYS];
     settings_field_t fields[ROVER_SETTINGS_FIELDS];
 } rover_settings_t;
 
 /* Seed from the required course bindings with the current camera mode. */
 static settings_schema_t rover_settings_schema(course_t *course, rover_settings_t *values,
                                                 bool chase);
+
+/* Restore the two saved rules as one group against the live course map. */
+static bool rover_apply_bindings(rover_t *rover, const rover_settings_t *values);
 
 /* Only the two playable camera modes can be round-tripped. */
 static bool rover_is_camera_mode(const char *mode);
@@ -40,16 +44,9 @@ rover_status_t rover_load_settings(rover_t *rover, bool *chase)
     preferences_status_t status = preferences_load(&rover->preferences, schema, cfg);
     if (status != PREFERENCES_OK)
         return ROVER_ERR_SETTINGS;
-    if (schema.count == ROVER_SETTINGS_FIELDS) {
-        input_key_t camera = input_decode_letter(values.camera_key);
-        input_key_t reset = input_decode_letter(values.reset_key);
-        if (!rover_pause_keys_available(course, camera, reset)) {
-            rover->preferences = (preferences_t){0};
-            return ROVER_ERR_SETTINGS;
-        }
-        /* Input borrows these two fields. Restore both before the first poll. */
-        *rover_pause_binding(course, DEMO_ACTION_TOGGLE) = camera;
-        *rover_pause_binding(course, DEMO_ACTION_RESET) = reset;
+    if (!rover_apply_bindings(rover, &values)) {
+        preferences_disable(&rover->preferences);
+        return ROVER_ERR_SETTINGS;
     }
     *chase = strcmp(values.mode, ROVER_CHASE) == 0;
     return ROVER_OK;
@@ -62,10 +59,8 @@ void rover_update_settings(rover_t *rover, bool before, bool chase, bool rebound
         return;
     rover_settings_t values = {0};
     settings_schema_t schema = rover_settings_schema(&rover->demo.course, &values, chase);
-    if (schema.count == ROVER_SETTINGS_FIELDS &&
-        !rover_pause_keys_available(&rover->demo.course, input_decode_letter(values.camera_key),
-                                    input_decode_letter(values.reset_key))) {
-        rover->preferences = (preferences_t){0};
+    if (!rover_apply_bindings(rover, &values)) {
+        preferences_disable(&rover->preferences);
         return;
     }
     preferences_status_t status = preferences_save(&rover->preferences, schema);
@@ -88,12 +83,14 @@ static settings_schema_t rover_settings_schema(course_t *course, rover_settings_
         .rule = &rules[ROVER_FIELD_CAMERA], .value = values->mode, .capacity = sizeof(values->mode)
     };
     settings_schema_t schema = {.fields = values->fields, .count = 1};
-    const input_key_t *camera = rover_pause_binding(course, DEMO_ACTION_TOGGLE);
-    const input_key_t *reset = rover_pause_binding(course, DEMO_ACTION_RESET);
-    if (!camera || !reset)
-        return schema;
-    input_encode_letter(values->camera_key, *camera);
-    input_encode_letter(values->reset_key, *reset);
+    for (size_t i = 0; i < ROVER_PAUSE_KEYS; ++i) {
+        values->bindings[i] = menu_find_binding(course->edges, course->edge_count,
+                                                 &ROVER_PAUSE_RULES[i]);
+        if (!values->bindings[i])
+            return schema;
+    }
+    input_encode_letter(values->camera_key, *values->bindings[0]);
+    input_encode_letter(values->reset_key, *values->bindings[1]);
     values->fields[ROVER_FIELD_BIND_CAMERA] = (settings_field_t){
         .rule = &rules[ROVER_FIELD_BIND_CAMERA],
         .value = values->camera_key,
@@ -106,6 +103,22 @@ static settings_schema_t rover_settings_schema(course_t *course, rover_settings_
     };
     schema.count = ROVER_SETTINGS_FIELDS;
     return schema;
+}
+
+static bool rover_apply_bindings(rover_t *rover, const rover_settings_t *values)
+{
+    assert(rover && values);
+    if (!values->bindings[0] || !values->bindings[1])
+        return true; /* Courses without both bindings save just the camera mode. */
+    const menu_binding_rule_t *rules[] = {&ROVER_PAUSE_RULES[0], &ROVER_PAUSE_RULES[1]};
+    const input_key_t keys[] = {
+        input_decode_letter(values->camera_key), input_decode_letter(values->reset_key)
+    };
+    menu_cfg_t cfg = {
+        .bindings = values->bindings, .binding_count = ROVER_PAUSE_KEYS,
+        .rules = rules, .map = &rover->input.map
+    };
+    return menu_apply_bindings(cfg, keys, ROVER_PAUSE_KEYS);
 }
 
 static bool rover_is_camera_mode(const char *mode)

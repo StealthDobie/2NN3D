@@ -43,6 +43,12 @@ static void test_menu_bindings(void);
 /* Build keyboard and pad rows from the same action map, including missing and repeated rows. */
 static void test_menu_binding_rows(void);
 
+/* Reject invalid rule fields, row storage and edge arrays without adding rows. */
+static void test_menu_invalid_rows(void);
+
+/* Restore saved keys only if the entire group is available. */
+static void test_menu_restore(menu_cfg_t cfg, input_edge_bind_t *edges);
+
 /* Start a restricted menu with the live edge fields and movement axis. */
 static void test_menu_check_map(const menu_binding_rows_t *rows, input_edge_bind_t *edges);
 
@@ -89,6 +95,7 @@ void test_menu_run(void)
     test_menu_pad();
     test_menu_pad_directions();
     test_menu_bindings();
+    test_menu_invalid_rows();
     test_menu_binding_rows();
     test_menu_chord();
     test_menu_draw();
@@ -324,6 +331,37 @@ static void test_menu_bindings(void)
                "the same key ends capture without reporting a change");
 }
 
+static void test_menu_invalid_rows(void)
+{
+    const input_key_t keys[] = {INPUT_KEY_A};
+    menu_binding_rule_t rule = {.keys = keys};
+    input_edge_bind_t edge = {.key = INPUT_KEY_A};
+    menu_item_t items[3] = {0};
+    input_key_t b = INPUT_KEY_B;
+    input_key_t c = INPUT_KEY_C;
+    input_key_t *bindings[3] = {&b, &c, NULL};
+    const menu_binding_rule_t *rules[3] = {&rule, &rule, NULL};
+    menu_binding_rows_t rows = {
+        .items = items, .bindings = bindings, .rules = rules, .capacity = 1
+    };
+    test_check(menu_add_binding(&rows, &edge, 1, &rule) == MENU_ERR_ARG && rows.count == 0,
+               "reject empty rule keys");
+    rule.key_count = 1;
+    rule.action = INPUT_MAX_ACTIONS;
+    test_check(menu_add_binding(&rows, &edge, 1, &rule) == MENU_ERR_ARG && rows.count == 0,
+               "reject action beyond map");
+    rule.action = 0;
+    test_check(menu_add_binding(&rows, NULL, 1, &rule) == MENU_ERR_ARG && rows.count == 0,
+               "reject missing edges");
+    rows.count = 2;
+    test_check(menu_add_binding(&rows, &edge, 1, &rule) == MENU_ERR_ARG && rows.count == 2,
+               "reject count above capacity");
+    rows.count = 1;
+    bindings[0] = NULL;
+    test_check(menu_add_binding(&rows, &edge, 1, &rule) == MENU_ERR_ARG && rows.count == 1,
+               "reject missing existing binding");
+}
+
 static void test_menu_binding_rows(void)
 {
     const input_key_t pad[] = {INPUT_PAD_NORTH, INPUT_PAD_LEFT_SHOULDER, INPUT_PAD_RIGHT_SHOULDER};
@@ -345,6 +383,9 @@ static void test_menu_binding_rows(void)
     menu_binding_rows_t rows = {
         .items = items, .bindings = bindings, .rules = selected, .capacity = 4
     };
+    test_check(menu_find_binding(edges, 6, &rules[0]) == &edges[2].key &&
+               menu_find_binding(edges, 6, &rules[3]) == &edges[1].key &&
+               !menu_find_binding(edges, 2, &rules[0]), "find first matching action and code");
     test_check(menu_add_binding(&rows, edges, 2, &rules[0]) == MENU_OK && !rows.count,
                "omit a missing pad binding from a keyboard-only map");
     for (size_t i = 0; i < 4; ++i) {
@@ -381,15 +422,49 @@ static void test_menu_check_map(const menu_binding_rows_t *rows, input_edge_bind
     map.axes = NULL;
     test_check(!menu_can_bind(cfg, 0, INPUT_PAD_NORTH), "reject missing axis storage");
     map.axes = &axis;
+    edges[2].key = INPUT_KEY_F;
+    test_check(menu_init(&menu, cfg, &page) == MENU_ERR_ARG, "reject key outside pad rule");
+    edges[2].key = INPUT_PAD_NORTH;
+    menu_cfg_t one = cfg;
+    one.binding_count = 1;
+    test_check(!menu_can_bind(one, 1, INPUT_PAD_NORTH), "slot beyond the configured count");
+    const input_key_t mixed[] = {INPUT_PAD_NORTH, INPUT_KEY_NONE};
+    const menu_binding_rule_t rule = {.keys = mixed, .key_count = 2};
+    const menu_binding_rule_t *rules[] = {&rule};
+    one.rules = rules;
+    test_check(!menu_can_bind(one, 0, INPUT_KEY_NONE), "unnamed code cannot be bound");
+    test_menu_restore(cfg, edges);
     test_check(menu_can_bind(cfg, 0, INPUT_PAD_RIGHT_SHOULDER) &&
                !menu_can_bind(cfg, 0, INPUT_PAD_LEFT_SHOULDER) &&
                !menu_can_bind(cfg, 2, INPUT_KEY_D) &&
-               !menu_can_bind(cfg, rows->count, INPUT_KEY_B) &&
                edges[2].key == INPUT_PAD_NORTH && edges[3].key == INPUT_PAD_RIGHT_SHOULDER,
                "validate saved swaps without changing edges or using reserved codes");
     if (!test_check(menu_init(&menu, cfg, &page) == MENU_OK, "configure restricted rows"))
         return;
     test_menu_reservations(&menu, edges);
+}
+
+static void test_menu_restore(menu_cfg_t cfg, input_edge_bind_t *edges)
+{
+    input_key_t keys[] = {INPUT_PAD_RIGHT_SHOULDER, INPUT_PAD_NORTH, INPUT_KEY_B, INPUT_KEY_A};
+    test_check(!menu_apply_bindings(cfg, keys, 3) && !menu_apply_bindings(cfg, NULL, 4),
+               "reject partial or missing saved groups");
+    const input_key_t blocked[] = {INPUT_KEY_B, INPUT_KEY_C, INPUT_KEY_E, INPUT_PAD_SOUTH};
+    for (size_t i = 0; i < 4; ++i) {
+        keys[3] = blocked[i];
+        test_check(!menu_apply_bindings(cfg, keys, 4) &&
+                   edges[2].key == INPUT_PAD_NORTH && edges[3].key == INPUT_PAD_RIGHT_SHOULDER &&
+                   edges[0].key == INPUT_KEY_A && edges[1].key == INPUT_KEY_B,
+                   "a duplicate, axis, hidden edge or wrong rule rejects the entire group");
+    }
+    keys[3] = INPUT_KEY_A;
+    test_check(menu_apply_bindings(cfg, keys, 4) && edges[2].key == INPUT_PAD_RIGHT_SHOULDER &&
+               edges[3].key == INPUT_PAD_NORTH && edges[0].key == INPUT_KEY_B &&
+               edges[1].key == INPUT_KEY_A, "restore keyboard and pad swaps together");
+    const input_key_t original[] = {
+        INPUT_PAD_NORTH, INPUT_PAD_RIGHT_SHOULDER, INPUT_KEY_A, INPUT_KEY_B
+    };
+    test_check(menu_apply_bindings(cfg, original, 4), "restore live map for capture");
 }
 
 static void test_menu_reservations(menu_t *menu, input_edge_bind_t *edges)
@@ -414,6 +489,8 @@ static void test_menu_reservations(menu_t *menu, input_edge_bind_t *edges)
                edges[2].key == INPUT_PAD_RIGHT_SHOULDER && edges[3].key == north.key &&
                edges[0].key == INPUT_KEY_A && edges[1].key == INPUT_KEY_B,
                "swap the visible pad fields only");
+    test_check(menu_changed_binding(menu, MENU_CHANGED) == 1 &&
+               menu_changed_binding(menu, MENU_NONE) == NN_NONE, "report captured slot only");
     test_check(test_menu_frame(menu, accept, 0, MENU_NONE) &&
                test_menu_frame(menu, lb, 0, MENU_CHANGED) && edges[3].key == lb.key,
                "capture a newly available button");

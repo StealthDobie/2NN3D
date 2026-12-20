@@ -57,7 +57,7 @@ enum {
     PAUSE_BUTTON_COUNT = sizeof(PAUSE_BUTTONS) / sizeof(PAUSE_BUTTONS[0])
 };
 /* Keep the two saved keyboard rules first. The pad rows only edit the live course. */
-static const menu_binding_rule_t PAUSE_RULES[ROVER_PAUSE_BINDINGS] = {
+const menu_binding_rule_t ROVER_PAUSE_RULES[ROVER_PAUSE_BINDINGS] = {
     {.action = DEMO_ACTION_TOGGLE, .label = PAUSE_CAMERA,
      .keys = PAUSE_LETTERS, .key_count = PAUSE_LETTER_COUNT},
     {.action = DEMO_ACTION_RESET, .label = PAUSE_RESET,
@@ -156,35 +156,6 @@ rover_status_t rover_pause_step(rover_t *rover, bool *rebound, float elapsed_s)
     return pause_dispatch(pause, rebound, frame, layout.rows);
 }
 
-input_key_t *rover_pause_binding(course_t *course, size_t action)
-{
-    assert(course);
-    for (size_t i = 0; i < course->edge_count; ++i) {
-        input_edge_bind_t *edge = &course->edges[i];
-        if (edge->action == action && edge->key >= INPUT_KEY_A && edge->key <= INPUT_KEY_Z)
-            return &edge->key;
-    }
-    return NULL;
-}
-
-bool rover_pause_keys_available(course_t *course, input_key_t camera, input_key_t reset)
-{
-    assert(course);
-    input_key_t *bindings[ROVER_PAUSE_KEYS] = {
-        rover_pause_binding(course, DEMO_ACTION_TOGGLE),
-        rover_pause_binding(course, DEMO_ACTION_RESET)
-    };
-    const menu_binding_rule_t *rules[ROVER_PAUSE_KEYS] = {&PAUSE_RULES[0], &PAUSE_RULES[1]};
-    input_map_t map = {
-        .edges = course->edges, .edge_count = course->edge_count,
-        .axes = course->axes, .axis_count = course->axis_count
-    };
-    menu_cfg_t cfg = {
-        .bindings = bindings, .binding_count = ROVER_PAUSE_KEYS, .rules = rules, .map = &map
-    };
-    return camera != reset && menu_can_bind(cfg, 0, camera) && menu_can_bind(cfg, 1, reset);
-}
-
 rover_status_t rover_pause_draw(rover_t *rover, hud_view_t view)
 {
     if (!rover || !rover->window)
@@ -256,7 +227,9 @@ static rover_status_t pause_start(rover_t *rover)
         .capacity = ROVER_PAUSE_BINDINGS
     };
     for (size_t i = 0; i < ROVER_PAUSE_BINDINGS; ++i) {
-        if (menu_add_binding(&rows, course->edges, course->edge_count, &PAUSE_RULES[i]) != MENU_OK)
+        menu_status_t added = menu_add_binding(&rows, course->edges, course->edge_count,
+                                               &ROVER_PAUSE_RULES[i]);
+        if (added != MENU_OK)
             return ROVER_ERR_STEP;
     }
     pause->page = (menu_page_t){.items = pause->rows, .count = 1 + rows.count};
@@ -317,9 +290,10 @@ static rover_status_t pause_dispatch(rover_pause_t *pause, bool *rebound, menu_f
     }
     if (event == MENU_ACTIVATED || event == MENU_CLOSE)
         pause->open = false;
-    if (event == MENU_CHANGED && frame.key < INPUT_PAD_SOUTH) {
-        menu_level_t active = pause->menu.current;
-        *rebound = active.page->items[active.focus].kind == MENU_BINDING;
+    size_t changed = menu_changed_binding(&pause->menu, event);
+    if (changed != NN_NONE) {
+        for (size_t i = 0; i < ROVER_PAUSE_KEYS; ++i)
+            *rebound |= pause->rules[changed] == &ROVER_PAUSE_RULES[i];
     }
     return ROVER_OK;
 }

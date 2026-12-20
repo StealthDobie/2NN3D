@@ -2,6 +2,7 @@
 #define NN_MENU_H
 
 #include "nn3d/hud.h"
+#include "nn3d/id.h"
 
 enum { MENU_MAX_DEPTH = 8 };
 
@@ -143,6 +144,10 @@ typedef struct {
     hud_batch_t disabled;
 } menu_layers_t;
 
+/* Borrow the first matching edge key, or return NULL for invalid input or no match. */
+input_key_t *menu_find_binding(input_edge_bind_t *edges, size_t edge_count,
+                               const menu_binding_rule_t *rule);
+
 /* Append one row, borrowing the rule and mutable edge field until the menu closes.
  * A missing action or already displayed key adds nothing and returns MENU_OK.
  * An invalid argument or insufficient space leaves the rows unchanged. */
@@ -150,9 +155,15 @@ menu_status_t menu_add_binding(menu_binding_rows_t *rows, input_edge_bind_t *edg
                                size_t edge_count, const menu_binding_rule_t *rule);
 
 /* Check one proposed code without changing the map. Only bindings, binding_count,
- * rules and map are needed. For a saved group, check each slot and require distinct
- * codes. Other editable slots may already hold the proposed code during a swap. */
+ * rules and map are needed. Another editable slot may hold this code during a swap. */
 bool menu_can_bind(menu_cfg_t cfg, size_t binding, input_key_t key);
+
+/* Restore exactly binding_count codes in slot order. Supply rules and map for reserved
+ * inputs. Invalid codes, duplicates and missing or aliased slots leave all fields intact. */
+bool menu_apply_bindings(menu_cfg_t cfg, const input_key_t *keys, size_t count);
+
+/* Immediately after menu_step, report the binding edited by capture, otherwise NN_NONE. */
+size_t menu_changed_binding(const menu_t *menu, menu_event_t event);
 
 /* Write the first enabled row of borrowed root to menu. NULL, malformed tables or
  * nonpositive repeat intervals fail with MENU_ERR_ARG. No resources to release. */

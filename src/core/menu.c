@@ -44,6 +44,9 @@ typedef struct {
 /* Validate borrowed immutable labels plus distinct mutable binding slots. */
 static bool menu_is_configured(menu_cfg_t cfg);
 
+/* Check the rule and edge array before looking for a matching field. */
+static bool menu_has_rule(input_edge_bind_t *edges, size_t count, const menu_binding_rule_t *rule);
+
 /* Accept a named code from a game's nonempty list of eligible inputs. */
 static bool menu_allows(const menu_binding_rule_t *rule, input_key_t key);
 
@@ -122,35 +125,80 @@ static menu_status_t menu_resolve_value(const menu_t *menu, menu_value_t *out,
 static menu_status_t menu_append_row(hud_batch_t *batch, menu_layout_t layout,
                                      menu_column_t column);
 
+static bool menu_has_rule(input_edge_bind_t *edges, size_t count, const menu_binding_rule_t *rule)
+{
+    return (!count || edges) && rule && rule->action < INPUT_MAX_ACTIONS &&
+           rule->keys && rule->key_count;
+}
+
+input_key_t *menu_find_binding(input_edge_bind_t *edges, size_t edge_count,
+                               const menu_binding_rule_t *rule)
+{
+    if (!menu_has_rule(edges, edge_count, rule))
+        return NULL;
+    for (size_t i = 0; i < edge_count; ++i) {
+        input_edge_bind_t *edge = &edges[i];
+        if (edge->action == rule->action && menu_allows(rule, edge->key))
+            return &edge->key;
+    }
+    return NULL;
+}
+
 menu_status_t menu_add_binding(menu_binding_rows_t *rows, input_edge_bind_t *edges,
                                size_t edge_count, const menu_binding_rule_t *rule)
 {
     if (!rows || !rows->items || !rows->bindings || !rows->rules ||
-        rows->count > rows->capacity || (edge_count && !edges) ||
-        !rule || rule->action >= INPUT_MAX_ACTIONS || !rule->keys || !rule->key_count)
+        rows->count > rows->capacity || !menu_has_rule(edges, edge_count, rule))
         return MENU_ERR_ARG;
-    for (size_t i = 0; i < edge_count; ++i) {
-        input_edge_bind_t *edge = &edges[i];
-        if (edge->action != rule->action || !menu_allows(rule, edge->key))
-            continue;
-        size_t slot = rows->count;
-        for (size_t j = 0; j < slot; ++j) {
-            if (!rows->bindings[j])
-                return MENU_ERR_ARG;
-            if (*rows->bindings[j] == edge->key)
-                return MENU_OK;
-        }
-        if (slot == rows->capacity)
-            return MENU_ERR_LIMIT;
-        rows->bindings[slot] = &edge->key;
-        rows->rules[slot] = rule;
-        rows->items[slot] = (menu_item_t){
-            .kind = MENU_BINDING, .label = rule->label, .binding = slot
-        };
-        ++rows->count;
-        break;
+    input_key_t *field = menu_find_binding(edges, edge_count, rule);
+    if (!field)
+        return MENU_OK;
+    size_t slot = rows->count;
+    for (size_t i = 0; i < slot; ++i) {
+        if (!rows->bindings[i])
+            return MENU_ERR_ARG;
+        if (*rows->bindings[i] == *field)
+            return MENU_OK;
     }
+    if (slot == rows->capacity)
+        return MENU_ERR_LIMIT;
+    rows->bindings[slot] = field;
+    rows->rules[slot] = rule;
+    rows->items[slot] = (menu_item_t){
+        .kind = MENU_BINDING, .label = rule->label, .binding = slot
+    };
+    ++rows->count;
     return MENU_OK;
+}
+
+bool menu_apply_bindings(menu_cfg_t cfg, const input_key_t *keys, size_t count)
+{
+    if (!keys || count != cfg.binding_count || !menu_has_binding_storage(cfg))
+        return false;
+    input_key_t pending[INPUT_DIGITAL_COUNT];
+    for (size_t i = 0; i < count; ++i) {
+        if (!menu_can_bind(cfg, i, keys[i]))
+            return false;
+        for (size_t j = 0; j < i; ++j) {
+            if (pending[j] == keys[i] || cfg.bindings[j] == cfg.bindings[i])
+                return false;
+        }
+        pending[i] = keys[i];
+    }
+    for (size_t i = 0; i < count; ++i)
+        *cfg.bindings[i] = pending[i];
+    return true;
+}
+
+size_t menu_changed_binding(const menu_t *menu, menu_event_t event)
+{
+    if (event != MENU_CHANGED || !menu || !menu->current.page)
+        return NN_NONE;
+    const menu_page_t *page = menu->current.page;
+    if (!page->items || menu->current.focus >= page->count)
+        return NN_NONE;
+    const menu_item_t *item = &page->items[menu->current.focus];
+    return item->kind == MENU_BINDING ? item->binding : NN_NONE;
 }
 
 menu_status_t menu_init(menu_t *menu, menu_cfg_t cfg, const menu_page_t *root)
