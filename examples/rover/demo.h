@@ -215,6 +215,9 @@ demo_status_t demo_reset(demo_t *demo);
 /* Select the camera and its controls on an initialized demo, without an audio cue. */
 demo_status_t demo_set_chase(demo_t *demo, bool chase);
 
+/* Change the player's finish. A failed assignment preserves the previous HUD state. */
+demo_status_t demo_set_metal(demo_t *demo, bool enabled);
+
 /* True while the camera is parented to the player. */
 bool demo_is_chasing(const demo_t *demo);
 

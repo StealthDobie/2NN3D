@@ -92,6 +92,24 @@ static const light_t ROVER_LIGHTS[] = {
      .intensity = 28, .range_m = 7}
 };
 
+/* A fixed amber wash near the left edge of the lane. The cool lamp and the
+ * moving push crate belong to the live scene, so they never enter this bake. */
+static const indirect_bake_t ROVER_GRID = {.center = {0, 1, 15}, .spacing_m = 3};
+static const indirect_scene_t ROVER_STATIC_LIGHT = {
+    .count = 1,
+    .spheres = {{.center = {-2.5f, 3.3f, 15}, .radius_m = 1.2f,
+                 .emission = {4, 0.9f, 0.08f}}}
+};
+static const indirect_scene_t ROVER_LIVE_LIGHT = {
+    .count = 2,
+    .spheres = {
+        {.center = {0.6f, 3.4f, 12.5f}, .radius_m = 1.25f, .emission = {0.03f, 0.8f, 3}},
+        [ROVER_PUSH_PROXY] = {.attached = true, .radius_m = 0.58f,
+                              .albedo = {1, 0.5f, 0.2f},
+                              .emission = {1, 0.15f, 0.02f}}
+    }
+};
+
 static const float ROVER_BLOOM_STRENGTH = 0.18f;
 static const hud_rect_t ROVER_EFFECT_PANEL = {
     .x = ROVER_PANEL_MARGIN_PX, .y = ROVER_PANEL_Y_PX,
@@ -320,6 +338,42 @@ rover_status_t rover_enable_grayscale(rover_t *rover)
     return ROVER_OK;
 }
 
+rover_status_t rover_attach_push_proxy(const rover_t *rover, indirect_t *light)
+{
+    if (!rover || !light || light->scene.count <= ROVER_PUSH_PROXY)
+        return ROVER_ERR_ARG;
+    size_t push = rover->demo.course.push_prop;
+    nn_ref_t *node = &light->scene.spheres[ROVER_PUSH_PROXY].node;
+    *node = NN_REF_NONE;
+    if (push < rover->demo.course.prop_count &&
+        scene_capture_ref(&rover->scene, node, rover->demo.props[push].node) != SCENE_OK)
+        return ROVER_ERR_BOOT;
+    return ROVER_OK;
+}
+
+rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options)
+{
+    if (!rover || !rover->renderer_ready)
+        return ROVER_ERR_ARG;
+    indirect_t light = {0};
+    if (options.baked) {
+        if (indirect_bake(&rover->field, &ROVER_STATIC_LIGHT, ROVER_GRID) != INDIRECT_OK)
+            return ROVER_ERR_BOOT;
+        light.baked = 1;
+        light.field = &rover->field;
+    }
+    if (options.live || options.reflection) {
+        light.scene = ROVER_LIVE_LIGHT;
+        ROVER_TRY(rover_attach_push_proxy(rover, &light));
+        light.live = options.live ? 1 : 0;
+        light.reflection = options.reflection ? 1 : 0;
+    }
+    if (options.reflection)
+        ROVER_TRY(rover_from_demo(demo_set_metal(&rover->demo, true)));
+    rover->indirect = light;
+    return ROVER_OK;
+}
+
 void rover_deinit(rover_t *rover)
 {
     if (rover == NULL || rover->window == NULL)
@@ -380,6 +434,9 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
 
     ROVER_TRY(rover_prepare_view(rover));
     render_pass_t pass = rover_prepare_pass(rover, colliders);
+    const indirect_t *light = &rover->indirect;
+    if (light->field || light->scene.count)
+        pass.indirect = light;
     if (rover->demo.show_grass)
         ROVER_TRY(rover_apply_turf(rover, &pass));
     pennant_status_t flag = pennant_present(&rover->demo.pennant, &pass, rover->render_alpha);

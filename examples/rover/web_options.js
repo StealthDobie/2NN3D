@@ -11,6 +11,9 @@ if (typeof window !== 'undefined') {
     const planar = query.get('planar');
     if (planar === '1') args.push('--planar');
     else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
+    if (query.get('baked-bounce') === '1') args.push('--baked-bounce');
+    if (query.get('live-bounce') === '1') args.push('--live-bounce');
+    if (query.get('local-reflections') === '1') args.push('--local-reflections');
     const preset = query.get('lod');
     if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');

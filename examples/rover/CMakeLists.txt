@@ -110,6 +110,8 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_adaptive_quality_test
         COMMAND rover --quality=auto60 --quality-check --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
+    add_test(NAME rover_live_bounce_test COMMAND rover --self-test --live-bounce)
+    set_tests_properties(rover_live_bounce_test PROPERTIES LABELS gpu)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
     set_tests_properties(rover_self_test rover_truck_test rover_low_quality_test
