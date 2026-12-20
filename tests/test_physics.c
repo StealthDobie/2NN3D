@@ -85,6 +85,12 @@ static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t no
 /* Stop at each face, slide, and bring an outside body back into the rectangle. */
 static void test_physics_bounds(void);
 
+/* Reject bounds that cannot contain a sphere or have nonfinite limits. */
+static void test_physics_invalid_bounds(physics_world_t *world, size_t id);
+
+/* Terrain response at the edge must not restore outward speed. */
+static void test_physics_bound_slope(bool walking);
+
 /* Resolve pair separation within a box's available space, then remove its bound. */
 static void test_physics_bound_pair(void);
 
@@ -275,10 +281,7 @@ static void test_physics_bounds(void)
                     physics_set_bounds(world, id, &bounds) == PHYSICS_OK, "bound a sphere"))
         return;
     world->gravity_mps2 = vec_zero();
-    bounds.max_z = bounds.min_z;
-    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject a narrow Z");
-    bounds.max_z = INFINITY;
-    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject infinity");
+    test_physics_invalid_bounds(world, id);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         const physics_bound_case_t *row = &cases[i];
         test_check(scene_set_position(scene, node, row->start) == SCENE_OK &&
@@ -288,6 +291,61 @@ static void test_physics_bounds(void)
                    test_near_vec(world->bodies[id].velocity_mps, row->remaining), row->name);
     }
     test_physics_bound_pair();
+    test_physics_bound_slope(false);
+    test_physics_bound_slope(true);
+}
+
+static void test_physics_invalid_bounds(physics_world_t *world, size_t id)
+{
+    physics_bounds_t bounds = {.min_x = -2.5f, .max_x = 3.5f, .min_z = -4.5f, .max_z = 5.5f};
+    physics_bounds_t narrow = bounds;
+    narrow.max_x = -2;
+    test_check(physics_set_bounds(world, id, &narrow) == PHYSICS_ERR_ARG, "reject a narrow X");
+    physics_bounds_t invalid = bounds;
+    invalid.min_x = NAN;
+    test_check(physics_set_bounds(world, id, &invalid) == PHYSICS_ERR_ARG, "reject NaN at min X");
+    bounds.max_z = bounds.min_z;
+    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject a narrow Z");
+    bounds.max_z = INFINITY;
+    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject infinity");
+}
+
+static void test_physics_bound_slope(bool walking)
+{
+    float heights[] = {
+        -4.5f, -1.5f, 1.5f, 4.5f,
+        -4.5f, -1.5f, 1.5f, 4.5f,
+        -4.5f, -1.5f, 1.5f, 4.5f,
+        -4.5f, -1.5f, 1.5f, 4.5f
+    };
+    terrain_t terrain = {
+        .height_m = heights, .grid = PHYSICS_TEST_SLOPE_GRID, .cell_m = PHYSICS_TEST_SLOPE_CELL_M
+    };
+    physics_bounds_t bounds = {.min_x = -PHYSICS_TEST_RADIUS_M, .max_x = 10,
+                               .min_z = -10, .max_z = 10};
+    scene_t *scene = &test_physics_report_scene;
+    physics_world_t *world = &test_physics_report_world;
+    size_t node = NN_NONE;
+    size_t id = NN_NONE;
+    float ground = 0;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    terrain_surface_height(&terrain, &ground, 0, 0) == TERRAIN_OK &&
+                    test_add_root(scene, &node, vec_make(0, ground + PHYSICS_TEST_RADIUS_M, 0)) &&
+                    test_physics_add(world, &id, node, PHYSICS_SHAPE_SPHERE) &&
+                    physics_set_bounds(world, id, &bounds) == PHYSICS_OK, "bound a slope"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    physics_body_t *body = &world->bodies[id];
+    body->velocity_mps = walking ? vec_make(-3, -1, 0) : vec_make(0, -4, 0);
+    if (walking) {
+        body->on_ground = true;
+        body->motion = (physics_motion_t){
+            .walkable_y = PHYSICS_TEST_WALKABLE_Y, .follow_ground = true, .own_friction = true
+        };
+    }
+    test_check(physics_step(world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               body->velocity_mps.x >= 0 && scene->nodes[node].position.x >= 0,
+               walking ? "contain downhill walker" : "contain downhill impact");
 }
 
 static void test_physics_bound_pair(void)
