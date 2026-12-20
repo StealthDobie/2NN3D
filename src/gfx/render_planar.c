@@ -38,10 +38,13 @@ uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *
         RENDER_HASH(env->shadow.cascades);
         RENDER_HASH(env->shadow.debug_cascades);
         RENDER_HASH(renderer->shadow_tile_px);
-        RENDER_HASH(renderer->shadow_clip.m);
-        for (size_t i = 0; i < env->shadow.cascades; i++) {
-            RENDER_HASH(renderer->shadow_fit.slices[i].clip.m);
-            RENDER_HASH(renderer->shadow_fit.slices[i].far_m);
+        /* Fitted grids follow the eye. The rotation budget already covers this motion. */
+        if (env->shadow.cascades) {
+            RENDER_HASH(env->shadow.distance_m);
+            RENDER_HASH(env->shadow.split_blend);
+        } else {
+            RENDER_HASH(env->shadow.center);
+            RENDER_HASH(env->shadow.radius_m);
         }
         hash = render_hash_queue(hash, &renderer->queue, pass, true);
     }

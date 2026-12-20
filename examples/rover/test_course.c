@@ -16,6 +16,7 @@ typedef struct {
 } course_case_t;
 
 #define TEST_PLAYER "player 0 16 0 0 0 1\n"
+#define TEST_PANEL "panel -1 2 3 4 5 0 0.1 1 0.8\n"
 #define TEST_CRATE "crate 0 10 1 1 0 0 0 1\n"
 #define TEST_PUSH "push-crate 0 10 1 1 0 0 0 1\n"
 #define TEST_AXIS "axis forward keys w s\n"
@@ -29,6 +30,14 @@ static const course_case_t TEST_CASES[] = {
     {"# header\n\nunknown 1\n", COURSE_ERR_RECORD, 3},
     {"  # comment without newline", COURSE_ERR_INCOMPLETE, 2},
     {TEST_PLAYER TEST_PLAYER, COURSE_ERR_FIELDS, 2},
+    {TEST_PANEL TEST_PANEL, COURSE_ERR_FIELDS, 2},
+    {"panel 0 0 1 1 1 1 1 1", COURSE_ERR_FIELDS, 1},
+    {"panel 0 0 0 1 1 1 1 1 1", COURSE_ERR_FIELDS, 1},
+    {"panel 0 0 1 -1 1 1 1 1 1", COURSE_ERR_FIELDS, 1},
+    {"panel 0 0 1 1 0 1 1 1 1", COURSE_ERR_FIELDS, 1},
+    {"panel 0 0 1 1 1 -1 1 1 1", COURSE_ERR_FIELDS, 1},
+    {"panel 0 0 1 1 1 1 1 1 1.1", COURSE_ERR_FIELDS, 1},
+    {"panel 0 0 1 1 1 1 nan 1 1", COURSE_ERR_FIELDS, 1},
     {"player nan 10 0 0 0 1", COURSE_ERR_FIELDS, 1},
     {"player 0 10 0 0 0 0", COURSE_ERR_FIELDS, 1},
     {"player 0 10 0 0 0 1 extra", COURSE_ERR_FIELDS, 1},
@@ -140,6 +149,13 @@ static bool test_shipped(const char *path)
     course_t course = {0};
     size_t line = 0;
     course_status_t status = course_load(&course, &line, path);
+    const course_panel_t panel = course.panel;
+    bool valid_panel = course.has_panel &&
+           panel.x_m == 0 && panel.z_m == 13.5f && panel.size_m.x == 4 &&
+           panel.size_m.y == 0.012f && panel.size_m.z == 8 && panel.tint.x == 0.10f &&
+           panel.tint.y == 0.22f && panel.tint.z == 0.26f && panel.mix == 0.84f;
+    if (!valid_panel)
+        return false;
     if (status != COURSE_OK || course.push_prop >= course.prop_count)
         return false;
     return course.props[course.push_prop].dynamic;
