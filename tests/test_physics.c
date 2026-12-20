@@ -2,6 +2,7 @@
 
 #include <math.h>
 
+#include "nn3d/mat.h"
 #include "nn3d/replay.h"
 #include "test.h"
 
@@ -90,6 +91,9 @@ static void test_physics_rebound(void);
 
 /* Invalid kinematic inputs must fail before changing position or orientation. */
 static void test_physics_rebound_errors(void);
+
+/* Reject one malformed input at a time and accept both pitch endpoints. */
+static void test_physics_rebound_limits(void);
 
 /* Reject bounds that cannot contain a sphere or have nonfinite limits. */
 static void test_physics_invalid_bounds(physics_world_t *world, size_t id);
@@ -282,7 +286,9 @@ static void test_physics_rebound(void)
         {{{0, 10, 0}, 0, -1, -2, 8}, {0, 9, 0}, 1, 1, 1, -2, "reverse into ceiling"},
         {{{0, 0, 0}, 0, 1, 2, -4}, {0, 1, 0}, 1, 1, 1, 1, "keep inward pitch"},
         {{{0, 10, 0}, 0, 1, 2, -1}, {0, 9, 0}, 1, 1, -1, -1, "keep inward lift"},
-        {{{-2, 1, -4}, 1, -1, 2, -4}, {-2, 1, -4}, 1, 1, -1, -4, "touch without crossing"}
+        {{{-2, 1, -4}, 1, -1, 2, -4}, {-2, 1, -4}, 1, 1, -1, -4, "touch without crossing"},
+        {{{0, 1, 0}, 0, 1, 2, 4}, {0, 1, 0}, 1, 1, 1, 4, "climb from the floor"},
+        {{{3, 9, 5}, 1, 1, 2, 4}, {3, 9, 5}, 1, 1, 1, 4, "touch the maximum corner"}
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         physics_kinematic_t motion = cases[i].start;
@@ -294,6 +300,41 @@ static void test_physics_rebound(void)
                    motion.pitch_rad == cases[i].pitch && motion.vertical_mps == cases[i].lift &&
                    motion.speed_mps == cases[i].start.speed_mps, cases[i].name);
     }
+}
+
+static void test_physics_rebound_limits(void)
+{
+    physics_volume_t volume = {{-2, 3, -4, 5}, 1, 9, 0.25f};
+    physics_kinematic_t motion = {{-3, 0, -5}, 1, -1, 2, -4};
+    const struct {
+        float *field;
+        float invalid;
+        const char *name;
+    } cases[] = {
+        {&volume.horizontal.min_x, 4, "inverted X"},
+        {&volume.horizontal.min_z, 6, "inverted Z"},
+        {&volume.horizontal.max_x, INFINITY, "infinite X"},
+        {&volume.horizontal.max_z, NAN, "nonfinite Z"},
+        {&volume.max_y, INFINITY, "infinite height"},
+        {&volume.restitution, -0.25f, "negative bounce"},
+        {&volume.restitution, NAN, "nonfinite bounce"},
+        {&motion.position.x, NAN, "nonfinite position"},
+        {&motion.yaw_rad, INFINITY, "infinite heading"},
+        {&motion.pitch_rad, 2, "pitch past vertical"},
+        {&motion.speed_mps, NAN, "nonfinite speed"},
+        {&motion.vertical_mps, INFINITY, "infinite lift"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        float saved = *cases[i].field;
+        *cases[i].field = cases[i].invalid;
+        physics_kinematic_t copy = motion;
+        test_check(physics_rebound(&copy, &volume) == PHYSICS_ERR_ARG, cases[i].name);
+        *cases[i].field = saved;
+    }
+    motion = (physics_kinematic_t){{0, 2, 0}, 0, MAT_PI / 2, 2, 0};
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_OK, "vertical ascent");
+    motion.pitch_rad = -MAT_PI / 2;
+    test_check(physics_rebound(&motion, &volume) == PHYSICS_OK, "vertical descent");
 }
 
 static void test_physics_rebound_errors(void)
@@ -347,6 +388,7 @@ static void test_physics_bounds(void)
     }
     test_physics_rebound();
     test_physics_rebound_errors();
+    test_physics_rebound_limits();
     test_physics_bound_pair();
     test_physics_bound_slope(false);
     test_physics_bound_slope(true);
