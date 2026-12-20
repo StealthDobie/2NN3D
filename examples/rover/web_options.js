@@ -7,6 +7,9 @@ if (typeof window !== 'undefined') {
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
     if (query.get('grayscale') === '1') args.push('--grayscale');
+    const planar = query.get('planar');
+    if (planar === '1') args.push('--planar');
+    else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
     const preset = query.get('lod');
     if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');

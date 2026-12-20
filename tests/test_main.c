@@ -12,6 +12,9 @@ static void test_ground(const char *dir);
 
 static int test_failed = 0;
 
+/* Exercise model loaders, static world placement and asset packs. */
+static void test_assets(const char *dir);
+
 /* Exercise the renderer's headless calculations using the shared failure count. */
 static void test_rendering(void);
 
@@ -106,8 +109,7 @@ int main(int argc, char **argv)
     test_particle_run();
     test_ground(dir);
     test_mesh_run(dir);
-    test_gltf_run(dir);
-    test_asset_pack_run(dir);
+    test_assets(dir);
     if (test_failures() != 0) {
         fprintf(stderr, "%d checks failed\n", test_failures());
         return 1;
@@ -116,10 +118,18 @@ int main(int argc, char **argv)
     return 0;
 }
 
+static void test_assets(const char *dir)
+{
+    test_world_run(dir);
+    test_gltf_run(dir);
+    test_asset_pack_run(dir);
+}
+
 static void test_rendering(void)
 {
     test_shadow_run();
     test_render_samples_run();
+    test_planar_run();
     test_color_run();
     test_daylight_run();
     test_light_run();

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Write the demo meshes, textures and WAV cues. Deterministic, no third-party modules."""
 
+import json
 import math
 import shutil
 import struct
@@ -338,6 +339,7 @@ push-crate 0 10 1 1 0 0 0 1
 crate -7 6 1 0 0 0 0 1
 crate 7 6 1 0 0 0 0 1
 step -3 16 2.4 0.2
+panel 0 13.5 4 0.012 8 0.10 0.22 0.26 0.84
 
 axis forward keys w s
 axis forward keys up down
@@ -380,6 +382,25 @@ edge quit escape
 """
 
 
+def write_marker_world():
+    """Place the visual trail marker on the generated, quantized practice lane."""
+    x_m, z_m = -3.9, 14.3
+    pixel_x = math.floor((x_m + TERRAIN_HALF_M) / CELL_M)
+    pixel_y = GRID - 1 - math.floor((z_m + TERRAIN_HALF_M) / CELL_M)
+    samples = {height_color(pixel_x + dx, pixel_y - dz, GRID, GRID)[0]
+               for dx in (0, 1) for dz in (0, 1)}
+    assert len(samples) == 1, "trail marker must remain on the flat lane"
+    # Match terrain_init_image's binary32 conversion before applying the metre scale.
+    sample = next(iter(samples)) / 255.0
+    normalized, = struct.unpack("<f", struct.pack("<f", sample))
+    height_m = normalized * HEIGHT_SCALE_M
+    world = {"version": 1, "objects": [
+        {"model": "meshes/marker.glb", "position": [x_m, height_m, z_m]}
+    ]}
+    (ROOT / "assets" / "marker-world.json").write_text(
+        json.dumps(world, indent=2) + "\n", encoding="ascii")
+
+
 def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
@@ -411,6 +432,7 @@ def main():
     write_bmp(TEXTURES / "rock.bmp", 64, 64, rock_color)
     for face in ("pos_x", "neg_x", "pos_y", "neg_y", "pos_z", "neg_z"):
         write_bmp(TEXTURES / ("sky_" + face + ".bmp"), 128, 128, sky_color(face))
+    write_marker_world()
     print("wrote assets under", ROOT / "assets")
 
 
