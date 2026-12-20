@@ -7,6 +7,10 @@
 #include "nn3d/path.h"
 #include "nn3d/settings.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #define CHECK(expr)                                                                                \
     do {                                                                                           \
         if (!(expr)) {                                                                             \
@@ -36,6 +40,12 @@ static void storage_check_file(const char *path, const uint8_t *expected, size_t
 static void storage_check_interruption(const char *directory, const char *path);
 /* Read the previous process's settings and check rollback on a corrupt replacement. */
 static void storage_check_settings(const char *directory, bool write_first, bool session);
+/* Check opt-in storage against existing native files and a host without a browser. */
+static void storage_check_preferences(const char *directory, bool write_first, bool session);
+#ifdef __EMSCRIPTEN__
+/* Exercise the browser bridge under Node with an in-memory localStorage stub. */
+static void storage_check_browser(const char *directory);
+#endif
 
 int main(int argc, char **argv)
 {
@@ -49,6 +59,11 @@ int main(int argc, char **argv)
     const char *directory = storage_directory(root, argc, argv);
     storage_check_binary(directory, write_first, session);
     storage_check_settings(directory, write_first, session);
+    storage_check_preferences(directory, write_first, session);
+#ifdef __EMSCRIPTEN__
+    if (session)
+        storage_check_browser(directory);
+#endif
     puts(session ? "Session-only storage" : "Native filesystem storage");
     return EXIT_SUCCESS;
 }
@@ -160,3 +175,92 @@ static void storage_check_settings(const char *directory, bool write_first, bool
     CHECK(!strcmp(comfort, "off") && !strcmp(action, "Cl\xc3\xa9=A"));
     puts("Loaded UTF-8 settings and rejected corrupt data without partial updates");
 }
+
+static void storage_check_preferences(const char *directory, bool write_first, bool session)
+{
+    static const char text[] = "version=1\nbind.jump=Cl\xc3\xa9=A\n";
+    char path[PATH_BYTES] = {0};
+    char buffer[sizeof(text) - 1] = {0};
+    size_t bytes = 1;
+    CHECK(path_join(path, sizeof(path), directory, "preferences.txt") == PATH_OK);
+    CHECK(host_read_preferences(NULL, &bytes, 0, path) == HOST_ERR_ARG);
+    CHECK(host_read_preferences(buffer, NULL, 0, path) == HOST_ERR_ARG);
+    CHECK(host_read_preferences(buffer, &bytes, 0, "") == HOST_ERR_ARG);
+    CHECK(host_write_preferences(path, NULL, 0) == HOST_ERR_ARG);
+    CHECK(host_write_preferences(NULL, text, 0) == HOST_ERR_ARG);
+    CHECK(host_write_preferences("", text, 0) == HOST_ERR_ARG);
+    if (session) {
+        /* Node has MEMFS but no browser storage. Never silently save to MEMFS. */
+        CHECK(host_write_file(path, text, sizeof(buffer)) == HOST_OK);
+        CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer), path) == HOST_ERR_IO);
+        CHECK(bytes == 0);
+        CHECK(host_write_preferences(path, "", 0) == HOST_ERR_IO);
+        CHECK(host_read_file(buffer, &bytes, sizeof(buffer), path) == HOST_OK);
+    } else if (write_first) {
+        CHECK(host_write_preferences(path, "", 0) == HOST_OK);
+        CHECK(host_read_preferences(buffer, &bytes, 0, path) == HOST_OK && bytes == 0);
+        CHECK(host_write_preferences(path, text, sizeof(buffer)) == HOST_OK);
+        CHECK(host_read_file(buffer, &bytes, sizeof(buffer), path) == HOST_OK);
+    } else {
+        CHECK(host_read_preferences(buffer, &bytes, 0, path) == HOST_ERR_LIMIT);
+        CHECK(bytes == 0);
+        CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer), path) == HOST_OK);
+    }
+    CHECK(bytes == sizeof(buffer) && !memcmp(buffer, text, bytes));
+}
+
+#ifdef __EMSCRIPTEN__
+/* Strict C11 builds use named imports for the Node browser stub. */
+EM_JS(void, storage_install_browser, (void), {
+    const values = new Map();
+    globalThis.window = {
+        localStorage: {
+            getItem: (key) => values.get(key) ?? null,
+            setItem: (key, value) => values.set(key, value)
+        }
+    };
+})
+
+EM_JS(void, storage_ignore_writes, (void), {
+    window.localStorage.setItem = () => {};
+})
+
+EM_JS(void, storage_deny_writes, (void), {
+    window.localStorage.setItem = () => { throw new Error("storage blocked"); };
+})
+
+EM_JS(void, storage_remove_browser, (void), {
+    delete globalThis.window;
+})
+
+static void storage_check_browser(const char *directory)
+{
+    static const char text[] = "version=1\nbind.jump=Cl\xc3\xa9=A\n";
+    static const char invalid[] = "\xff";
+    char path[PATH_BYTES] = {0};
+    char missing[PATH_BYTES] = {0};
+    char buffer[sizeof(text) - 1] = {0};
+    size_t bytes = 1;
+    CHECK(path_join(path, sizeof(path), directory, "browser.txt") == PATH_OK);
+    CHECK(path_join(missing, sizeof(missing), directory, "browser-missing.txt") == PATH_OK);
+    storage_install_browser();
+    CHECK(host_write_preferences(path, text, sizeof(buffer)) == HOST_OK);
+    CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer), path) == HOST_OK);
+    CHECK(bytes == sizeof(buffer) && !memcmp(buffer, text, bytes));
+    CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer), missing) == HOST_OK && bytes == 0);
+    buffer[sizeof(buffer) - 1] = 0;
+    CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer) - 1, path) == HOST_ERR_LIMIT);
+    CHECK(buffer[sizeof(buffer) - 1] == 0);
+    CHECK(bytes == 0);
+    CHECK(host_write_preferences(path, invalid, sizeof(invalid) - 1) == HOST_ERR_IO);
+
+    storage_ignore_writes();
+    CHECK(host_write_preferences(path, "ignored", sizeof("ignored") - 1) == HOST_ERR_IO);
+    storage_deny_writes();
+    CHECK(host_write_preferences(path, "failed write", sizeof("failed write") - 1) == HOST_ERR_IO);
+    CHECK(host_read_preferences(buffer, &bytes, sizeof(buffer), path) == HOST_OK);
+    CHECK(bytes == sizeof(buffer) && !memcmp(buffer, text, bytes));
+    storage_remove_browser();
+    puts("Checked browser preference round trip, limits and rejected writes");
+}
+#endif
