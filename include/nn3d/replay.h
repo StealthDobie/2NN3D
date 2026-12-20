@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+#include "nn3d/control.h"
 #include "nn3d/input.h"
 #include "nn3d/physics.h"
 
@@ -75,6 +76,10 @@ replay_status_t replay_apply(const replay_t *replay, input_t *input, replay_look
 replay_status_t replay_apply_mapped(const replay_t *replay, replay_output_t out,
                                     size_t index, replay_map_t map);
 
+/* Set both rotation endpoints on the controller's live scene node before a tick.
+ * Nonfinite angles return REPLAY_ERR_ARG. A stale node returns REPLAY_ERR_SCENE. */
+replay_status_t replay_apply_look(const control_t *control, replay_look_t look);
+
 /* Writes a complete versioned little-endian file from an initialized recording. */
 replay_status_t replay_save(const replay_t *replay, const char *path);
 
@@ -102,6 +107,10 @@ replay_status_t replay_hash(const physics_world_t *world, uint64_t *out_hash);
  * Errors leave the output unchanged. */
 replay_status_t replay_hash_nodes(const physics_world_t *world, uint64_t *out_hash,
                                   const nn_ref_t *nodes, size_t count);
+
+/* Extend a gameplay hash with the controller's pending jump state in replay order.
+ * A NULL controller leaves the hash unchanged. */
+uint64_t replay_hash_control(uint64_t hash, const control_t *control);
 
 /* Extend a gameplay hash with one game-owned binary32 field, little-endian.
  * Use a stable field order instead of hashing a struct with padding. */

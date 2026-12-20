@@ -53,6 +53,20 @@ replay_status_t replay_record(replay_t *replay, const input_t *input, replay_loo
     return REPLAY_OK;
 }
 
+replay_status_t replay_apply_look(const control_t *control, replay_look_t look)
+{
+    if (!control || !control->cfg.scene || !isfinite(look.pitch_rad) || !isfinite(look.yaw_rad))
+        return REPLAY_ERR_ARG;
+    scene_t *scene = control->cfg.scene;
+    size_t node = 0;
+    if (scene_resolve_ref(scene, &node, control->node) != SCENE_OK)
+        return REPLAY_ERR_SCENE;
+    vec3_t angles = vec_make(look.pitch_rad, look.yaw_rad, 0);
+    if (scene_set_euler_immediate(scene, node, angles) != SCENE_OK)
+        return REPLAY_ERR_SCENE;
+    return REPLAY_OK;
+}
+
 replay_status_t replay_apply(const replay_t *replay, input_t *input, replay_look_t *out_look,
                              size_t index)
 {

@@ -91,6 +91,16 @@ static uint64_t replay_hash_byte(uint64_t hash, uint8_t byte)
     return (hash ^ byte) * REPLAY_FNV_PRIME;
 }
 
+uint64_t replay_hash_control(uint64_t hash, const control_t *control)
+{
+    if (!control)
+        return hash;
+    hash = replay_hash_float(hash, (float)control->jump_buffer.remaining);
+    hash = replay_hash_float(hash, (float)control->coyote_left);
+    hash = replay_hash_float(hash, control->jump_latched);
+    return replay_hash_float(hash, control->rising);
+}
+
 uint64_t replay_hash_float(uint64_t hash, float value)
 {
     uint32_t bits = replay_float_bits(value);

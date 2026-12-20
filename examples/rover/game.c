@@ -499,13 +499,7 @@ static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look)
     assert(rover->control.cfg.scene == &rover->scene);
     if (elapsed_s != rover->timestep.cfg.step_s)
         return false;
-    size_t node = 0;
-    scene_status_t status = scene_resolve_ref(&rover->scene, &node, rover->control.node);
-    if (status != SCENE_OK)
-        return false;
-    vec3_t angles = vec_make(look.pitch_rad, look.yaw_rad, 0);
-    status = scene_set_euler_immediate(&rover->scene, node, angles);
-    if (status != SCENE_OK)
+    if (replay_apply_look(&rover->control, look) != REPLAY_OK)
         return false;
     return rover_tick(rover) == ROVER_OK;
 }
@@ -528,9 +522,6 @@ static bool game_replay_hash(game_t *game, uint64_t *out_hash)
     replay_status_t status = replay_hash(&game->rover.physics, out_hash);
     if (status != REPLAY_OK)
         return false;
-    *out_hash = replay_hash_float(*out_hash, (float)control->jump_buffer.remaining);
-    *out_hash = replay_hash_float(*out_hash, (float)control->coyote_left);
-    *out_hash = replay_hash_float(*out_hash, control->jump_latched);
-    *out_hash = replay_hash_float(*out_hash, control->rising);
+    *out_hash = replay_hash_control(*out_hash, control);
     return true;
 }
