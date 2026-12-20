@@ -377,12 +377,16 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
     RENDER_TRY(render_check_skin_limit(renderer, pass));
-    render_pass_t sampled = {0};
-    if (pass->daylight != NULL) {
-        sampled = *pass;
-        RENDER_TRY(render_day_environment(&sampled));
-        pass = &sampled;
+    render_pass_t sampled = *pass;
+    indirect_t world;
+    if (pass->indirect) {
+        if (indirect_resolve(pass->indirect, pass->scene, &world) != INDIRECT_OK)
+            return RENDER_ERR_ARG;
+        sampled.indirect = &world;
     }
+    if (pass->daylight)
+        RENDER_TRY(render_day_environment(&sampled));
+    pass = &sampled;
     bool measure = pass->measure_gpu && !pass->measure_stages;
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
@@ -836,7 +840,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if (!light_list_is_valid(pass->local_lights) || !indirect_is_valid(pass->indirect))
+    if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;

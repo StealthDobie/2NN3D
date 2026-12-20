@@ -10,6 +10,13 @@
 
 enum {
     INDIRECT_CENTER = (GPU_HEIGHT / 2) * GPU_WIDTH + GPU_WIDTH / 2,
+    /* At z = -2 with this lens, 36 pixels span 0.39 m of the 0.5 m grid spacing. */
+    INDIRECT_OFFSET = 36,
+    INDIRECT_RIGHT = INDIRECT_CENTER + INDIRECT_OFFSET,
+    INDIRECT_LEFT = INDIRECT_CENTER - INDIRECT_OFFSET - 1,
+    INDIRECT_UP = INDIRECT_CENTER + INDIRECT_OFFSET * GPU_WIDTH,
+    INDIRECT_CONTRAST = 15,
+    INDIRECT_GREEN_DELTA = 8,
     INDIRECT_OUTSIDE = INDIRECT_CENTER + 120
 };
 static const indirect_bake_t GRID = {.center.z = -2, .spacing_m = 0.5f};
@@ -36,6 +43,12 @@ static bool indirect_views(game_t *game, gpu_quad_t *quad, bool local);
 
 /* Check baked reach and the response to changing the sun while the receiver faces away. */
 static bool indirect_lambert(game_t *game, render_pass_t pass, indirect_t *lights);
+
+/* Compare interpolated samples of a bake with an off-axis emitter. */
+static bool indirect_asymmetric(game_t *game, render_pass_t pass);
+
+/* Move an attached green bounce from the centre towards the right sample. */
+static bool indirect_motion(game_t *game, render_pass_t pass, scene_t *scene);
 
 /* Check closest hit, miss, combined light and a byte-identical return to disabled. */
 static bool indirect_ggx(game_t *game, render_pass_t pass, indirect_t *lights);
@@ -73,7 +86,8 @@ static bool indirect_views(game_t *game, gpu_quad_t *quad, bool local)
     };
     scene_material_t matte = {.tint = {1, 1, 1}};
     if (scene_set_material(&quad->scene, quad->surface, matte) != SCENE_OK ||
-        !indirect_lambert(game, pass, &lights))
+        !indirect_lambert(game, pass, &lights) || !indirect_asymmetric(game, pass) ||
+        !indirect_motion(game, pass, &quad->scene))
         return false;
     if (scene_set_material(&quad->scene, quad->surface, POLISHED) != SCENE_OK)
         return false;
@@ -101,6 +115,49 @@ static bool indirect_lambert(game_t *game, render_pass_t pass, indirect_t *light
         return false;
     pass.env.sun_intensity = 0;
     return gpu_read_pass(&game->renderer, frame, &pass) == GPU_OK && center[1] == 0;
+}
+
+static bool indirect_asymmetric(game_t *game, render_pass_t pass)
+{
+    indirect_scene_t source = STATIC_SCENE;
+    source.spheres[0].center.x = GRID.spacing_m;
+    indirect_field_t field;
+    if (indirect_bake(&field, &source, GRID) != INDIRECT_OK)
+        return false;
+    indirect_t lights = {.baked = 1, .field = &field};
+    pass.indirect = &lights;
+    gpu_frame_t *frame = &game->candidate;
+    if (gpu_read_pass(&game->renderer, frame, &pass) != GPU_OK)
+        return false;
+    int red = frame->pixels[INDIRECT_RIGHT][0];
+    return red > frame->pixels[INDIRECT_UP][0] + INDIRECT_CONTRAST &&
+           red > frame->pixels[INDIRECT_LEFT][0] + INDIRECT_CONTRAST;
+}
+
+static bool indirect_motion(game_t *game, render_pass_t pass, scene_t *scene)
+{
+    indirect_t lights = {.live = 1, .scene = LIVE_SCENE};
+    lights.scene.count = 1;
+    indirect_sphere_t *sphere = &lights.scene.spheres[0];
+    sphere->attached = true;
+    pass.indirect = &lights;
+    size_t node = NN_NONE;
+    if (scene_add(scene, &node, NN_NONE) != SCENE_OK ||
+        scene_capture_ref(scene, &sphere->node, node) != SCENE_OK)
+        return false;
+    gpu_frame_t *frame = &game->candidate;
+    scene_update(scene);
+    if (gpu_read_pass(&game->renderer, frame, &pass) != GPU_OK)
+        return false;
+    int center = frame->pixels[INDIRECT_CENTER][1];
+    int right = frame->pixels[INDIRECT_RIGHT][1];
+    if (scene_set_position(scene, node, vec_make(GRID.spacing_m, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    return gpu_read_pass(&game->renderer, frame, &pass) == GPU_OK &&
+           center > frame->pixels[INDIRECT_CENTER][1] + INDIRECT_GREEN_DELTA &&
+           frame->pixels[INDIRECT_RIGHT][1] > right + INDIRECT_GREEN_DELTA &&
+           scene_remove(scene, node) == SCENE_OK;
 }
 
 static bool indirect_ggx(game_t *game, render_pass_t pass, indirect_t *lights)
