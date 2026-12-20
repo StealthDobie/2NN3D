@@ -6,6 +6,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 ./build/examples/rover/rover
 ```
 
+Run `ctest --test-dir build -R rover_compare_test -V` with a display to compare color and grayscale.
+The [run spec](compare.json) maps the shared push-jump fixture to forward, strafe and jump
+(actions 0, 1 and 5). [Save the captures and measurements](../../docs/run-comparison.md)
+to recheck all 300 ticks without a display.
+
 ## Controls
 
 | Input | Action |
@@ -18,7 +23,7 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | Enter | Print a frame of input to the console |
 | Space | Tap for a short jump, hold for a high jump, or rise in free camera |
 | Left Ctrl | Descend in free camera |
-| C | Switch between chase camera and free flight, with a short audio cue |
+| C or North (Y) | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
 | F2 | Preview the next easing curve with a crosswind |
 | F3 | Switch between nearest and filtered shadows |
@@ -33,11 +38,11 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 | H | Toggle a moving sun, sky and height fog |
 | Y | Toggle the draw queue preview |
 | B | Show or hide the animated trail flag |
-| Tab | Pause or resume in solo play, switch seats in multiplayer |
-| R | Reset |
+| Tab or Start | Pause or resume in solo play. Tab switches seats in multiplayer |
+| R or RB | Reset |
 | Esc | Quit |
 
-In solo play the lower HUD shows the current **Camera** and **Reset** keys.
+In solo play the lower HUD shows the current **Camera** and **Reset** bindings.
 Rebind either in the pause menu and the prompt updates when you resume.
 
 The **Crate** readout shows how many degrees to turn left or right from the
@@ -132,6 +137,44 @@ The physical run used one USB controller. The unsupported-device return was
 checked with a virtual SDL joystick and a simulated browser controller without
 a vibration actuator.
 
+## Drive the Cybertruck
+
+Run `./build/examples/rover/rover --vehicle=cybertruck` or load
+[`rover.html?vehicle=cybertruck`](http://localhost:8765/rover.html?vehicle=cybertruck)
+after following the [browser instructions](#browser). Click the canvas for mouse capture.
+Use **R** to start from the course spawn in chase view.
+
+| In chase view | Truck control |
+| --- | --- |
+| W / S, Up / Down or left stick vertical | Accelerate forward or reverse |
+| A / D, Left / Right or left stick horizontal | Steer the front wheels |
+| Left Shift or left trigger | Brake |
+| Space or South button | Parking brake |
+| Mouse or right stick | Orbit and tilt the camera independently of steering |
+
+Hold **W** to push the crate. Park and orbit to inspect the front wheels as you
+steer, then drive over a rise to see the suspension move. The camera recentres
+as you drive. **C** still switches to free flight. **M** switches the steel panels
+between their authored finish and a nonmetallic preview. The other preview keys below
+work in both vehicles.
+
+The truck uses the engine's vehicle controls, wheel rig and bounded physics body.
+The rig reads the four hub positions from the [model](assets/meshes/README.md) and
+rolls the wheels by actual travel after collision response. **F1** shows the single
+axis-aligned box used for contacts. It matches the starting heading most closely.
+The body tilts and the wheels follow terrain visually, without individual tire colliders.
+The course's positive strafe axis points right, so the drive preset enables
+`steer_positive_right` for both keys and gamepads.
+
+Run `./build/examples/rover/rover --vehicle=cybertruck --self-test truck.ppm` with a
+display to exercise a turn, wheel rotation, braking and crate contact and save a frame.
+The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
+`rover_truck_test` without the picture file.
+The [asset generator](assets/README.md) rebuilds the GLB with the course.
+
+The classic rover remains the default. Select it explicitly with `--classic`,
+`--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
+
 ## Movement practice
 
 Press **R** to face down the track. Hold **A** to drive left onto the low wooden
@@ -141,8 +184,9 @@ bank. The rover can follow gentle rises but loses traction on the steep face.
 
 Look just beyond the platform for the yellow double-chevron sign. Press **C** to fly
 around it and see the frame and striped post. The sign is a [Blender model](../../tests/assets/gltf/README.md)
-loaded from `assets/meshes/marker.glb`. Its two nodes share four materials across seven
-primitives. It is a visual marker with no collider.
+loaded from `assets/meshes/marker.glb`. The generated `assets/marker-world.json` places it
+through the engine's [JSON world loader](../../docs/world-loader.md). Its two nodes share
+four materials across seven primitives. It is a visual marker with no collider.
 
 Try tapping **Space**, then holding it through the top of a jump. Releasing early
 cuts the climb. You can steer in the air, and the descent is faster than the climb.
@@ -218,17 +262,22 @@ samples to soften the edge.
 
 ## Pause menu
 
-In solo play, press **Tab** to pause. Move the mouse to point at a row and click it,
-or use **Up** and **Down** to move the gold focus bar and **Enter** to select.
-Press **Escape** to cancel a key change, return to the previous page or resume play.
+In solo play, press **Tab** or **Start** to pause. Use the arrows or D-pad to move
+the gold focus bar and **Enter** or **South** to select. You can also click a row.
+Press **Escape** or **East** to cancel a change, go back a page or resume play.
 
-- **Camera** and **Reset** accept an unused letter. Choosing the other action's letter
-  swaps the bindings. Movement keys stay reserved.
+- **Camera** and **Reset** accept an unused letter. Choose the other action's
+  letter to swap the two. Movement keys stay reserved.
+- **Camera Pad** and **Reset Pad** accept North (Y), LB or RB. Selecting the
+  other action's button swaps the two. Controller changes last for this session
+  and leave keyboard bindings alone. The D-pad, South and East remain available
+  for navigation.
 - **Marker** points out the push crate, including when it leaves the screen.
   Use **Left** and **Right** to toggle the marker, adjust its size or choose cyan
   or gold. Click either half of the size row to decrease or increase it.
 
-These changes last until the game exits.
+Marker settings last until the game exits. See [Preferences](#preferences) for
+how Rover saves the camera mode and keyboard bindings.
 
 ## Planar reflection
 
@@ -298,17 +347,21 @@ height changes smoothly. A hard landing on the terrain adds a short shake.
 Start without the flag to keep the rigid camera. Multiplayer and scripted tests
 always use the rigid camera, regardless of flag order.
 
-## Camera settings
+## Preferences
 
-Press **C** to switch views. When the title shows **settings persistent**, quit and
-relaunch to return to the same camera mode. **R** restores chase mode and saves it
-if the view changed. Position and orientation always start at the course spawn.
+The default **C** key switches views. **R** restores chase mode and saves it if
+the view changed. Position and orientation always start at the course spawn.
 
-Rover writes `camera=chase` or `camera=free` in `settings.txt` under the per-user
-directory for `nn3d/rover`. The browser title shows **settings session-only** because
-reloading the page clears its files. If storage fails or the settings file is
-malformed or from a newer version, Rover leaves it alone and uses session-only
-settings. `--self-test` skips the user directory entirely.
+Rover saves the camera mode and pause menu's **Camera** and **Reset** letter keys
+together on both platforms. Desktop uses `settings.txt` in the per-user directory
+for `nn3d/rover`. The browser uses local storage for the current origin. Older
+camera-only settings still use the course's default keys.
+
+The title shows **settings session-only** until Rover loads saved preferences or
+successfully saves a change. Restart or reload to restore them. If storage fails
+or the saved preferences are invalid, too large, from a newer version or changed by
+another session in a field Rover uses, changes stay in memory until restart.
+`--self-test` skips the user directory entirely.
 
 ## Course
 
@@ -326,8 +379,12 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 
 A course needs one player, at least one prop, one axis and one edge. Quaternions are
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
+For the truck brake, use a one-sided key such as `axis brake keys lshift none`
+or a trigger such as `axis brake pad-left-trigger`.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
+The default solo pause controls are `edge pause tab` and `edge pause pad-start`.
+Changing these leaves Tab available for switching seats in multiplayer.
 For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
 The right stick uses `pad-right-x` and `pad-right-y`. Triggers use `pad-left-trigger`
 and `pad-right-trigger`. Buttons use names such as `pad-south` or `pad-left-shoulder`

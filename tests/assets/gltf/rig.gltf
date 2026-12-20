@@ -14,12 +14,14 @@
   "nodes": [
     {
       "mesh": 0,
-      "skin": 0
+      "skin": 0,
+      "name": "strip"
     },
     {
       "children": [
         2
-      ]
+      ],
+      "name": "hip"
     },
     {
       "translation": [
