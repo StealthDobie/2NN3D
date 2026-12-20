@@ -361,10 +361,6 @@ edge stop-rumble 0
 edge sample enter
 edge toggle c
 edge reset r
-edge toggle pad-north
-edge reset pad-right-shoulder
-edge pause tab
-edge pause pad-start
 edge grass g
 edge queue y
 edge debug f1

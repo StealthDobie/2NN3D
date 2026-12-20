@@ -39,9 +39,6 @@ static void test_hud_markers(void);
 /* Labels resolve the current borrowed bindings on every call. */
 static void test_hud_labels(void);
 
-/* Every capturable button must have its own nonempty display name. */
-static void test_hud_pad_names(void);
-
 void test_hud_run(void)
 {
     test_hud_projection();
@@ -51,7 +48,6 @@ void test_hud_run(void)
     test_hud_markers();
     test_hud_bearing(HUD_TEST_FORWARD);
     test_hud_labels();
-    test_hud_pad_names();
 }
 
 static void test_hud_anchors(void)
@@ -185,28 +181,10 @@ static void test_hud_labels(void)
     key.key = INPUT_KEY_F12;
     test_check(strcmp(hud_binding_label(&map, 0), "F12") == 0 &&
                strcmp(hud_binding_label(&map, 1), "Up") == 0, "updated edge and axis labels");
-    key.key = INPUT_PAD_SOUTH;
-    const char *south = hud_binding_label(&map, 0);
-    const char *right = hud_key_name(INPUT_PAD_RIGHT);
-    test_check(south && right && strcmp(south, "South") == 0 && strcmp(right, "Pad Right") == 0,
-               "first and last gamepad buttons have distinct labels");
-    key.key = (input_key_t)INPUT_DIGITAL_COUNT;
+    key.key = (input_key_t)INPUT_KEY_COUNT;
     test_check(hud_binding_label(&map, 0) == NULL && hud_key_name(key.key) == NULL &&
                hud_binding_label(&map, 3) == NULL && hud_key_name(INPUT_KEY_NONE) == NULL,
                "no label for keys outside the live input array or missing actions");
-}
-
-static void test_hud_pad_names(void)
-{
-    for (size_t i = INPUT_PAD_SOUTH; i < INPUT_DIGITAL_COUNT; ++i) {
-        const char *label = hud_key_name((input_key_t)i);
-        if (!test_check(label != NULL && label[0] != '\0', "gamepad label is not empty"))
-            return;
-        for (size_t j = INPUT_PAD_SOUTH; j < i; ++j) {
-            const char *other = hud_key_name((input_key_t)j);
-            test_check(strcmp(label, other) != 0, "gamepad label identifies a single button");
-        }
-    }
 }
 
 static void test_hud_projection(void)

@@ -142,17 +142,7 @@ static bool test_shipped(const char *path)
     course_status_t status = course_load(&course, &line, path);
     if (status != COURSE_OK || course.push_prop >= course.prop_count)
         return false;
-    input_t input = {0};
-    input_map_t map = {.edges = course.edges, .edge_count = course.edge_count};
-    if (input_init(&input, map) != INPUT_OK)
-        return false;
-    input_feed_key(&input, INPUT_KEY_TAB, true);
-    bool keyboard = input_is_pressed(&input, DEMO_ACTION_PAUSE);
-    input_end_frame(&input);
-    bool held = input_is_pressed(&input, DEMO_ACTION_PAUSE);
-    input_feed_pad_button(&input, INPUT_PAD_START, true);
-    bool controller = input_is_pressed(&input, DEMO_ACTION_PAUSE);
-    return course.props[course.push_prop].dynamic && keyboard && !held && controller;
+    return course.props[course.push_prop].dynamic;
 }
 
 /* Parses a reordered fixture and checks the resulting game data. */

@@ -6,6 +6,15 @@ if(EMSCRIPTEN)
     add_link_options(-sSTACK_OVERFLOW_CHECK=2)
 endif()
 
+# The browser package selector needs no GPU, SDL or compiled WebAssembly.
+find_program(NN3D_NODE NAMES node nodejs NO_CMAKE_FIND_ROOT_PATH)
+if(NN3D_NODE)
+    add_test(NAME nn3d_web_build_test
+        COMMAND "${NN3D_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/web_build.mjs")
+else()
+    message(STATUS "Skipping nn3d_web_build_test because Node.js was not found")
+endif()
+
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c
