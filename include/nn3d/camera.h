@@ -93,7 +93,31 @@ typedef struct {
     float extension; /* Last successful eye distance as a fraction of the full boom. */
     camera_motion_t motion;
     float yaw_rad;
+    bool flight_wide; /* Initially close. Set true to start with the wide arm. */
 } camera_t;
+
+/* A flight arm sits behind the target and above it in its unbanked frame. */
+typedef struct {
+    float distance_m;
+    float height_m;
+} camera_arm_t;
+
+typedef struct {
+    camera_arm_t close_arm;
+    camera_arm_t wide_arm;
+    float speed_s; /* Extra distance per unit of absolute speed. */
+    float lead_m; /* Forward offset of the point to aim at. */
+    float look_height_m; /* Offset along the unbanked up axis. */
+    float floor_m; /* Minimum world Y of the eye. */
+} camera_flight_cfg_t;
+
+/* Target world pose using scene Euler conventions. Roll never tilts the horizon. */
+typedef struct {
+    vec3_t position_m;
+    vec3_t euler_rad;
+    float speed_mps;
+    bool toggle; /* A single press edge, consumed on a successful update. */
+} camera_flight_t;
 
 /* Optional collision sources. World matrices must be current. */
 typedef struct {
@@ -122,6 +146,13 @@ camera_status_t camera_attach(camera_t *camera, scene_t *scene, size_t camera_no
 /* Copies the camera world pose into a free root TRS node.
  * scene_update must already have run this frame. */
 camera_status_t camera_detach(camera_t *camera, scene_t *scene);
+
+/* Set a free root camera's manual pose before scene_update. The arm follows pitch
+ * and yaw, independently of the attached chase filters and obstacle queries.
+ * Distances must be positive, speed_s and lead_m nonnegative, and all inputs finite.
+ * Failure leaves the camera and preset unchanged. */
+camera_status_t camera_step_flight(camera_t *camera, scene_t *scene, camera_flight_cfg_t cfg,
+                                   camera_flight_t target);
 
 /* Adds mouse pixels into the chase boom. Positive pixels raise the boom. */
 camera_status_t camera_add_boom(camera_t *camera, float delta_px);

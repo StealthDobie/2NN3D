@@ -236,6 +236,47 @@ camera_status_t camera_detach(camera_t *camera, scene_t *scene)
     return CAMERA_OK;
 }
 
+camera_status_t camera_step_flight(camera_t *camera, scene_t *scene, camera_flight_cfg_t cfg,
+                                   camera_flight_t target)
+{
+    if (!camera || !scene || !nn_ref_is_none(camera->follow))
+        return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, scene));
+    if (scene->nodes[camera->node.slot].parent != NN_NONE)
+        return CAMERA_ERR_SCENE;
+    vec3_t angles = target.euler_rad;
+    const float values[] = {
+        cfg.close_arm.distance_m, cfg.close_arm.height_m, cfg.wide_arm.distance_m,
+        cfg.wide_arm.height_m, cfg.speed_s, cfg.lead_m, cfg.look_height_m, cfg.floor_m,
+        angles.x, angles.y, angles.z, target.speed_mps,
+        target.position_m.x, target.position_m.y, target.position_m.z
+    };
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
+        if (!isfinite(values[i]))
+            return CAMERA_ERR_ARG;
+    if (cfg.close_arm.distance_m <= 0 || cfg.wide_arm.distance_m <= 0 ||
+        cfg.speed_s < 0 || cfg.lead_m < 0)
+        return CAMERA_ERR_ARG;
+    bool wide = camera->flight_wide != target.toggle;
+    camera_arm_t arm = wide ? cfg.wide_arm : cfg.close_arm;
+    float back = arm.distance_m + cfg.speed_s * fabsf(target.speed_mps);
+    mat4_t frame = mat_mul(mat_rotate_y(angles.y), mat_rotate_x(angles.x));
+    vec3_t offset = mat_mul_dir(frame, vec_make(0, arm.height_m, back));
+    vec3_t aim = mat_mul_dir(frame, vec_make(0, cfg.look_height_m, -cfg.lead_m));
+    vec3_t eye = vec_add(target.position_m, offset);
+    vec3_t look = vec_add(target.position_m, aim);
+    if (!isfinite(vec_length(eye)) || !isfinite(vec_length(look)))
+        return CAMERA_ERR_ARG;
+    eye.y = fmaxf(eye.y, cfg.floor_m);
+    if (!isfinite(vec_length(vec_sub(look, eye))))
+        return CAMERA_ERR_ARG;
+    mat4_t pose;
+    CAMERA_TRY(camera_from_mat(mat_camera_world(&pose, eye, look, vec_up())));
+    CAMERA_TRY(camera_from_scene(scene_set_local(scene, camera->node.slot, pose)));
+    camera->flight_wide = wide;
+    return CAMERA_OK;
+}
+
 camera_status_t camera_add_boom(camera_t *camera, float delta_px)
 {
     if (camera == NULL)

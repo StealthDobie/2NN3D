@@ -131,6 +131,12 @@ the view right without turning the target. Set `recentre_rad_s` for a gradual
 return behind a moving target at or above `recentre_min_mps`. A zero rate holds
 the chosen angle.
 
+For flight, call `camera_step_flight` on a free root camera before `scene_update`.
+Pass the target's world position, Euler angles, speed and a toggle press edge.
+Both arm presets follow pitch and yaw while keeping the horizon level. Set
+`speed_s` to extend the arm at speed, `lead_m` to aim ahead and `floor_m` to
+keep the eye above a minimum world height.
+
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
 ## Moving sounds

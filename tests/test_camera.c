@@ -85,6 +85,12 @@ static void test_camera_diagonal(void);
 /* A shortened eye can be under the mesh between two full-boom samples. */
 static void test_camera_partial_boom(void);
 
+/* Free flight follows the target but ignores bank and keeps the eye above the floor. */
+static void test_camera_flight(void);
+
+/* Check speed, aim and floor with simultaneous pitch, yaw and bank. */
+static void test_camera_flight_pose(camera_t *camera, scene_t *scene, camera_flight_cfg_t cfg);
+
 /* A chase camera sits on the boom behind its target and survives detach. */
 static void test_camera_chase(void);
 
@@ -234,12 +240,73 @@ void test_camera_run(void)
     test_camera_near_ground();
     test_camera_stale_binding();
     test_camera_chase();
+    test_camera_flight();
     test_camera_boom_limits();
     test_camera_yaw_errors();
     test_camera_errors();
     test_camera_ridge();
     test_camera_obstacles();
     test_camera_trigger();
+}
+
+static void test_camera_flight(void)
+{
+    camera_flight_cfg_t cfg = {
+        .close_arm = {4, 1}, .wide_arm = {8, 2}, .speed_s = 0.5f,
+        .lead_m = 3, .look_height_m = 1, .floor_m = 2
+    };
+    scene_t scene = {0};
+    camera_t camera;
+    size_t node;
+    if (!test_check(test_add_root(&scene, &node, vec_zero()) &&
+                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
+                    scene_capture_ref(&scene, &camera.node, node) == SCENE_OK, "flight camera"))
+        return;
+    camera_flight_t target = { .position_m = {1, 10, 3} };
+    const mat4_t *pose = &scene.nodes[node].local;
+    test_check(camera_step_flight(&camera, &scene, cfg, target) == CAMERA_OK &&
+               test_near_vec(mat_translation(*pose), vec_make(1, 11, 7)), "close flight arm");
+    target.toggle = true;
+    test_check(camera_step_flight(&camera, &scene, cfg, target) == CAMERA_OK &&
+               test_near_vec(mat_translation(*pose), vec_make(1, 12, 11)), "wide flight arm");
+    test_camera_flight_pose(&camera, &scene, cfg);
+    mat4_t before = *pose;
+    target.speed_mps = NAN;
+    test_check(camera_step_flight(&camera, &scene, cfg, target) == CAMERA_ERR_ARG &&
+               camera.flight_wide && memcmp(pose, &before, sizeof(before)) == 0,
+               "bad speed leaves the flight arm and pose unchanged");
+    target.speed_mps = 0;
+    test_check(camera_step_flight(&camera, &scene, cfg, target) == CAMERA_OK &&
+               test_near_vec(mat_translation(*pose), vec_make(1, 11, 7)), "toggle back to close");
+    test_check(scene_remove(&scene, node) == SCENE_OK &&
+               camera_step_flight(&camera, &scene, cfg, target) == CAMERA_ERR_SCENE,
+               "stale flight camera");
+}
+
+static void test_camera_flight_pose(camera_t *camera, scene_t *scene, camera_flight_cfg_t cfg)
+{
+    camera_flight_t target = {
+        .position_m = {1, 10, 3}, .speed_mps = -4,
+        .euler_rad = {atanf(0.75f), -CAMERA_TEST_PI * CAMERA_TEST_MIDPOINT, 0.7f}
+    };
+    const mat4_t *pose = &scene->nodes[camera->node.slot].local;
+    /* Forward is (0.8, 0.6, 0) and unbanked up is (-0.6, 0.8, 0). */
+    vec3_t eye = vec_make(-8.2f, 5.6f, 3);
+    vec3_t aim = vec_make(2.8f, 12.6f, 3);
+    test_check(camera_step_flight(camera, scene, cfg, target) == CAMERA_OK &&
+               test_near_vec(mat_translation(*pose), eye) &&
+               test_near_vec(mat_forward(*pose), vec_normalize(vec_sub(aim, eye))) &&
+               test_near(mat_right(*pose).y, 0), "level horizon and forward lead in a bank");
+    target.speed_mps = 4;
+    target.euler_rad.z = 0;
+    test_check(camera_step_flight(camera, scene, cfg, target) == CAMERA_OK &&
+               test_near_vec(mat_translation(*pose), eye), "same arm in forward and reverse");
+    cfg.floor_m = 7;
+    eye.y = cfg.floor_m;
+    test_check(camera_step_flight(camera, scene, cfg, target) == CAMERA_OK &&
+               test_near_vec(mat_translation(*pose), eye) &&
+               test_near_vec(mat_forward(*pose), vec_normalize(vec_sub(aim, eye))),
+               "flight floor raises the eye without moving the aim point");
 }
 
 static void test_camera_chase(void)
