@@ -338,6 +338,7 @@ push-crate 0 10 1 1 0 0 0 1
 crate -7 6 1 0 0 0 0 1
 crate 7 6 1 0 0 0 0 1
 step -3 16 2.4 0.2
+panel 0 13.5 4 0.012 8 0.10 0.22 0.26 0.84
 
 axis forward keys w s
 axis forward keys up down

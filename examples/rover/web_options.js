@@ -11,7 +11,7 @@ if (typeof window !== 'undefined') {
     if (query.get('local-reflections') === '1') args.push('--local-reflections');
     const planar = query.get('planar');
     if (planar === '1') args.push('--planar');
-    if (['quality', 'performance', 'ultra'].includes(planar)) args.push('--planar=' + planar);
+    else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
     if (query.get('wet-track') === '1') args.push('--wet-track');
     const preset = query.get('lod');
     if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);

@@ -11,7 +11,7 @@ typedef enum {
     PLANAR_ULTRA /* Capture on every draw. */
 } planar_preset_t;
 
-/* One flat drawable. Give a world point on its plane and a unit normal toward the
+/* One flat drawable. Give a point and unit normal in mesh-local space facing the
  * viewer. Strength mixes reflected radiance into this node alone, from 0 to 1.
  * Advance revision after in-place changes to borrowed GPU resources, instance data
  * or other external content. The renderer compares revisions for inequality. */
@@ -24,7 +24,8 @@ typedef struct {
     uint64_t revision;
 } planar_surface_t;
 
-/* Capture inputs by value. Camera is the ordinary rigid camera world transform.
+/* Capture inputs by value, with surface in world space.
+ * Camera is the ordinary rigid camera world transform.
  * The renderer keeps the last successful capture unchanged across all reuses. */
 typedef struct {
     planar_surface_t surface;
@@ -39,6 +40,12 @@ typedef struct {
 
 /* Check the geometric and mix parameters. Resolve node against the current scene separately. */
 bool planar_is_valid(const planar_surface_t *surface);
+
+/* Read quality, performance or ultra. On failure leave the output unchanged. */
+bool planar_preset_parse(planar_preset_t *out, const char *name);
+
+/* Transform a local plane by its node world matrix. Reject invalid or singular inputs. */
+bool planar_world(planar_surface_t *out, const planar_surface_t *local, mat4_t world);
 
 /* Reflect world points about a valid surface. Directions omit the translation. */
 mat4_t planar_reflection(const planar_surface_t *surface);

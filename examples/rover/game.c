@@ -33,9 +33,7 @@ static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_PLANAR_FLAG[] = "--planar";
-static const char GAME_PLANAR_QUALITY[] = "--planar=quality";
-static const char GAME_PLANAR_PERFORMANCE[] = "--planar=performance";
-static const char GAME_PLANAR_ULTRA[] = "--planar=ultra";
+static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
@@ -117,6 +115,9 @@ static void game_parse_flag(game_args_t *args, const char *arg);
 
 /* Parse preview, run mode and optional self-test output. */
 static void game_parse_run(game_args_t *args, const char *arg);
+
+/* Parse an optional named preset or choose the default for the bare flag. */
+static bool game_parse_planar(planar_preset_t *out, const char *arg);
 
 /* Read a non-null quality value, returning INVALID outside the supported modes. */
 static game_quality_t game_parse_quality(const char *value);
@@ -285,11 +286,8 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (!strcmp(arg, GAME_PLANAR_FLAG) || !strcmp(arg, GAME_PLANAR_QUALITY) ||
-               !strcmp(arg, GAME_PLANAR_PERFORMANCE) || !strcmp(arg, GAME_PLANAR_ULTRA)) {
+    if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
-        args->planar_preset = !strcmp(arg, GAME_PLANAR_ULTRA) ? PLANAR_ULTRA :
-            !strcmp(arg, GAME_PLANAR_PERFORMANCE) ? PLANAR_PERFORMANCE : PLANAR_QUALITY;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
@@ -301,6 +299,17 @@ static void game_parse_run(game_args_t *args, const char *arg)
     } else if (args->self_test && !args->frame_path && arg[0] != '-') {
         args->frame_path = arg;
     }
+}
+
+static bool game_parse_planar(planar_preset_t *out, const char *arg)
+{
+    assert(out && arg);
+    if (!strcmp(arg, GAME_PLANAR_FLAG)) {
+        *out = PLANAR_QUALITY;
+        return true;
+    }
+    const size_t prefix = sizeof(GAME_PLANAR_PREFIX) - 1;
+    return !strncmp(arg, GAME_PLANAR_PREFIX, prefix) && planar_preset_parse(out, arg + prefix);
 }
 
 static game_quality_t game_parse_quality(const char *value)
