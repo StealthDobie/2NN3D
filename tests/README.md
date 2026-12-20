@@ -221,6 +221,13 @@ and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies t
 block from `tests/assets/gltf/` into the build directory alongside the generated inputs.
 The self-contained JSON triangle lives in `tests/fuzz/corpus/gltf/`.
 
+## JSON world validation
+
+The core tests check the manifest version, paths, transforms and size limits, then
+verify that failed placements preserve a populated scene. To fuzz the parser with
+the checked-in world corpus, run
+`cmake --build build-fuzz --target smoke_nn3d_fuzz_world` from the Clang build above.
+
 ## Fixed-step replay
 
 `ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)

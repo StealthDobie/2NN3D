@@ -66,7 +66,7 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), packet handling, replication and prediction. |
+| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), [JSON worlds](docs/world-loader.md), packet handling, replication and prediction. |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
@@ -182,6 +182,9 @@ Base colour and emission use sRGB. Normal maps and packed roughness (green) and 
 (blue) use linear data. Each image uploads once per encoding, even when several materials
 share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
 accessors, compressed geometry and KTX2 are unsupported.
+
+For static level geometry, [load a JSON world](docs/world-loader.md) to place glTF models
+through your game's asset resolver.
 
 ### Animating a skin
 
