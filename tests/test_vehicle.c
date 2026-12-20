@@ -39,6 +39,12 @@ static void vehicle_input(input_t *input, control_vehicle_command_t command);
 static bool vehicle_drive(control_rig_t *rig, control_vehicle_command_t command, size_t steps);
 /* Invalid bindings, configuration and input must leave an existing command intact. */
 static void vehicle_invalid(control_rig_t *rig);
+/* Reject each invalid tuning value independently. */
+static void vehicle_bad_config(control_t *control);
+/* Exercise contact friction and read speed in the vehicle frame. */
+static void vehicle_motion(control_rig_t *rig);
+/* Reattaching the same body must restore walking controls. */
+static void vehicle_reattach(control_rig_t *rig);
 /* Hold a signed throttle through both speed limits and stop with the brakes. */
 static void vehicle_speed(control_rig_t *rig);
 /* Verify the steering rate and positive yaw from the initial -Z heading. */
@@ -65,6 +71,8 @@ void test_vehicle_run(void)
             test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset input");
             vehicle_speed(rig);
             test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset speed");
+            vehicle_motion(rig);
+            test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset motion");
             vehicle_turn(rig);
             test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset steering");
             vehicle_latch(rig);
@@ -79,6 +87,8 @@ void test_vehicle_run(void)
                        "right-positive map turns right");
             test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset map");
             vehicle_replay(rig);
+            test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset playback");
+            vehicle_reattach(rig);
         }
     }
     test_control_rig_deinit(rig);
@@ -109,24 +119,81 @@ static void vehicle_invalid(control_rig_t *rig)
     control_t *control = &rig->control;
     test_check(vehicle_drive(rig, (control_vehicle_command_t){.throttle = 1}, 0),
                "initial vehicle sample");
+    vehicle_bad_config(control);
     control_vehicle_cfg_t invalid = VEHICLE_CFG;
-    invalid.wheelbase_m = 0;
-    test_check(control_vehicle_bind(control, invalid) == CONTROL_ERR_ARG, "zero wheelbase");
-    invalid = VEHICLE_CFG;
-    invalid.drag_mps2 = -1;
-    test_check(control_vehicle_bind(control, invalid) == CONTROL_ERR_ARG, "negative drag");
-    invalid = VEHICLE_CFG;
-    invalid.brake_mps2 = NAN;
-    test_check(control_vehicle_bind(control, invalid) == CONTROL_ERR_ARG, "nonfinite brake");
-    invalid = VEHICLE_CFG;
     invalid.steer_limit_rad = 2;
     test_check(control_vehicle_bind(control, invalid) == CONTROL_ERR_ARG, "singular steering");
     invalid = VEHICLE_CFG;
     invalid.actions.steer = INPUT_MAX_ACTIONS;
     test_check(control_vehicle_bind(control, invalid) == CONTROL_ERR_ARG, "missing action");
-    input_script_axis(&rig->input, GAS, NAN);
-    test_check(control_latch(control) == CONTROL_ERR_ARG && control->vehicle.pending &&
-               control->vehicle.command.throttle == 1, "bad sample preserves latched command");
+    const struct {
+        size_t action;
+        float value;
+    } samples[] = {
+        {GAS, NAN}, {GAS, 2}, {STEER, 1.5f}, {BRAKE, -0.5f}, {BRAKE, 1.5f}, {PARK, -1}
+    };
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+        vehicle_input(&rig->input, (control_vehicle_command_t){0});
+        input_script_axis(&rig->input, samples[i].action, samples[i].value);
+        const control_vehicle_command_t *cmd = &control->vehicle.command;
+        test_check(control_latch(control) == CONTROL_ERR_ARG && control->vehicle.pending &&
+                   cmd->throttle == 1 && cmd->brake == 0 && cmd->steer == 0 &&
+                   !cmd->parking_brake, "bad sample preserves latched command");
+    }
+}
+
+static void vehicle_bad_config(control_t *control)
+{
+    control_vehicle_cfg_t cfg = VEHICLE_CFG;
+    float *fields[] = {
+        &cfg.wheelbase_m, &cfg.accel_mps2, &cfg.brake_mps2, &cfg.parking_brake_mps2,
+        &cfg.max_speed_mps, &cfg.reverse_mps, &cfg.steer_limit_rad, &cfg.steer_rate_rad_s,
+        &cfg.drag_mps2
+    };
+    const float bad[] = {0, -1, NAN, INFINITY};
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        for (size_t j = 0; j < sizeof(bad) / sizeof(bad[0]); ++j) {
+            if (fields[i] == &cfg.drag_mps2 && bad[j] == 0)
+                continue;
+            cfg = VEHICLE_CFG;
+            *fields[i] = bad[j];
+            test_check(control_vehicle_bind(control, cfg) == CONTROL_ERR_ARG,
+                       "reject invalid vehicle tuning");
+        }
+    }
+}
+
+static void vehicle_motion(control_rig_t *rig)
+{
+    const physics_body_t *body = &rig->physics.bodies[rig->body];
+    test_check(vehicle_drive(rig, VEHICLE_STREAM[0], 1) && body->velocity_mps.z == -2 &&
+               physics_step(&rig->physics, &rig->terrain, VEHICLE_DT_S) == PHYSICS_OK &&
+               body->on_ground && test_near(body->velocity_mps.z, -2) &&
+               test_near(body->velocity_mps.x, 0),
+               "ground contact leaves vehicle drag to the controller");
+    vec3_t heading = vec_make(0, MAT_PI * 0.5f, 0);
+    test_check(scene_set_euler(&rig->scene, rig->node, heading) == SCENE_OK &&
+               physics_set_velocity(&rig->physics, rig->body, vec_make(-4, 0, 0)) == PHYSICS_OK &&
+               vehicle_drive(rig, (control_vehicle_command_t){0}, 1) &&
+               test_near(body->velocity_mps.x, -3.5f) && test_near(body->velocity_mps.z, 0),
+               "coast along a quarter turn");
+}
+
+static void vehicle_reattach(control_rig_t *rig)
+{
+    control_vehicle_cfg_t cfg = VEHICLE_CFG;
+    cfg.actions.throttle = CONTROL_TEST_ACTIONS;
+    control_t *control = &rig->control;
+    test_check(control_vehicle_bind(control, cfg) == CONTROL_OK &&
+               control_attach(control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS) == CONTROL_OK &&
+               !control->vehicle_enabled, "reattaching restores walking mode");
+    vehicle_input(&rig->input, (control_vehicle_command_t){0});
+    input_script_axis(&rig->input, cfg.actions.throttle, 1);
+    scene_update(&rig->scene);
+    test_check(control_latch(control) == CONTROL_OK &&
+               control_drive(control, VEHICLE_DT_S) == CONTROL_OK &&
+               test_near_vec(rig->physics.bodies[rig->body].velocity_mps, vec_zero()),
+               "walking ignores vehicle-only throttle");
 }
 
 static void vehicle_speed(control_rig_t *rig)
@@ -140,6 +207,16 @@ static void vehicle_speed(control_rig_t *rig)
                body->velocity_mps.y == 7, "accelerate along -Z and preserve vertical velocity");
     test_check(vehicle_drive(rig, gas, 3) && body->velocity_mps.z == -5,
                "held throttle reaches forward cap");
+    test_check(vehicle_drive(rig, (control_vehicle_command_t){.brake = 0.5f}, 1) &&
+               body->velocity_mps.z == -3.5f &&
+               control_drive(&rig->control, VEHICLE_DT_S) == CONTROL_OK &&
+               body->velocity_mps.z == -2, "service brake holds across two steps");
+    test_check(vehicle_drive(rig, gas, 2) && body->velocity_mps.z == -5 &&
+               vehicle_drive(rig, (control_vehicle_command_t){.parking_brake = true}, 1) &&
+               body->velocity_mps.z == -1 &&
+               control_drive(&rig->control, VEHICLE_DT_S) == CONTROL_OK &&
+               body->velocity_mps.z == 0, "parking brake holds across two steps");
+    test_check(vehicle_drive(rig, gas, 3) && body->velocity_mps.z == -5, "accelerate again");
     test_check(vehicle_drive(rig, (control_vehicle_command_t){0}, 1) &&
                body->velocity_mps.z == -4.5f, "rolling drag");
     test_check(vehicle_drive(rig, stop, 1) && body->velocity_mps.z == -1.5f,
@@ -208,7 +285,7 @@ static void vehicle_latch(control_rig_t *rig)
 static bool vehicle_tick(control_rig_t *rig, uint64_t *hash)
 {
     return control_drive(&rig->control, VEHICLE_DT_S) == CONTROL_OK &&
-           physics_step(&rig->physics, NULL, VEHICLE_DT_S) == PHYSICS_OK &&
+           physics_step(&rig->physics, &rig->terrain, VEHICLE_DT_S) == PHYSICS_OK &&
            replay_hash(&rig->physics, hash) == REPLAY_OK;
 }
 

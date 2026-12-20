@@ -116,7 +116,7 @@ typedef struct {
 typedef struct {
     control_vehicle_command_t command;
     float steer_rad;
-    float distance_m; /* Commanded travel before collisions and speed limits. */
+    float distance_m; /* Commanded travel after speed limits, before collisions. */
     bool hold_throttle;
     bool hold_brake;
     bool hold_steer;
