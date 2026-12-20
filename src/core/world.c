@@ -3,6 +3,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -105,6 +106,47 @@ world_status_t world_read(world_t *out, world_error_t *error, const char *json, 
         *out = *result;
     free(result);
     return status;
+}
+
+world_status_t world_read_file(world_t *out, world_error_t *error, const char *path)
+{
+    world_reader_t reader = {.object = NN_NONE, .error = error};
+    if (!out || !path || !*path)
+        return world_fail(&reader, WORLD_ERR_ARG, "expected an output and a file path");
+    const size_t capacity = WORLD_JSON_BYTES + 1;
+    char *json = malloc(capacity);
+    if (!json)
+        return world_fail(&reader, WORLD_ERR_ALLOC, "could not allocate the world buffer");
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        free(json);
+        return world_fail(&reader, WORLD_ERR_IO, "could not open the world manifest");
+    }
+    size_t size = fread(json, 1, capacity, file);
+    bool failed = ferror(file) != 0;
+    int closed = fclose(file);
+    world_status_t status;
+    if (failed || closed != 0)
+        status = world_fail(&reader, WORLD_ERR_IO, "could not read the world manifest");
+    else
+        status = world_read(out, error, json, size);
+    free(json);
+    return status;
+}
+
+bool world_format_error(char *out, size_t capacity, const char *path, const world_error_t *error)
+{
+    if (!out || !capacity || !path || !error || !error->message)
+        return false;
+    int length;
+    if (error->line)
+        length = snprintf(out, capacity, "%s:%zu:%zu: %s", path, error->line, error->column,
+                          error->message);
+    else if (error->object != NN_NONE)
+        length = snprintf(out, capacity, "%s object %zu: %s", path, error->object, error->message);
+    else
+        length = snprintf(out, capacity, "%s: %s", path, error->message);
+    return length >= 0 && (size_t)length < capacity;
 }
 
 world_status_t world_place(scene_t *scene, world_error_t *error, const world_t *world,

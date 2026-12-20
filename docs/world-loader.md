@@ -29,6 +29,12 @@ excludes any terminating NUL. The document limit is `WORLD_JSON_BYTES`. An error
 the zero-based byte offset, one-based line and byte column, and the zero-based object
 index when applicable. Placement errors have no source line or column and use zero for both.
 
+For a file on disk, call `world_read_file(out, error, path)`. It enforces the same byte
+limit and leaves the previous world unchanged on failure. Use `world_format_error`
+to write a diagnostic into caller storage. It includes the path, line and column for
+JSON errors, or the path and object index for individual placement errors. It returns
+false if the buffer is too small.
+
 Use `world_place` with an initialized scene and a resolver callback. The resolver owns
 loading and caching glTF assets and any optional GPU upload. Return no asset when it
 cannot find a model. Objects are staged as scene roots with the glTF graph below each root.

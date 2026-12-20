@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nn3d/path.h"
 #include "nn3d/world.h"
 #include "test.h"
 
@@ -119,6 +120,10 @@ static const world_test_case_t WORLD_INVALID[] = {
      .status = WORLD_ERR_JSON, .object = 0},
 };
 
+/* Read a boundary-sized file, then reject an extra byte and a missing file. */
+static void world_check_file(world_t *world, const char *dir);
+/* Check source, placement and short-buffer diagnostics. */
+static void world_check_format(void);
 /* Compare rejected documents against the retained valid placements. */
 static void world_check_invalid(world_t *world);
 /* Verify that a line break resets the byte column, including at end of input. */
@@ -149,11 +154,13 @@ static void world_check_rejected(world_test_scene_t test, const world_t *world,
 /* Return the borrowed fixture for each recognised key. */
 static world_model_t world_test_resolve(void *assets, const char *relative_path);
 
-void test_world_run(void)
+void test_world_run(const char *dir)
 {
     world_t *world = calloc(1, sizeof(*world));
     if (!test_check(world != NULL, "world fixture allocation"))
         return;
+    world_check_format();
+    world_check_file(world, dir);
     world_status_t status = world_read(world, NULL, WORLD_VALID, sizeof(WORLD_VALID) - 1);
     if (test_check(status == WORLD_OK && world->count == 2, "unordered world fields parse")) {
         test_check(test_near_vec(world->objects[0].position, vec_make(10, -0.25f, 0.1f)),
@@ -165,6 +172,49 @@ void test_world_run(void)
         world_check_placement(world);
     }
     free(world);
+}
+
+static void world_check_file(world_t *world, const char *dir)
+{
+    char path[PATH_BYTES];
+    if (!test_check(test_path(path, dir, "world.json"), "build world test path"))
+        return;
+    char *json = malloc(WORLD_JSON_BYTES + 2);
+    if (!test_check(json != NULL, "allocate padded manifest"))
+        return;
+    memset(json, ' ', WORLD_JSON_BYTES + 1);
+    memcpy(json, WORLD_VALID, sizeof(WORLD_VALID) - 1);
+    json[WORLD_JSON_BYTES] = '\0';
+    world_error_t error = {0};
+    test_check(test_write_text(path, json) && world_read_file(world, &error, path) == WORLD_OK &&
+               world->count == 2 && strcmp(world->objects[0].model, "dir/a.gltf") == 0,
+               "read valid world file at byte limit");
+    json[WORLD_JSON_BYTES] = ' ';
+    json[WORLD_JSON_BYTES + 1] = '\0';
+    test_check(test_write_text(path, json) &&
+               world_read_file(world, &error, path) == WORLD_ERR_SIZE && world->count == 2,
+               "reject oversized file even when the prefix parses");
+    free(json);
+    test_check(remove(path) == 0 && world_read_file(world, &error, path) == WORLD_ERR_IO &&
+               error.message && !error.line && error.object == NN_NONE && world->count == 2,
+               "missing manifest reports a file error and keeps the previous world");
+}
+
+static void world_check_format(void)
+{
+    char text[80];
+    world_error_t error = {.line = 2, .column = 5, .object = 1, .message = "invalid key"};
+    test_check(world_format_error(text, sizeof(text), "map.json", &error) &&
+               strcmp(text, "map.json:2:5: invalid key") == 0, "format world source location");
+    error = (world_error_t){.object = 3, .message = "missing model"};
+    const char expected[] = "map.json object 3: missing model";
+    test_check(world_format_error(text, sizeof(expected), "map.json", &error) &&
+               strcmp(text, expected) == 0, "format world placement at exact capacity");
+    test_check(!world_format_error(text, sizeof(expected) - 1, "map.json", &error) &&
+               text[sizeof(expected) - 2] == '\0', "report one-byte diagnostic truncation");
+    error.object = NN_NONE;
+    test_check(world_format_error(text, sizeof(text), "map.json", &error) &&
+               strcmp(text, "map.json: missing model") == 0, "format file-level error");
 }
 
 static void world_check_invalid(world_t *world)
@@ -192,6 +242,9 @@ static void world_check_location(world_t *world)
     world_status_t status = world_read(world, &error, json, sizeof(json) - 1);
     test_check(status == WORLD_ERR_JSON && error.offset == sizeof(json) - 1 &&
                error.line == 3 && error.column == 3, "world diagnostic at end of third line");
+    status = world_read(world, &error, "\n{?", 3);
+    test_check(status == WORLD_ERR_JSON && error.offset == 2 &&
+               error.line == 2 && error.column == 2, "world diagnostic after leading newline");
     status = world_read(world, &error, "?", 1);
     test_check(status == WORLD_ERR_JSON && error.offset == 0 &&
                error.line == 1 && error.column == 1, "world diagnostic at first byte");

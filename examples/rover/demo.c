@@ -284,12 +284,8 @@ static demo_status_t demo_build(demo_t *demo);
 /* Spawns the terrain node at the origin. */
 static demo_status_t demo_add_terrain(demo_t *demo);
 
-/* Anchors the marker just beyond the practice step. */
+/* Appends the static trail marker from the game-authored world manifest. */
 static demo_status_t demo_add_marker(demo_t *demo);
-/* Reads a bounded manifest for the static trail marker. */
-static demo_status_t demo_read_marker_world(world_t *world, const char *path);
-/* Append the marker manifest with the game-owned model. */
-static demo_status_t demo_place_marker(demo_t *demo, const world_t *world, const char *path);
 /* Borrows the marker assets for world placement. */
 static world_model_t demo_resolve_marker(void *user, const char *relative_path);
 
@@ -913,55 +909,24 @@ static demo_status_t demo_add_marker(demo_t *demo)
     world_t *world = malloc(sizeof(*world));
     if (world == NULL)
         return DEMO_ERR_IO;
-    status = demo_read_marker_world(world, path);
-    if (status == DEMO_OK)
-        status = demo_place_marker(demo, world, path);
-    free(world);
-    return status;
-}
-
-static demo_status_t demo_read_marker_world(world_t *world, const char *path)
-{
-    assert(world && path);
-    const size_t capacity = WORLD_JSON_BYTES + 1;
-    char *json = malloc(capacity);
-    if (json == NULL)
-        return DEMO_ERR_IO;
-    FILE *file = fopen(path, "rb");
-    if (file == NULL) {
-        fprintf(stderr, "%s: could not open the world manifest\n", path);
-        free(json);
-        return DEMO_ERR_IO;
-    }
-    size_t size = fread(json, 1, capacity, file);
-    bool failed = ferror(file) != 0;
-    int closed = fclose(file);
-    world_status_t status = WORLD_ERR_ARG;
-    if (failed || closed != 0) {
-        fprintf(stderr, "%s: could not read the world manifest\n", path);
-    } else {
-        world_error_t error = {0};
-        status = world_read(world, &error, json, size);
-        if (status != WORLD_OK)
-            fprintf(stderr, "%s:%zu:%zu: %s\n", path, error.line, error.column, error.message);
-    }
-    free(json);
-    return status == WORLD_OK ? DEMO_OK : DEMO_ERR_IO;
-}
-
-static demo_status_t demo_place_marker(demo_t *demo, const world_t *world, const char *path)
-{
-    assert(demo && world && path);
     world_error_t error = {0};
-    world_assets_t assets = {.resolve = demo_resolve_marker, .user = demo};
-    world_status_t status = world_place(demo->host.scene, &error, world, assets);
-    if (status == WORLD_OK)
+    world_status_t result = world_read_file(world, &error, path);
+    status = DEMO_ERR_IO;
+    if (result == WORLD_OK) {
+        world_assets_t assets = {.resolve = demo_resolve_marker, .user = demo};
+        result = world_place(demo->host.scene, &error, world, assets);
+        status = result == WORLD_ERR_CAPACITY ? DEMO_ERR_LIMIT : DEMO_ERR_SCENE;
+    }
+    free(world);
+    if (result == WORLD_OK)
         return DEMO_OK;
-    if (error.object == NN_NONE)
-        fprintf(stderr, "%s: %s\n", path, error.message);
+    enum { DEMO_DIAGNOSTIC_BYTES = PATH_BYTES + 256 };
+    char diagnostic[DEMO_DIAGNOSTIC_BYTES];
+    if (world_format_error(diagnostic, sizeof(diagnostic), path, &error))
+        fprintf(stderr, "%s\n", diagnostic);
     else
-        fprintf(stderr, "%s object %zu: %s\n", path, error.object, error.message);
-    return status == WORLD_ERR_CAPACITY ? DEMO_ERR_LIMIT : DEMO_ERR_SCENE;
+        fprintf(stderr, "%s\n", error.message);
+    return status;
 }
 
 static world_model_t demo_resolve_marker(void *user, const char *relative_path)

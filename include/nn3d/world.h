@@ -21,7 +21,8 @@ typedef enum {
     WORLD_ERR_PATH,
     WORLD_ERR_ASSET,
     WORLD_ERR_SCENE,
-    WORLD_ERR_ALLOC
+    WORLD_ERR_ALLOC,
+    WORLD_ERR_IO
 } world_status_t;
 
 typedef struct {
@@ -59,6 +60,12 @@ typedef struct {
 
 /* Read a bounded v1 JSON document. Failure leaves out unchanged. Error may be NULL. */
 world_status_t world_read(world_t *out, world_error_t *error, const char *json, size_t bytes);
+
+/* Read a file up to WORLD_JSON_BYTES. On failure out is unchanged. Error may be NULL. */
+world_status_t world_read_file(world_t *out, world_error_t *error, const char *path);
+
+/* Write a NUL-terminated diagnostic. Return false for invalid arguments or truncation. */
+bool world_format_error(char *out, size_t capacity, const char *path, const world_error_t *error);
 
 /* Resolve models and append transformed static glTF scenes. Failure leaves scene unchanged.
  * The caller owns uploaded models and updates the scene afterwards. Error may be NULL. */
