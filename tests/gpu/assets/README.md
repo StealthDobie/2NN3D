@@ -1,4 +1,12 @@
-# Reflection probe fixtures
+# GPU fixtures
+
+## In-memory texture
+
+Regenerate `memory.png` with `python3 tests/gpu/assets/make_memory.py`. The 2 × 2 RGB
+image uses four distinct colours to check decoding and row order. It was created
+for nn3d under the repository licence.
+
+## Reflection probe fixtures
 
 `probe-split.ppm` and `probe-half-red.ppm` were created for nn3d's GPU tests and
 are available under the repository's license. Each is a raw 8 × 8 RGB PPM.
