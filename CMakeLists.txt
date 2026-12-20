@@ -57,11 +57,12 @@ add_library(nn3d_core STATIC
     src/core/vec.c
     src/core/color.c
     src/core/render_samples.c
-    src/core/planar.c
+    src/core/appearance.c
     src/core/daylight.c
     src/core/ease.c
     src/core/light.c
     src/core/indirect.c
+    src/core/planar.c
     src/core/animation.c
     src/core/mat.c
     src/core/mixer.c
@@ -85,6 +86,7 @@ add_library(nn3d_core STATIC
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
+    src/core/mesh_cache.c
     src/core/gltf.c
     src/core/gltf_validate.c
     src/core/gltf_scene.c
