@@ -275,15 +275,15 @@ always use the rigid camera, regardless of flag order.
 The default **C** key switches views. **R** restores chase mode and saves it if
 the view changed. Position and orientation always start at the course spawn.
 
-On desktop, Rover saves the camera to `settings.txt` in the per-user directory
-for `nn3d/rover`. The browser uses local storage for the camera and the pause
-menu's **Camera** and **Reset** letter keys. When those keys swap, Rover saves both
-together. Older camera-only settings still use the default keys.
+Rover saves the camera mode and pause menu's **Camera** and **Reset** letter keys
+together on both platforms. Desktop uses `settings.txt` in the per-user directory
+for `nn3d/rover`. The browser uses local storage for the current origin. Older
+camera-only settings still use the course's default keys.
 
-On first visit in the browser, the title shows **settings session-only** until
-the first successful save. Reload or open the same URL in another tab to restore
-the saved preferences. If storage fails or the saved preferences are invalid,
-too large or from a newer version, Rover uses session-only settings.
+The title shows **settings session-only** until Rover loads saved preferences or
+successfully saves a change. Restart or reload to restore them. If storage fails
+or the saved preferences are invalid, too large, from a newer version or changed by
+another session in a field Rover uses, changes stay in memory until restart.
 `--self-test` skips the user directory entirely.
 
 ## Course
