@@ -135,7 +135,7 @@ static void render_target_deinit(renderer_t *renderer, render_target_t *target);
 static render_status_t render_post_fit(renderer_t *renderer, render_target_t *target,
                                          const render_pass_t *pass, bool floating);
 
-/* Create a linear or display attachment. Only the scene needs a depth buffer. */
+/* Scene and planar views each need depth. Fullscreen passes only need colour. */
 static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
                                             const render_pass_t *pass, bool scene);
 
@@ -210,11 +210,18 @@ void render_post_deinit(render_post_t *post)
 }
 
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
-                                    const render_pass_t *pass)
+                                    const render_pass_t *pass, bool planar)
 {
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
     render_status_t status = render_post_prepare_scene(renderer, pass);
+    if (status == RENDER_OK && planar)
+        status = render_post_fit(renderer, &renderer->planar.target, pass,
+                                 renderer->scene_target.floating);
+    if (!planar && renderer->planar.target.framebuffer) {
+        render_target_deinit(renderer, &renderer->planar.target);
+        renderer->planar.captured = (planar_view_t){0};
+    }
     if (status == RENDER_OK && pass->fxaa)
         status = render_fxaa_prepare(renderer);
     if (status == RENDER_OK)
@@ -277,6 +284,7 @@ void render_output_deinit(renderer_t *renderer)
     for (size_t i = 0; i < RENDER_POOL_TARGETS; i++)
         render_target_deinit(renderer, &renderer->pool[i]);
     render_aa_deinit(renderer);
+    render_target_deinit(renderer, &renderer->planar.target);
     render_target_deinit(renderer, &renderer->post_target);
     render_target_deinit(renderer, &renderer->scene_target);
     render_post_deinit(&renderer->downsample);
@@ -312,7 +320,7 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     assert(renderer != NULL && target != NULL && pass != NULL);
     if (render_is_target_match(target, render_plan_target(pass, 1, floating)))
         return RENDER_OK;
-    bool scene = target == &renderer->scene_target;
+    bool scene = target == &renderer->scene_target || target == &renderer->planar.target;
     render_target_t replacement = {.floating = floating};
     render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
     if (status != RENDER_OK) {
@@ -321,6 +329,8 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     }
     render_target_deinit(renderer, target);
     *target = replacement;
+    if (target == &renderer->planar.target)
+        renderer->planar.captured = (planar_view_t){0};
     return RENDER_OK;
 }
 

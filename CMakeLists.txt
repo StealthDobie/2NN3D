@@ -57,6 +57,7 @@ add_library(nn3d_core STATIC
     src/core/vec.c
     src/core/color.c
     src/core/render_samples.c
+    src/core/planar.c
     src/core/daylight.c
     src/core/ease.c
     src/core/light.c
@@ -92,10 +93,12 @@ add_library(nn3d_core STATIC
     src/core/gltf_image.c
     src/core/mesh_tangent.c
     src/core/terrain.c
+    src/core/wheel.c
     src/core/physics_ray.c
     src/core/physics.c
     src/core/camera.c
     src/core/control.c
+    src/core/control_vehicle.c
     src/core/control_replay.c
     src/core/hud.c
     src/core/menu.c
@@ -178,6 +181,7 @@ add_library(nn3d STATIC
     src/gfx/skybox.c
     src/gfx/render_metrics.c
     src/gfx/render.c
+    src/gfx/render_planar.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
     src/gfx/render_shadow.c

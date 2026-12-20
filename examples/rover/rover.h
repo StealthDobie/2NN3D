@@ -118,6 +118,8 @@ typedef struct {
 typedef struct {
     bool interactive;
     bool camera_motion;
+    bool planar;
+    planar_preset_t planar_preset;
 } rover_options_t;
 
 /* Opens the window and loads the demo. Interactive play captures the mouse and

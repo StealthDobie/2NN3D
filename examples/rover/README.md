@@ -211,6 +211,15 @@ Press **Escape** or **East** to cancel a change, go back a page or resume play.
 Marker settings last until the game exits. See [Preferences](#preferences) for
 how Rover saves the camera mode and keyboard bindings.
 
+## Planar reflection
+
+Run `rover --planar` to drive over a reflective panel on the starting lane.
+Look for the rover, sky and push crate in the panel. The panel has no collision body.
+The Quality preset reprojects rotations up to 0.35 pixels. Use `--planar=performance`
+for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
+Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
+All three use a full-size target. Leave the option out for the ordinary course.
+
 ## Adaptive graphics
 
 Use `--quality=auto120` or `--quality=auto60` for automatic limits during play.
@@ -295,6 +304,7 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | --- | --- |
 | `player` | X, Z in metres, then rotation quaternion X Y Z W |
 | `rock`, `crate`, `push-crate` | X, Z, positive scale, dynamic flag (0 or 1), then quaternion |
+| `panel` | Optional mirror (at most one). X, Z, width, height and depth in metres, then RGB tint and reflection mix in [0, 1] |
 | `step` | X, Z, width and height in metres for a stationary square platform |
 | `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x`, `mouse-y` or a pad source |
 | `edge` | Action and physical key name, for example `edge jump space` |

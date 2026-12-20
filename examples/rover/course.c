@@ -15,6 +15,7 @@ enum {
     COURSE_LINE_BYTES = 192,
     COURSE_MAX_LINES = 4096,
     COURSE_PROP_FIELDS = 9,
+    COURSE_PANEL_FIELDS = 10,
     COURSE_PLAYER_FIELDS = 7,
     COURSE_KEY_AXIS_FIELDS = 5,
     COURSE_SINGLE_AXIS_FIELDS = 3,
@@ -27,7 +28,7 @@ typedef struct course_record course_record_t;
 
 typedef struct {
     const course_record_t *record;
-    char *items[COURSE_PROP_FIELDS];
+    char *items[COURSE_PANEL_FIELDS];
     size_t count;
 } course_words_t;
 
@@ -126,6 +127,9 @@ static const course_name_t COURSE_KEYS[] = {
     {"pad-right", INPUT_PAD_RIGHT}
 };
 
+/* Accepts one optional mirror with positive dimensions and unit-range colours. */
+static course_status_t course_set_panel(course_t *out, const course_words_t *words);
+
 /* Reads one physical line. eof is true when the last byte has been consumed. */
 static course_status_t course_read_line(char *text, bool *eof, FILE *file);
 
@@ -174,6 +178,7 @@ static const course_record_t COURSE_RECORDS[] = {
     { .name = "crate", .apply = course_add_prop, .skin = COURSE_SKIN_CRATE },
     { .name = "push-crate", .apply = course_add_prop, .skin = COURSE_SKIN_CRATE,
       .push_target = true },
+    { .name = "panel", .apply = course_set_panel },
     { .name = "step", .apply = course_add_step },
     { .name = "axis", .apply = course_add_axis },
     { .name = "edge", .apply = course_add_edge }
@@ -390,6 +395,29 @@ static course_status_t course_add_prop(course_t *out, const course_words_t *word
         out->push_prop = out->prop_count;
     }
     out->props[out->prop_count++] = prop;
+    return COURSE_OK;
+}
+
+static course_status_t course_set_panel(course_t *out, const course_words_t *words)
+{
+    enum { PANEL_X, PANEL_Z, WIDTH, HEIGHT, DEPTH, RED, GREEN, BLUE, MIX, PANEL_VALUES };
+    assert(out && words);
+    float values[PANEL_VALUES] = {0};
+    if (out->has_panel || words->count != COURSE_PANEL_FIELDS ||
+        !course_read_numbers(values, words->items + 1, PANEL_VALUES))
+        return COURSE_ERR_FIELDS;
+    if (values[WIDTH] <= 0 || values[HEIGHT] <= 0 || values[DEPTH] <= 0)
+        return COURSE_ERR_FIELDS;
+    for (size_t i = RED; i <= MIX; ++i) {
+        if (values[i] < 0 || values[i] > 1)
+            return COURSE_ERR_FIELDS;
+    }
+    out->panel = (course_panel_t){
+        .x_m = values[PANEL_X], .z_m = values[PANEL_Z],
+        .size_m = vec_make(values[WIDTH], values[HEIGHT], values[DEPTH]),
+        .tint = vec_make(values[RED], values[GREEN], values[BLUE]), .mix = values[MIX]
+    };
+    out->has_panel = true;
     return COURSE_OK;
 }
 
