@@ -7,6 +7,7 @@
 
 #include "nn3d/indirect.h"
 
+_Static_assert(INDIRECT_GRID_SIDE == 3, "probe offsets and shader fade assume a 3x3x3 grid");
 enum { INDIRECT_RAYS = 512 };
 static const float INDIRECT_GOLDEN_ANGLE = 2.39996323f;
 static const float INDIRECT_DIAMETER = 2;
@@ -46,6 +47,30 @@ static uint64_t indirect_mix(uint64_t key, float value);
 /* Mix components in declaration order without C padding. */
 static uint64_t indirect_mix_vec(uint64_t key, vec3_t v);
 
+indirect_status_t indirect_resolve(const indirect_t *input, const scene_t *scene, indirect_t *out)
+{
+    if (!input || !scene || !out || !indirect_is_valid(input))
+        return INDIRECT_ERR_ARG;
+    indirect_t world = *input;
+    world.scene.count = 0;
+    for (size_t i = 0; i < input->scene.count; ++i) {
+        indirect_sphere_t sphere = input->scene.spheres[i];
+        if (sphere.attached) {
+            size_t slot = NN_NONE;
+            if (scene_resolve_ref(scene, &slot, sphere.node) != SCENE_OK)
+                continue;
+            sphere.center = mat_mul_point(scene->nodes[slot].world, sphere.center);
+            if (!indirect_geometry(sphere.center, sphere.radius_m))
+                return INDIRECT_ERR_ARG;
+            sphere.attached = false;
+            sphere.node = NN_REF_NONE;
+        }
+        world.scene.spheres[world.scene.count++] = sphere;
+    }
+    *out = world;
+    return INDIRECT_OK;
+}
+
 indirect_status_t indirect_bake(indirect_field_t *out, const indirect_scene_t *scene,
                                 indirect_bake_t config)
 {
@@ -54,6 +79,10 @@ indirect_status_t indirect_bake(indirect_field_t *out, const indirect_scene_t *s
         !indirect_in_range(config.sun, 0, INDIRECT_MAX_LIGHT) ||
         !indirect_in_range(config.light_dir, -INDIRECT_MAX_SIZE_M, INDIRECT_MAX_SIZE_M))
         return INDIRECT_ERR_ARG;
+    for (size_t i = 0; i < scene->count; ++i) {
+        if (scene->spheres[i].attached)
+            return INDIRECT_ERR_ARG;
+    }
     config.light_dir = vec_normalize(config.light_dir);
     *out = (indirect_field_t){.center = config.center, .spacing_m = config.spacing_m};
     for (size_t ray = 0; ray < INDIRECT_RAYS; ++ray) {

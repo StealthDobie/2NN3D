@@ -358,6 +358,12 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     render_pass_t sampled = *pass;
     if (pass->appearance == NULL)
         sampled.appearance = &neutral;
+    indirect_t world;
+    if (pass->indirect) {
+        if (indirect_resolve(pass->indirect, pass->scene, &world) != INDIRECT_OK)
+            return RENDER_ERR_ARG;
+        sampled.indirect = &world;
+    }
     if (pass->daylight != NULL)
         RENDER_TRY(render_day_environment(&sampled));
     pass = &sampled;
@@ -821,7 +827,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if (!light_list_is_valid(pass->local_lights) || !indirect_is_valid(pass->indirect))
+    if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
         return RENDER_ERR_ARG;

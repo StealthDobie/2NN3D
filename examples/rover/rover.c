@@ -119,7 +119,8 @@ static const indirect_scene_t ROVER_LIVE_LIGHT = {
     .count = 2,
     .spheres = {
         {.center = {0.6f, 3.4f, 12.5f}, .radius_m = 1.25f, .emission = {0.03f, 0.8f, 3}},
-        [ROVER_PUSH_PROXY] = {.radius_m = 0.58f, .albedo = {1, 0.5f, 0.2f},
+        [ROVER_PUSH_PROXY] = {.attached = true, .radius_m = 0.58f,
+                              .albedo = {1, 0.5f, 0.2f},
                               .emission = {1, 0.15f, 0.02f}}
     }
 };
@@ -383,8 +384,11 @@ rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options)
     }
     if (options.live || options.reflection) {
         light.scene = ROVER_LIVE_LIGHT;
-        if (rover->demo.course.push_prop >= rover->demo.course.prop_count)
-            light.scene.count = ROVER_PUSH_PROXY;
+        size_t push = rover->demo.course.push_prop;
+        nn_ref_t *node = &light.scene.spheres[ROVER_PUSH_PROXY].node;
+        if (push < rover->demo.course.prop_count &&
+            scene_capture_ref(&rover->scene, node, rover->demo.props[push].node) != SCENE_OK)
+            return ROVER_ERR_BOOT;
         light.live = options.live ? 1 : 0;
         light.reflection = options.reflection ? 1 : 0;
     }
@@ -456,16 +460,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
 
     ROVER_TRY(rover_prepare_view(rover));
     render_pass_t pass = rover_prepare_pass(rover, colliders);
-    indirect_t *light = &rover->indirect;
-    if (light->scene.count > ROVER_PUSH_PROXY) {
-        size_t index = rover->demo.course.push_prop;
-        if (index >= rover->demo.course.prop_count)
-            return ROVER_ERR_DRAW;
-        size_t node = rover->demo.props[index].node;
-        vec3_t *center = &light->scene.spheres[ROVER_PUSH_PROXY].center;
-        if (scene_world_position(&rover->presentation, center, node) != SCENE_OK)
-            return ROVER_ERR_DRAW;
-    }
+    const indirect_t *light = &rover->indirect;
     if (light->field || light->scene.count)
         pass.indirect = light;
     if (rover->demo.show_grass)

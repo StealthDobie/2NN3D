@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "nn3d/vec.h"
+#include "nn3d/scene.h"
 
 /* Stringified into the fragment shader. All distances are world metres. */
 #define INDIRECT_MAX_SPHERES 8
@@ -31,6 +31,8 @@ typedef struct {
     float radius_m;
     vec3_t albedo;
     vec3_t emission;
+    bool attached; /* If true, center is node-local. Radius stays in world metres. */
+    nn_ref_t node; /* Captured by scene_capture_ref. Missing or stale attachments are skipped. */
 } indirect_sphere_t;
 
 typedef struct {
@@ -63,7 +65,11 @@ typedef struct {
     indirect_scene_t scene;
 } indirect_t;
 
-/* Trace the nearest proxy along a fixed set of directions from every probe.
+/* Resolve attachments against updated presentation transforms before baking or hashing.
+ * render_draw does this automatically. Requires all three pointers. Preserves out on error. */
+indirect_status_t indirect_resolve(const indirect_t *input, const scene_t *scene, indirect_t *out);
+
+/* Trace the nearest world-space proxy along a fixed set of directions from every probe.
  * Invalid inputs return INDIRECT_ERR_ARG without changing out. No retained references. */
 indirect_status_t indirect_bake(indirect_field_t *out, const indirect_scene_t *scene,
                                 indirect_bake_t config);
