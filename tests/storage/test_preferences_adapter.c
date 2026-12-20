@@ -51,6 +51,14 @@ static void test_storage(void)
     CHECK(!prefs.persistent && slot.writes == 1);
     CHECK(preferences_save(&prefs, schema) == PREFERENCES_ERR_DISABLED);
     CHECK(slot.writes == 1);
+    slot.fail_read = false;
+    slot.fail_write = true;
+    CHECK(preferences_load(&prefs, schema, cfg) == PREFERENCES_OK && prefs.persistent);
+    strcpy(value, "low");
+    CHECK(preferences_save(&prefs, schema) == PREFERENCES_ERR_STORAGE);
+    CHECK(!prefs.persistent && !preferences_can_save(&prefs) && slot.writes == 2);
+    CHECK(strcmp(slot.text, "version=1\nlevel=max\n") == 0);
+    slot.fail_write = false;
     test_write_limit(schema);
 }
 
