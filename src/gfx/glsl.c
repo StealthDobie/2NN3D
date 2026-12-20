@@ -93,6 +93,10 @@ const char GLSL_LOCAL_FRAG[] =
     "uniform samplerCube u_reflection_probe;\n"
     "uniform float u_reflection_strength;\n"
     "uniform float u_reflection_intensity;\n"
+    "uniform vec4 u_clip_plane;\n"
+    "uniform highp sampler2D u_planar_map;\n"
+    "uniform mat4 u_planar_clip;\n"
+    "uniform float u_planar_strength;\n"
     "uniform float u_occlusion_strength;\n"
     "uniform bool u_ggx;\n"
     "uniform float u_metallic;\n"
@@ -239,11 +243,22 @@ const char GLSL_LOCAL_FRAG[] =
     "        lit = base * (ambient + u_sun * ndotl);\n"
     "    }\n"
     /* Sample all maps before a cutout discards neighbours needed for mip derivatives. */
+    "    if (dot(vec4(v_world, 1.0), u_clip_plane) < 0.0) discard;\n"
     "    if (texel.a < u_cutoff) discard;\n"
     "#ifdef LOCAL_LIGHTS\n"
     "    lit += local_lights(surface, normal);\n"
     "#endif\n"
     "    f_color = vec4(fog_surface(lit), 1.0);\n"
+    /* The capture already contains fog along the reflected ray. Map the surface
+     * point through the saved camera even if the current camera has turned. */
+    "    if (u_planar_strength > 0.0) {\n"
+    "        vec4 clip = u_planar_clip * vec4(v_world, 1.0);\n"
+    "        if (clip.w > 0.0) {\n"
+    "            vec2 uv = 0.5 + 0.5 * clip.xy / clip.w;\n"
+    "            vec3 reflected = textureLod(u_planar_map, uv, 0.0).rgb;\n"
+    "            f_color.rgb = mix(f_color.rgb, reflected, u_planar_strength);\n"
+    "        }\n"
+    "    }\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
 
