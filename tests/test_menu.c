@@ -513,8 +513,7 @@ static void test_menu_reservations(menu_t *menu, input_edge_bind_t *edges)
     }
     test_check(test_menu_frame(menu, letter, 0, MENU_CHANGED) &&
                menu_changed_binding(menu, MENU_CHANGED) == 2 &&
-               edges[0].key == INPUT_KEY_B && edges[1].key == INPUT_KEY_A,
-               "report the focused letter slot while swapping both edge fields");
+               edges[0].key == INPUT_KEY_B && edges[1].key == INPUT_KEY_A, "report slot and swap");
 }
 
 static void test_menu_direction(menu_t *menu, input_t *input)
