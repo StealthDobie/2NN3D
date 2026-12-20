@@ -1013,6 +1013,7 @@ static void test_camera_orbit_shake(camera_test_rig_t *rig)
     test_check(camera_add_trauma(camera, 1) == CAMERA_OK &&
                camera_step_chase(camera, &rig->scene, clear, CAMERA_TEST_STEP_S) == CAMERA_OK,
                "shake the orbited camera");
+    scene_update(&rig->scene);
     vec3_t eye = mat_translation(rig->scene.nodes[rig->eye].local);
     test_check(test_near(camera->motion.shift_m, CAMERA_TEST_FIRST_SHIFT_M) &&
                test_near(eye.x, base.x) && test_near(eye.z - base.z, camera->motion.shift_m),
