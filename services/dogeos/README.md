@@ -72,10 +72,12 @@ Supply one IPv4 or IPv6 literal. Missing, repeated or comma-separated values fro
 peer fail address checks. Other peers always use the socket address. See
 [MDN’s forwarding header guidance](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For#security_and_privacy_concerns).
 
-Each address gets 60 requests in a 60-second window, including up to 10 starts across
-`/auth/challenge` and `/auth/desktop/start`. Host, Origin and credential header checks run
-first. Known pairings poll on their own 5-second interval. Valid logout, denial and
-cancellation requests bypass the address budget. Unknown codes and tokens have no exemption.
+Each IPv4 address or IPv6 /64 network gets 60 requests in a 60-second window, including up
+to 10 starts across `/auth/challenge` and `/auth/desktop/start`. An IPv4-mapped address such as
+`::ffff:192.0.2.5` counts as its IPv4 address, also when matching the trusted proxy. Host,
+Origin and credential header checks run first. Known pairings poll on their own 5-second
+interval. Valid logout, denial and cancellation requests bypass the address budget. Unknown
+codes and tokens have no exemption.
 
 There are separate limits of 4096 address budgets, 4096 pairings and 4096 tickets
 (challenges, pending reviews and sessions combined). State lives in one process and opaque

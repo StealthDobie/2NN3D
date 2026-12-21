@@ -16,7 +16,7 @@ test('the address table has a hard limit and releases expired budgets', () => {
   const charge = n => limit({
     url: '/auth/challenge',
     socket: { remoteAddress: '127.0.0.1' },
-    headersDistinct: { 'x-real-ip': ['2001:db8::' + n.toString(16)] },
+    headersDistinct: { 'x-real-ip': [`2001:db8:0:${n.toString(16)}::1`] },
   });
   for (let i = 1; i <= 4096; ++i) charge(i);
   assert.throws(() => charge(4097), busy);

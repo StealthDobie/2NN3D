@@ -515,6 +515,17 @@ test('other traffic cannot block logout, denial, cancellation or a known pairing
   await post(redeem, { token: cancelled.deviceCode, status: 410 });
 });
 
+test('a live session skips the address budget only to log out', async () => {
+  const { cookie } = await login();
+  const guess = { cookie, body: { ...account, code: 'wrong' } };
+  for (let i = 0; i < 9; ++i) await post('/auth/challenge', { ...guess, status: 410 });
+  await post('/auth/challenge', { ...guess, status: 429 });
+  for (let i = 0; i < 48; ++i) await post('/auth/session', { cookie, body: account });
+  await post('/auth/session', { cookie, body: account, status: 429 });
+  await post('/auth/deny', { ...guess, status: 429 });
+  assert.ok((await post('/auth/logout', { cookie })).cleared);
+});
+
 test('internal exceptions are never returned as error text', async () => {
   await listen({ clock() { throw new Error('private diagnostic'); } });
   const result = await post(start, { status: 500 });
