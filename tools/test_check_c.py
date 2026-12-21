@@ -1,9 +1,12 @@
 """Positive and negative cases for the C source checks."""
 
+import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
-from check_c import check_source
+from check_c import check_source, main
 
 
 def errors(text, path="src/core/unit.c"):
@@ -11,6 +14,18 @@ def errors(text, path="src/core/unit.c"):
 
 
 class SourceChecks(unittest.TestCase):
+    def test_example_packages(self):
+        with tempfile.TemporaryDirectory() as folder, patch("check_c.ROOT", Path(folder)):
+            game = Path(folder) / "examples" / "game"
+            package = game / "node_modules" / "dependency"
+            package.mkdir(parents=True)
+            for directory in (package, game):
+                (directory / "unit.c").write_text("//\tinvalid")
+            with patch("sys.stderr", new_callable=StringIO) as diagnostics:
+                self.assertEqual(main(), 1)
+            self.assertEqual(diagnostics.getvalue().splitlines(),
+                             [f"{Path('examples/game/unit.c')}:1: use spaces instead of tabs"])
+
     def test_width(self):
         self.assertEqual(errors("//" + "a" * 98), [])
         self.assertEqual(errors("\n//" + "a" * 99), [(2, "101 columns (maximum 100)")])

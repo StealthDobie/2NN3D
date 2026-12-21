@@ -334,6 +334,8 @@ Open `http://localhost:8765/rover.html` and click the canvas to capture the mous
 
 ## Offline DogeOS sign-in
 
+For wallet verification, see the separate [Rover sign-in service](auth/README.md).
+
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
 In interactive solo play, the lower HUD shows a simulated [sign-in](../../src/dogeos/README.md).
 The code, wallet and player are local fixtures. No wallet, account or network is required.
