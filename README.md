@@ -31,6 +31,7 @@ result to nearby players.
 ## Requirements
 
 - CMake 3.16 or newer and a C11 compiler
+- Python 3.7 or newer for native tests, including the headless run comparison checks
 - SDL3 for native clients (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
 
 The source tree includes [stb_image and cgltf](third_party/README.md).
@@ -139,6 +140,18 @@ target, smooth its vertical motion or widen the field of view at speed. Call
 `camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
 shake and lens changes while keeping the springs. A zeroed motion configuration
 keeps the original rigid boom.
+
+For a horizontal orbit, set `camera_cfg_t.chase.yaw_per_px` and pass horizontal
+look pixels to `camera_add_yaw` before `camera_step_chase`. Positive input turns
+the view right without turning the target. Set `recentre_rad_s` for a gradual
+return behind a moving target at or above `recentre_min_mps`. A zero rate holds
+the chosen angle.
+
+For flight, call `camera_step_flight` on a free root camera before `scene_update`.
+Pass the target's world position, Euler angles, speed and a toggle press edge.
+Both arm presets follow pitch and yaw while keeping the horizon level. Set
+`speed_s` to extend the arm at speed, `lead_m` to aim ahead and `floor_m` to
+keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
@@ -306,6 +319,8 @@ IDs. The recording and playback games must agree on the action order and initial
   Include their gameplay ancestors. All live bodies still contribute pose, velocity, and ground
   flags. Passing `NULL, 0` hashes just those body fields.
 
+For measured native runs, [compare two replays](docs/run-comparison.md) using a JSON spec.
+
 The [headless replay test](tests/README.md#fixed-step-replay) shows a complete playback loop.
 
 ## Lighting a view
@@ -340,6 +355,11 @@ selection.
 GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
+
+For [baked diffuse light, live bounce and local reflections](src/gfx/README.md#proxy-lighting),
+set `pass.indirect` to a borrowed [indirect_t](include/nn3d/indirect.h). Each effect has an
+independent strength. [Rover](examples/rover/README.md#proxy-lighting) demonstrates them in
+the starting lane.
 
 ## Time of day
 

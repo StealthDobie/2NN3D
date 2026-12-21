@@ -30,6 +30,7 @@ add_executable(nn3d_core_test
     test_color.c
     test_daylight.c
     test_light.c
+    test_indirect.c
     test_frame.c
     test_interpolation.c
     test_scene.c
@@ -71,6 +72,22 @@ add_executable(nn3d_dogeos_test test_dogeos.c)
 target_link_libraries(nn3d_dogeos_test PRIVATE nn3d_dogeos)
 target_compile_options(nn3d_dogeos_test PRIVATE ${NN3D_WARNINGS})
 add_test(NAME nn3d_dogeos_test COMMAND nn3d_dogeos_test)
+
+add_executable(nn3d_preferences_test storage/test_preferences.c)
+target_link_libraries(nn3d_preferences_test PRIVATE nn3d_core)
+target_compile_options(nn3d_preferences_test PRIVATE ${NN3D_WARNINGS})
+add_test(NAME nn3d_preferences_test COMMAND nn3d_preferences_test)
+
+# Exercise the platform adapter separately from the core-only policy tests.
+add_library(nn3d_preferences_fixture STATIC storage/preferences_host.c
+    ../src/platform/preferences.c)
+target_include_directories(nn3d_preferences_fixture PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/storage")
+target_compile_options(nn3d_preferences_fixture PRIVATE ${NN3D_WARNINGS})
+target_link_libraries(nn3d_preferences_fixture PUBLIC nn3d_core)
+add_executable(nn3d_preferences_adapter_test storage/test_preferences_adapter.c)
+target_compile_options(nn3d_preferences_adapter_test PRIVATE ${NN3D_WARNINGS})
+target_link_libraries(nn3d_preferences_adapter_test PRIVATE nn3d_preferences_fixture)
+add_test(NAME nn3d_preferences_adapter_test COMMAND nn3d_preferences_adapter_test)
 
 # A second public core client plays the checked-in input through a small simulation.
 add_executable(nn3d_replay_test replay/driver.c)

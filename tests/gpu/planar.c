@@ -26,7 +26,10 @@ static bool planar_setup(planar_test_t *test, game_t *game);
 /* Turn a small copy of the quad toward the mirror at the given world Z. */
 static bool planar_card(planar_test_t *test, size_t *node, float z, scene_material_t material);
 
-/* Read the whole image. Require one saturated channel and black in the others at centre. */
+/* A stationary reflected card follows a rebake in the same field and a gain change. */
+static bool planar_lighting(planar_test_t *test);
+
+/* Expect one saturated channel at centre. GPU_RGB requests black in every channel. */
 static bool planar_sample(planar_test_t *test, size_t channel, uint64_t captures);
 
 /* Look for a newly filtered red edge when the reused image moves under a small yaw. */
@@ -60,7 +63,8 @@ gpu_status_t gpu_check_planar(game_t *game)
         return GPU_ERR_ALLOC;
     gpu_status_t status = GPU_ERR_RENDER;
     if (render_init(&test->renderer) == RENDER_OK && planar_setup(test, game))
-        status = planar_images(test) && planar_resize(test) ? GPU_OK : GPU_ERR_PICTURE;
+        status = planar_images(test) && planar_resize(test) && planar_lighting(test) ?
+                 GPU_OK : GPU_ERR_PICTURE;
     render_target_t target = test->renderer.planar.target;
     render_deinit(&test->renderer);
     mesh_deinit(&test->quad.mesh);
@@ -115,6 +119,25 @@ static bool planar_sample(planar_test_t *test, size_t channel, uint64_t captures
             return false;
     }
     return true;
+}
+
+static bool planar_lighting(planar_test_t *test)
+{
+    indirect_field_t field = {.center.z = 1, .spacing_m = 1};
+    indirect_t light = {.field = &field, .baked = 1};
+    test->pass.indirect = &light;
+    test->pass.env.ambient = 0;
+    uint64_t first = test->renderer.planar.captures + 1;
+    bool dark = planar_sample(test, GPU_RGB, first) && planar_sample(test, GPU_RGB, first);
+    /* Only the reflected card is green. Give every probe unit green irradiance. */
+    for (size_t i = 0; i < INDIRECT_PROBES; i++)
+        field.coefficients[(i * INDIRECT_CHANNELS + 1) * INDIRECT_TERMS] = 1;
+    bool rebaked = planar_sample(test, 1, first + 1) && planar_sample(test, 1, first + 1);
+    light.baked = 0;
+    bool disabled = planar_sample(test, GPU_RGB, first + 2);
+    test->pass.indirect = NULL;
+    test->pass.env.ambient = 1;
+    return dark && rebaked && disabled;
 }
 
 static bool planar_turn(planar_test_t *test)

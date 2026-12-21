@@ -1,0 +1,290 @@
+/* test_indirect.c: an emitter with a known solid angle and a second, nearer blocker. */
+
+#include <math.h>
+#include <string.h>
+
+#include "nn3d/indirect.h"
+#include "test.h"
+
+enum { CENTER = (INDIRECT_PROBES / 2) * INDIRECT_TERMS * INDIRECT_CHANNELS };
+static const indirect_bake_t GRID = {.spacing_m = 1};
+static const indirect_scene_t RED = {
+    .count = 1,
+    .spheres = {{.center.z = 1, .radius_m = 0.6f, .emission.x = 1}}
+};
+
+/* Check the projected directional terms and a completely obscured emitter. */
+static void test_indirect_bake(void);
+
+/* Reusing storage must invalidate captured images after a change to the baked light. */
+static void test_indirect_revision(void);
+
+/* Only active world-space proxy values affect live lighting revisions. */
+static void test_indirect_proxy_key(void);
+
+/* Reject invalid controls, scene data and grids without damaging an existing bake. */
+static void test_indirect_invalid(void);
+
+/* Check generation-safe attachments with a rotating parent. */
+static void test_indirect_attachment(void);
+
+/* Reject bad attachments atomically and ignore dormant references. */
+static void test_indirect_attachment_errors(void);
+
+/* Exercise the exit root and the documented X-major probe order. */
+static void test_indirect_probes(void);
+
+/* Exercise valid and invalid control and geometry boundaries. */
+static void test_indirect_limits(void);
+
+void test_indirect_run(void)
+{
+    test_indirect_bake();
+    test_indirect_revision();
+    test_indirect_proxy_key();
+    test_indirect_invalid();
+    test_indirect_attachment();
+    test_indirect_attachment_errors();
+    test_indirect_probes();
+    test_indirect_limits();
+}
+
+static void test_indirect_bake(void)
+{
+    indirect_field_t field = {0};
+    if (!test_check(indirect_bake(&field, &RED, GRID) == INDIRECT_OK, "red proxy bake"))
+        return;
+    /* sin(theta) = 0.6, so the sphere occupies (1 - cos(theta))/2 = 10% of the sky.
+     * The first directional term is twice that fraction times mean cosine 0.9. */
+    const float *red = &field.coefficients[CENTER];
+    test_check(fabsf(red[0] - 0.10f) < 0.015f && fabsf(red[3] - 0.18f) < 0.025f,
+               "bake projects emitter solid angle and positive Z direction");
+    test_check(fabsf(red[1]) < 0.015f && fabsf(red[2]) < 0.015f && red[4] == 0,
+               "on-axis red emitter has no green and negligible transverse terms");
+
+    indirect_scene_t scene = RED;
+    scene.count = 2;
+    scene.spheres[1] = (indirect_sphere_t){.center.z = 0.5f, .radius_m = 0.35f};
+    test_check(indirect_bake(&field, &scene, GRID) == INDIRECT_OK && red[0] == 0,
+               "nearest opaque sphere hides the red emitter");
+    scene.spheres[0] = scene.spheres[1];
+    scene.spheres[1] = RED.spheres[0];
+    test_check(indirect_bake(&field, &scene, GRID) == INDIRECT_OK && red[0] == 0,
+               "nearest blocker still wins when listed first");
+    scene.spheres[0].albedo.y = 1;
+    indirect_bake_t sun = GRID;
+    sun.light_dir.z = 1;
+    sun.sun.y = 1;
+    test_check(indirect_bake(&field, &scene, sun) == INDIRECT_OK && red[0] == 0 && red[4] > 0,
+               "nonemissive blocker bounces green sunlight");
+    indirect_field_t scaled;
+    sun.light_dir.z = 2;
+    test_check(indirect_bake(&scaled, &scene, sun) == INDIRECT_OK &&
+               memcmp(field.coefficients, scaled.coefficients, sizeof(field.coefficients)) == 0,
+               "bake normalizes incoming sunlight");
+}
+
+static void test_indirect_revision(void)
+{
+    indirect_field_t field = {0};
+    indirect_t lights = {0};
+    test_check(indirect_is_valid(NULL) && indirect_is_valid(&lights) &&
+               indirect_revision(NULL) == 0 && indirect_revision(&lights) == 0,
+               "omitted and zero lighting have no revision");
+    if (!test_check(indirect_bake(&field, &RED, GRID) == INDIRECT_OK, "initial cached bake"))
+        return;
+    lights.field = &field;
+    lights.baked = 1;
+    uint64_t key = indirect_revision(&lights);
+    indirect_field_t copy = field;
+    lights.field = &copy;
+    lights.scene = RED;
+    test_check(key && key == indirect_revision(&lights),
+               "unchanged bake at a new address ignores inactive live proxies");
+    copy.center.y = 1;
+    test_check(key != indirect_revision(&lights), "grid centre changes the key");
+    copy = field;
+    copy.spacing_m = 2;
+    test_check(key != indirect_revision(&lights), "grid spacing changes the key");
+    lights.field = &field;
+    indirect_scene_t changed = RED;
+    changed.spheres[0].emission.x = 0;
+    test_check(indirect_bake(&field, &changed, GRID) == INDIRECT_OK &&
+               key != indirect_revision(&lights), "in-place rebake changes the view key");
+    key = indirect_revision(&lights);
+    lights.live = 1;
+    test_check(key != indirect_revision(&lights), "live gain changes the view key");
+    key = indirect_revision(&lights);
+    lights.reflection = 0.5f;
+    test_check(key != indirect_revision(&lights), "reflection mix changes the view key");
+}
+
+static void test_indirect_proxy_key(void)
+{
+    indirect_t lights = {.scene = RED, .live = 1};
+    uint64_t key = indirect_revision(&lights);
+    lights.scene.spheres[1] = RED.spheres[0];
+    test_check(key == indirect_revision(&lights), "unused storage ignored");
+    lights.scene.spheres[0].center.x = -0.0f;
+    test_check(key == indirect_revision(&lights), "signed zeros match");
+    lights.scene.spheres[0].emission.x = 0;
+    test_check(key != indirect_revision(&lights), "emission changes the key");
+    lights.scene = RED;
+    lights.scene.spheres[0].albedo.x = 1;
+    test_check(key != indirect_revision(&lights), "albedo changes the key");
+    lights.scene = RED;
+    lights.scene.spheres[0].radius_m = 1;
+    test_check(key != indirect_revision(&lights), "radius changes the key");
+    lights.scene = RED;
+    lights.scene.spheres[0].center.z = 2;
+    test_check(key != indirect_revision(&lights), "proxy motion changes the view key");
+}
+
+static void test_indirect_invalid(void)
+{
+    indirect_field_t field = {.spacing_m = 1};
+    indirect_t lights = {.baked = 1};
+    test_check(!indirect_is_valid(&lights), "baked gain needs a field");
+    lights.field = &field;
+    field.coefficients[INDIRECT_COEFFICIENTS - 1] = NAN;
+    test_check(!indirect_is_valid(&lights), "reject a nonfinite field");
+    lights.baked = 0;
+    lights.live = NAN;
+    test_check(!indirect_is_valid(&lights), "reject a nonfinite gain");
+    lights.live = 1;
+    lights.scene.count = INDIRECT_MAX_SPHERES + 1;
+    test_check(!indirect_is_valid(&lights), "reject excess spheres");
+    lights.scene = RED;
+    lights.scene.spheres[0].radius_m = 0;
+    test_check(!indirect_is_valid(&lights), "reject zero radius");
+    indirect_bake_t invalid = GRID;
+    invalid.spacing_m = INFINITY;
+    test_check(indirect_bake(&field, &RED, invalid) == INDIRECT_ERR_ARG &&
+               field.spacing_m == 1 && isnan(field.coefficients[INDIRECT_COEFFICIENTS - 1]),
+               "reject an infinite grid before writing the output");
+}
+
+static void test_indirect_attachment(void)
+{
+    scene_t scene;
+    size_t parent = NN_NONE;
+    size_t child = NN_NONE;
+    indirect_t light = {.live = 1, .scene = RED};
+    indirect_t world;
+    light.scene.spheres[0].attached = true;
+    const vec3_t turn = {0, 1.570796327f, 0};
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &parent, vec_make(1, 0, 0)) &&
+                    scene_set_euler(&scene, parent, turn) == SCENE_OK &&
+                    scene_add(&scene, &child, parent) == SCENE_OK &&
+                    scene_set_position(&scene, child, vec_make(0, 1, 0)) == SCENE_OK &&
+                    scene_capture_ref(&scene, &light.scene.spheres[0].node, child) == SCENE_OK,
+                    "construct a parented light"))
+        return;
+    scene_update(&scene);
+    if (!test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_OK &&
+                    world.scene.count == 1 && !world.scene.spheres[0].attached &&
+                    test_near_vec(world.scene.spheres[0].center, vec_make(2, 1, 0)),
+                    "local centre follows parent rotation and translation"))
+        return;
+    uint64_t key = indirect_revision(&world);
+    scene_set_position(&scene, child, vec_zero());
+    scene_update(&scene);
+    test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_OK &&
+               indirect_revision(&world) != key, "motion invalidates cached views");
+    light.scene.count = 2;
+    light.scene.spheres[1] = RED.spheres[0];
+    test_check(scene_remove(&scene, child) == SCENE_OK &&
+               scene_add(&scene, &child, parent) == SCENE_OK &&
+               indirect_resolve(&light, &scene, &world) == INDIRECT_OK &&
+               world.scene.count == 1 && world.scene.spheres[0].center.z == 1,
+               "skip stale attachments while keeping later world spheres");
+}
+
+static void test_indirect_attachment_errors(void)
+{
+    scene_t scene;
+    size_t node = NN_NONE;
+    indirect_t light = {.live = 1, .scene = RED};
+    indirect_sphere_t *sphere = &light.scene.spheres[0];
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &node, vec_make(2e6f, 0, 0)) &&
+                    scene_capture_ref(&scene, &sphere->node, node) == SCENE_OK,
+                    "capture a distant proxy node"))
+        return;
+    scene_update(&scene);
+    const float sentinel = 0.75f;
+    indirect_t world = {.reflection = sentinel};
+    light.live = 1.5f;
+    test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_ERR_ARG &&
+               world.reflection == sentinel, "reject invalid gain before writing");
+    light.live = 1;
+    sphere->attached = true;
+    test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_ERR_ARG &&
+               world.reflection == sentinel, "reject distant world centre before writing");
+    indirect_field_t field = {.spacing_m = sentinel};
+    test_check(indirect_bake(&field, &light.scene, GRID) == INDIRECT_ERR_ARG &&
+               field.spacing_m == sentinel, "reject unresolved bake without changing field");
+    sphere->attached = false;
+    test_check(indirect_resolve(&light, &scene, &world) == INDIRECT_OK &&
+               world.scene.count == 1 &&
+               test_near_vec(world.scene.spheres[0].center, sphere->center),
+               "a dormant reference leaves the world centre unchanged");
+}
+
+static void test_indirect_probes(void)
+{
+    indirect_scene_t scene = RED;
+    indirect_field_t field;
+    const size_t stride = INDIRECT_TERMS * INDIRECT_CHANNELS;
+    const float *red = &field.coefficients[CENTER];
+    scene.spheres[0].radius_m = 4;
+    test_check(indirect_bake(&field, &scene, GRID) == INDIRECT_OK &&
+               test_near(red[0], 1) && fabsf(red[1]) < 0.001f &&
+               fabsf(red[2]) < 0.001f && fabsf(red[3]) < 0.001f,
+               "enclosed probe sees uniform emission");
+    scene = RED;
+    scene.spheres[0].center = vec_make(2, 0, 0);
+    test_check(indirect_bake(&field, &scene, GRID) == INDIRECT_OK &&
+               red[stride] > red[3 * stride] && red[stride] > red[9 * stride],
+               "probe 14 is closer to the positive X emitter than probes 16 and 22");
+}
+
+static void test_indirect_limits(void)
+{
+    indirect_field_t field = {.spacing_m = 1};
+    indirect_t lights = {.baked = 1, .field = &field};
+    float *gains[] = {&lights.baked, &lights.live, &lights.reflection};
+    for (size_t i = 0; i < sizeof(gains) / sizeof(gains[0]); ++i) {
+        *gains[i] = 1.5f;
+        test_check(!indirect_is_valid(&lights), "reject gain above one");
+        *gains[i] = -0.1f;
+        test_check(!indirect_is_valid(&lights), "reject negative gain");
+        *gains[i] = 1;
+    }
+    field.spacing_m = 0;
+    test_check(!indirect_is_valid(&lights), "reject zero spacing");
+    field.spacing_m = 1;
+    field.center.z = 2e6f;
+    test_check(!indirect_is_valid(&lights), "reject distant field");
+    field.center.z = 0;
+    lights.scene.count = INDIRECT_MAX_SPHERES;
+    for (size_t i = 0; i < lights.scene.count; ++i)
+        lights.scene.spheres[i] = RED.spheres[0];
+    test_check(indirect_is_valid(&lights), "accept full proxy capacity");
+    lights.scene.spheres[0].albedo.y = 1.5f;
+    test_check(!indirect_is_valid(&lights), "reject excess albedo");
+    lights.scene = RED;
+    lights.scene.spheres[0].emission.z = -1;
+    test_check(!indirect_is_valid(&lights), "reject negative emission");
+    indirect_bake_t sun = GRID;
+    sun.sun.y = -1;
+    field.coefficients[0] = 1;
+    indirect_field_t before = field;
+    test_check(indirect_bake(&field, &RED, sun) == INDIRECT_ERR_ARG &&
+               memcmp(&field, &before, sizeof(field)) == 0, "reject negative sun before writing");
+    lights.scene = RED;
+    lights.scene.spheres[0].radius_m = 0;
+    test_check(indirect_bake(&field, &lights.scene, GRID) == INDIRECT_ERR_ARG &&
+               memcmp(&field, &before, sizeof(field)) == 0, "reject invalid bake scene atomically");
+}

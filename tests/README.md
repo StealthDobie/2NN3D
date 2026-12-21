@@ -20,6 +20,12 @@ Two adjacent receivers each need one different emitter, which checks for stale u
 when the count stays constant. The headless suite checks the distance window, cone
 interpolation and per-mesh selection separately.
 
+The indirect lighting check reads back a red baked field, green live sunlight bounced
+onto a backlit plane and a blue reflection in front of another proxy. It checks the
+combined result, a miss that retains the sky colour and byte-identical bypass. It repeats
+on the local-light shader with a forced RGBA8 target. Headless checks cover the emitter's
+solid angle, an opaque blocker, invalid inputs and cache keys after in-place edits.
+
 A second plane check compares overlapping GGX point and spot emitters with an independent
 half-angle prediction in floating point and forced RGBA8. The two channels isolate their
 responses. The blue channel checks that sky and emission contribute once per fragment.
@@ -230,6 +236,10 @@ the checked-in world corpus, run
 
 ## Fixed-step replay
 
+`nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
+records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
+before opening a window. The GPU test `rover_compare_test` records the actual pair.
+
 `ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)
 on a flat heightfield. A controller moves, pushes a dynamic box and jumps. The test verifies raw
 FNV-1a hashes at all 300 ticks between two frame schedules and against a checked-in hash every
@@ -348,3 +358,31 @@ python3 -m http.server 8000 --directory build-web/tests/gpu
 ```
 
 Open [the harness](http://localhost:8000/nn3d_gpu_test.html) in Chrome. The page and the developer console report each check and the final verdict. The golden comparison is advisory on WebGL unless you open the page with `?strict=1`. Record the browser result in a PR that changes rendering.
+
+## Headless preferences
+
+Run `ctest --test-dir build -R preferences --output-on-failure` without a window.
+`nn3d_preferences_test` links only the core library and checks document round trips,
+unknown fields, version and concurrent changes, and the 4096-byte limit.
+It also checks read-before-write order, persistence and disabled saves using callbacks.
+`nn3d_preferences_adapter_test` exercises path resolution, host failures, conflicts
+and the 4096/4097-byte boundary using a memory host. Neither test needs examples.
+With examples enabled, `rover_preferences_test` drives the shipped pause menu
+and checks keyboard remaps, invalid bindings and restoration after reload.
+
+## Browser preferences
+
+Build and [serve Rover](../examples/rover/README.md#browser) with examples enabled.
+Use a Python environment with Playwright and its Chromium browser installed, or
+set `CHROMIUM` to a compatible executable. Run
+
+```sh
+python3 tests/storage/browser.py http://127.0.0.1:8765/rover.html
+```
+
+The check uses a fresh browser profile. It restores camera and keyboard remaps
+across reloads and new pages, including swaps and older camera-only settings.
+It checks that restoration fires no bound action, exercises failed writes, failed
+readback and denied storage, and verifies that malformed, reserved, duplicate,
+newer and oversized preferences survive a camera change, including when a second
+tab writes an incompatible value during play.

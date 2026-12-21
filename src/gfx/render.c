@@ -23,6 +23,8 @@ enum {
     RENDER_ATTRIB_POSITION = 0,
     RENDER_VECTOR_FLOATS = 4,
     RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
+    RENDER_PROXY_VECTORS = INDIRECT_MAX_SPHERES * GLSL_VECTORS_PER_SPHERE,
+    RENDER_INDIRECT_VECTORS = INDIRECT_ROWS + RENDER_PROXY_VECTORS + 2,
     /* The 24 material, sun, fog and fixed shadow uniforms each reserve a vec4.
      * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
@@ -32,7 +34,9 @@ enum {
      * The extra slot below is u_local_count. */
     RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4 + MAT_ORDER + 3,
     RENDER_SPARE_VECTORS = 15,
-    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS,
+    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS +
+                              RENDER_INDIRECT_VECTORS,
+    RENDER_ES_FRAGMENT_VECTORS = 224,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
     /* Mesh vertex shader: three mat4 transforms, a mat3 normal matrix and the skin flag. */
@@ -62,6 +66,8 @@ enum {
     RENDER_BOX_CORNERS = 8
 };
 
+_Static_assert(RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS <= RENDER_ES_FRAGMENT_VECTORS,
+               "mesh lighting must fit the minimum ES fragment budget");
 _Static_assert(RENDER_VERTEX_RESERVED_VECTORS + RENDER_ES_SKIN_JOINTS * MAT_ORDER ==
                RENDER_ES_VERTEX_VECTORS, "minimum ES vertex uniform budget must fit 60 joints");
 
@@ -197,6 +203,9 @@ static render_status_t render_make_reflection_fallback(renderer_t *renderer);
 
 /* Bind the probe or its fallback on a distinct unit. */
 static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch_t *batch);
+
+/* Reset the gains every view, uploading only active data once per mesh program. */
+static void render_bind_indirect(const render_mesh_program_t *mesh, const indirect_t *indirect);
 
 /* Caches uniform locations. */
 static void render_cache(renderer_t *renderer);
@@ -368,12 +377,16 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
     RENDER_TRY(render_check_skin_limit(renderer, pass));
-    render_pass_t sampled = {0};
-    if (pass->daylight != NULL) {
-        sampled = *pass;
-        RENDER_TRY(render_day_environment(&sampled));
-        pass = &sampled;
+    render_pass_t sampled = *pass;
+    indirect_t world;
+    if (pass->indirect) {
+        if (indirect_resolve(pass->indirect, pass->scene, &world) != INDIRECT_OK)
+            return RENDER_ERR_ARG;
+        sampled.indirect = &world;
     }
+    if (pass->daylight)
+        RENDER_TRY(render_day_environment(&sampled));
+    pass = &sampled;
     bool measure = pass->measure_gpu && !pass->measure_stages;
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
@@ -524,7 +537,8 @@ static render_status_t render_capture(renderer_t *renderer, render_mesh_batch_t 
     planar_view_t current = {
         .surface = *batch.surface, .camera = camera, .projection = projection,
         .width_px = pass->width_px, .height_px = pass->height_px,
-        .floating = cache->target.floating, .content = render_planar_content(renderer, pass)
+        .floating = cache->target.floating, .content = render_planar_content(renderer, pass),
+        .indirect_revision = indirect_revision(pass->indirect)
     };
     if (!planar_needs_capture(&cache->captured, &current))
         return RENDER_OK;
@@ -585,8 +599,13 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 static bool render_has_local_capacity(void)
 {
     GLint budget = 0;
+#ifdef __EMSCRIPTEN__
+    glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &budget);
+#else
     glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &budget);
-    return budget / RENDER_VECTOR_FLOATS >= RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS;
+    budget /= RENDER_VECTOR_FLOATS;
+#endif
+    return budget >= RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS;
 }
 
 static render_status_t render_check_skin_limit(const renderer_t *renderer,
@@ -746,6 +765,10 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
     mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
     mesh->reflection_intensity = shader_uniform(mesh->shader, "u_reflection_intensity");
+    mesh->indirect = shader_uniform(mesh->shader, "u_indirect");
+    mesh->indirect_grid = shader_uniform(mesh->shader, "u_indirect_grid");
+    mesh->indirect_field = shader_uniform(mesh->shader, "u_indirect_field[0]");
+    mesh->indirect_spheres = shader_uniform(mesh->shader, "u_indirect_spheres[0]");
     mesh->occlusion_strength = shader_uniform(mesh->shader, "u_occlusion_strength");
     mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
     mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
@@ -1042,6 +1065,38 @@ static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch
     glActiveTexture(GL_TEXTURE0);
 }
 
+static void render_bind_indirect(const render_mesh_program_t *mesh, const indirect_t *indirect)
+{
+    assert(mesh && (!indirect || indirect->scene.count <= INDIRECT_MAX_SPHERES));
+    if (!indirect) {
+        glUniform4f(mesh->indirect, 0, 0, 0, 0);
+        return;
+    }
+    size_t count = indirect->scene.count;
+    glUniform4f(mesh->indirect, indirect->baked, indirect->live, indirect->reflection,
+                (float)count);
+    if (indirect->baked > 0) {
+        const indirect_field_t *field = indirect->field;
+        vec3_t c = field->center;
+        glUniform4f(mesh->indirect_grid, c.x, c.y, c.z, field->spacing_m);
+        glUniform4fv(mesh->indirect_field, INDIRECT_ROWS, field->coefficients);
+    }
+    if (!count || (indirect->live == 0 && indirect->reflection == 0))
+        return;
+    float data[RENDER_PROXY_VECTORS * RENDER_VECTOR_FLOATS];
+    for (size_t i = 0; i < count; ++i) {
+        const indirect_sphere_t *s = &indirect->scene.spheres[i];
+        float packed[] = {
+            s->center.x, s->center.y, s->center.z, s->radius_m,
+            s->albedo.x, s->albedo.y, s->albedo.z, 0,
+            s->emission.x, s->emission.y, s->emission.z, 0
+        };
+        memcpy(data + i * GLSL_VECTORS_PER_SPHERE * RENDER_VECTOR_FLOATS, packed,
+               sizeof(packed));
+    }
+    glUniform4fv(mesh->indirect_spheres, (GLsizei)(count * GLSL_VECTORS_PER_SPHERE), data);
+}
+
 void render_bind_lighting(const render_lighting_t *light, const render_pass_t *pass,
                           const render_day_view_t *day)
 {
@@ -1089,6 +1144,7 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     render_bind_lighting(&mesh->lighting, batch->pass, day);
     render_vec3(mesh->sky_ambient, batch->pass->env.sky_ambient);
     render_bind_reflection(renderer, batch);
+    render_bind_indirect(mesh, batch->pass->indirect);
     render_sampler(mesh->albedo, RENDER_UNIT_ALBEDO);
     /* WebGL checks every sampler. Start on a live unit once per pass. Each map
      * bound below stays live across subsequent draws, even when unused. */

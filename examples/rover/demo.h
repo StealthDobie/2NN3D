@@ -9,6 +9,7 @@
 #include "nn3d/render.h"
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
+#include "nn3d/wheel.h"
 
 #include "demo_actions.h"
 #include "course.h"
@@ -99,6 +100,7 @@ typedef struct {
     camera_t *camera;
     control_t *control;
     input_t *input;
+    bool truck; /* Use the articulated glTF and engine vehicle controls in solo play. */
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
     bool planar;
@@ -122,6 +124,11 @@ typedef struct {
     render_env_t linear_env; /* Decoded once, before applying per-frame display presets. */
     gltf_asset_t *marker;
     gltf_gpu_t *marker_gpu;
+    gltf_asset_t *truck;
+    gltf_gpu_t *truck_gpu;
+    wheel_rig_t rig;
+    wheel_motion_t wheels;
+    scene_material_t steel; /* Borrowed from the truck upload. */
     mesh_t rover_mesh;
     mesh_t crate_mesh;
     mesh_t crate_trim;
@@ -137,6 +144,7 @@ typedef struct {
     planar_surface_t mirror;
     pennant_t pennant;
     windsock_t windsock;
+    vec3_t mast_tip;
     nn_ref_t wind_nodes[WINDSOCK_BANDS];
     size_t camera_node;
     demo_slot_t player;
@@ -206,6 +214,9 @@ demo_status_t demo_reset(demo_t *demo);
 
 /* Select the camera and its controls on an initialized demo, without an audio cue. */
 demo_status_t demo_set_chase(demo_t *demo, bool chase);
+
+/* Change the player's finish. A failed assignment preserves the previous HUD state. */
+demo_status_t demo_set_metal(demo_t *demo, bool enabled);
 
 /* True while the camera is parented to the player. */
 bool demo_is_chasing(const demo_t *demo);

@@ -61,8 +61,12 @@ static void test_input_script(void);
 /* Maps naming unknown actions, sources or keys are rejected. */
 static void test_input_errors(void);
 
+/* Check the portable spelling of saved letter bindings. */
+static void test_input_letters(void);
+
 void test_input_run(void)
 {
+    test_input_letters();
     test_input_pad();
     test_input_pad_curve();
     test_input_axes();
@@ -70,6 +74,23 @@ void test_input_run(void)
     test_input_mouse();
     test_input_script();
     test_input_errors();
+}
+
+static void test_input_letters(void)
+{
+    char text[INPUT_LETTER_BYTES] = {'?', '?'};
+    for (input_key_t key = INPUT_KEY_A; key <= INPUT_KEY_Z; ++key) {
+        test_check(input_encode_letter(text, key), "encode letter");
+        test_check(text[0] == (char)('A' + key - INPUT_KEY_A) && !text[1], "uppercase spelling");
+        test_check(input_is_letter(text) && input_decode_letter(text) == key, "letter round trip");
+    }
+    test_check(!input_encode_letter(NULL, INPUT_KEY_A), "missing destination");
+    test_check(!input_encode_letter(text, INPUT_KEY_NONE) &&
+               !input_encode_letter(text, INPUT_KEY_1) &&
+               !input_encode_letter(text, INPUT_PAD_START), "non-letter bindings");
+    test_check(!input_is_letter(NULL) && !input_is_letter("") && !input_is_letter("AA") &&
+               !input_is_letter("a") && !input_is_letter("@") && !input_is_letter("["),
+               "invalid letter text");
 }
 
 static input_map_t test_input_map(void)
