@@ -157,8 +157,6 @@ def main():
     for directory in SOURCE_DIRS:
         for file in sorted((ROOT / directory).rglob("*.[ch]")):
             path = file.relative_to(ROOT)
-            if directory == "examples" and "node_modules" in path.parts:
-                continue
             for line, message in sorted(check_source(path, file.read_text(), names)):
                 print(f"{path}:{line}: {message}", file=sys.stderr)
                 failed = True

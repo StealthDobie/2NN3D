@@ -9,12 +9,12 @@ permissions:
   contents: read
 
 jobs:
-  rover-auth:
+  dogeos-auth:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
       run:
-        working-directory: examples/rover/auth
+        working-directory: services/dogeos
     steps:
       - uses: actions/checkout@v7
         with:

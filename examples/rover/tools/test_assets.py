@@ -22,8 +22,7 @@ def require(condition, message):
 
 def configure(root, web):
     # Consume the real engine and the game's own build rules just as an external game would.
-    ignored = shutil.ignore_patterns("__pycache__", "build", "node_modules")
-    shutil.copytree(ROVER, root / "game", ignore=ignored)
+    shutil.copytree(ROVER, root / "game", ignore=shutil.ignore_patterns("__pycache__", "build"))
     (root / "CMakeLists.txt").write_text("""\
 cmake_minimum_required(VERSION 3.16)
 project(asset_test LANGUAGES C)

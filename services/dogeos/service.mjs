@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { account, challenge, player, provesWallet } from './wallet.mjs';
+import { createWallet } from './wallet.mjs';
 
 const MINUTE = 60_000;
 const CHALLENGE = 2 * MINUTE;
@@ -35,7 +35,8 @@ function requireMatch(state, type) {
 }
 
 // One process owns all transitions. Never cross an await between checking and consuming a grant.
-export function createService(site, clock = Date.now) {
+export function createService(site, game, clock = Date.now) {
+  const { account, challenge, player, provesWallet } = createWallet(site, game);
   const tickets = new Map(); // Hashed cookie or session token -> challenge, approval or session.
   const devices = new Map(); // Hashed private code -> pairing.
   const displays = new Map(); // Public code -> same pairing, for browser lookup only.
@@ -86,7 +87,7 @@ export function createService(site, clock = Date.now) {
     }
     if (tickets.size >= CAPACITY) throw new Failure(503, 'busy');
     const expiresAt = Math.min(now + CHALLENGE, pair?.expiresAt ?? Infinity);
-    const proof = challenge(site, address, pair?.code, now, expiresAt);
+    const proof = challenge(address, pair?.code, now, expiresAt);
     const cookie = secret();
     const browser = key(cookie);
     revoke(id);
@@ -161,7 +162,23 @@ export function createService(site, clock = Date.now) {
     return result;
   }
 
-  return function dispatch(path, token, body) {
+  // Revocation must work even when the address budget is full. Known pairings already
+  // have an independent poll interval. Unknown tokens still cost an address attempt.
+  function exemptFromAddressLimit(path, token) {
+    if (!token) return false;
+    const id = key(token);
+    if (path === '/auth/desktop/redeem' || path === '/auth/desktop/cancel') {
+      const pair = devices.get(id);
+      return pair !== undefined && clock() < pair.expiresAt;
+    }
+    const state = tickets.get(id);
+    if (!state || clock() >= state.expiresAt) return false;
+    if (path === '/auth/logout') return state.type !== 'desktop';
+    if (path === '/auth/desktop/logout') return state.type === 'desktop';
+    return path === '/auth/deny' && state.pair !== undefined;
+  }
+
+  function dispatch(path, token, body) {
     const now = clock();
     sweep(now);
     const id = token ? key(token) : null;
@@ -206,5 +223,7 @@ export function createService(site, clock = Date.now) {
       default:
         throw new Failure(404, 'not_found');
     }
-  };
+  }
+
+  return { dispatch, exemptFromAddressLimit };
 }

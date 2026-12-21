@@ -1,32 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { createService, Failure } from './service.mjs';
+import { createLimiter } from './limits.mjs';
 
-const COOKIE = '__Host-rover';
 const MAX_BYTES = 4096;
-const WINDOW = 60_000;
 
-function limiter(clock) {
-  const clients = new Map();
-  return (ip, path) => {
-    const now = clock();
-    for (const [peer, entry] of clients) {
-      if (entry.until <= now) clients.delete(peer);
-    }
-    let entry = clients.get(ip);
-    if (!entry) {
-      if (clients.size >= 4096) throw new Failure(503, 'busy');
-      entry = { until: now + WINDOW, requests: 0, starts: 0 };
-      clients.set(ip, entry);
-    }
-    const starts = path === '/auth/challenge' || path === '/auth/desktop/start';
-    if (++entry.requests > 60 || (starts && ++entry.starts > 10)) {
-      throw new Failure(429, 'slow_down', Math.ceil((entry.until - now) / 1000));
-    }
-  };
-}
-
-function credential(req, site) {
+function credential(req, site, cookieName) {
   const headers = req.headers;
   if (headers.host !== site.host) throw new Failure(403, 'wrong_host');
   if (req.url.startsWith('/auth/desktop/')) {
@@ -41,7 +20,7 @@ function credential(req, site) {
   if (headers.origin !== site.origin || headers.authorization !== undefined) {
     throw new Failure(403, 'wrong_origin');
   }
-  const prefix = COOKIE + '=';
+  const prefix = cookieName + '=';
   const cookies = (headers.cookie ?? '').split(';').map(s => s.trim())
     .filter(s => s.startsWith(prefix));
   if (!cookies.length) return null;
@@ -70,10 +49,10 @@ async function readBody(req) {
   throw new Failure(400, 'bad_json');
 }
 
-function send(res, { status = 200, data, cookie, retryAfter }) {
+function send(res, cookieName, { status = 200, data, cookie, retryAfter }) {
   if (cookie !== undefined) {
     const value = cookie ?? '; Max-Age=0';
-    res.setHeader('Set-Cookie', `${COOKIE}=${value}; Secure; HttpOnly; SameSite=Strict; Path=/`);
+    res.setHeader('Set-Cookie', `${cookieName}=${value}; Secure; HttpOnly; SameSite=Strict; Path=/`);
   }
   if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
   res.writeHead(status, {
@@ -85,37 +64,52 @@ function send(res, { status = 200, data, cookie, retryAfter }) {
   res.end(JSON.stringify(data));
 }
 
-export function roverServer({ origin, key, cert, clock = Date.now }) {
+export function createAuthServer({ game, origin, key, cert, trustedProxy, clock = Date.now }) {
   const site = new URL(origin);
   if (site.protocol !== 'https:' || origin !== site.origin) {
-    throw new Error('ROVER_ORIGIN must be a canonical HTTPS origin without a trailing slash');
+    throw new Error('AUTH_ORIGIN must be a canonical HTTPS origin without a trailing slash');
   }
-  const dispatch = createService(site, clock);
-  const limit = limiter(clock);
+  const { dispatch, exemptFromAddressLimit } = createService(site, game, clock);
+  const cookieName = '__Host-' + game.id;
+  const limit = createLimiter(clock, trustedProxy);
   const tls = { key, cert, minVersion: 'TLSv1.2', requestTimeout: 15_000, headersTimeout: 10_000 };
   return createServer(tls, async (req, res) => {
     try {
       if (req.method !== 'POST') throw new Failure(405, 'post_required');
       if (!/^\/auth\/[a-z/]+$/.test(req.url)) throw new Failure(404, 'not_found');
-      limit(req.socket.remoteAddress, req.url);
-      const token = credential(req, site);
+      const token = credential(req, site, cookieName);
+      if (!exemptFromAddressLimit(req.url, token)) limit(req);
       const body = await readBody(req);
-      send(res, await dispatch(req.url, token, body));
+      send(res, cookieName, await dispatch(req.url, token, body));
     } catch (error) {
+      if (res.headersSent || res.destroyed) return res.destroy();
       if (!req.complete) res.setHeader('Connection', 'close');
       const failure = error instanceof Failure ? error : new Failure(500, 'internal_error');
-      send(res, { status: failure.status, data: { error: failure.message },
-                  retryAfter: failure.retryAfter });
+      send(res, cookieName, {
+        status: failure.status, data: { error: failure.message }, retryAfter: failure.retryAfter,
+      });
     }
   });
 }
 
+function required(name) {
+  const value = process.env[name];
+  if (!value) throw new Error('Missing ' + name);
+  return value;
+}
+
 if (import.meta.main) {
-  const { ROVER_ORIGIN, ROVER_KEY, ROVER_CERT, ROVER_PORT = '8443' } = process.env;
-  const server = roverServer({
-    origin: ROVER_ORIGIN,
-    key: readFileSync(ROVER_KEY),
-    cert: readFileSync(ROVER_CERT),
+  const { AUTH_TRUSTED_PROXY, AUTH_CLIENT_IP_HEADER, AUTH_PORT = '8443' } = process.env;
+  const config = process.argv[2];
+  if (!config) throw new Error('Usage: node server.mjs path/to/game.json');
+  const server = createAuthServer({
+    game: JSON.parse(readFileSync(config, 'utf8')),
+    origin: required('AUTH_ORIGIN'),
+    key: readFileSync(required('AUTH_KEY')),
+    cert: readFileSync(required('AUTH_CERT')),
+    trustedProxy: AUTH_TRUSTED_PROXY !== undefined || AUTH_CLIENT_IP_HEADER !== undefined
+      ? { address: AUTH_TRUSTED_PROXY, header: AUTH_CLIENT_IP_HEADER }
+      : undefined,
   });
-  server.listen(Number(ROVER_PORT), '127.0.0.1');
+  server.listen(Number(AUTH_PORT), '127.0.0.1');
 }
