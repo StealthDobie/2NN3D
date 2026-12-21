@@ -1,40 +1,54 @@
-/* login.c: a keyboard-operated offline host for the game sign-in interface. */
+/* login.c: binds the offline sign-in fixture to Rover controls and HUD labels. */
 
 #include <assert.h>
 #include <stdio.h>
-#include <string.h>
 
 #include "rover.h"
 
-enum { LOGIN_TEST_CHAIN = 6281971 };
-
-static const char *const LOGIN_PROMPTS[] = {
-    [DOGEOS_IDLE] = "DOGEOS OFFLINE   1 CONNECT",
-    [DOGEOS_PAIRING] = "OFFLINE   %s   1 PAIR   3 CANCEL",
-    [DOGEOS_CONNECTED] = "OFFLINE LINKED   1 SIGN   2 DENY   3 CANCEL",
-    [DOGEOS_SIGNED_IN] = "OFFLINE   %s   1 LOG OUT",
-    [DOGEOS_REJECTED] = "OFFLINE DENIED   1 RETRY",
-    [DOGEOS_CANCELLED] = "OFFLINE CANCELLED   1 RETRY",
-    [DOGEOS_SIGNED_OUT] = "OFFLINE SIGNED OUT   1 CONNECT"
+static const dogeos_fixture_config_t LOGIN_CONFIG = {
+    .code = "P7K2-M8Q6",
+    .address = "0x0000000000000000000000000000000000000001",
+    .chain = 6281971,
+    .player = "PILOT7"
 };
 
-/* Apply at most one action to a required live fixture. Cancellation takes precedence. */
-static dogeos_status_t login_action(rover_login_t *login, const input_t *input);
+static const struct {
+    demo_action_t binding;
+    dogeos_fixture_action_t action;
+} LOGIN_ACTIONS[] = {
+    {DEMO_ACTION_LOGIN_CANCEL, DOGEOS_FIXTURE_CANCEL},
+    {DEMO_ACTION_LOGIN_EXPIRE, DOGEOS_FIXTURE_EXPIRE},
+    {DEMO_ACTION_LOGIN_DECLINE, DOGEOS_FIXTURE_DECLINE},
+    {DEMO_ACTION_LOGIN_ADVANCE, DOGEOS_FIXTURE_ADVANCE}
+};
 
-/* Reserve a request and supply a fixed public code without contacting a service. */
-static dogeos_status_t login_pair(dogeos_t *session);
+static const char *const LOGIN_NOTICES[] = {
+    [DOGEOS_REJECTED] = "DENIED",
+    [DOGEOS_CANCELLED] = "CANCELLED",
+    [DOGEOS_EXPIRED] = "EXPIRED",
+    [DOGEOS_FAILED] = "FAILED",
+    [DOGEOS_SIGNED_OUT] = "SIGNED OUT"
+};
 
-/* Announce the fixture wallet. This identifies the connection only. */
-static dogeos_status_t login_connect(dogeos_t *session, uint64_t request);
+_Static_assert((int)DEMO_ACTION_COUNT <= (int)INPUT_MAX_ACTIONS, "Input action capacity");
+
+/* Apply at most one mapped action to the required fixture, with cancel taking precedence. */
+static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *input);
+
+/* Drain all events on the game thread. Retain only the text for a closed attempt. */
+static rover_status_t login_drain(rover_login_t *login);
+
+/* Return a static label for the first mapped control, or a dash if unbound. */
+static const char *login_label(const input_map_t *map, demo_action_t action);
 
 rover_status_t rover_login_init(rover_login_t *login)
 {
     if (login == NULL)
         return ROVER_ERR_ARG;
-    if (dogeos_init(&login->session) != DOGEOS_OK)
+    dogeos_status_t status = dogeos_fixture_init(&login->fixture, &LOGIN_CONFIG);
+    if (status != DOGEOS_OK)
         return ROVER_ERR_BOOT;
-    login->shown = (dogeos_event_t){.kind = DOGEOS_IDLE};
-    assert(login->shown.request == 0);
+    login->notice = NULL;
     return ROVER_OK;
 }
 
@@ -42,81 +56,93 @@ void rover_login_deinit(rover_login_t *login)
 {
     if (login == NULL)
         return;
-    dogeos_deinit(&login->session);
-    login->shown = (dogeos_event_t){0};
-    assert(login->shown.kind == DOGEOS_INACTIVE);
+    dogeos_fixture_deinit(&login->fixture);
+    login->notice = NULL;
 }
 
 rover_status_t rover_login_step(rover_login_t *login, const input_t *input)
 {
     if (login == NULL || input == NULL)
         return ROVER_ERR_ARG;
-    if (login->shown.kind == DOGEOS_INACTIVE)
-        return ROVER_OK;
-    dogeos_status_t status = login_action(login, input);
-    if (status != DOGEOS_OK)
+    dogeos_event_t state = {0};
+    if (dogeos_current(&login->fixture.session, &state) != DOGEOS_OK)
         return ROVER_ERR_STEP;
-    status = dogeos_poll(&login->session, &login->shown);
-    return status == DOGEOS_OK || status == DOGEOS_EMPTY ? ROVER_OK : ROVER_ERR_STEP;
+    if (state.kind == DOGEOS_INACTIVE)
+        return ROVER_OK;
+    dogeos_status_t status = login_action(&login->fixture, input);
+    if (status != DOGEOS_OK && status != DOGEOS_UNAVAILABLE)
+        return ROVER_ERR_STEP;
+    return login_drain(login);
 }
 
-rover_status_t rover_login_prompt(char *out, size_t capacity, const dogeos_event_t *event)
+rover_status_t rover_login_prompt(char *out, size_t capacity, const rover_login_t *login,
+                                  const input_map_t *map)
 {
-    if (out == NULL || event == NULL || event->kind < DOGEOS_IDLE ||
-        event->kind > DOGEOS_SIGNED_OUT || LOGIN_PROMPTS[event->kind] == NULL)
+    if (!out || !login || !map)
         return ROVER_ERR_ARG;
-    if (memchr(event->text, '\0', sizeof(event->text)) == NULL)
-        return ROVER_ERR_ARG;
-    int bytes = snprintf(out, capacity, LOGIN_PROMPTS[event->kind], event->text);
+    if (capacity == 0)
+        return ROVER_ERR_DRAW;
+    dogeos_event_t state = {0};
+    if (dogeos_current(&login->fixture.session, &state) != DOGEOS_OK)
+        return ROVER_ERR_DRAW;
+    out[0] = '\0';
+    if (state.kind == DOGEOS_INACTIVE)
+        return ROVER_OK;
+    const char *advance = login_label(map, DEMO_ACTION_LOGIN_ADVANCE);
+    const char *cancel = login_label(map, DEMO_ACTION_LOGIN_CANCEL);
+    const char *expire = login_label(map, DEMO_ACTION_LOGIN_EXPIRE);
+    int bytes = 0;
+    if (state.kind == DOGEOS_IDLE) {
+        const char *notice = login->notice ? login->notice : "DOGEOS";
+        bytes = snprintf(out, capacity, "OFFLINE %s   %s CONNECT", notice, advance);
+    } else if (state.kind == DOGEOS_PENDING) {
+        bytes = snprintf(out, capacity, "OFFLINE WAITING   %s CANCEL", cancel);
+    } else if (state.kind == DOGEOS_PAIRING) {
+        bytes = snprintf(out, capacity, "OFFLINE %s   %s PAIR   %s CANCEL   %s EXPIRE",
+                         state.text, advance, cancel, expire);
+    } else if (state.kind == DOGEOS_CONNECTED) {
+        const char *decline = login_label(map, DEMO_ACTION_LOGIN_DECLINE);
+        bytes = snprintf(out, capacity,
+                         "OFFLINE LINKED   %s SIGN   %s DENY   %s CANCEL   %s EXPIRE",
+                         advance, decline, cancel, expire);
+    } else {
+        bytes = snprintf(out, capacity, "OFFLINE %s   %s LOG OUT   %s EXPIRE",
+                         state.text, advance, expire);
+    }
     return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
-static dogeos_status_t login_action(rover_login_t *login, const input_t *input)
+static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *input)
 {
-    assert(login && input);
-    dogeos_t *session = &login->session;
-    dogeos_kind_t kind = login->shown.kind;
-    uint64_t request = login->shown.request;
-    if ((kind == DOGEOS_PAIRING || kind == DOGEOS_CONNECTED) && input->pressed[INPUT_KEY_3])
-        return dogeos_cancel(session, request);
-    if (kind == DOGEOS_CONNECTED && input->pressed[INPUT_KEY_2]) {
-        dogeos_event_t denial = {.request = request, .kind = DOGEOS_REJECTED};
-        return dogeos_report(session, &denial);
+    assert(fixture != NULL);
+    assert(input != NULL);
+    for (size_t i = 0; i < sizeof(LOGIN_ACTIONS) / sizeof(LOGIN_ACTIONS[0]); ++i) {
+        if (input_is_pressed(input, LOGIN_ACTIONS[i].binding))
+            return dogeos_fixture_step(fixture, LOGIN_ACTIONS[i].action);
     }
-    if (!input->pressed[INPUT_KEY_1])
-        return DOGEOS_OK;
-    if (kind == DOGEOS_SIGNED_IN)
-        return dogeos_logout(session, request);
-    if (kind == DOGEOS_PAIRING)
-        return login_connect(session, request);
-    if (kind == DOGEOS_CONNECTED) {
-        dogeos_event_t player = {
-            .request = request, .kind = DOGEOS_SIGNED_IN, .text = "PILOT7"
-        };
-        return dogeos_report(session, &player);
-    }
-    return login_pair(session);
+    return DOGEOS_OK;
 }
 
-static dogeos_status_t login_pair(dogeos_t *session)
+static rover_status_t login_drain(rover_login_t *login)
 {
-    assert(session != NULL);
-    uint64_t request = 0;
-    dogeos_status_t status = dogeos_begin(session, &request);
-    if (status != DOGEOS_OK)
-        return status;
-    assert(request != 0);
-    dogeos_event_t pairing = {.request = request, .kind = DOGEOS_PAIRING, .text = "P7K2-M8Q6"};
-    return dogeos_report(session, &pairing);
+    assert(login != NULL);
+    dogeos_event_t event = {0};
+    for (size_t i = 0; i <= DOGEOS_QUEUE_CAPACITY; ++i) {
+        dogeos_status_t status = dogeos_poll(&login->fixture.session, &event);
+        if (status == DOGEOS_EMPTY)
+            return ROVER_OK;
+        if (status != DOGEOS_OK)
+            return ROVER_ERR_STEP;
+        assert(event.fixture && event.kind <= DOGEOS_SIGNED_OUT);
+        login->notice = LOGIN_NOTICES[event.kind];
+    }
+    return ROVER_ERR_STEP;
 }
 
-static dogeos_status_t login_connect(dogeos_t *session, uint64_t request)
+static const char *login_label(const input_map_t *map, demo_action_t action)
 {
-    assert(session != NULL);
-    assert(request != 0);
-    dogeos_event_t wallet = {
-        .request = request, .kind = DOGEOS_CONNECTED,
-        .chain = LOGIN_TEST_CHAIN, .text = "0x0000000000000000000000000000000000000001"
-    };
-    return dogeos_report(session, &wallet);
+    assert(map != NULL);
+    assert(action < DEMO_ACTION_COUNT);
+    const char *label = hud_binding_label(map, action);
+    return label ? label : "-";
 }

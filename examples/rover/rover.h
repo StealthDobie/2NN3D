@@ -74,10 +74,10 @@ typedef struct {
     bool open;
 } rover_pause_t;
 
-/* Offline sign-in is disabled while shown.kind is DOGEOS_INACTIVE. */
+/* A closing event supplies the static notice shown while idle. */
 typedef struct {
-    dogeos_t session;
-    dogeos_event_t shown;
+    dogeos_fixture_t fixture;
+    const char *notice;
 } rover_login_t;
 
 /* The playable program. window is owned. The engine objects live in this
@@ -190,9 +190,10 @@ void rover_login_deinit(rover_login_t *login);
  * A failed sign-in transition gives ROVER_ERR_STEP. */
 rover_status_t rover_login_step(rover_login_t *login, const input_t *input);
 
-/* Format the offline prompt from the required event. A short buffer gives ROVER_ERR_DRAW.
- * NULL or unsupported events give ROVER_ERR_ARG. */
-rover_status_t rover_login_prompt(char *out, size_t capacity, const dogeos_event_t *event);
+/* Format live controls into required storage. An inactive fixture gives an empty label.
+ * NULL pointers give ROVER_ERR_ARG. A short buffer gives ROVER_ERR_DRAW. */
+rover_status_t rover_login_prompt(char *out, size_t capacity, const rover_login_t *login,
+                                  const input_map_t *map);
 
 /* Restore compatible preferences into the required game and camera mode.
  * Invalid storage leaves both unchanged and returns ROVER_ERR_SETTINGS. */

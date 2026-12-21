@@ -12,10 +12,13 @@ calls, signs no messages and stores no credentials.
    ID. Zero unused fields and text bytes. Marshal worker results onto this thread before
    reporting them. Keep the full 64-bit ID across a JavaScript boundary.
 3. Call `dogeos_poll` in the frame callback until `DOGEOS_EMPTY`. The queue holds at most
-   `DOGEOS_QUEUE_CAPACITY` events. Each successful poll returns an owned copy.
+   `DOGEOS_QUEUE_CAPACITY` events. Each successful poll returns an owned copy. Use
+   `dogeos_current` to read the latest phase, request ID and public data independently
+   of the queue. Closing a request returns the session to idle immediately. After
+   `dogeos_deinit` the query returns an inactive snapshot.
 4. Cancel a pending attempt with `dogeos_cancel` or end a signed-in session with
    `dogeos_logout`. The host must also cancel the operation or revoke the session on the
-   service. Detach callbacks before `dogeos_deinit`.
+   service. Stop delivering updates before `dogeos_deinit`.
 
 ## Host updates
 
@@ -31,8 +34,32 @@ calls, signs no messages and stores no credentials.
 Pairing and connection are optional. Report progress once in table order. For example, a
 desktop host may go directly from pairing to signed in. Closing a request discards unread
 progress, including a queued sign-in. Drain the closing event before starting another
-attempt. Late results return `DOGEOS_STALE` without changing the new attempt.
+attempt. A different nonzero request ID returns `DOGEOS_STALE` before payload validation
+and leaves the new attempt unchanged.
 
 Only send public display data. Keep private redemption codes, proofs and session credentials
 in the host. Treat all local events as UI state. The service must authorize protected game
 actions independently.
+
+## Offline fixture
+
+Use a `dogeos_fixture_t` to exercise the same game UI without a wallet or service.
+Call `dogeos_fixture_init` with a `dogeos_fixture_config_t` containing a display code,
+address, chain ID and player ID. The fixture copies the values. Pass `&fixture.session`
+to `dogeos_poll` and `dogeos_current` as above.
+
+Call `dogeos_fixture_step` with one action at a time.
+
+| Action | Result |
+| --- | --- |
+| `DOGEOS_FIXTURE_ADVANCE` | Show the code, connect, simulate sign-in and log out on successive calls. |
+| `DOGEOS_FIXTURE_DECLINE` | Decline sign-in while connected. |
+| `DOGEOS_FIXTURE_CANCEL` | Cancel before sign-in. |
+| `DOGEOS_FIXTURE_EXPIRE` | Expire the attempt or signed-in session. |
+
+An unavailable action returns `DOGEOS_UNAVAILABLE` and leaves the session unchanged.
+Drain a closing event before advancing again. Call `dogeos_fixture_deinit` when done.
+
+Every event and live snapshot from the fixture has `fixture` set, including the idle
+snapshot after logout. A regular host leaves this field clear. The flag identifies
+simulation for display and testing. Only the service can authorize a player.

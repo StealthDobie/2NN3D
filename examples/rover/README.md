@@ -338,10 +338,15 @@ Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=o
 In interactive solo play, the lower HUD shows a simulated [sign-in](../../src/dogeos/README.md).
 The code, wallet and player are local fixtures. No wallet, account or network is required.
 
-Press **1** to show the pairing code, **1** again to pair and **1** once more to sign in
-as PILOT7. Press **1** to log out. You can cancel with **3** while pairing or linked,
-or decline the signature with **2** while linked. Press **1** to retry. Driving stays
-available throughout. The pause menu takes priority over these controls.
+The sign-in prompt sits above the driving and course bearing prompt. Use the following
+`course.txt` bindings to try the flow. The pause menu takes priority while open.
+
+| Action | Key | D-pad | Effect |
+| --- | --- | --- | --- |
+| `login-advance` | **1** | Right | Show code, pair, sign in as PILOT7, then log out. Press again to retry. |
+| `login-decline` | **2** | Left | Decline sign-in while linked. |
+| `login-cancel` | **3** | Down | Cancel while pairing or linked. |
+| `login-expire` | **4** | Up | Expire an attempt or signed-in session. |
 
 ## Chase camera motion
 

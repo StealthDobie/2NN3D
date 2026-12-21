@@ -27,12 +27,18 @@ static bool dogeos_is_allowed(dogeos_kind_t phase, dogeos_kind_t kind);
 /* Queue the validated update. Ending a request revokes even unread sign-in events. */
 static void dogeos_record(dogeos_t *session, dogeos_event_t event);
 
+/* Copy one required label into a zeroed template. Reject invalid data before starting. */
+static bool dogeos_prepare_template(dogeos_event_t *event, const char *text);
+
+/* Advance the required fixture, starting a new request only after the old one drains. */
+static dogeos_status_t dogeos_advance(dogeos_fixture_t *fixture);
+
 dogeos_status_t dogeos_init(dogeos_t *session)
 {
     if (session == NULL)
         return DOGEOS_ERR_ARG;
-    *session = (dogeos_t){.phase = DOGEOS_IDLE};
-    assert(session->request == 0);
+    *session = (dogeos_t){.current.kind = DOGEOS_IDLE};
+    assert(session->current.request == 0);
     return DOGEOS_OK;
 }
 
@@ -40,7 +46,7 @@ void dogeos_deinit(dogeos_t *session)
 {
     if (session == NULL)
         return;
-    *session = (dogeos_t){.phase = DOGEOS_INACTIVE};
+    *session = (dogeos_t){.current.kind = DOGEOS_INACTIVE};
     assert(session->count == 0);
 }
 
@@ -48,16 +54,16 @@ dogeos_status_t dogeos_begin(dogeos_t *session, uint64_t *out_request)
 {
     if (session == NULL || out_request == NULL)
         return DOGEOS_ERR_ARG;
-    if (session->phase == DOGEOS_INACTIVE)
+    if (session->current.kind == DOGEOS_INACTIVE)
         return DOGEOS_ERR_STATE;
-    if (session->phase != DOGEOS_IDLE || session->count != 0)
+    if (session->current.kind != DOGEOS_IDLE || session->count != 0)
         return DOGEOS_BUSY;
-    assert(session->request == 0);
+    assert(session->current.request == 0);
     uint64_t request = nn_issue_generation();
     if (request == 0)
         return DOGEOS_ERR_EXHAUSTED;
-    session->request = request;
-    session->phase = DOGEOS_PENDING;
+    session->current.request = request;
+    session->current.kind = DOGEOS_PENDING;
     *out_request = request;
     return DOGEOS_OK;
 }
@@ -66,11 +72,11 @@ dogeos_status_t dogeos_report(dogeos_t *session, const dogeos_event_t *event)
 {
     if (session == NULL || event == NULL || event->request == 0)
         return DOGEOS_ERR_ARG;
-    if (session->request != event->request)
+    if (session->current.request != event->request)
         return DOGEOS_STALE;
-    if (!dogeos_is_valid(event))
+    if (event->fixture || !dogeos_is_valid(event))
         return DOGEOS_ERR_ARG;
-    if (!dogeos_is_allowed(session->phase, event->kind))
+    if (!dogeos_is_allowed(session->current.kind, event->kind))
         return DOGEOS_ERR_STATE;
     dogeos_record(session, *event);
     return DOGEOS_OK;
@@ -92,7 +98,7 @@ dogeos_status_t dogeos_poll(dogeos_t *session, dogeos_event_t *out)
 {
     if (session == NULL || out == NULL)
         return DOGEOS_ERR_ARG;
-    if (session->phase == DOGEOS_INACTIVE)
+    if (session->current.kind == DOGEOS_INACTIVE)
         return DOGEOS_ERR_STATE;
     if (session->count == 0)
         return DOGEOS_EMPTY;
@@ -102,6 +108,76 @@ dogeos_status_t dogeos_poll(dogeos_t *session, dogeos_event_t *out)
     memmove(session->events, session->events + 1, session->count * sizeof(*out));
     session->events[session->count] = (dogeos_event_t){0};
     return DOGEOS_OK;
+}
+
+dogeos_status_t dogeos_current(const dogeos_t *session, dogeos_event_t *out)
+{
+    if (session == NULL || out == NULL)
+        return DOGEOS_ERR_ARG;
+    *out = session->current;
+    return DOGEOS_OK;
+}
+
+dogeos_status_t dogeos_fixture_init(dogeos_fixture_t *fixture,
+                                    const dogeos_fixture_config_t *config)
+{
+    if (!fixture || !config || !config->code || !config->address || !config->player)
+        return DOGEOS_ERR_ARG;
+    dogeos_fixture_t script = {
+        .session.current = {.kind = DOGEOS_IDLE, .fixture = true},
+        .pairing.kind = DOGEOS_PAIRING,
+        .wallet = {.kind = DOGEOS_CONNECTED, .chain = config->chain},
+        .player.kind = DOGEOS_SIGNED_IN
+    };
+    bool code = dogeos_prepare_template(&script.pairing, config->code);
+    bool wallet = dogeos_prepare_template(&script.wallet, config->address);
+    bool player = dogeos_prepare_template(&script.player, config->player);
+    if (!code || !wallet || !player)
+        return DOGEOS_ERR_ARG;
+    *fixture = script;
+    assert(fixture->session.current.fixture);
+    return DOGEOS_OK;
+}
+
+void dogeos_fixture_deinit(dogeos_fixture_t *fixture)
+{
+    if (fixture == NULL)
+        return;
+    *fixture = (dogeos_fixture_t){0};
+    assert(fixture->session.current.kind == DOGEOS_INACTIVE);
+}
+
+dogeos_status_t dogeos_fixture_step(dogeos_fixture_t *fixture, dogeos_fixture_action_t action)
+{
+    if (fixture == NULL)
+        return DOGEOS_ERR_ARG;
+    dogeos_t *session = &fixture->session;
+    if (!session->current.fixture)
+        return DOGEOS_ERR_STATE;
+    if (action == DOGEOS_FIXTURE_ADVANCE)
+        return dogeos_advance(fixture);
+    dogeos_kind_t phase = session->current.kind;
+    dogeos_event_t event = {.request = session->current.request};
+    switch (action) {
+    case DOGEOS_FIXTURE_DECLINE:
+        if (phase != DOGEOS_CONNECTED)
+            return DOGEOS_UNAVAILABLE;
+        event.kind = DOGEOS_REJECTED;
+        break;
+    case DOGEOS_FIXTURE_CANCEL:
+        if (phase == DOGEOS_IDLE || phase == DOGEOS_SIGNED_IN)
+            return DOGEOS_UNAVAILABLE;
+        event.kind = DOGEOS_CANCELLED;
+        break;
+    case DOGEOS_FIXTURE_EXPIRE:
+        if (phase == DOGEOS_IDLE)
+            return DOGEOS_UNAVAILABLE;
+        event.kind = DOGEOS_EXPIRED;
+        break;
+    default:
+        return DOGEOS_ERR_ARG;
+    }
+    return dogeos_report(session, &event);
 }
 
 static bool dogeos_is_valid(const dogeos_event_t *event)
@@ -170,12 +246,57 @@ static bool dogeos_is_allowed(dogeos_kind_t phase, dogeos_kind_t kind)
 static void dogeos_record(dogeos_t *session, dogeos_event_t event)
 {
     assert(session != NULL);
-    assert(session->request == event.request);
-    if (event.kind > DOGEOS_SIGNED_IN)
-        *session = (dogeos_t){.phase = DOGEOS_IDLE};
-    else
-        session->phase = event.kind;
+    assert(session->current.request == event.request);
+    event.fixture = session->current.fixture;
+    if (event.kind > DOGEOS_SIGNED_IN) {
+        dogeos_event_t idle = {.kind = DOGEOS_IDLE, .fixture = event.fixture};
+        *session = (dogeos_t){.current = idle};
+    } else {
+        session->current = event;
+    }
     assert(session->count < DOGEOS_QUEUE_CAPACITY);
     session->events[session->count] = event;
     session->count++;
+}
+
+static bool dogeos_prepare_template(dogeos_event_t *event, const char *text)
+{
+    assert(event != NULL);
+    assert(text != NULL);
+    for (size_t i = 0; i < DOGEOS_TEXT_BYTES; ++i) {
+        if (text[i] == '\0')
+            return dogeos_is_valid(event);
+        event->text[i] = text[i];
+    }
+    return false;
+}
+
+static dogeos_status_t dogeos_advance(dogeos_fixture_t *fixture)
+{
+    assert(fixture != NULL);
+    dogeos_t *session = &fixture->session;
+    assert(session->current.fixture);
+    dogeos_event_t event = {0};
+    uint64_t request = session->current.request;
+    switch (session->current.kind) {
+    case DOGEOS_IDLE: {
+        dogeos_status_t status = dogeos_begin(session, &request);
+        if (status != DOGEOS_OK)
+            return status == DOGEOS_BUSY ? DOGEOS_UNAVAILABLE : status;
+        event = fixture->pairing;
+        break;
+    }
+    case DOGEOS_PAIRING:
+        event = fixture->wallet;
+        break;
+    case DOGEOS_CONNECTED:
+        event = fixture->player;
+        break;
+    case DOGEOS_SIGNED_IN:
+        return dogeos_logout(session, request);
+    default:
+        return DOGEOS_UNAVAILABLE;
+    }
+    event.request = request;
+    return dogeos_report(session, &event);
 }
