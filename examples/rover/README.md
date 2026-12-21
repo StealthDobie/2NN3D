@@ -332,6 +332,22 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
+## Offline DogeOS sign-in
+
+Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
+In interactive solo play, the lower HUD shows a simulated [sign-in](../../src/dogeos/README.md).
+The code, wallet and player are local fixtures. No wallet, account or network is required.
+
+The sign-in prompt sits above the driving and course bearing prompt. Use the following
+`course.txt` bindings to try the flow. The pause menu takes priority while open.
+
+| Action | Key | D-pad | Effect |
+| --- | --- | --- | --- |
+| `login-advance` | **1** | Right | Show code, pair, sign in as PILOT7, then log out. Press again to retry. |
+| `login-decline` | **2** | Left | Decline sign-in while linked. |
+| `login-cancel` | **3** | Down | Cancel while pairing or linked. |
+| `login-expire` | **4** | Up | Expire an attempt or signed-in session. |
+
 ## Chase camera motion
 
 Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.

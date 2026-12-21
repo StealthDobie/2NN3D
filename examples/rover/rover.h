@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "demo.h"
+#include "nn3d/dogeos.h"
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
 #include "nn3d/path.h"
@@ -73,6 +74,12 @@ typedef struct {
     bool open;
 } rover_pause_t;
 
+/* A closing event supplies the static notice shown while idle. */
+typedef struct {
+    dogeos_fixture_t fixture;
+    const char *notice;
+} rover_login_t;
+
 /* The playable program. window is owned. The engine objects live in this
  * struct and the demo borrows them, asset_root included. prev_ns is the
  * last frame's clock sample. The titled fields are the state the window title last showed.
@@ -107,6 +114,7 @@ typedef struct {
     timestep_t timestep;
     demo_t demo;
     rover_pause_t pause;
+    rover_login_t login;
     char asset_root[PATH_BYTES];
     preferences_t preferences;
     uint64_t prev_ns;
@@ -171,6 +179,21 @@ rover_status_t rover_tick(rover_t *rover);
 /* Draws the scene to the back buffer without presenting it.
  * Fails with ROVER_ERR_ARG on NULL and ROVER_ERR_DRAW when it fails. */
 rover_status_t rover_draw(rover_t *rover, bool colliders);
+
+/* Start the offline fixture in required caller storage. NULL gives ROVER_ERR_ARG. */
+rover_status_t rover_login_init(rover_login_t *login);
+
+/* Clear the fixture before releasing the game. NULL is harmless. */
+void rover_login_deinit(rover_login_t *login);
+
+/* Handle the current frame on the game thread. Both pointers are required.
+ * A failed sign-in transition gives ROVER_ERR_STEP. */
+rover_status_t rover_login_step(rover_login_t *login, const input_t *input);
+
+/* Format live controls into required storage. An inactive fixture gives an empty label.
+ * NULL pointers give ROVER_ERR_ARG. A short buffer gives ROVER_ERR_DRAW. */
+rover_status_t rover_login_prompt(char *out, size_t capacity, const rover_login_t *login,
+                                  const input_map_t *map);
 
 /* Restore compatible preferences into the required game and camera mode.
  * Invalid storage leaves both unchanged and returns ROVER_ERR_SETTINGS. */
