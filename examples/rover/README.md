@@ -334,6 +334,11 @@ Open `http://localhost:8765/rover.html` and click the canvas to capture the mous
 
 ## Offline DogeOS sign-in
 
+For wallet verification, use the shared [DogeOS sign-in service](../../services/dogeos/README.md)
+with [Rover's configuration](dogeos.json). From the service directory, set the TLS and origin
+variables described there and run `npm start -- ../../examples/rover/dogeos.json`.
+Rover uses Chikyū (chain 6281971), the game page at `/rover.html` and desktop approval at `/pair`.
+
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
 In interactive solo play, the lower HUD shows a simulated [sign-in](../../src/dogeos/README.md).
 The code, wallet and player are local fixtures. No wallet, account or network is required.
