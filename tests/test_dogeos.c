@@ -16,6 +16,10 @@ static const dogeos_fixture_config_t TEST_CONFIG = {
     .code = TEST_CODE, .address = TEST_ADDRESS, .chain = 1, .player = TEST_PLAYER
 };
 
+/* One past the last action the fixture accepts. */
+static const dogeos_fixture_action_t TEST_UNKNOWN_ACTION =
+    (dogeos_fixture_action_t)(DOGEOS_FIXTURE_EXPIRE + 1);
+
 typedef struct {
     dogeos_fixture_action_t action;
     dogeos_kind_t expected;
@@ -60,6 +64,15 @@ static uint64_t dogeos_transition(dogeos_fixture_t *fixture, dogeos_step_t step,
 /* Invalid configuration or an unavailable action must not disturb a live attempt. */
 static void dogeos_fixture_edges(void);
 
+/* Drive a fresh fixture through pairing and connection to SIGNED_IN, draining each event. */
+static void dogeos_sign_in(dogeos_fixture_t *fixture);
+
+/* Reject missing or invalid script text and accept a player at the length limit. */
+static void dogeos_fixture_configs(void);
+
+/* Signed-in cancellation is unavailable and an unknown action is an argument error. */
+static void dogeos_fixture_signed_in(void);
+
 int main(void)
 {
     dogeos_arguments();
@@ -70,6 +83,8 @@ int main(void)
     dogeos_snapshots();
     dogeos_script();
     dogeos_fixture_edges();
+    dogeos_fixture_configs();
+    dogeos_fixture_signed_in();
     return EXIT_SUCCESS;
 }
 
@@ -366,5 +381,57 @@ static void dogeos_fixture_edges(void)
     CHECK(dogeos_fixture_step(&fixture, DOGEOS_FIXTURE_CANCEL) == DOGEOS_OK);
     CHECK(dogeos_fixture_step(&fixture, DOGEOS_FIXTURE_ADVANCE) == DOGEOS_UNAVAILABLE);
     CHECK(dogeos_poll(&fixture.session, &event) == DOGEOS_OK && event.kind == DOGEOS_CANCELLED);
+    dogeos_fixture_deinit(&fixture);
+}
+
+static void dogeos_sign_in(dogeos_fixture_t *fixture)
+{
+    static const dogeos_kind_t kinds[] = {DOGEOS_PAIRING, DOGEOS_CONNECTED, DOGEOS_SIGNED_IN};
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i) {
+        CHECK(dogeos_fixture_step(fixture, DOGEOS_FIXTURE_ADVANCE) == DOGEOS_OK);
+        dogeos_event_t event = {0};
+        CHECK(dogeos_poll(&fixture->session, &event) == DOGEOS_OK && event.kind == kinds[i]);
+    }
+}
+
+static void dogeos_fixture_configs(void)
+{
+    dogeos_fixture_t fixture = {0};
+    dogeos_fixture_config_t config = TEST_CONFIG;
+    config.code = NULL;
+    CHECK(dogeos_fixture_init(&fixture, &config) == DOGEOS_ERR_ARG);
+    config.code = "ABCDEFGHIJKLMNOPQ";
+    CHECK(dogeos_fixture_init(&fixture, &config) == DOGEOS_ERR_ARG);
+    config = TEST_CONFIG;
+    config.player = NULL;
+    CHECK(dogeos_fixture_init(&fixture, &config) == DOGEOS_ERR_ARG);
+    config.player = "bad player";
+    CHECK(dogeos_fixture_init(&fixture, &config) == DOGEOS_ERR_ARG);
+    char player[DOGEOS_TEXT_BYTES + 1] = {0};
+    memset(player, 'p', DOGEOS_PLAYER_MAX + 1);
+    config.player = player;
+    CHECK(dogeos_fixture_init(&fixture, &config) == DOGEOS_ERR_ARG);
+    CHECK(fixture.session.current.kind == DOGEOS_INACTIVE);
+    player[DOGEOS_PLAYER_MAX] = '\0';
+    CHECK(dogeos_fixture_init(&fixture, &config) == DOGEOS_OK);
+    dogeos_sign_in(&fixture);
+    dogeos_event_t current = {0};
+    CHECK(dogeos_current(&fixture.session, &current) == DOGEOS_OK);
+    CHECK(current.kind == DOGEOS_SIGNED_IN && strcmp(current.text, player) == 0);
+    dogeos_fixture_deinit(&fixture);
+}
+
+static void dogeos_fixture_signed_in(void)
+{
+    dogeos_fixture_t fixture = {0};
+    CHECK(dogeos_fixture_init(&fixture, &TEST_CONFIG) == DOGEOS_OK);
+    CHECK(dogeos_fixture_step(&fixture, TEST_UNKNOWN_ACTION) == DOGEOS_ERR_ARG);
+    dogeos_sign_in(&fixture);
+    CHECK(dogeos_fixture_step(&fixture, DOGEOS_FIXTURE_CANCEL) == DOGEOS_UNAVAILABLE);
+    CHECK(dogeos_fixture_step(&fixture, TEST_UNKNOWN_ACTION) == DOGEOS_ERR_ARG);
+    dogeos_event_t current = {0};
+    CHECK(dogeos_poll(&fixture.session, &current) == DOGEOS_EMPTY);
+    CHECK(dogeos_current(&fixture.session, &current) == DOGEOS_OK);
+    CHECK(current.kind == DOGEOS_SIGNED_IN && strcmp(current.text, TEST_PLAYER) == 0);
     dogeos_fixture_deinit(&fixture);
 }
