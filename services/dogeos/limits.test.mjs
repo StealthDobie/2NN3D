@@ -64,3 +64,14 @@ test('an IPv6 proxy is matched by its full address, not its network', () => {
   assert.throws(() => start('2001:db8::2', '192.0.2.10'), slow);
   start('2001:0db8:0::1', '192.0.2.10');
 });
+
+test('a link-local address cannot be the trusted proxy', () => {
+  const header = 'X-Real-IP';
+  for (const address of ['fe80::1', 'FE80:0::1', 'fe9f::1', 'febf:ffff::1']) {
+    assert.throws(() => starts({ address, header }), /cannot be a link-local address/);
+  }
+  assert.throws(() => starts({ address: 'fe80::1%en0', header }), /AUTH_TRUSTED_PROXY/);
+  for (const address of ['fe7f::1', 'fec0::1', 'fe8::1', 'fd00::1']) {
+    starts({ address, header })(address, '192.0.2.5');
+  }
+});

@@ -69,7 +69,9 @@ For a local reverse proxy set **both** `AUTH_TRUSTED_PROXY=127.0.0.1` and
 to the factory. Use this only when the proxy exclusively controls connections from that
 address. Configure it to **overwrite** the selected header with the observed client IP.
 Supply one IPv4 or IPv6 literal. Missing, repeated or comma-separated values from that
-peer fail address checks. Other peers always use the socket address. See
+peer fail address checks. Other peers always use the socket address. The service refuses to
+start if the proxy is an IPv6 link-local address (`fe80::/10`), because a different host can
+hold the same address on each network link. See
 [MDN’s forwarding header guidance](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For#security_and_privacy_concerns).
 
 Each IPv4 address or IPv6 /64 network gets 60 requests in a 60-second window, including up
