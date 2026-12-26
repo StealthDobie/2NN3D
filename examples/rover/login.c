@@ -1,8 +1,11 @@
-/* login.c: binds the offline sign-in fixture to Rover controls and HUD labels. */
+/* login.c: binds sign-in to Rover controls and HUD labels. */
 
 #include <assert.h>
 #include <stdio.h>
 
+#ifdef NN3D_ROVER_DOGEOS_WEB
+#include "nn3d/dogeos_web.h"
+#endif
 #include "rover.h"
 
 static const dogeos_fixture_config_t LOGIN_CONFIG = {
@@ -32,6 +35,10 @@ static const char *const LOGIN_NOTICES[] = {
 
 _Static_assert((int)DEMO_ACTION_COUNT <= (int)INPUT_MAX_ACTIONS, "Input action capacity");
 
+/* Format the public phase of a live wallet for the required HUD buffer. */
+static rover_status_t login_web_prompt(char *out, size_t capacity, const dogeos_event_t *state,
+                                       const char *notice);
+
 /* Apply at most one mapped action to the required fixture, with cancel taking precedence. */
 static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *input);
 
@@ -48,22 +55,48 @@ rover_status_t rover_login_init(rover_login_t *login)
     dogeos_status_t status = dogeos_fixture_init(&login->fixture, &LOGIN_CONFIG);
     if (status != DOGEOS_OK)
         return ROVER_ERR_BOOT;
+    login->web = false;
     login->notice = NULL;
     return ROVER_OK;
 }
+
+#ifdef NN3D_ROVER_DOGEOS_WEB
+rover_status_t rover_login_bind(rover_login_t *login)
+{
+    if (!login)
+        return ROVER_ERR_ARG;
+    dogeos_status_t status = dogeos_web_init(&login->online);
+    if (status == DOGEOS_UNAVAILABLE)
+        return ROVER_OK;
+    if (status != DOGEOS_OK)
+        return ROVER_ERR_BOOT;
+    login->web = true;
+    login->notice = NULL;
+    return ROVER_OK;
+}
+#endif
 
 void rover_login_deinit(rover_login_t *login)
 {
     if (login == NULL)
         return;
-    dogeos_fixture_deinit(&login->fixture);
     login->notice = NULL;
+#ifdef NN3D_ROVER_DOGEOS_WEB
+    if (login->web) {
+        dogeos_web_deinit(&login->online);
+        login->web = false;
+        return;
+    }
+#endif
+    dogeos_fixture_deinit(&login->fixture);
 }
 
 rover_status_t rover_login_step(rover_login_t *login, const input_t *input)
 {
     if (login == NULL || input == NULL)
         return ROVER_ERR_ARG;
+    if (login->web)
+        return login_drain(login);
     dogeos_event_t state = {0};
     if (dogeos_current(&login->fixture.session, &state) != DOGEOS_OK)
         return ROVER_ERR_STEP;
@@ -82,9 +115,12 @@ rover_status_t rover_login_prompt(char *out, size_t capacity, const rover_login_
         return ROVER_ERR_ARG;
     if (capacity == 0)
         return ROVER_ERR_DRAW;
+    const dogeos_t *session = login->web ? &login->online : &login->fixture.session;
     dogeos_event_t state = {0};
-    if (dogeos_current(&login->fixture.session, &state) != DOGEOS_OK)
+    if (dogeos_current(session, &state) != DOGEOS_OK)
         return ROVER_ERR_DRAW;
+    if (login->web)
+        return login_web_prompt(out, capacity, &state, login->notice);
     out[0] = '\0';
     if (state.kind == DOGEOS_INACTIVE)
         return ROVER_OK;
@@ -112,6 +148,24 @@ rover_status_t rover_login_prompt(char *out, size_t capacity, const rover_login_
     return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
+static rover_status_t login_web_prompt(char *out, size_t capacity, const dogeos_event_t *state,
+                                       const char *notice)
+{
+    static const char *const labels[] = {
+        [DOGEOS_PENDING] = "CONNECTING",
+        [DOGEOS_CONNECTED] = "WALLET LINKED",
+        [DOGEOS_SIGNED_IN] = "SIGNED IN"
+    };
+    assert(out && capacity);
+    assert(state && state->kind <= DOGEOS_SIGNED_IN);
+    const char *label = state->kind == DOGEOS_IDLE ? notice : labels[state->kind];
+    out[0] = '\0';
+    if (!label)
+        return ROVER_OK;
+    int bytes = snprintf(out, capacity, "DOGEOS   %s", label);
+    return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
 static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *input)
 {
     assert(fixture != NULL);
@@ -126,14 +180,15 @@ static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *in
 static rover_status_t login_drain(rover_login_t *login)
 {
     assert(login != NULL);
+    dogeos_t *session = login->web ? &login->online : &login->fixture.session;
     dogeos_event_t event = {0};
     for (size_t i = 0; i <= DOGEOS_QUEUE_CAPACITY; ++i) {
-        dogeos_status_t status = dogeos_poll(&login->fixture.session, &event);
+        dogeos_status_t status = dogeos_poll(session, &event);
         if (status == DOGEOS_EMPTY)
             return ROVER_OK;
         if (status != DOGEOS_OK)
             return ROVER_ERR_STEP;
-        assert(event.fixture && event.kind <= DOGEOS_SIGNED_OUT);
+        assert(event.fixture != login->web && event.kind <= DOGEOS_SIGNED_OUT);
         login->notice = LOGIN_NOTICES[event.kind];
     }
     return ROVER_ERR_STEP;

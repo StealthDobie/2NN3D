@@ -1,0 +1,31 @@
+// Drive the actual Wasm imports, retaining old closures across retries and storage reuse.
+addToLibrary({
+  test_install() {
+    Module.dogeos = {
+      attach(begin) { this.begin = begin; },
+      detach() { this.oldBegin = this.begin; }
+    };
+  },
+  test_cancel() {
+    const host = Module.dogeos;
+    const first = host.begin();
+    host.old = first;
+    return Number(first && !host.begin() && first.finish('cancelled') && !host.begin());
+  },
+  test_sign_in() {
+    const host = Module.dogeos;
+    const next = host.begin();
+    const address = '0x' + 'a'.repeat(40);
+    const valid = next && !host.old.signedIn('late') &&
+      !next.connected(address, 4294967297) && !next.connected(address, 0) &&
+      !next.connected('0x' + 'a'.repeat(39) + '\0', 1) && next.connected(address, 1) &&
+      !next.signedIn('a'.repeat(65)) && !next.signedIn('x\0y') &&
+      next.signedIn('player_7') && !next.finish('cancelled');
+    host.old = next;
+    return Number(valid);
+  },
+  test_reuse() {
+    const host = Module.dogeos;
+    return Number(!host.oldBegin() && !host.old.finish('logout') && host.begin() !== null);
+  }
+});

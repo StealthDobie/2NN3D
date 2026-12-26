@@ -54,6 +54,11 @@ target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
+    option(NN3D_ROVER_DOGEOS_WEB "Bind the optional browser sign-in host" OFF)
+    if(NN3D_ROVER_DOGEOS_WEB)
+        target_link_libraries(rover PRIVATE nn3d_dogeos_web)
+        target_compile_definitions(rover PRIVATE NN3D_ROVER_DOGEOS_WEB)
+    endif()
     # Emscripten packages the asset directory at link time. Track membership as well as bytes.
     file(GLOB_RECURSE rover_files CONFIGURE_DEPENDS "${rover_asset_dir}/*")
     set(inventory "${CMAKE_CURRENT_BINARY_DIR}/preload-files.txt")

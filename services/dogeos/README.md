@@ -5,9 +5,10 @@ for browser and desktop games. It uses viem to generate [SIWE](https://eips.ethe
 messages and verify ERC-191 signatures locally. It supports EVM externally owned accounts on
 one configured chain per game. Contract accounts are unsupported.
 
-The service owns challenges and authorizes sessions. The web page owns the SDK and wallet
-UI. The native adapter owns its private code and bearer token. Only the display code,
-connected account, chain and verified player ID belong in [game events](../../src/dogeos/README.md).
+The service owns challenges and authorizes sessions. The [shared web page](web/README.md)
+owns the SDK and wallet UI. The native adapter owns its private code and bearer token. Only
+the display code, connected account, chain and verified player ID belong in
+[game events](../../src/dogeos/README.md).
 A local event cannot authorize protected actions. The engine and its offline fixture run
 independently of this service.
 
