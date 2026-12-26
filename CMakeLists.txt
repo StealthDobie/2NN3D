@@ -119,6 +119,15 @@ target_include_directories(nn3d_dogeos PRIVATE src/core)
 target_link_libraries(nn3d_dogeos PUBLIC nn3d_core)
 target_compile_options(nn3d_dogeos PRIVATE ${NN3D_WARNINGS})
 
+if(EMSCRIPTEN)
+    add_library(nn3d_dogeos_web STATIC EXCLUDE_FROM_ALL src/dogeos/web.c)
+    target_link_libraries(nn3d_dogeos_web PUBLIC nn3d_dogeos)
+    target_compile_options(nn3d_dogeos_web PRIVATE ${NN3D_WARNINGS})
+    set(dogeos_library "${CMAKE_CURRENT_SOURCE_DIR}/src/dogeos/web.js")
+    target_link_options(nn3d_dogeos_web INTERFACE "--js-library=${dogeos_library}")
+    set_property(TARGET nn3d_dogeos_web APPEND PROPERTY INTERFACE_LINK_DEPENDS "${dogeos_library}")
+endif()
+
 add_subdirectory(src/net)
 
 if(NN3D_BUILD_FUZZERS)

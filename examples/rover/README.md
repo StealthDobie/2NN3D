@@ -332,12 +332,19 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
-## Offline DogeOS sign-in
+## DogeOS sign-in
 
 For wallet verification, use the shared [DogeOS sign-in service](../../services/dogeos/README.md)
 with [Rover's configuration](dogeos.json). From the service directory, set the TLS and origin
 variables described there and run `npm start -- ../../examples/rover/dogeos.json`.
 Rover uses Chikyū (chain 6281971), the game page at `/rover.html` and desktop approval at `/pair`.
+
+Build the [optional browser host](../../services/dogeos/web/README.md#build) for interactive
+solo play. Press Esc to release the mouse and choose **Sign in**. The HUD distinguishes
+a linked wallet from a verified player. Choose **Return to game**, then click the canvas
+to resume mouse look.
+
+### Offline DogeOS sign-in
 
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
 In interactive solo play, the lower HUD shows a simulated [sign-in](../../src/dogeos/README.md).

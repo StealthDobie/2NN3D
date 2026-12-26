@@ -76,7 +76,11 @@ typedef struct {
 
 /* A closing event supplies the static notice shown while idle. */
 typedef struct {
-    dogeos_fixture_t fixture;
+    bool web;
+    union {
+        dogeos_fixture_t fixture;
+        dogeos_t online;
+    };
     const char *notice;
 } rover_login_t;
 
@@ -183,7 +187,12 @@ rover_status_t rover_draw(rover_t *rover, bool colliders);
 /* Start the offline fixture in required caller storage. NULL gives ROVER_ERR_ARG. */
 rover_status_t rover_login_init(rover_login_t *login);
 
-/* Clear the fixture before releasing the game. NULL is harmless. */
+#ifdef NN3D_ROVER_DOGEOS_WEB
+/* Bind a page host when available. Missing hosts leave solo play unchanged. */
+rover_status_t rover_login_bind(rover_login_t *login);
+#endif
+
+/* Detach sign-in before releasing the game. NULL is harmless. */
 void rover_login_deinit(rover_login_t *login);
 
 /* Handle the current frame on the game thread. Both pointers are required.
