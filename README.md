@@ -72,6 +72,7 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
+| [`services/dogeos/`](services/dogeos/README.md) | Optional DogeOS sign-in service that games can share |
 | `tests/` | Simulation and networking tests, GPU harness |
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
