@@ -1,0 +1,26 @@
+import { WalletConnectProvider, useWalletHost, useAccount } from '@dogeos/dogeos-sdk';
+import '@dogeos/dogeos-sdk/style.css';
+
+const { clientId, game } = __GAME_CONFIG__;
+const chikyu = {
+  id: 6281971, name: 'DogeOS Chikyū Testnet', testnet: true,
+  nativeCurrency: { name: 'DOGE', symbol: 'DOGE', decimals: 18 },
+  rpcUrls: { default: { http: ['https://rpc.testnet.dogeos.com/'] } },
+};
+const chain = game.network ?? chikyu;
+if (game.chainId !== chain.id) throw new Error('Configure the matching EVM network');
+const config = {
+  clientId, chains: { evm: [chain] }, defaultConnectChain: 'evm',
+  login: { basicLogins: ['externalWallets'], socialLogins: [] },
+  autoRestore: false, persistConnection: false,
+};
+
+export function Provider({ children }) {
+  return <WalletConnectProvider config={config}>{children}</WalletConnectProvider>;
+}
+
+export function useWallet() {
+  const { connect, isNativeHost } = useWalletHost();
+  const { address, chainId, chainType, signMessage } = useAccount();
+  return { connect, isNativeHost, address, chainId, chainType, signMessage };
+}

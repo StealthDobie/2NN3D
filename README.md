@@ -82,6 +82,8 @@ Choose the CMake targets your game needs.
 - `nn3d_core` provides the simulation, asset loaders, multiplayer protocol, and loopback simulator.
 - `nn3d_dogeos` tracks [sign-in attempts](src/dogeos/README.md) reported by a game host.
   Try [Rover’s offline sign-in](examples/rover/README.md#offline-dogeos-sign-in).
+- `nn3d_dogeos_web` connects an Emscripten game to the shared
+  [wallet panel and desktop approval page](services/dogeos/web/README.md).
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
 - `nn3d_main` provides the client entry point and calls the game's four callbacks.

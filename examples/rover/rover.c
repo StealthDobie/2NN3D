@@ -409,10 +409,11 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
     float elapsed_s = rover_elapsed_s(rover);
     if (!rover->convoy)
         ROVER_TRY(rover_pause_step(rover, &rebound, elapsed_s));
-    if (!paused && !rover->pause.open) {
+    bool playing = !paused && !rover->pause.open;
+    if (playing || rover->login.web)
         ROVER_TRY(rover_login_step(&rover->login, in));
+    if (playing)
         ROVER_TRY(rover_simulate(rover, elapsed_s));
-    }
     rover_update_settings(rover, chase, demo_is_chasing(&rover->demo), rebound);
     ROVER_TRY(rover_draw(rover, demo_shows_colliders(&rover->demo)));
     window_swap(rover->window);

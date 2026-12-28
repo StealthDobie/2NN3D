@@ -5,9 +5,10 @@ for browser and desktop games. It uses viem to generate [SIWE](https://eips.ethe
 messages and verify ERC-191 signatures locally. It supports EVM externally owned accounts on
 one configured chain per game. Contract accounts are unsupported.
 
-The service owns challenges and authorizes sessions. The web page owns the SDK and wallet
-UI. The native adapter owns its private code and bearer token. Only the display code,
-connected account, chain and verified player ID belong in [game events](../../src/dogeos/README.md).
+The service owns challenges and authorizes sessions. The [shared web page](web/README.md)
+owns the SDK and wallet UI. The native adapter owns its private code and bearer token. Only
+the display code, connected account, chain and verified player ID belong in
+[game events](../../src/dogeos/README.md).
 A local event cannot authorize protected actions. The engine and its offline fixture run
 independently of this service.
 
@@ -105,6 +106,11 @@ The `__Host-<id>` cookie is Secure, HttpOnly, SameSite=Strict and Path=/.
 A successful new challenge replaces the current attempt or web session, including across
 tabs. Serialize requests. On disconnect or account change, stop, call logout and discard
 the old UI state. Re-read the connected address and chain after every wallet or network wait.
+
+Browser replies with `expiresAt` also include `expiresInMs`, the remaining lifetime when
+the service sends the reply. Start the local countdown from that duration on receipt.
+Use `expiresAt` to compare successive replies from the service. The service enforces
+the original deadline even if the device clock is wrong or delivery takes time.
 
 | Route | JSON fields | Result |
 | --- | --- | --- |

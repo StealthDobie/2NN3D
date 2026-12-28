@@ -41,6 +41,21 @@ Only send public display data. Keep private redemption codes, proofs and session
 in the host. Treat all local events as UI state. The service must authorize protected game
 actions independently.
 
+## Browser host
+
+For Emscripten, link `nn3d_dogeos_web` and include
+[`nn3d/dogeos_web.h`](../../include/nn3d/dogeos_web.h). The
+[shared page](../../services/dogeos/web/README.md) installs the host before loading
+the game script. Call `dogeos_web_init` on stable caller storage during startup.
+A missing host returns `DOGEOS_UNAVAILABLE` so the game can continue without a wallet.
+On success, poll the session each frame, including while paused. Call
+`dogeos_web_deinit` before freeing or moving it.
+
+The page starts requests from user gestures. It keeps each 64-bit request ID inside
+a closure, copies public fields synchronously through the Wasm stack and rejects stale
+callbacks after detach. Only one session can be bound per module. Use the panel to
+cancel or sign out so the service also receives the revocation request.
+
 ## Offline fixture
 
 Use a `dogeos_fixture_t` to exercise the same game UI without a wallet or service.
