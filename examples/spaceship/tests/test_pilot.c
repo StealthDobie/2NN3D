@@ -71,7 +71,7 @@ static bool test_pad(void)
         {INPUT_SOURCE_PAD_LEFT_Y, -1, {.tilt = 1}},
         {INPUT_SOURCE_PAD_RIGHT_Y, -1, {.throttle = 1}},
         {INPUT_SOURCE_PAD_LEFT_TRIGGER, 1, {.brake = 1}},
-        {INPUT_SOURCE_PAD_RIGHT_TRIGGER, 1, {0}}
+        {INPUT_SOURCE_PAD_RIGHT_TRIGGER, 1, {.brake = 0}}
     };
     input_t input;
     flight_t flight;
