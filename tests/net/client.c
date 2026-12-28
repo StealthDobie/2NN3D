@@ -40,6 +40,7 @@ typedef struct {
     size_t datagrams;
     bool admitted;
     bool timed_out;
+    bool skip_control;
 } rig_t;
 
 /* The full windows and message buffers stay off the WebAssembly stack. */
@@ -78,6 +79,14 @@ static void hostile_damage(net_event_t event);
 static void test_exchange(uint32_t seed);
 /* A silent server ends both a pending and an open session. */
 static void test_timeout(void);
+/* Either game or reliable traffic alone keeps an open client alive. */
+static void test_refresh(uint8_t route);
+/* A new attempt starts with empty receipt history and fresh traffic counters. */
+static void test_stats(void);
+/* Rejoin the same server and check the first datagrams and repeated receipts. */
+static void test_sparse(void);
+/* Samples advance across sequence wrap but not on late receipts. */
+static void test_wrap(void);
 /* A dropped link reports LOST, and a fresh client joins the same server. */
 static void test_reconnect(void);
 /* Notices close the server's side. An unopened session closes at once. */
@@ -87,7 +96,7 @@ static void test_faults(void);
 /* No rolling second exceeds the budget, and retries still finish the transfer. */
 static void test_budget(void);
 /* The smallest budget still delivers reliable messages both ways beside constant game data. */
-static void test_minimum(void);
+static void test_minimum(bool upload, bool download);
 /* Send one game datagram and check the rolling second. Counts the sends that went out. */
 static size_t minimum_send(uint64_t totals[LIMIT], size_t step);
 /* Foreign, malformed, early and repeated datagrams change nothing. */
@@ -96,6 +105,8 @@ static void test_hostile(void);
 static void test_arguments(void);
 /* Route-level errors that a client session cannot reach. */
 static void test_delivery(void);
+/* A valid frame can carry a piece too short for a fragment header. */
+static void test_short_piece(void);
 
 int main(void)
 {
@@ -105,15 +116,23 @@ int main(void)
     }
     test_arguments();
     test_delivery();
+    test_short_piece();
     for (uint32_t seed = 1; seed <= SEEDS; seed++)
         test_exchange(seed);
     puts("PASS reliable and unreliable exchange under loss, duplication and reordering");
     test_timeout();
+    test_refresh(SERVER_DATA);
+    test_refresh(CLIENT_RELIABLE);
+    test_stats();
+    test_wrap();
     test_reconnect();
     test_disconnect();
     test_faults();
     test_budget();
-    test_minimum();
+    test_minimum(true, true);
+    test_minimum(true, false);
+    test_minimum(false, true);
+    puts("PASS the smallest budget carries reliable traffic beside game data");
     test_hostile();
     return EXIT_SUCCESS;
 }
@@ -195,6 +214,8 @@ static client_status_t rig_step(void)
     net_event_t event = {0};
     packet_message_t message = {0};
     while (net_poll(rig.ends[TEST_CLIENT], &event) == NET_OK) {
+        if (rig.skip_control && event.size && event.bytes[0] == PACKET_CONTROL)
+            continue;
         client_status_t received = client_receive(&rig.client, &message, &event);
         CHECK(received >= CLIENT_OK);
         CHECK(received == CLIENT_OK || !message.size);
@@ -335,6 +356,117 @@ static void test_timeout(void)
     puts("PASS pending and open sessions time out, idle sessions stay alive");
 }
 
+static void test_refresh(uint8_t route)
+{
+    const net_loop_config_t clean = {.seed = 1};
+    rig_open();
+    rig_connect(&clean, 1);
+    rig_join();
+    rig.skip_control = true;
+    size_t received = 0;
+    for (size_t i = 0; i < 2 * HANDSHAKE_TIMEOUT_MS / STEP_MS; i++) {
+        if (i % STEPS_PER_S == 0) {
+            if (route == SERVER_DATA) {
+                server_payload_t data = {messages[0], SMALL};
+                CHECK(server_send(&rig.server, rig.joined.ref, data) == SERVER_OK);
+            } else {
+                delivery_payload_t data = {messages[0], SMALL};
+                CHECK(delivery_send(&rig.host, data) == DELIVERY_OK);
+            }
+        }
+        CHECK(rig_step() == CLIENT_OK && client_phase(&rig.client) == CLIENT_OPEN);
+        delivery_payload_t message = {0};
+        if (client_take(&rig.client, &message) == CLIENT_OK)
+            received++;
+    }
+    CHECK(route == SERVER_DATA ? rig.datagrams > 1 : received > 1);
+    rig_close();
+}
+
+static void test_stats(void)
+{
+    const net_loop_config_t lossy = packet_test_config(TEST_SEED, TEST_LOSS_20, false);
+    rig_open();
+    rig_connect(&lossy, 1);
+    rig_join();
+    for (size_t i = 0; i < 100; i++) {
+        uint8_t bytes[2] = {(uint8_t)i, 0};
+        CHECK(client_send(&rig.client, (delivery_payload_t){bytes, 2}) == CLIENT_OK);
+        CHECK(server_send(&rig.server, rig.joined.ref, (server_payload_t){bytes, 2}) == SERVER_OK);
+        CHECK(rig_step() == CLIENT_OK);
+    }
+    client_stats_t stats = client_stats(&rig.client);
+    CHECK(stats.loss > 0 && stats.rtt_ms && stats.sent_bytes && stats.received_bytes);
+    CHECK(rig.datagrams > PACKET_WINDOW);
+    CHECK(net_disconnect(rig.ends[TEST_CLIENT], rig.client.session.peer) == NET_OK);
+    CHECK(rig_step() == CLIENT_OK && client_phase(&rig.client) == CLIENT_LOST);
+    rig_close();
+    test_sparse();
+    puts("PASS reconnect resets traffic and receipts, repeated feedback keeps the round trip");
+}
+
+static void test_sparse(void)
+{
+    enum { DELAY_MS = 40, REPLY_MS = 50, SAMPLE_MS = REPLY_MS + DELAY_MS };
+    const net_loop_config_t clean = {.seed = 1, .delay_ms = DELAY_MS};
+    rig_connect(&clean, 2);
+    client_stats_t stats = client_stats(&rig.client);
+    CHECK(stats.loss == 0 && !stats.rtt_ms && !stats.sent_bytes && !stats.received_bytes);
+    rig_join();
+    memset(rig.seen, 0, sizeof(rig.seen));
+    rig.datagrams = 0;
+    for (size_t i = 0; i < 2 * STEPS_PER_S; i++) {
+        if (i % STEPS_PER_S == 0) {
+            uint8_t bytes[2] = {(uint8_t)(i / STEPS_PER_S), 0};
+            CHECK(client_send(&rig.client, (delivery_payload_t){bytes, 2}) == CLIENT_OK);
+        }
+        CHECK(rig_step() == CLIENT_OK);
+        size_t ms = (i + 1) * STEP_MS;
+        if (ms % REPLY_MS == 0) {
+            server_payload_t data = {messages[0], SMALL};
+            CHECK(server_send(&rig.server, rig.joined.ref, data) == SERVER_OK);
+        }
+        if (ms >= SAMPLE_MS) {
+            CHECK(client_stats(&rig.client).rtt_ms == SAMPLE_MS);
+            CHECK(rig.datagrams == (ms - DELAY_MS) / REPLY_MS);
+        }
+    }
+    rig_close();
+}
+
+static void test_wrap(void)
+{
+    const net_loop_config_t clean = {.seed = 1};
+    rig_open();
+    rig_connect(&clean, 1);
+    rig_join();
+    /* Start one send before the sequence wraps, with no outstanding receipts. */
+    rig.client.next = UINT16_MAX;
+    rig.client.loss.first = UINT16_MAX;
+    net_event_t late = {0};
+    packet_message_t message = {0};
+    for (size_t i = 0; i < 2; i++) {
+        uint8_t bytes[2] = {(uint8_t)i, 0};
+        CHECK(client_send(&rig.client, (delivery_payload_t){bytes, 2}) == CLIENT_OK);
+        for (size_t j = 0; j <= i; j++)
+            CHECK(rig_step() == CLIENT_OK);
+        CHECK(server_send(&rig.server, rig.joined.ref, (server_payload_t){bytes, 2}) == SERVER_OK);
+        net_event_t event = {0};
+        CHECK(net_poll(rig.ends[TEST_CLIENT], &event) == NET_OK && event.bytes[0] == SERVER_DATA);
+        if (!i) {
+            /* Hold a second datagram with this receipt until the newer one arrives. */
+            server_payload_t data = {bytes, 2};
+            CHECK(server_send(&rig.server, rig.joined.ref, data) == SERVER_OK);
+            CHECK(net_poll(rig.ends[TEST_CLIENT], &late) == NET_OK);
+        }
+        CHECK(client_receive(&rig.client, &message, &event) == CLIENT_OK);
+        CHECK(client_stats(&rig.client).rtt_ms == (i + 1) * STEP_MS);
+    }
+    CHECK(client_receive(&rig.client, &message, &late) == CLIENT_OK && message.size == 2);
+    CHECK(client_stats(&rig.client).rtt_ms == 2 * STEP_MS);
+    rig_close();
+}
+
 static void test_reconnect(void)
 {
     net_loop_config_t link = packet_test_config(TEST_SEED, TEST_LOSS_20, true);
@@ -473,9 +605,9 @@ static size_t minimum_send(uint64_t totals[LIMIT], size_t step)
     return sent == CLIENT_OK;
 }
 
-static void test_minimum(void)
+static void test_minimum(bool upload, bool download)
 {
-    enum { SIZE = 2 * FRAGMENT_PAYLOAD };
+    enum { SIZE = 2 * FRAGMENT_PAYLOAD, START = 2 * STEPS_PER_S };
     const net_loop_config_t clean = {.seed = 1};
     static uint64_t totals[LIMIT];
     rig_open();
@@ -483,27 +615,30 @@ static void test_minimum(void)
     client_cfg_t cfg = rig_config(1);
     cfg.bytes_per_s = CLIENT_MIN_BYTES_PER_S;
     CHECK(client_init(&rig.client, &cfg) == CLIENT_OK);
-    CHECK(client_queue(&rig.client, (delivery_payload_t){messages[0], SIZE}) == CLIENT_OK);
+    const delivery_payload_t request = {messages[0], SIZE};
     const delivery_payload_t reply = {messages[1], SIZE};
     delivery_payload_t up = {0};
     delivery_payload_t down = {0};
     size_t sent = 0;
-    bool queued = false;
     for (size_t i = 0; i < LIMIT; i++) {
         CHECK(rig_step() == CLIENT_OK);
-        if (rig.admitted && !queued)
-            queued = delivery_send(&rig.host, reply) == DELIVERY_OK;
+        if (i == START) {
+            CHECK(rig.admitted && sent && sent < STEPS_PER_S);
+            if (upload)
+                CHECK(client_queue(&rig.client, request) == CLIENT_OK);
+            if (download)
+                CHECK(delivery_send(&rig.host, reply) == DELIVERY_OK);
+        }
         if (!up.size && rig.admitted)
             (void)delivery_take(&rig.host, &up, rig.now_ms);
         if (!down.size)
             (void)client_take(&rig.client, &down);
         sent += minimum_send(totals, i);
     }
-    CHECK(sent && queued && up.size == SIZE && memcmp(up.bytes, messages[0], SIZE) == 0);
-    CHECK(down.size == SIZE && memcmp(down.bytes, messages[1], SIZE) == 0);
+    CHECK(upload ? up.size == SIZE && memcmp(up.bytes, messages[0], SIZE) == 0 : !up.size);
+    CHECK(download ? down.size == SIZE && memcmp(down.bytes, messages[1], SIZE) == 0 : !down.size);
     CHECK(delivery_is_idle(&rig.client.delivery) && delivery_is_idle(&rig.host) && !rig.leaves);
     rig_close();
-    puts("PASS the smallest budget carries reliable traffic beside game data");
 }
 
 static void hostile_refuse(net_event_t event)
@@ -555,10 +690,16 @@ static void test_hostile(void)
     hostile_refuse(event);
     rig.client = early;
     packet_message_t message = {0};
+    uint64_t before = client_stats(&rig.client).received_bytes;
     CHECK(client_receive(&rig.client, &message, &event) == CLIENT_OK && message.size == 9);
+    CHECK(client_stats(&rig.client).received_bytes == before + event.size);
     CHECK(client_receive(&rig.client, &message, &event) == CLIENT_IGNORED && !message.size);
     event = (net_event_t){.kind = NET_CONNECTED, .peer = rig.client.session.peer};
     hostile_refuse(event);
+    event.kind = NET_DISCONNECTED;
+    event.peer.id++;
+    hostile_refuse(event);
+    CHECK(client_phase(&rig.client) == CLIENT_OPEN);
     rig_close();
     puts("PASS foreign, malformed, early and repeated datagrams are ignored");
 }
@@ -631,4 +772,25 @@ static void test_delivery(void)
     CHECK(delivery_read(&receiver, &event, session) == DELIVERY_ERR_SPACE);
     CHECK(delivery_send(&receiver, message) == DELIVERY_ERR_SPACE);
     puts("PASS delivery acknowledgements, ownership and errors");
+}
+
+static void test_short_piece(void)
+{
+    static delivery_t receiver;
+    uint8_t storage[SMALL];
+    delivery_cfg_t cfg = {
+        .storage = storage, .capacity = sizeof(storage), .transfer_ms = TRANSFER_MS,
+        .retry_ms = RETRY_MS, .route = CLIENT_RELIABLE
+    };
+    CHECK(delivery_init(&receiver, cfg) == DELIVERY_OK);
+    delivery_session_t session = {.identity = {.protocol = PROTOCOL, .version = 1, .salt = 3}};
+    net_event_t event = {.kind = NET_DATAGRAM, .bytes = {CLIENT_RELIABLE}};
+    packet_stream_t stream = packet_writer(event.bytes + PACKET_ROUTE_BYTES, PACKET_BYTES);
+    packet_message_t piece = {.size = 3};
+    packet_ack_t ack = {0};
+    CHECK(packet_frame(&stream, &piece, &ack, session.identity) == PACKET_OK);
+    event.size = PACKET_ROUTE_BYTES + stream.position / PACKET_BYTE_BITS;
+    CHECK(delivery_read(&receiver, &event, session) == DELIVERY_OK);
+    delivery_payload_t message = {0};
+    CHECK(delivery_take(&receiver, &message, 0) == DELIVERY_ERR_FORMAT);
 }

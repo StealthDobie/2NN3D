@@ -72,6 +72,8 @@ typedef struct {
     uint64_t sent_bytes;
     uint64_t received_bytes;
     uint16_t next;
+    uint16_t sampled; /* Last send sequence used for rtt_ms. */
+    bool has_sample;
     bool lost;
 } client_t;
 
