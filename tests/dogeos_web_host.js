@@ -12,6 +12,12 @@ addToLibrary({
     host.old = first;
     return Number(first && !host.begin() && first.finish('cancelled') && !host.begin());
   },
+  test_finish__deps: ['$UTF8ToString'],
+  test_finish(reason, signedIn) {
+    const ticket = Module.dogeos.begin();
+    if (!ticket || (signedIn && !ticket.signedIn('player_7'))) return 0;
+    return Number(ticket.finish(UTF8ToString(reason)));
+  },
   test_sign_in() {
     const host = Module.dogeos;
     const next = host.begin();

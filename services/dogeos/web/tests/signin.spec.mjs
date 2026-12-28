@@ -28,6 +28,13 @@ async function link(page) {
   await expect(button(page, 'Sign out')).toHaveCount(0);
 }
 
+async function signIn(page) {
+  await open(page);
+  await link(page);
+  await button(page, 'Sign message').click();
+  await expect(page.getByText('Player verified')).toBeVisible();
+}
+
 test('real SDK loads and opens its chooser without a live client or wallet', async ({ page }) => {
   const sdk = await site(false);
   try {
@@ -157,11 +164,86 @@ test('switch while verifying discards the reply and revokes its cookie', async (
   expect(await page.context().cookies()).toEqual([]);
 });
 
+for (const action of ['change network', 'return to game']) {
+  test(action + ' cancels a pending signature', async ({ page }) => {
+    let proofs = 0;
+    page.on('request', req => { if (req.url().endsWith('/verify')) ++proofs; });
+    await open(page);
+    await link(page);
+    await page.evaluate(() => { window.delaySign = true; });
+    await button(page, 'Sign message').click();
+    await page.waitForFunction(() => !!window.finishSign);
+    const logout = page.waitForResponse('**/auth/logout');
+    if (action === 'change network') {
+      await page.evaluate(() => window.changeAccount({ ...window.testAccount, chainId: '0x1' }));
+      await expect(page.getByText(/Wallet or network changed/)).toBeVisible();
+    } else {
+      await button(page, 'Return to game').click();
+      await button(page, 'Sign in · DogeOS').click();
+      await expect(page.getByText('Sign-in cancelled.')).toBeVisible();
+    }
+    expect((await logout).ok()).toBe(true);
+    await page.evaluate(() => window.finishSign());
+    await link(page);
+    expect(proofs).toBe(0);
+  });
+}
+
+for (const failure of ['network', 429, 503]) {
+  test('a ' + failure + ' failure keeps the session through the next poll', async ({ page }) => {
+    await page.clock.install();
+    await signIn(page);
+    let logouts = 0;
+    page.on('request', req => { if (req.url().endsWith('/logout')) ++logouts; });
+    await page.route('**/auth/session', route => {
+      if (failure === 'network') return route.abort();
+      const error = failure === 429 ? 'slow_down' : 'busy';
+      return route.fulfill({ status: failure, json: { error } });
+    }, { times: 1 });
+    const first = page.waitForEvent(failure === 'network' ? 'requestfailed' : 'requestfinished',
+      req => req.url().endsWith('/auth/session'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await first;
+    const pollMs = 30_000;
+    const next = page.waitForResponse('**/auth/session', { timeout: 5_000 });
+    await page.clock.fastForward(pollMs);
+    expect((await next).status()).toBe(200);
+    await expect(page.getByText('Player verified')).toBeVisible();
+    expect(logouts).toBe(0);
+    // The successful poll must not restart the one-hour countdown.
+    await page.clock.fastForward(3_601_000 - pollMs);
+    await expect(page.getByText(/Sign-in expired/)).toBeVisible();
+  });
+}
+
+for (const failure of ['401', 'different player']) {
+  test('a session check ends sign-in on ' + failure, async ({ page }) => {
+    await signIn(page);
+    if (failure === '401') {
+      await page.context().clearCookies();
+    } else {
+      await page.route('**/auth/session', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), playerId: 'other' } });
+      });
+    }
+    const check = page.waitForResponse('**/auth/session');
+    const logout = page.waitForResponse('**/auth/logout');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect((await check).status()).toBe(failure === '401' ? 401 : 200);
+    await expect(page.getByText(/Session ended/)).toBeVisible();
+    expect((await logout).ok()).toBe(true);
+    await expect(button(page, 'Sign out')).toHaveCount(0);
+  });
+}
+
+test('a clock three minutes fast still allows sign-in', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(Date.now() + 180_000));
+  await signIn(page);
+});
+
 test('a signed-in session expires while the panel is closed', async ({ page }) => {
-  await open(page);
-  await link(page);
-  await button(page, 'Sign message').click();
-  await expect(page.getByText('Player verified')).toBeVisible();
+  await signIn(page);
   await button(page, 'Return to game').click();
   await expect(button(page, 'Signed in · DogeOS')).toBeVisible();
   // Simulate returning to a tab that slept past the server's one-hour deadline.

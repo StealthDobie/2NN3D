@@ -13,16 +13,19 @@ function post(route, body, live = () => true) {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       signal: AbortSignal.timeout(15_000), keepalive: true,
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error);
-    return result;
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw Object.assign(new Error(result?.error), { status: response.status });
+    }
+    return response.json();
   });
   tail = request.catch(() => {});
   return request;
 }
 
 function matches(account, other) {
-  return account.address.toLowerCase() === other.address?.toLowerCase() &&
+  return typeof other?.address === 'string' &&
+    account.address.toLowerCase() === other.address.toLowerCase() &&
     account.chainId === Number(other.chainId);
 }
 
@@ -65,7 +68,7 @@ export function createFlow(begin, render) {
 
   function current(attempt) {
     if (active !== attempt) return false;
-    if (Date.now() >= attempt.expiresAt) {
+    if (Date.now() >= attempt.deadline) {
       stop('expired', 'Sign-in expired. Please start again.');
       return false;
     }
@@ -76,12 +79,20 @@ export function createFlow(begin, render) {
     return true;
   }
 
-  function expireAt(attempt, expiresAt) {
-    if (!Number.isSafeInteger(expiresAt)) throw new Error();
+  function expireAfter(attempt, ms) {
+    if (!Number.isSafeInteger(ms)) throw new Error();
     clearTimeout(attempt.timer);
-    attempt.expiresAt = expiresAt;
-    attempt.timer = setTimeout(() => current(attempt), expiresAt - Date.now());
+    attempt.deadline = Date.now() + ms;
+    attempt.timer = setTimeout(() => current(attempt), ms);
     return current(attempt);
+  }
+
+  function acceptDeadline(attempt, result) {
+    if (!current(attempt)) return false;
+    if (!Number.isSafeInteger(result.expiresAt)) throw new Error();
+    // Compare absolute timestamps only with the service's later replies.
+    attempt.expiresAt = result.expiresAt;
+    return expireAfter(attempt, result.expiresInMs);
   }
 
   function fail(attempt, error) {
@@ -112,7 +123,7 @@ export function createFlow(begin, render) {
       if (ticket && !ticket.connected(account.address, account.chainId)) throw new Error();
       show(attempt, 'linked');
       const result = await send(attempt, 'challenge', { ...account, code });
-      if (!current(attempt) || !expireAt(attempt, result.expiresAt)) return;
+      if (!acceptDeadline(attempt, result)) return;
       if (typeof result.message !== 'string' || !result.message) throw new Error();
       attempt.message = result.message;
       show(attempt, 'ready');
@@ -144,7 +155,7 @@ export function createFlow(begin, render) {
     }
     const attempt = { ticket, code };
     active = attempt;
-    expireAt(attempt, Date.now() + 120_000);
+    expireAfter(attempt, 120_000);
     show(attempt, 'connecting');
     try {
       const result = await wallet.connect();
@@ -165,14 +176,20 @@ export function createFlow(begin, render) {
     const attempt = active;
     if (!attempt?.player || attempt.checking || !current(attempt)) return;
     attempt.checking = true;
+    let result;
     try {
-      const result = await send(attempt, 'session', attempt.account);
-      if (!current(attempt)) return;
-      if (!matches(attempt.account, result) || attempt.player !== result.playerId ||
-          attempt.expiresAt !== result.expiresAt) throw new Error();
+      result = await send(attempt, 'session', attempt.account);
+    } catch (error) {
+      // A failed check is inconclusive unless the service refused the credential.
+      // Retry on the next poll without extending the original deadline.
+      if (error.status !== 401) return;
+    } finally {
       attempt.checking = false;
-    } catch {
-      if (attempt === active) stop('expired', 'Session ended. Please sign in again.');
+    }
+    if (!current(attempt)) return;
+    if (!matches(attempt.account, result) || attempt.player !== result.playerId ||
+        attempt.expiresAt !== result.expiresAt) {
+      stop('expired', 'Session ended. Please sign in again.');
     }
   }
 
@@ -187,7 +204,7 @@ export function createFlow(begin, render) {
       const signature = signatureHex(signed);
       show(attempt, 'verifying');
       const result = await send(attempt, 'verify', { ...account, message, signature });
-      if (!current(attempt) || !expireAt(attempt, result.expiresAt)) return;
+      if (!acceptDeadline(attempt, result)) return;
       if (!matches(account, result) || code !== result.code) throw new Error();
       if (code) {
         show(attempt, 'review');

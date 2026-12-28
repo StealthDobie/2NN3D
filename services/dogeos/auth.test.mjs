@@ -140,6 +140,7 @@ test('server issues a scoped SIWE message and rotates the browser cookie on sign
   assert.match(message.nonce, /^[a-f0-9]{48}$/);
   assert.equal(message.issuedAt.getTime(), now);
   assert.equal(message.expirationTime.getTime(), now + 120_000);
+  assert.equal(attempt.data.expiresInMs, 120_000);
   const body = await proof(attempt);
   await post('/auth/verify', {
     cookie: attempt.cookie, body, headers: { Origin: 'https://other.example' }, status: 403,
@@ -151,11 +152,13 @@ test('server issues a scoped SIWE message and rotates the browser cookie on sign
   assert.match(signed.data.playerId, /^[a-zA-Z0-9_-]{1,64}$/);
   assert.equal(signed.data.token, undefined);
   assert.equal(signed.data.expiresAt, now + 3_600_000);
+  assert.equal(signed.data.expiresInMs, 3_600_000);
   const identity = 'orbit:' + account.address.toLowerCase();
   assert.equal(signed.data.playerId, createHash('sha256').update(identity).digest('base64url'));
   await post('/auth/verify', { cookie: attempt.cookie, body, status: 401 });
+  now += 30_000;
   const check = await post('/auth/session', { cookie: signed.cookie, body: account });
-  assert.deepEqual(check.data, signed.data);
+  assert.deepEqual(check.data, { ...signed.data, expiresInMs: 3_570_000 });
   const logout = await post('/auth/logout', { cookie: signed.cookie });
   assert.ok(logout.cleared);
   await post('/auth/session', { cookie: signed.cookie, body: account, status: 401 });
@@ -408,6 +411,10 @@ test('cancel removes the display code, and challenge lifetime is bounded by the 
   now += 240_000;
   const attempt = await challenge(pair.code);
   assert.equal(attempt.data.expiresAt, pair.expiresAt);
+  assert.equal(attempt.data.expiresInMs, 60_000);
+  now += 15_000;
+  const verified = await post('/auth/verify', { cookie: attempt.cookie, body: await proof(attempt) });
+  assert.equal(verified.data.expiresInMs, 45_000);
   now = pair.expiresAt;
   await post(redeem, { token: pair.deviceCode, status: 410 });
 });

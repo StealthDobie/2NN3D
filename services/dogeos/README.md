@@ -107,6 +107,11 @@ A successful new challenge replaces the current attempt or web session, includin
 tabs. Serialize requests. On disconnect or account change, stop, call logout and discard
 the old UI state. Re-read the connected address and chain after every wallet or network wait.
 
+Browser replies with `expiresAt` also include `expiresInMs`, the remaining lifetime when
+the service sends the reply. Start the local countdown from that duration on receipt.
+Use `expiresAt` to compare successive replies from the service. The service enforces
+the original deadline even if the device clock is wrong or delivery takes time.
+
 | Route | JSON fields | Result |
 | --- | --- | --- |
 | `/auth/challenge` | Account, optional `code` for desktop | `message`, `expiresAt` and a new challenge cookie |

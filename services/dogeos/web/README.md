@@ -53,7 +53,9 @@ credential. The desktop redeems approval through the [desktop endpoints](../READ
 - Treat the HUD as display data. The service must authorize each protected action.
   Only one sign-in is active per game cookie. Use one tab at a time. Changing account
   or network ends the attempt. The page checks the session on return to the tab and
-  every 30 seconds. Closing the page requests logout on a best-effort basis.
+  every 30 seconds. A 401 or a different session ends sign-in. A dropped connection,
+  rate limit or server outage leaves the session in place until the next check or
+  the original expiry. Closing the page requests logout on a best-effort basis.
 
 ## Browser checks
 
