@@ -5,9 +5,10 @@ for browser and desktop games. It uses viem to generate [SIWE](https://eips.ethe
 messages and verify ERC-191 signatures locally. It supports EVM externally owned accounts on
 one configured chain per game. Contract accounts are unsupported.
 
-The service owns challenges and authorizes sessions. The web page owns the SDK and wallet
-UI. The native adapter owns its private code and bearer token. Only the display code,
-connected account, chain and verified player ID belong in [game events](../../src/dogeos/README.md).
+The service owns challenges and authorizes sessions. The [shared web page](web/README.md)
+owns the SDK and wallet UI. The native adapter owns its private code and bearer token. Only
+the display code, connected account, chain and verified player ID belong in
+[game events](../../src/dogeos/README.md).
 A local event cannot authorize protected actions. The engine and its offline fixture run
 independently of this service.
 
@@ -69,7 +70,9 @@ For a local reverse proxy set **both** `AUTH_TRUSTED_PROXY=127.0.0.1` and
 to the factory. Use this only when the proxy exclusively controls connections from that
 address. Configure it to **overwrite** the selected header with the observed client IP.
 Supply one IPv4 or IPv6 literal. Missing, repeated or comma-separated values from that
-peer fail address checks. Other peers always use the socket address. See
+peer fail address checks. Other peers always use the socket address. The service refuses to
+start if the proxy is an IPv6 link-local address (`fe80::/10`), because a different host can
+hold the same address on each network link. See
 [MDN’s forwarding header guidance](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For#security_and_privacy_concerns).
 
 Each IPv4 address or IPv6 /64 network gets 60 requests in a 60-second window, including up
@@ -90,6 +93,10 @@ All routes use HTTPS POST with an uncompressed UTF-8 `application/json` object o
 4096 bytes. Use `{}` for an empty body. Keep secrets and signatures out of URLs. Responses
 are non-cacheable JSON. `expiresAt` is Unix time in milliseconds. `interval` and
 `Retry-After` are seconds. Success returns 200 except for pending polls.
+
+Replies with `expiresAt` also include `expiresInMs`, the remaining lifetime when
+the service sends the reply. Use a monotonic clock to count down that duration.
+The service enforces the original deadline even if the device clock is wrong.
 
 **Account** below means the top-level fields `address` (nonzero EVM address) and `chainId`
 (JSON number). **Player** means Account plus `playerId` and `expiresAt`. The public,
@@ -139,7 +146,8 @@ Logout clears it. Keep credentials out of JavaScript and Wasm.
 
 ### Desktop
 
-Follow the [two-code pairing pattern](https://www.rfc-editor.org/rfc/rfc8628.html).
+The [native adapter](../../src/dogeos/README.md#desktop-host) follows the
+[two-code pairing pattern](https://www.rfc-editor.org/rfc/rfc8628.html).
 Native requests omit Origin, Sec-Fetch-Site and cookies. Verify the TLS certificate and
 hostname, disable redirects and send `Authorization: Bearer <value>` after start.
 All native bodies are `{}`.
@@ -163,8 +171,10 @@ All native bodies are `{}`.
 3. Show the game name, verified account and code. Warn against approving someone else's
    code. Only on explicit confirmation call `/auth/approve`. The browser can use
    `/auth/deny` before or after signing. Proof alone grants neither client a session.
-4. The desktop waits at least `interval` (5 seconds) before and between polls. Approval
-   allows exactly one redemption. If the successful response is lost, start again.
+4. The desktop waits at least `interval` (5 seconds) before and between polls. Retry
+   temporary failures up to the pairing deadline, respecting `Retry-After` and
+   [backing off after timeouts](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5).
+   Approval allows one redemption. A lost success returns 410 on retry. Start again then.
    Erase the private code on every terminal outcome.
 
 A pairing lasts at most five minutes. A claimed browser challenge, including approval

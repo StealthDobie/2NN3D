@@ -17,6 +17,10 @@ result to nearby players.
 - **Messages.** Use the [packet layer](include/nn3d/packet.h) to track acknowledgements and
   retry reliable messages. For frequent updates such as player positions, a newer update
   can replace one that was lost.
+- **Client sessions.** A [client session](include/nn3d/client.h) handles connection setup,
+  keepalives, acknowledgements, retries and the byte budget. Games read its status, new
+  datagrams and completed reliable messages. The server's end of the reliable route uses
+  the same [delivery API](include/nn3d/delivery.h).
 - **World state.** Choose which entities and fields each player receives with the
   [replication API](include/nn3d/replica.h). The [snapshot codec](include/nn3d/snapshot.h)
   can send just the changes since the last snapshot that player acknowledged.
@@ -72,6 +76,7 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
+| [`services/dogeos/`](services/dogeos/README.md) | Optional DogeOS sign-in service that games can share |
 | `tests/` | Simulation and networking tests, GPU harness |
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
@@ -81,6 +86,10 @@ Choose the CMake targets your game needs.
 - `nn3d_core` provides the simulation, asset loaders, multiplayer protocol, and loopback simulator.
 - `nn3d_dogeos` tracks [sign-in attempts](src/dogeos/README.md) reported by a game host.
   Try [Rover’s offline sign-in](examples/rover/README.md#offline-dogeos-sign-in).
+- `nn3d_dogeos_web` connects an Emscripten game to the shared
+  [wallet panel and desktop approval page](services/dogeos/web/README.md).
+- `nn3d_dogeos_desktop` handles [native sign-in](src/dogeos/README.md#desktop-host)
+  through that approval page. Enable it with `NN3D_DOGEOS_DESKTOP`.
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
 - `nn3d_main` provides the client entry point and calls the game's four callbacks.
@@ -347,14 +356,53 @@ selects the lights closest to the mesh origin whose ranges overlap the draw queu
 bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
 Equal distances keep list order. If more lights overlap a mesh, its selection can change
 abruptly as it moves. Large terrain meshes use their origin for the whole surface.
-Instanced batches receive sun, sky and fog only.
+By default, instanced batches receive sun, sky and fog only.
 Consecutive meshes in one view with the same ordered selection share a single
-uniform upload. A zero count selects a program without a local loop and skips light
-selection.
+uniform upload. A zero count skips light selection and uses a program without a
+local loop for ordinary meshes.
 
 GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
+
+## Surface and image controls
+
+Start with [appearance_default()](include/nn3d/appearance.h). The view borrows the
+settings until `render_draw` returns. Omitting `pass.appearance` gives the same defaults.
+
+```c
+appearance_t rain = appearance_default();
+rain.surface.roughness = 0.65f;
+rain.lighting.sun = 0.6f;
+rain.lighting.light_props = true;
+rain.water.tint = (vec3_t){0.5f, 0.75f, 1};
+rain.water.ripple = 0.2f;
+rain.image.saturation = 0.85f;
+pass.appearance = &rain;
+pass.time_s = elapsed_s;
+```
+
+Set `material.water = true` on each wet surface. The tint multiplies albedo and
+ripples perturb the shading normal in world XZ. Neither changes geometry or collision.
+To keep a particular object's response independent of the view, set
+`material.override_surface = true` and supply `material.surface`, for example
+`appearance_default().surface`. Apply the material with `scene_set_material`.
+
+`lighting.sun` scales direct sunlight on meshes and `lighting.local` scales points and
+spots. `lighting.sky` scales ambient and probe light, baked light, live bounce and local
+proxy reflections. Proxies receive unweighted sunlight, so setting `sun` to zero can
+still leave bounced sunlight on a surface. The weights leave the background, fog,
+shadow map and material emission unchanged.
+
+With `light_props` enabled, non-grass batches use the mesh shader for maps, GGX,
+shadows, water and lighting. A view with local lights selects up to `LIGHTS_PER_DRAW`
+emitters per visible cell and draws each cell separately. Smaller cells can improve
+selection where many ranges overlap. Grass always uses unweighted sun and ambient light
+with wrapped diffuse shading. Instanced props also use unweighted sun and ambient light
+when `light_props` is false.
+
+Image contrast and saturation follow tone mapping and precede sRGB, game effects and HUD.
+Try [Rover's wet course](examples/rover/README.md) with `--wet-track`.
 
 For [baked diffuse light, live bounce and local reflections](src/gfx/README.md#proxy-lighting),
 set `pass.indirect` to a borrowed [indirect_t](include/nn3d/indirect.h). Each effect has an

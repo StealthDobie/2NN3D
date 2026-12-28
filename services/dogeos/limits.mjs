@@ -2,6 +2,8 @@ import { isIP, SocketAddress } from 'node:net';
 import { Failure } from './service.mjs';
 
 const WINDOW = 60_000;
+// fe80::/10 in the lower-case form canonicalIP returns.
+const LINK_LOCAL = /^fe[89ab][0-9a-f]:/;
 
 // One spelling per address. An IPv4-mapped IPv6 address becomes the IPv4 address it carries.
 function canonicalIP(value) {
@@ -32,6 +34,10 @@ function addressReader(proxy) {
   const address = canonicalIP(proxy.address);
   if (!address || typeof proxy.header !== 'string' || !/^[a-z][a-z0-9-]*$/i.test(proxy.header)) {
     throw new Error('Set AUTH_TRUSTED_PROXY to one IP and AUTH_CLIENT_IP_HEADER to its header name');
+  }
+  // The same link-local address can belong to a different host on each network link.
+  if (LINK_LOCAL.test(address)) {
+    throw new Error('AUTH_TRUSTED_PROXY cannot be a link-local address');
   }
   const header = proxy.header.toLowerCase();
   return req => {

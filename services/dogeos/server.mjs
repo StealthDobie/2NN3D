@@ -80,7 +80,13 @@ export function createAuthServer({ game, origin, key, cert, trustedProxy, clock 
       const token = credential(req, site, cookieName);
       if (!exemptFromAddressLimit(req.url, token)) limit(req);
       const body = await readBody(req);
-      send(res, cookieName, await dispatch(req.url, token, body));
+      const result = await dispatch(req.url, token, body);
+      // Client clocks can disagree with ours. Include only the time still available
+      // after verification, including any shorter deadline inherited from a pairing.
+      if (result.data.expiresAt !== undefined) {
+        result.data.expiresInMs = Math.max(0, result.data.expiresAt - clock());
+      }
+      send(res, cookieName, result);
     } catch (error) {
       if (res.headersSent || res.destroyed) return res.destroy();
       if (!req.complete) res.setHeader('Connection', 'close');
