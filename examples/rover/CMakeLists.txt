@@ -46,16 +46,37 @@ endif()
 
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
                preferences.c selftest.c turf.c pennant.c login.c)
-target_link_libraries(rover PRIVATE nn3d_main nn3d nn3d_dogeos)
+target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
+
+if(EMSCRIPTEN)
+    option(NN3D_ROVER_DOGEOS_WEB "Bind the optional browser sign-in host" OFF)
+endif()
+if(TARGET nn3d_dogeos_desktop)
+    cmake_minimum_required(VERSION 3.19) # string(JSON)
+    set(NN3D_ROVER_DOGEOS_ORIGIN "https://localhost:8443" CACHE STRING "Rover sign-in site")
+    set(config "${CMAKE_CURRENT_SOURCE_DIR}/dogeos.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${config}")
+    file(READ "${config}" settings)
+    string(JSON pair_path GET "${settings}" pairPath)
+    string(JSON chain GET "${settings}" chainId)
+    if(NOT NN3D_ROVER_DOGEOS_ORIGIN MATCHES "^https://[a-zA-Z0-9.:-]+$"
+       OR NOT pair_path MATCHES "^/[a-zA-Z0-9_./-]*$" OR NOT chain MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "Invalid sign-in origin, pairing path or chain")
+    endif()
+    target_link_libraries(rover PRIVATE nn3d_dogeos_desktop)
+    target_compile_definitions(rover PRIVATE NN3D_ROVER_DOGEOS_DESKTOP
+        ROVER_LOGIN_ORIGIN="${NN3D_ROVER_DOGEOS_ORIGIN}"
+        ROVER_LOGIN_PATH="${pair_path}" ROVER_LOGIN_CHAIN=${chain})
+elseif(EMSCRIPTEN AND NN3D_ROVER_DOGEOS_WEB)
+    target_link_libraries(rover PRIVATE nn3d_dogeos_web)
+    target_compile_definitions(rover PRIVATE NN3D_ROVER_DOGEOS_WEB)
+else()
+    target_link_libraries(rover PRIVATE nn3d_dogeos)
+endif()
 
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
-    option(NN3D_ROVER_DOGEOS_WEB "Bind the optional browser sign-in host" OFF)
-    if(NN3D_ROVER_DOGEOS_WEB)
-        target_link_libraries(rover PRIVATE nn3d_dogeos_web)
-        target_compile_definitions(rover PRIVATE NN3D_ROVER_DOGEOS_WEB)
-    endif()
     # Emscripten packages the asset directory at link time. Track membership as well as bytes.
     file(GLOB_RECURSE rover_files CONFIGURE_DEPENDS "${rover_asset_dir}/*")
     set(inventory "${CMAKE_CURRENT_BINARY_DIR}/preload-files.txt")

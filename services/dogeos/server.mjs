@@ -81,9 +81,9 @@ export function createAuthServer({ game, origin, key, cert, trustedProxy, clock 
       if (!exemptFromAddressLimit(req.url, token)) limit(req);
       const body = await readBody(req);
       const result = await dispatch(req.url, token, body);
-      // Browser clocks can disagree with ours. Include only the time still available
+      // Client clocks can disagree with ours. Include only the time still available
       // after verification, including any shorter deadline inherited from a pairing.
-      if (result.data.expiresAt !== undefined && !req.url.startsWith('/auth/desktop/')) {
+      if (result.data.expiresAt !== undefined) {
         result.data.expiresInMs = Math.max(0, result.data.expiresAt - clock());
       }
       send(res, cookieName, result);

@@ -94,6 +94,10 @@ All routes use HTTPS POST with an uncompressed UTF-8 `application/json` object o
 are non-cacheable JSON. `expiresAt` is Unix time in milliseconds. `interval` and
 `Retry-After` are seconds. Success returns 200 except for pending polls.
 
+Replies with `expiresAt` also include `expiresInMs`, the remaining lifetime when
+the service sends the reply. Use a monotonic clock to count down that duration.
+The service enforces the original deadline even if the device clock is wrong.
+
 **Account** below means the top-level fields `address` (nonzero EVM address) and `chainId`
 (JSON number). **Player** means Account plus `playerId` and `expiresAt`. The public,
 linkable player ID is the unpadded base64url SHA-256 digest of the UTF-8 string
@@ -106,11 +110,6 @@ The `__Host-<id>` cookie is Secure, HttpOnly, SameSite=Strict and Path=/.
 A successful new challenge replaces the current attempt or web session, including across
 tabs. Serialize requests. On disconnect or account change, stop, call logout and discard
 the old UI state. Re-read the connected address and chain after every wallet or network wait.
-
-Browser replies with `expiresAt` also include `expiresInMs`, the remaining lifetime when
-the service sends the reply. Start the local countdown from that duration on receipt.
-Use `expiresAt` to compare successive replies from the service. The service enforces
-the original deadline even if the device clock is wrong or delivery takes time.
 
 | Route | JSON fields | Result |
 | --- | --- | --- |
@@ -147,7 +146,8 @@ Logout clears it. Keep credentials out of JavaScript and Wasm.
 
 ### Desktop
 
-Follow the [two-code pairing pattern](https://www.rfc-editor.org/rfc/rfc8628.html).
+The [native adapter](../../src/dogeos/README.md#desktop-host) follows the
+[two-code pairing pattern](https://www.rfc-editor.org/rfc/rfc8628.html).
 Native requests omit Origin, Sec-Fetch-Site and cookies. Verify the TLS certificate and
 hostname, disable redirects and send `Authorization: Bearer <value>` after start.
 All native bodies are `{}`.

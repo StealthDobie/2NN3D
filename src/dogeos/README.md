@@ -56,6 +56,55 @@ a closure, copies public fields synchronously through the Wasm stack and rejects
 callbacks after detach. Only one session can be bound per module. Use the panel to
 cancel or sign out so the service also receives the revocation request.
 
+## Desktop host
+
+Set `NN3D_DOGEOS_DESKTOP=ON` for a native SDL3 build. Link `nn3d_dogeos_desktop`
+and include [`nn3d/dogeos_desktop.h`](../../include/nn3d/dogeos_desktop.h). Only
+this target needs libcurl 7.85+ with HTTPS and asynchronous DNS, and json-c 0.15+.
+The default, headless and browser builds have no dependency on either library.
+
+- On Ubuntu with SDL3 installed, run `sudo apt install libcurl4-openssl-dev libjson-c-dev`.
+- On macOS use the system libcurl with `brew install sdl3 json-c`.
+- On Windows, run the following in PowerShell with
+  [vcpkg](https://learn.microsoft.com/en-us/vcpkg/users/buildsystems/cmake-integration)
+  installed. Set `VCPKG_ROOT` to its directory. The
+  [curl port](https://vcpkg.io/en/package/curl.html) installs the libcurl headers,
+  import library and DLL. Use the same triplet for all three dependencies.
+
+```powershell
+& "$env:VCPKG_ROOT\vcpkg.exe" install curl:x64-windows json-c:x64-windows sdl3:x64-windows
+cmake -S . -B build-desktop -A x64 -DNN3D_DOGEOS_DESKTOP=ON `
+  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build-desktop --config Release --target nn3d_dogeos_desktop
+```
+
+Pass a trusted HTTPS origin, pairing path and chain from the same configuration as the
+[game service](../../services/dogeos/README.md#desktop) and
+[browser host](../../services/dogeos/web/README.md). Use a DNS name or IPv4 address
+and an optional port. Keep credentials, paths and query strings out of the origin.
+The adapter checks both the [certificate](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYPEER.html)
+and [hostname](https://curl.se/libcurl/c/CURLOPT_SSL_VERIFYHOST.html). For a private
+CA, `ca_file` can name a PEM bundle. The browser also needs to trust the site.
+
+1. Call `dogeos_desktop_create(&client, &session, &config)` once on the game thread.
+   This initializes the session. Keep its address stable until destroy.
+2. On user input call `dogeos_begin`, `dogeos_cancel` or `dogeos_logout`. Each frame,
+   including while paused, call `dogeos_desktop_update(client)` and drain `dogeos_poll`.
+3. Display the public code from `DOGEOS_PAIRING`. The platform opens the fixed page via
+   [SDL_OpenURL](https://wiki.libsdl.org/SDL3/SDL_OpenURL). Use `dogeos_desktop_page`
+   for manual navigation if launch fails or you set `manual`. The player enters the
+   code and confirms the matching game, code and wallet in the browser.
+4. Display sign-in only on `DOGEOS_SIGNED_IN`. The worker keeps the session credential
+   in memory and checks the session every 30 seconds. Transient failures never extend
+   its original lifetime. Cancellation and logout clear local state immediately.
+5. At shutdown call `dogeos_desktop_destroy(client)` before releasing game storage.
+   This joins the worker. An outstanding request and best-effort revocation can each
+   take up to five seconds. An interrupted redemption needs a new pairing.
+
+With tests enabled, Node.js and the OpenSSL CLI installed, build the
+`nn3d_dogeos_desktop_test` target and run `ctest --test-dir build-desktop -C Release
+-R dogeos_desktop --output-on-failure`. The test uses temporary loopback certificates.
+
 ## Offline fixture
 
 Use a `dogeos_fixture_t` to exercise the same game UI without a wallet or service.

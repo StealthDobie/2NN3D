@@ -14,6 +14,21 @@ else()
     message(STATUS "Skipping nn3d_web_build_test because Node.js was not found")
 endif()
 
+if(TARGET nn3d_dogeos_desktop)
+    add_executable(nn3d_dogeos_desktop_test test_dogeos_desktop.c)
+    target_link_libraries(nn3d_dogeos_desktop_test PRIVATE nn3d_dogeos_desktop)
+    target_compile_options(nn3d_dogeos_desktop_test PRIVATE ${NN3D_WARNINGS})
+    find_program(NN3D_OPENSSL openssl)
+    if(NN3D_NODE AND NN3D_OPENSSL)
+        add_test(NAME nn3d_dogeos_desktop_test COMMAND "${NN3D_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/dogeos_desktop.mjs"
+            $<TARGET_FILE:nn3d_dogeos_desktop_test> "${NN3D_OPENSSL}")
+        set_tests_properties(nn3d_dogeos_desktop_test PROPERTIES TIMEOUT 60)
+    else()
+        message(STATUS "Skipping desktop HTTPS test (needs Node.js and openssl)")
+    endif()
+endif()
+
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c

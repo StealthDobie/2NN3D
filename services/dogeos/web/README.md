@@ -73,6 +73,8 @@ traffic blocked. The other tests bundle a simulated wallet, use a temporary loca
 signer and exercise the real service. The production command has no fixture option.
 
 For an optional Sandbox check, register the HTTPS origin and use its Sandbox client ID.
+For local HTTPS, add the exact origin (for example `https://localhost:8443`) under
+**Application origins**. The automatic localhost exception covers HTTP.
 Open the game in a regular browser and in MyDoge with a test account on the configured
 chain. Decline once and return to driving. Retry and sign the displayed message. Check
 that the HUD changes from linked to signed in only after verification. Switch accounts
