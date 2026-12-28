@@ -81,6 +81,12 @@ jobs:
           name: renderer-difference
           path: build/llvmpipe-diff.ppm
           if-no-files-found: ignore
+      - name: Test optional desktop sign-in over loopback HTTPS
+        run: |
+          apt-get install -y --no-install-recommends libcurl4-openssl-dev libjson-c-dev openssl
+          cmake -S . -B build -DNN3D_DOGEOS_DESKTOP=ON
+          cmake --build build --parallel --target rover nn3d_dogeos_desktop_test
+          ctest --test-dir build -R '^nn3d_dogeos_desktop_test$' --output-on-failure --no-tests=error
       - name: Fuzz core parsers with Clang
         run: |
           apt-get install -y --no-install-recommends clang libclang-rt-dev

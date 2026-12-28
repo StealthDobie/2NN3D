@@ -410,8 +410,8 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
     if (!rover->convoy)
         ROVER_TRY(rover_pause_step(rover, &rebound, elapsed_s));
     bool playing = !paused && !rover->pause.open;
-    if (playing || rover->login.web)
-        ROVER_TRY(rover_login_step(&rover->login, in));
+    if (playing || rover->login.live)
+        ROVER_TRY(rover_login_step(&rover->login, playing ? in : NULL));
     if (playing)
         ROVER_TRY(rover_simulate(rover, elapsed_s));
     rover_update_settings(rover, chase, demo_is_chasing(&rover->demo), rebound);

@@ -346,6 +346,26 @@ solo play. Press Esc to release the mouse and choose **Sign in**. The HUD distin
 a linked wallet from a verified player. Choose **Return to game**, then click the canvas
 to resume mouse look.
 
+### Desktop DogeOS sign-in
+
+Install the [desktop dependencies](../../src/dogeos/README.md#desktop-host). Use CMake
+3.19 or newer. Set the origin to the same trusted HTTPS site serving the browser host
+and the sign-in service. The default is `https://localhost:8443`.
+
+```sh
+cmake -S . -B build-desktop -DNN3D_DOGEOS_DESKTOP=ON \
+  -DNN3D_ROVER_DOGEOS_ORIGIN=https://play.example.org
+cmake --build build-desktop --target rover
+./build-desktop/examples/rover/rover
+```
+
+In solo play press **1** to sign in. Enter the HUD code in the browser. If the browser
+doesn't open, visit `/pair` on the configured site, such as `https://play.example.org/pair`.
+Check the game, account and code before signing and approving. Press **3** to cancel
+or **1** to log out after sign-in. Closing the browser leaves the game running.
+An expired or failed attempt can be retried with **1**. The corresponding gamepad
+buttons are right and down on the face of the controller.
+
 ### Offline DogeOS sign-in
 
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.

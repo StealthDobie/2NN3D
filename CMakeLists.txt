@@ -17,6 +17,7 @@ endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
+option(NN3D_DOGEOS_DESKTOP "Enable the native DogeOS sign-in adapter" OFF)
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UBSan" OFF)
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
@@ -127,6 +128,23 @@ if(EMSCRIPTEN)
     set(dogeos_library "${CMAKE_CURRENT_SOURCE_DIR}/src/dogeos/web.js")
     target_link_options(nn3d_dogeos_web INTERFACE "--js-library=${dogeos_library}")
     set_property(TARGET nn3d_dogeos_web APPEND PROPERTY INTERFACE_LINK_DEPENDS "${dogeos_library}")
+endif()
+
+if(NN3D_DOGEOS_DESKTOP)
+    if(EMSCRIPTEN OR NN3D_HEADLESS)
+        message(FATAL_ERROR "NN3D_DOGEOS_DESKTOP requires a native SDL build")
+    endif()
+    find_package(SDL3 REQUIRED CONFIG)
+    find_package(CURL 7.85 REQUIRED)
+    find_package(json-c REQUIRED CONFIG)
+    add_library(nn3d_dogeos_desktop STATIC EXCLUDE_FROM_ALL
+        src/dogeos/desktop.c
+        src/net/dogeos_https.c
+        src/platform/dogeos_desktop.c)
+    target_include_directories(nn3d_dogeos_desktop PRIVATE src/dogeos src/net)
+    target_link_libraries(nn3d_dogeos_desktop PUBLIC nn3d_dogeos
+        PRIVATE SDL3::SDL3 CURL::libcurl json-c::json-c)
+    target_compile_options(nn3d_dogeos_desktop PRIVATE ${NN3D_WARNINGS})
 endif()
 
 add_subdirectory(src/net)

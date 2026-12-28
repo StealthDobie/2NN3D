@@ -480,7 +480,7 @@ static game_status_t game_start(game_t *game)
         status = rollback_create(&game->rollback, &game->rover);
     else if (game->args.offline_login)
         status = rover_login_init(&game->rover.login);
-#ifdef NN3D_ROVER_DOGEOS_WEB
+#if defined(NN3D_ROVER_DOGEOS_WEB) || defined(NN3D_ROVER_DOGEOS_DESKTOP)
     else if (!game->args.run && !game->args.self_test && !runner_requested())
         status = rover_login_bind(&game->rover.login);
 #endif

@@ -226,7 +226,10 @@ test('one verification wins, and cancellation or expiry during verification wins
 });
 
 test('a matching browser approves the desktop, and only one redemption succeeds', async () => {
-  const { code, deviceCode: token, interval } = (await post(start)).data;
+  const { code, deviceCode: token, interval, expiresInMs } = (await post(start)).data;
+  assert.equal(expiresInMs, 300_000);
+  const typo = (code.startsWith('A') ? 'B' : 'A') + code.slice(1);
+  await post('/auth/challenge', { body: { ...account, code: typo }, status: 410 });
   assert.match(code, /^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
   assert.match(token, /^[\w-]{43}$/);
   const cookie = await review(code);
@@ -255,11 +258,13 @@ test('a matching browser approves the desktop, and only one redemption succeeds'
   assert.deepEqual(attempts.map(r => r.status).sort(), [200, 410]);
   const session = attempts.find(r => r.status === 200).data;
   assert.ok(session.token && session.token !== token);
+  assert.equal(session.expiresInMs, 3_600_000);
   await post(redeem, { token, status: 410 });
   const web = await login();
   assert.equal(session.playerId, web.data.playerId);
   const live = await post('/auth/desktop/session', { token: session.token });
   assert.equal(live.data.playerId, web.data.playerId);
+  assert.equal(live.data.expiresInMs, session.expiresInMs);
   assert.equal(live.data.token, undefined);
   await post('/auth/desktop/session', { token: web.cookie.split('=')[1], status: 401 });
   await post('/auth/desktop/logout', { token: web.cookie.split('=')[1], status: 401 });
