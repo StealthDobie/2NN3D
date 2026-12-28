@@ -573,6 +573,8 @@ static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
     const scene_node_t *ground = &rover->presentation.nodes[demo->terrain_node];
     float fog = demo->daylight_active ? ground->material.fog_per_m : 0;
     turf_apply(rover->turf, pass, demo->grass_time_s, fog);
+    if (!turf_present(rover->turf, &rover->presentation, &rover->renderer))
+        return ROVER_ERR_DRAW;
     return ROVER_OK;
 }
 

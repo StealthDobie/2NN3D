@@ -303,6 +303,46 @@ Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and 
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
 [Rover example](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
 
+### Streamed detail and authored foliage
+
+For an upright scene mesh, set `scene_detail_t.wind_root_m` to the local Y of the base
+and `wind_response` to a positive gain. The same wind inputs shear the drawable in
+world XZ in proportion to height above the base. Author the mesh above that plane.
+The queue uses the bent pose for frustum culling, shading and shadows. Distance and
+detail thresholds use the rest pose so gusts cannot change levels. Views sampled at
+the same time agree on motion. The scene, children, collision and replay stay unchanged.
+Use `grass_upload_cards` to upload a denser tuft with a chosen number of leaf cards.
+For a decoration outside simulation, call `scene_present_root` after each interpolation
+with the same initially empty reference. Then set the drawable, material and detail.
+
+To make higher detail optional, keep the **coarsest** rigid mesh on the node and attach
+a [detail table](include/nn3d/scene.h) with a [mesh cache](include/nn3d/mesh_cache.h).
+Call `scene_set_drawable` before `scene_set_detail` so the common bound can be validated.
+Without a cache the original projected-radius thresholds and finest base mesh still apply.
+Here is a three-level example with `cache` already initialized.
+
+```c
+scene_detail_t detail = {
+    .cache = &cache, .count = 2, .max_error_px = 2, .radius_m = 1.5f,
+    .levels = {{.slot = 0, .error_m = 0.02f}, {.slot = 1, .error_m = 0.08f}}
+};
+```
+
+Slot 0 holds the finest mesh. Slot 1 holds a mesh within 2 cm of it. The permanent
+drawable is within 8 cm. Supply the maximum local radius across all levels, including
+missing ones. Each view estimates pixel error at the nearest depth of that sphere,
+including scale and off-axis projection. It uses the existing five-percent hysteresis
+band and falls back to the next coarser resident when a request cannot be met.
+
+After drawing, call `render_requested_level(renderer, node_ref)` for the finest level
+requested by either the main view or a mirror collected that frame. It returns
+`SCENE_MAX_LODS` when neither requested a level. For a missing level, load its mesh
+and pass its slot and payload size to `mesh_cache_admit`.
+The caller owns scheduling, byte estimates, eviction order and device cleanup. The
+budget covers admitted payloads only. On `MESH_ERR_LIMIT`, free the new upload or evict
+another with `mesh_cache_evict` and release its handle before retrying. Keep permanent
+meshes, upload scratch space and driver overhead in the game's own memory budget.
+
 ## Recording and replaying input
 
 Use [replay.h](include/nn3d/replay.h) to record the input consumed by fixed simulation steps. Call
