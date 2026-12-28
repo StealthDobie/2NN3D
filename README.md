@@ -410,10 +410,19 @@ To keep a particular object's response independent of the view, set
 `material.override_surface = true` and supply `material.surface`, for example
 `appearance_default().surface`. Apply the material with `scene_set_material`.
 
+`lighting.sun` scales direct sunlight on meshes and `lighting.local` scales points and
+spots. `lighting.sky` scales ambient and probe light, baked light, live bounce and local
+proxy reflections. Proxies receive unweighted sunlight, so setting `sun` to zero can
+still leave bounced sunlight on a surface. The weights leave the background, fog,
+shadow map and material emission unchanged.
+
 With `light_props` enabled, non-grass batches use the mesh shader for maps, GGX,
 shadows, water and lighting. A view with local lights selects up to `LIGHTS_PER_DRAW`
 emitters per visible cell and draws each cell separately. Smaller cells can improve
-selection where many ranges overlap. Grass retains its wrapped diffuse shading.
+selection where many ranges overlap. Grass always uses unweighted sun and ambient light
+with wrapped diffuse shading. Instanced props also use unweighted sun and ambient light
+when `light_props` is false.
+
 Image contrast and saturation follow tone mapping and precede sRGB, game effects and HUD.
 Try [Rover's wet course](examples/rover/README.md) with `--wet-track`.
 
