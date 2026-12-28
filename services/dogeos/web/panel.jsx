@@ -45,6 +45,10 @@ function Panel({ begin, open, setSigned }) {
     };
   }, [flow]);
 
+  const invitation = wallet.isNativeHost
+    ? 'Connect MyDoge, then sign a message. No transaction is required.'
+    : 'Use email, Google or X for your MyDoge wallet, or connect another wallet. ' +
+      'You’ll sign a message to verify your account.';
   return <>
     <h1>{desktop ? 'Desktop sign-in' : phase === 'signed' ? 'Player verified' : 'Sign in'}</h1>
     {phase === 'idle' && desktop && <label>
@@ -54,8 +58,7 @@ function Panel({ begin, open, setSigned }) {
     </label>}
     {state.code && <output>{state.code}</output>}
     {address && <code>{address}</code>}
-    <p role="status">{notice ?? status[phase] ??
-      'Connect your wallet, then sign a message. No transaction is required.'}</p>
+    <p role="status">{notice ?? status[phase] ?? invitation}</p>
     {desktop && !['approved', 'denied'].includes(phase) &&
       <p className="warning">Only approve a code from your own device. Never use one sent to you.</p>}
     {phase === 'idle' && <button disabled={desktop && !valid}

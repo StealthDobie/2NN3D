@@ -27,15 +27,19 @@ origin and game file. Serve both game paths as `text/html`, including extensionl
 `/pair`. Serve `.wasm` as `application/wasm`. Use the exact paths without redirects.
 
 The game starts without a wallet. Press Esc to release the mouse. Choose **Sign in**,
-then **Connect wallet** (or **Connect MyDoge** in MyDoge). Check the game, origin and
-account before choosing **Sign message**. The wallet signs the service's
+then **Connect wallet**. Use email, Google or X to sign in to your MyDoge social wallet,
+or choose **Or connect a wallet** for an external wallet. The SDK handles social sign-in.
+Inside the MyDoge app, choose **Connect MyDoge** to use the native wallet directly.
+
+Check the game, origin and account before choosing **Sign message**. The wallet signs the service's
 [exact challenge](https://docs.dogeos.com/en/sdk/guides/sign-in). Only a verified player
 response changes the HUD to signed in. **Return to game** cancels an unfinished attempt
 and focuses the existing canvas. Click the canvas to resume mouse capture. Reopen the
 panel to sign out of the game.
 
 For desktop approval, open the configured pairing path without a query string. Enter
-the code shown by your own game and check it in the wallet prompt. After signing, compare
+the code shown by your own game, choose a wallet and check the code in the wallet prompt.
+After signing, compare
 the verified address and code, then approve or deny. The browser receives no desktop
 credential. The desktop redeems approval through the [desktop endpoints](../README.md#desktop).
 
@@ -68,8 +72,8 @@ npm test
 ```
 
 Set `GAME_SCRIPT` if the optional Rover build is elsewhere. Tests use disposable
-loopback TLS certificates. One test opens the published SDK chooser with external
-traffic blocked. The other tests bundle a simulated wallet, use a temporary local
+loopback TLS certificates. Tests open the published SDK chooser on both pages with
+external traffic blocked. The other tests bundle a simulated wallet, use a temporary local
 signer and exercise the real service. The production command has no fixture option.
 
 For an optional Sandbox check, register the HTTPS origin and use its Sandbox client ID.

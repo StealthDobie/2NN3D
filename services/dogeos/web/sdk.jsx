@@ -11,7 +11,10 @@ const chain = game.network ?? chikyu;
 if (game.chainId !== chain.id) throw new Error('Configure the matching EVM network');
 const config = {
   clientId, chains: { evm: [chain] }, defaultConnectChain: 'evm',
-  login: { basicLogins: ['externalWallets'], socialLogins: [] },
+  login: {
+    basicLogins: ['email', 'externalWallets'],
+    socialLogins: [{ type: 'google' }, { type: 'x' }],
+  },
   autoRestore: false, persistConnection: false,
 };
 
