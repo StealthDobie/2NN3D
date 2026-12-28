@@ -17,6 +17,10 @@ result to nearby players.
 - **Messages.** Use the [packet layer](include/nn3d/packet.h) to track acknowledgements and
   retry reliable messages. For frequent updates such as player positions, a newer update
   can replace one that was lost.
+- **Client sessions.** A [client session](include/nn3d/client.h) handles connection setup,
+  keepalives, acknowledgements, retries and the byte budget. Games read its status, new
+  datagrams and completed reliable messages. The server's end of the reliable route uses
+  the same [delivery API](include/nn3d/delivery.h).
 - **World state.** Choose which entities and fields each player receives with the
   [replication API](include/nn3d/replica.h). The [snapshot codec](include/nn3d/snapshot.h)
   can send just the changes since the last snapshot that player acknowledged.
@@ -68,9 +72,11 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
 | `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), [JSON worlds](docs/world-loader.md), packet handling, replication and prediction. |
+| [`src/dogeos/`](src/dogeos/README.md) | Optional game sign-in event handling |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
+| [`services/dogeos/`](services/dogeos/README.md) | Optional DogeOS sign-in service that games can share |
 | `tests/` | Simulation and networking tests, GPU harness |
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
@@ -78,6 +84,12 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 Choose the CMake targets your game needs.
 
 - `nn3d_core` provides the simulation, asset loaders, multiplayer protocol, and loopback simulator.
+- `nn3d_dogeos` tracks [sign-in attempts](src/dogeos/README.md) reported by a game host.
+  Try [Rover’s offline sign-in](examples/rover/README.md#offline-dogeos-sign-in).
+- `nn3d_dogeos_web` connects an Emscripten game to the shared
+  [wallet panel and desktop approval page](services/dogeos/web/README.md).
+- `nn3d_dogeos_desktop` handles [native sign-in](src/dogeos/README.md#desktop-host)
+  through that approval page. Enable it with `NN3D_DOGEOS_DESKTOP`.
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
 - `nn3d_main` provides the client entry point and calls the game's four callbacks.
