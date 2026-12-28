@@ -1,4 +1,4 @@
-import { WalletConnectProvider, useWalletHost, useWalletConnect, useAccount }
+import { WalletConnectProvider, useWalletHost, useWalletConnect, useAccount, useDogeOSAuth }
   from '@dogeos/dogeos-sdk';
 import '@dogeos/dogeos-sdk/style.css';
 
@@ -26,7 +26,8 @@ export function Provider({ children }) {
 export function useWallet() {
   const { connect, isNativeHost } = useWalletHost();
   const { disconnect } = useWalletConnect();
+  const { logout: logoutMyDoge } = useDogeOSAuth();
   const { address, chainId, chainType, signMessage, currentWallet } = useAccount();
-  return { connect, disconnect, isNativeHost, address, chainId, chainType, signMessage,
+  return { connect, disconnect, logoutMyDoge, isNativeHost, address, chainId, chainType, signMessage,
            embedded: currentWallet?.isEmbeddedWallet };
 }

@@ -39,13 +39,15 @@ panel to sign out of the game. **Sign out** ends the game session and leaves the
 connected. In a browser, choose **Continue with wallet** to use the displayed account
 or **Disconnect wallet** to pick another one without reloading. For a social wallet
 the latter action is **Sign out of MyDoge** and ends the DogeOS login as well.
+If the wallet disappears but sign-out is unconfirmed, the MyDoge login may still be
+active. Choose **Retry MyDoge sign-out** to finish signing out.
 An existing MyDoge login can reconnect a wallet, but the game still requires a fresh proof.
 
 For desktop approval, open the configured pairing path without a query string. Enter
 the code shown by your own game, choose a wallet and check the code in the wallet prompt.
-After signing, compare
-the verified address and code, then approve or deny. The browser receives no desktop
-credential. The desktop redeems approval through the [desktop endpoints](../README.md#desktop).
+After signing, compare the verified address and code, then approve or deny. The browser
+receives no desktop credential. The desktop redeems approval through the
+[desktop endpoints](../README.md#desktop).
 
 ## Use with another game
 
@@ -82,8 +84,15 @@ signer and exercise the real service. The production command has no fixture opti
 
 For an optional Sandbox check, register the HTTPS origin and use its Sandbox client ID.
 Open the game in a regular browser and in MyDoge with a test account on the configured
-chain. Decline once and return to driving. Retry and sign the displayed message. Check
-that the HUD changes from linked to signed in only after verification. Switch accounts
-and confirm the session ends. For pairing, start a fresh desktop attempt, enter the
-code on the approval page and check that redemption requires explicit approval.
-No transfer or funded account is needed.
+chain. No transfer or funded account is needed.
+
+1. In a regular browser, choose email, Google or X and sign in to MyDoge. Decline the
+   message once and return to driving. Retry and sign the message. Check that the HUD
+   changes from linked to signed in only after verification.
+2. Choose **Sign out**. Check that the game session ends and the wallet stays connected.
+   Choose **Sign out of MyDoge**, then **Connect wallet**. Check that you can choose
+   another wallet without reloading the game.
+3. In MyDoge's browser, use **Connect MyDoge**. Switch accounts after signing in and
+   confirm the game session ends.
+4. For pairing, start a fresh desktop attempt, enter the code on the approval page
+   and check that redemption requires explicit approval.

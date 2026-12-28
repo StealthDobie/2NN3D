@@ -1,5 +1,6 @@
 // Every attempt owns one ticket. Only the page and the service see proof material.
 const { game } = __GAME_CONFIG__;
+const connectTimeoutMs = 5 * 60_000;
 const pollMs = 30_000;
 
 // The service rotates one HttpOnly cookie. Even a discarded response can set it.
@@ -155,7 +156,8 @@ export function createFlow(begin, render) {
     }
     const attempt = { ticket, code };
     active = attempt;
-    expireAfter(attempt, 120_000);
+    // Allow time for an email code or social login. The challenge then supplies its own TTL.
+    expireAfter(attempt, connectTimeoutMs);
     show(attempt, 'connecting');
     try {
       const result = await wallet.connect();

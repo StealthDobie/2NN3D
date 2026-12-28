@@ -118,12 +118,19 @@ test('game logout leaves MyDoge connected until the player switches wallets', as
   await button(page, 'Sign out').click();
   await expect(button(page, 'Continue with wallet')).toBeVisible();
   await expect(page.locator('#panel code')).toHaveText(account.address);
-  await page.evaluate(() => { window.failDisconnect = true; });
-  await button(page, 'Sign out of MyDoge').click();
-  await expect(page.getByText(/Could not disconnect/)).toBeVisible();
-  await page.evaluate(() => { window.failDisconnect = false; });
+  await page.evaluate(() => { window.failLogout = true; });
   await button(page, 'Sign out of MyDoge').click();
   await expect(page.locator('#panel code')).toHaveCount(0);
+  await expect(page.getByText(/MyDoge sign-out was not confirmed/)).toBeVisible();
+  const retry = button(page, 'Retry MyDoge sign-out');
+  await retry.click();
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => window.logoutAttempts)).toBe(2);
+  await page.evaluate(() => { window.failLogout = false; });
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(button(page, 'Connect wallet')).toBeVisible();
+  expect(await page.evaluate(() => window.logoutAttempts)).toBe(3);
   await page.evaluate(address => {
     window.testAccount = { ...window.testAccount, address, embedded: false };
     window.signTestMessage = window.signOther;
@@ -135,7 +142,21 @@ test('game logout leaves MyDoge connected until the player switches wallets', as
   await button(page, 'Sign out').click();
   await button(page, 'Disconnect wallet').click();
   await expect(button(page, 'Connect wallet')).toBeVisible();
+  expect(await page.evaluate(() => window.logoutAttempts)).toBe(3);
   expect(await canvas.evaluate(node => node === document.querySelector('canvas'))).toBe(true);
+});
+
+test('a slow wallet login leaves the server challenge deadline intact', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.Module.pauseMainLoop(); window.delayConnect = true; });
+  await page.clock.install();
+  await button(page, 'Connect wallet').click();
+  await page.waitForFunction(() => !!window.finishConnect);
+  await page.clock.fastForward(180_000);
+  await page.evaluate(() => window.finishConnect());
+  await expect(button(page, 'Sign message')).toBeVisible();
+  await page.clock.fastForward(121_000);
+  await expect(page.getByText(/Sign-in expired/)).toBeVisible();
 });
 
 test('an unreachable service cannot confirm logout', async ({ page }) => {
