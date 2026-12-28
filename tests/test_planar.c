@@ -15,6 +15,10 @@ static void test_planar_invalidations(planar_view_t saved);
 /* Verify view dependencies using the renderer's real CPU content key. */
 static void test_planar_content(void);
 
+/* Vary one capture input at a time with ripples and a surface override enabled. */
+static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,
+                                   scene_material_t *material);
+
 /* Reject malformed inputs even when the saved view is identical. */
 static void test_planar_inputs(planar_view_t saved);
 
@@ -67,11 +71,10 @@ static void test_planar_content(void)
     scene.nodes[0].material = scene_material_default();
     uint64_t original = render_planar_content(&renderer, &pass);
     view.image.contrast = 0.5f;
+    view.image.saturation = 0.75f;
     pass.time_s = 42;
     test_check(render_planar_content(&renderer, &pass) == original,
-               "display contrast and an idle clock reuse the linear mirror");
-    view.lighting.sun = 0.5f;
-    test_check(render_planar_content(&renderer, &pass) != original, "lighting updates mirror");
+               "display controls and an idle clock reuse the linear mirror");
     view = appearance_default();
     entry->mesh.vao = 1;
     test_check(render_planar_content(&renderer, &pass) != original, "replacement mesh in mirror");
@@ -84,6 +87,47 @@ static void test_planar_content(void)
     scene.nodes[0].material.surface = view.surface;
     scene.nodes[0].material.surface.albedo = 0.25f;
     test_check(render_planar_content(&renderer, &pass) != original, "new material in mirror");
+    test_planar_appearance(&renderer, pass, &scene.nodes[0].material);
+}
+
+static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,
+                                   scene_material_t *material)
+{
+    appearance_t view = appearance_default();
+    view.water.ripple = 0.25f;
+    pass.appearance = &view;
+    uint64_t key = render_planar_content(renderer, &pass);
+    const struct { float *field; const char *label; } changes[] = {
+        {&view.surface.albedo, "mirror view albedo"},
+        {&view.surface.roughness, "mirror view roughness"},
+        {&view.surface.dielectric_f0, "mirror view reflectance"},
+        {&view.lighting.sun, "mirror sun"},
+        {&view.lighting.sky, "mirror sky"},
+        {&view.lighting.local, "mirror local lights"},
+        {&view.water.tint.x, "mirror water tint"},
+        {&view.water.ripple, "mirror ripple strength"},
+        {&pass.time_s, "mirror ripple time"},
+        {&material->surface.albedo, "mirror override albedo"},
+        {&material->surface.roughness, "mirror override roughness"},
+        {&material->surface.dielectric_f0, "mirror override reflectance"}
+    };
+    for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+        float saved = *changes[i].field;
+        *changes[i].field = 0.5f;
+        test_check(render_planar_content(renderer, &pass) != key, changes[i].label);
+        *changes[i].field = saved;
+    }
+    material->water = true;
+    test_check(render_planar_content(renderer, &pass) != key, "mirror water material");
+    material->water = false;
+    view.lighting.light_props = true;
+    test_check(render_planar_content(renderer, &pass) != key, "mirror prop lighting");
+    render_batch_t batch = {.count = 1, .material = scene_material_default()};
+    pass.batches = &batch;
+    pass.batch_count = 1;
+    key = render_planar_content(renderer, &pass);
+    batch.material.water = true;
+    test_check(render_planar_content(renderer, &pass) != key, "mirror batch material");
 }
 
 static void test_planar_motion(planar_view_t saved)
