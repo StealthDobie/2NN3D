@@ -13,6 +13,8 @@ const status = {
   review: 'Check the account and code against your own game.',
   deciding: 'Sending your decision…',
   closing: 'Signing out…',
+  disconnecting: 'Disconnecting wallet…',
+  logoutUnconfirmed: 'MyDoge sign-out was not confirmed. Your login may still be active.',
   approved: 'Approved. Return to your desktop game.',
   denied: 'Access denied. You can close this page.',
 };
@@ -45,6 +47,29 @@ function Panel({ begin, open, setSigned }) {
     };
   }, [flow]);
 
+  // A social session may reconnect on page load. Only an explicit player action
+  // may sign out of MyDoge. Game logout and returning to the canvas never do so.
+  const connected = !wallet.isNativeHost && phase === 'idle' && wallet.address;
+  const retryLogout = phase === 'logoutUnconfirmed';
+  async function disconnect() {
+    // The SDK can clear the wallet before reporting a failed MyDoge logout.
+    // A second generic disconnect would no longer revoke that login.
+    const social = retryLogout || wallet.embedded;
+    render({ phase: 'disconnecting' });
+    try {
+      if (social) await wallet.logoutMyDoge();
+      else await wallet.disconnect();
+      render({ phase: 'idle' });
+    } catch {
+      if (social) render({ phase: 'logoutUnconfirmed' });
+      else render({ phase: 'idle', notice: 'Could not disconnect the wallet. Please try again.' });
+    }
+  }
+
+  const invitation = wallet.isNativeHost
+    ? 'Connect MyDoge, then sign a message. No transaction is required.'
+    : 'Use email, Google or X for your MyDoge wallet, or connect another wallet. ' +
+      'You’ll sign a message to verify your account.';
   return <>
     <h1>{desktop ? 'Desktop sign-in' : phase === 'signed' ? 'Player verified' : 'Sign in'}</h1>
     {phase === 'idle' && desktop && <label>
@@ -53,15 +78,19 @@ function Panel({ begin, open, setSigned }) {
         value={input} onChange={event => setInput(event.target.value)} />
     </label>}
     {state.code && <output>{state.code}</output>}
-    {address && <code>{address}</code>}
-    <p role="status">{notice ?? status[phase] ??
-      'Connect your wallet, then sign a message. No transaction is required.'}</p>
+    {(address || connected) && <code>{address || connected}</code>}
+    <p role="status">{notice ?? status[phase] ?? (connected
+      ? 'Continue with this account or disconnect to choose another wallet.' : invitation)}</p>
     {desktop && !['approved', 'denied'].includes(phase) &&
       <p className="warning">Only approve a code from your own device. Never use one sent to you.</p>}
     {phase === 'idle' && <button disabled={desktop && !valid}
       onClick={() => flow.connect(desktop ? code : undefined)}>
-      {wallet.isNativeHost ? 'Connect MyDoge' : 'Connect wallet'}
+      {wallet.isNativeHost ? 'Connect MyDoge' : connected ? 'Continue with wallet' : 'Connect wallet'}
     </button>}
+    {connected && <button className="secondary" onClick={disconnect}>
+      {wallet.embedded ? 'Sign out of MyDoge' : 'Disconnect wallet'}
+    </button>}
+    {retryLogout && <button onClick={disconnect}>Retry MyDoge sign-out</button>}
     {phase === 'ready' && <button onClick={flow.sign}>Sign message</button>}
     {phase === 'review' && <>
       <button onClick={() => flow.decide(true)}>Approve desktop</button>

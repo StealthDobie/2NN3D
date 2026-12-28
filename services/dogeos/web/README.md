@@ -27,17 +27,27 @@ origin and game file. Serve both game paths as `text/html`, including extensionl
 `/pair`. Serve `.wasm` as `application/wasm`. Use the exact paths without redirects.
 
 The game starts without a wallet. Press Esc to release the mouse. Choose **Sign in**,
-then **Connect wallet** (or **Connect MyDoge** in MyDoge). Check the game, origin and
-account before choosing **Sign message**. The wallet signs the service's
+then **Connect wallet**. Use email, Google or X to sign in to your MyDoge social wallet,
+or choose **Or connect a wallet** for an external wallet. The SDK handles social sign-in.
+Inside the MyDoge app, choose **Connect MyDoge** to use the native wallet directly.
+
+Check the game, origin and account before choosing **Sign message**. The wallet signs the service's
 [exact challenge](https://docs.dogeos.com/en/sdk/guides/sign-in). Only a verified player
 response changes the HUD to signed in. **Return to game** cancels an unfinished attempt
 and focuses the existing canvas. Click the canvas to resume mouse capture. Reopen the
-panel to sign out of the game.
+panel to sign out of the game. **Sign out** ends the game session and leaves the wallet
+connected. In a browser, choose **Continue with wallet** to use the displayed account
+or **Disconnect wallet** to pick another one without reloading. For a social wallet
+the latter action is **Sign out of MyDoge** and ends the DogeOS login as well.
+If the wallet disappears but sign-out is unconfirmed, the MyDoge login may still be
+active. Choose **Retry MyDoge sign-out** to finish signing out.
+An existing MyDoge login can reconnect a wallet, but the game still requires a fresh proof.
 
 For desktop approval, open the configured pairing path without a query string. Enter
-the code shown by your own game and check it in the wallet prompt. After signing, compare
-the verified address and code, then approve or deny. The browser receives no desktop
-credential. The desktop redeems approval through the [desktop endpoints](../README.md#desktop).
+the code shown by your own game, choose a wallet and check the code in the wallet prompt.
+After signing, compare the verified address and code, then approve or deny. The browser
+receives no desktop credential. The desktop redeems approval through the
+[desktop endpoints](../README.md#desktop).
 
 ## Use with another game
 
@@ -68,16 +78,23 @@ npm test
 ```
 
 Set `GAME_SCRIPT` if the optional Rover build is elsewhere. Tests use disposable
-loopback TLS certificates. One test opens the published SDK chooser with external
-traffic blocked. The other tests bundle a simulated wallet, use a temporary local
+loopback TLS certificates. Tests open the published SDK chooser on both pages with
+external traffic blocked. The other tests bundle a simulated wallet, use a temporary local
 signer and exercise the real service. The production command has no fixture option.
 
 For an optional Sandbox check, register the HTTPS origin and use its Sandbox client ID.
 For local HTTPS, add the exact origin (for example `https://localhost:8443`) under
 **Application origins**. The automatic localhost exception covers HTTP.
 Open the game in a regular browser and in MyDoge with a test account on the configured
-chain. Decline once and return to driving. Retry and sign the displayed message. Check
-that the HUD changes from linked to signed in only after verification. Switch accounts
-and confirm the session ends. For pairing, start a fresh desktop attempt, enter the
-code on the approval page and check that redemption requires explicit approval.
-No transfer or funded account is needed.
+chain. No transfer or funded account is needed.
+
+1. In a regular browser, choose email, Google or X and sign in to MyDoge. Decline the
+   message once and return to driving. Retry and sign the message. Check that the HUD
+   changes from linked to signed in only after verification.
+2. Choose **Sign out**. Check that the game session ends and the wallet stays connected.
+   Choose **Sign out of MyDoge**, then **Connect wallet**. Check that you can choose
+   another wallet without reloading the game.
+3. In MyDoge's browser, use **Connect MyDoge**. Switch accounts after signing in and
+   confirm the game session ends.
+4. For pairing, start a fresh desktop attempt, enter the code on the approval page
+   and check that redemption requires explicit approval.

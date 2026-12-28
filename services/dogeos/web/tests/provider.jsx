@@ -16,12 +16,24 @@ export function useWallet() {
     window.changeAccount = setAccount;
     return () => { delete window.changeAccount; };
   }, []);
+  async function logoutMyDoge() {
+    window.logoutAttempts = (window.logoutAttempts ?? 0) + 1;
+    // The SDK clears the local account even when remote sign-out fails.
+    setAccount({});
+    if (window.failLogout) throw new Error('MyDoge unavailable');
+  }
   return {
     ...account,
     isNativeHost: window.nativeHost,
+    logoutMyDoge,
+    async disconnect() {
+      if (account.embedded) return logoutMyDoge();
+      setAccount({});
+    },
     async connect() {
       if (!navigator.userActivation.isActive) throw new Error('Missing gesture');
       if (window.blocked) throw new Error('Popup blocked');
+      if (window.delayConnect) await new Promise(resolve => { window.finishConnect = resolve; });
       setAccount(window.testAccount);
       return window.testAccount;
     },

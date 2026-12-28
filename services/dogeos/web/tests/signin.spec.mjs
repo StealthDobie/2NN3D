@@ -22,7 +22,7 @@ async function open(page) {
 }
 
 async function link(page) {
-  await button(page, 'Connect wallet').click();
+  await button(page, 'Connect wallet').or(button(page, 'Continue with wallet')).click();
   await expect(button(page, 'Sign message')).toBeVisible();
   await expect(page.locator('#panel code')).toHaveText(account.address);
   await expect(button(page, 'Sign out')).toHaveCount(0);
@@ -41,19 +41,36 @@ async function signIn(page, { clockOffsetMs } = {}) {
   await expect(page.getByText('Player verified')).toBeVisible();
 }
 
-test('real SDK loads and opens its chooser without a live client or wallet', async ({ page }) => {
-  const sdk = await site(false);
-  try {
-    await page.route('**/*', route => route.request().url().startsWith(sdk.origin + '/')
-      ? route.continue() : route.abort());
-    await page.goto(sdk.origin + game.webPath + '?quality=low');
-    await button(page, 'Sign in · DogeOS').click();
-    await button(page, 'Connect wallet').click();
-    await expect(page.getByText('Connect your wallet', { exact: true })).toBeVisible();
-  } finally {
-    await sdk.close();
-  }
-});
+for (const path of [game.webPath, game.pairPath]) {
+  test('SDK offers MyDoge social and external wallets on ' + path, async ({ page }) => {
+    const sdk = await site(false);
+    try {
+      let challenges = 0;
+      page.on('request', req => { if (req.url().endsWith('/auth/challenge')) ++challenges; });
+      await page.route('**/*', route => route.request().url().startsWith(sdk.origin + '/')
+        ? route.continue() : route.abort());
+      await page.goto(sdk.origin + path + '?quality=low');
+      if (path === game.webPath) {
+        await button(page, 'Sign in · DogeOS').click();
+      } else {
+        await expect(button(page, 'Connect wallet')).toBeDisabled();
+        await page.getByRole('textbox').fill('ABCDE-FG234');
+      }
+      await button(page, 'Connect wallet').click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('textbox', { name: 'Email address' })).toBeVisible();
+      for (const name of ['Google', 'X']) await expect(button(dialog, name)).toBeVisible();
+      await button(dialog, 'Close').click();
+      await expect(page.getByText('Wallet request declined.')).toBeVisible();
+      await button(page, 'Connect wallet').click();
+      await dialog.getByRole('link', { name: 'Or connect a wallet' }).click();
+      await expect(dialog.getByText('All wallets', { exact: true })).toBeVisible();
+      expect(challenges).toBe(0);
+    } finally {
+      await sdk.close();
+    }
+  });
+}
 
 test('MyDoge byte signature, verified session, same canvas and explicit return', async ({ page }) => {
   await page.addInitScript(() => { window.nativeHost = true; });
@@ -84,6 +101,62 @@ test('MyDoge byte signature, verified session, same canvas and explicit return',
   await button(page, 'Sign out').click();
   await expect(page.getByText('Signed out.', { exact: true })).toBeVisible();
   expect(await page.context().cookies()).toEqual([]);
+  await expect(button(page, 'Disconnect wallet')).toHaveCount(0);
+  await expect(button(page, 'Connect MyDoge')).toBeVisible();
+});
+
+test('game logout leaves MyDoge connected until the player switches wallets', async ({ page }) => {
+  const other = privateKeyToAccount(generatePrivateKey());
+  await page.exposeFunction('signOther', message => other.signMessage({ message }));
+  await open(page);
+  const canvas = await page.locator('#canvas').elementHandle();
+  await page.evaluate(() => { window.testAccount.embedded = true; });
+  await link(page);
+  await button(page, 'Sign message').click();
+  await expect(page.getByText('Player verified')).toBeVisible();
+  await expect(button(page, 'Sign out of MyDoge')).toHaveCount(0);
+  await button(page, 'Sign out').click();
+  await expect(button(page, 'Continue with wallet')).toBeVisible();
+  await expect(page.locator('#panel code')).toHaveText(account.address);
+  await page.evaluate(() => { window.failLogout = true; });
+  await button(page, 'Sign out of MyDoge').click();
+  await expect(page.locator('#panel code')).toHaveCount(0);
+  await expect(page.getByText(/MyDoge sign-out was not confirmed/)).toBeVisible();
+  const retry = button(page, 'Retry MyDoge sign-out');
+  await retry.click();
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => window.logoutAttempts)).toBe(2);
+  await page.evaluate(() => { window.failLogout = false; });
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(button(page, 'Connect wallet')).toBeVisible();
+  expect(await page.evaluate(() => window.logoutAttempts)).toBe(3);
+  await page.evaluate(address => {
+    window.testAccount = { ...window.testAccount, address, embedded: false };
+    window.signTestMessage = window.signOther;
+  }, other.address);
+  await button(page, 'Connect wallet').click();
+  await expect(page.locator('#panel code')).toHaveText(other.address);
+  await button(page, 'Sign message').click();
+  await expect(page.getByText('Player verified')).toBeVisible();
+  await button(page, 'Sign out').click();
+  await button(page, 'Disconnect wallet').click();
+  await expect(button(page, 'Connect wallet')).toBeVisible();
+  expect(await page.evaluate(() => window.logoutAttempts)).toBe(3);
+  expect(await canvas.evaluate(node => node === document.querySelector('canvas'))).toBe(true);
+});
+
+test('a slow wallet login leaves the server challenge deadline intact', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => { window.Module.pauseMainLoop(); window.delayConnect = true; });
+  await page.clock.install();
+  await button(page, 'Connect wallet').click();
+  await page.waitForFunction(() => !!window.finishConnect);
+  await page.clock.fastForward(180_000);
+  await page.evaluate(() => window.finishConnect());
+  await expect(button(page, 'Sign message')).toBeVisible();
+  await page.clock.fastForward(121_000);
+  await expect(page.getByText(/Sign-in expired/)).toBeVisible();
 });
 
 test('an unreachable service cannot confirm logout', async ({ page }) => {

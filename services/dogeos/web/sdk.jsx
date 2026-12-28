@@ -1,4 +1,5 @@
-import { WalletConnectProvider, useWalletHost, useAccount } from '@dogeos/dogeos-sdk';
+import { WalletConnectProvider, useWalletHost, useWalletConnect, useAccount, useDogeOSAuth }
+  from '@dogeos/dogeos-sdk';
 import '@dogeos/dogeos-sdk/style.css';
 
 const { clientId, game } = __GAME_CONFIG__;
@@ -11,7 +12,10 @@ const chain = game.network ?? chikyu;
 if (game.chainId !== chain.id) throw new Error('Configure the matching EVM network');
 const config = {
   clientId, chains: { evm: [chain] }, defaultConnectChain: 'evm',
-  login: { basicLogins: ['externalWallets'], socialLogins: [] },
+  login: {
+    basicLogins: ['email', 'externalWallets'],
+    socialLogins: [{ type: 'google' }, { type: 'x' }],
+  },
   autoRestore: false, persistConnection: false,
 };
 
@@ -21,6 +25,9 @@ export function Provider({ children }) {
 
 export function useWallet() {
   const { connect, isNativeHost } = useWalletHost();
-  const { address, chainId, chainType, signMessage } = useAccount();
-  return { connect, isNativeHost, address, chainId, chainType, signMessage };
+  const { disconnect } = useWalletConnect();
+  const { logout: logoutMyDoge } = useDogeOSAuth();
+  const { address, chainId, chainType, signMessage, currentWallet } = useAccount();
+  return { connect, disconnect, logoutMyDoge, isNativeHost, address, chainId, chainType, signMessage,
+           embedded: currentWallet?.isEmbeddedWallet };
 }
