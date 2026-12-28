@@ -171,8 +171,10 @@ All native bodies are `{}`.
 3. Show the game name, verified account and code. Warn against approving someone else's
    code. Only on explicit confirmation call `/auth/approve`. The browser can use
    `/auth/deny` before or after signing. Proof alone grants neither client a session.
-4. The desktop waits at least `interval` (5 seconds) before and between polls. Approval
-   allows exactly one redemption. If the successful response is lost, start again.
+4. The desktop waits at least `interval` (5 seconds) before and between polls. Retry
+   temporary failures up to the pairing deadline, respecting `Retry-After` and
+   [backing off after timeouts](https://www.rfc-editor.org/rfc/rfc8628.html#section-3.5).
+   Approval allows one redemption. A lost success returns 410 on retry. Start again then.
    Erase the private code on every terminal outcome.
 
 A pairing lasts at most five minutes. A claimed browser challenge, including approval

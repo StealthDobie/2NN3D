@@ -99,7 +99,12 @@ CA, `ca_file` can name a PEM bundle. The browser also needs to trust the site.
    its original lifetime. Cancellation and logout clear local state immediately.
 5. At shutdown call `dogeos_desktop_destroy(client)` before releasing game storage.
    This joins the worker. An outstanding request and best-effort revocation can each
-   take up to five seconds. An interrupted redemption needs a new pairing.
+   take up to five seconds.
+
+During pairing the worker honors the poll interval and `Retry-After`. It doubles the
+delay after a lost reply, waits five seconds longer after rate limiting and retries
+temporary server errors until the original deadline. If a successful redemption was
+lost, the next poll reports that the code was consumed. Start a new pairing in that case.
 
 With tests enabled, Node.js and the OpenSSL CLI installed, build the
 `nn3d_dogeos_desktop_test` target and run `ctest --test-dir build-desktop -C Release

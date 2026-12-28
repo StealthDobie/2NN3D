@@ -22,6 +22,7 @@ enum {
     JSON_DEPTH = 4,
     MS_PER_SECOND = 1000,
     PAIR_SECONDS = 300,
+    SLOW_DOWN_MS = 5 * MS_PER_SECOND,
     SESSION_SECONDS = 3600,
     CHECK_MS = 30000,
     HTTP_OK = 200,
@@ -85,7 +86,10 @@ static bool accept_player(attempt_t *attempt, json_object *data);
 /* Map exactly one poll to a retry, a new session or a terminal public result. */
 static dogeos_kind_t redeem(attempt_t *attempt, const response_t *response);
 
-/* Wait between polls, never retrying an ambiguous redemption or extending expiry. */
+/* Distinguish temporary service and transport failures from terminal protocol replies. */
+static bool transient(long status);
+
+/* Wait between polls without ever extending the original pairing deadline. */
 static dogeos_kind_t pair(attempt_t *attempt);
 
 /* Keep a verified session through transient failures until its original deadline. */
@@ -289,8 +293,7 @@ static dogeos_kind_t redeem(attempt_t *attempt, const response_t *response)
     json_object *data = response->data;
     if (response->status == HTTP_PENDING && !strcmp(field(data, "status"), "pending"))
         return DOGEOS_PENDING;
-    if (response->status == HTTP_LIMIT && response->retry &&
-        !strcmp(field(data, "error"), "slow_down"))
+    if (transient(response->status))
         return DOGEOS_PENDING;
     if (response->status == HTTP_GONE && !strcmp(field(data, "error"), "invalid_pair")) {
         erase(attempt->device, sizeof(attempt->device));
@@ -313,6 +316,11 @@ static dogeos_kind_t redeem(attempt_t *attempt, const response_t *response)
         return DOGEOS_EXPIRED;
     erase(attempt->device, sizeof(attempt->device));
     return DOGEOS_SIGNED_IN;
+}
+
+static bool transient(long status)
+{
+    return !status || status == HTTP_LIMIT || status >= HTTP_SERVER_ERROR;
 }
 
 static dogeos_kind_t pair(attempt_t *attempt)
@@ -338,8 +346,11 @@ static dogeos_kind_t pair(attempt_t *attempt)
         json_object_put(response.data);
         if (result != DOGEOS_PENDING)
             return result;
-        if (response.status == HTTP_LIMIT)
-            attempt->interval = wait > response.retry ? wait : response.retry;
+        /* A lost success is safe to retry. The single-use grant then returns 410. */
+        if (!response.status)
+            attempt->interval = wait + wait;
+        else if (response.status == HTTP_LIMIT)
+            attempt->interval += SLOW_DOWN_MS;
     }
 }
 
@@ -353,8 +364,6 @@ static void monitor(attempt_t *attempt)
             desktop_now() >= attempt->deadline)
             return;
         response_t response = post(attempt, "session", attempt->token);
-        bool transient = !response.status || response.status == HTTP_LIMIT ||
-                         response.status >= HTTP_SERVER_ERROR;
         bool valid = response.status == HTTP_OK && accept_player(attempt, response.data);
         if (valid) {
             uint64_t until = deadline(&response, SESSION_SECONDS);
@@ -362,7 +371,7 @@ static void monitor(attempt_t *attempt)
                 attempt->deadline = until;
         }
         json_object_put(response.data);
-        if (!valid && !transient)
+        if (!valid && !transient(response.status))
             return;
         wait = response.retry > CHECK_MS ? response.retry : CHECK_MS;
     }

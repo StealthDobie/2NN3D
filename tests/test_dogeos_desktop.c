@@ -16,7 +16,7 @@
 #define CHECK(expr) check((expr), #expr, __LINE__)
 #define PLAYER "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
 #define CODE "ABCDE-FG234"
-enum { FRAME_MS = 5, NS_PER_MS = 1000000, FRAME_LIMIT = 2400 };
+enum { FRAME_MS = 5, NS_PER_MS = 1000000, FRAME_LIMIT = 9000 };
 
 typedef struct {
     dogeos_t session;
