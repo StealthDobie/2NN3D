@@ -519,7 +519,7 @@ static void test_flight_bank(void)
         for (size_t j = 0; j < sizeof(rates) / sizeof(rates[0]); ++j) {
             flight_t flight = test_flight_make();
             input_t input = test_flight_devices();
-            float frame_s = (float)steps[i] / HZ;
+            float frame_s = (float)steps[i] / (float)HZ;
             float dx = -rates[j] * frame_s / flight.cfg.tuning.look_yaw_per_px;
             for (size_t tick = 0; tick < HZ; ++tick) {
                 if (tick % steps[i] == 0) {
@@ -528,7 +528,7 @@ static void test_flight_bank(void)
                     test_check(flight_latch(&flight, &look) == FLIGHT_OK, "mouse look latches");
                     input_end_frame(&input);
                 }
-                test_check(flight_step(&flight, NULL, 1.0f / HZ) == FLIGHT_OK, "bank steps");
+                test_check(flight_step(&flight, NULL, 1.0f / (float)HZ) == FLIGHT_OK, "bank steps");
             }
             test_check(fabsf(flight.state.motion.yaw_rad - rates[j]) < FLIGHT_TEST_EPS,
                        "each frame's mouse angle turns once");
