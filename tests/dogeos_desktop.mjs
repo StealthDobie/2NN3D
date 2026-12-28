@@ -78,6 +78,7 @@ async function run(tls, name, scenario, expected) {
       if (routes.length === 3) return send(429, { error: 'slow_down' }, { 'Retry-After': '2' });
     }
     if (name === 'wrong-chain') session.chainId++;
+    if (name === 'missing-address') delete session.address;
     if (name === 'echo') session.playerId = device;
     send(200, session);
   });
@@ -121,6 +122,7 @@ try {
   await run(valid, 'lost', 'invalid', 'start redeem cancel');
   await run(valid, 'echo', 'invalid', 'start redeem logout');
   await run(valid, 'wrong-chain', 'invalid', 'start redeem logout');
+  await run(valid, 'missing-address', 'invalid', 'start redeem logout');
   await run(valid, 'session-expiry', 'session-expiry', 'start redeem logout');
   await run(valid, 'success', 'success', 'start redeem redeem redeem logout');
 } finally {

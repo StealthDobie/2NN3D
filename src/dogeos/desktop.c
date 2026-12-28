@@ -79,8 +79,8 @@ static uint64_t deadline(const response_t *response, uint64_t seconds);
 /* Capture a valid private code for cleanup even if the public response is unusable. */
 static bool start_pair(attempt_t *attempt, const response_t *response);
 
-/* Verify the account, network and player on initial redemption or a later check. */
-static bool valid_player(const attempt_t *attempt, json_object *data);
+/* Save the verified account and player once. Require an exact match on later checks. */
+static bool accept_player(attempt_t *attempt, json_object *data);
 
 /* Map exactly one poll to a retry, a new session or a terminal public result. */
 static dogeos_kind_t redeem(attempt_t *attempt, const response_t *response);
@@ -263,7 +263,7 @@ static bool start_pair(attempt_t *attempt, const response_t *response)
     return true;
 }
 
-static bool valid_player(const attempt_t *attempt, json_object *data)
+static bool accept_player(attempt_t *attempt, json_object *data)
 {
     assert(attempt != NULL);
     const char *player = field(data, "playerId");
@@ -274,9 +274,13 @@ static bool valid_player(const attempt_t *attempt, json_object *data)
     if (attempt->address[0])
         return !strcmp(address, attempt->address) && !strcmp(player, attempt->event.text);
     const size_t prefix = sizeof("0x") - 1;
-    return strlen(address) == DOGEOS_ADDRESS_CHARS && !strncmp(address, "0x", prefix) &&
-           strspn(address + prefix, DIGITS "abcdefABCDEF") == DOGEOS_ADDRESS_CHARS - prefix &&
-           strspn(address + prefix, "0") != DOGEOS_ADDRESS_CHARS - prefix;
+    if (strlen(address) != DOGEOS_ADDRESS_CHARS || strncmp(address, "0x", prefix) ||
+        strspn(address + prefix, DIGITS "abcdefABCDEF") != DOGEOS_ADDRESS_CHARS - prefix ||
+        strspn(address + prefix, "0") == DOGEOS_ADDRESS_CHARS - prefix)
+        return false;
+    memcpy(attempt->address, address, sizeof(attempt->address));
+    memcpy(attempt->event.text, player, KEY_LENGTH + 1);
+    return true;
 }
 
 static dogeos_kind_t redeem(attempt_t *attempt, const response_t *response)
@@ -300,15 +304,13 @@ static dogeos_kind_t redeem(attempt_t *attempt, const response_t *response)
     if (response->status != HTTP_OK || !valid_key(token) || !strcmp(token, attempt->device))
         return DOGEOS_FAILED;
     memcpy(attempt->token, token, sizeof(attempt->token));
-    if (!valid_player(attempt, data))
+    if (!accept_player(attempt, data))
         return DOGEOS_FAILED;
     if (desktop_now() >= attempt->deadline)
         return DOGEOS_EXPIRED;
     attempt->deadline = deadline(response, SESSION_SECONDS);
     if (desktop_now() >= attempt->deadline)
         return DOGEOS_EXPIRED;
-    memcpy(attempt->address, field(data, "address"), sizeof(attempt->address));
-    memcpy(attempt->event.text, field(data, "playerId"), KEY_LENGTH + 1);
     erase(attempt->device, sizeof(attempt->device));
     return DOGEOS_SIGNED_IN;
 }
@@ -353,7 +355,7 @@ static void monitor(attempt_t *attempt)
         response_t response = post(attempt, "session", attempt->token);
         bool transient = !response.status || response.status == HTTP_LIMIT ||
                          response.status >= HTTP_SERVER_ERROR;
-        bool valid = response.status == HTTP_OK && valid_player(attempt, response.data);
+        bool valid = response.status == HTTP_OK && accept_player(attempt, response.data);
         if (valid) {
             uint64_t until = deadline(&response, SESSION_SECONDS);
             if (until < attempt->deadline)
