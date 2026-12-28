@@ -19,6 +19,10 @@ export function useWallet() {
   return {
     ...account,
     isNativeHost: window.nativeHost,
+    async disconnect() {
+      if (window.failDisconnect) throw new Error('Disconnected service');
+      setAccount({});
+    },
     async connect() {
       if (!navigator.userActivation.isActive) throw new Error('Missing gesture');
       if (window.blocked) throw new Error('Popup blocked');

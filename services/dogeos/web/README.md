@@ -35,7 +35,11 @@ Check the game, origin and account before choosing **Sign message**. The wallet 
 [exact challenge](https://docs.dogeos.com/en/sdk/guides/sign-in). Only a verified player
 response changes the HUD to signed in. **Return to game** cancels an unfinished attempt
 and focuses the existing canvas. Click the canvas to resume mouse capture. Reopen the
-panel to sign out of the game.
+panel to sign out of the game. **Sign out** ends the game session and leaves the wallet
+connected. In a browser, choose **Continue with wallet** to use the displayed account
+or **Disconnect wallet** to pick another one without reloading. For a social wallet
+the latter action is **Sign out of MyDoge** and ends the DogeOS login as well.
+An existing MyDoge login can reconnect a wallet, but the game still requires a fresh proof.
 
 For desktop approval, open the configured pairing path without a query string. Enter
 the code shown by your own game, choose a wallet and check the code in the wallet prompt.

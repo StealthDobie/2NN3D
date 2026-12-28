@@ -22,7 +22,7 @@ async function open(page) {
 }
 
 async function link(page) {
-  await button(page, 'Connect wallet').click();
+  await button(page, 'Connect wallet').or(button(page, 'Continue with wallet')).click();
   await expect(button(page, 'Sign message')).toBeVisible();
   await expect(page.locator('#panel code')).toHaveText(account.address);
   await expect(button(page, 'Sign out')).toHaveCount(0);
@@ -101,6 +101,41 @@ test('MyDoge byte signature, verified session, same canvas and explicit return',
   await button(page, 'Sign out').click();
   await expect(page.getByText('Signed out.', { exact: true })).toBeVisible();
   expect(await page.context().cookies()).toEqual([]);
+  await expect(button(page, 'Disconnect wallet')).toHaveCount(0);
+  await expect(button(page, 'Connect MyDoge')).toBeVisible();
+});
+
+test('game logout leaves MyDoge connected until the player switches wallets', async ({ page }) => {
+  const other = privateKeyToAccount(generatePrivateKey());
+  await page.exposeFunction('signOther', message => other.signMessage({ message }));
+  await open(page);
+  const canvas = await page.locator('#canvas').elementHandle();
+  await page.evaluate(() => { window.testAccount.embedded = true; });
+  await link(page);
+  await button(page, 'Sign message').click();
+  await expect(page.getByText('Player verified')).toBeVisible();
+  await expect(button(page, 'Sign out of MyDoge')).toHaveCount(0);
+  await button(page, 'Sign out').click();
+  await expect(button(page, 'Continue with wallet')).toBeVisible();
+  await expect(page.locator('#panel code')).toHaveText(account.address);
+  await page.evaluate(() => { window.failDisconnect = true; });
+  await button(page, 'Sign out of MyDoge').click();
+  await expect(page.getByText(/Could not disconnect/)).toBeVisible();
+  await page.evaluate(() => { window.failDisconnect = false; });
+  await button(page, 'Sign out of MyDoge').click();
+  await expect(page.locator('#panel code')).toHaveCount(0);
+  await page.evaluate(address => {
+    window.testAccount = { ...window.testAccount, address, embedded: false };
+    window.signTestMessage = window.signOther;
+  }, other.address);
+  await button(page, 'Connect wallet').click();
+  await expect(page.locator('#panel code')).toHaveText(other.address);
+  await button(page, 'Sign message').click();
+  await expect(page.getByText('Player verified')).toBeVisible();
+  await button(page, 'Sign out').click();
+  await button(page, 'Disconnect wallet').click();
+  await expect(button(page, 'Connect wallet')).toBeVisible();
+  expect(await canvas.evaluate(node => node === document.querySelector('canvas'))).toBe(true);
 });
 
 test('an unreachable service cannot confirm logout', async ({ page }) => {
