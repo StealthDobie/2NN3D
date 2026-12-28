@@ -28,8 +28,14 @@ async function link(page) {
   await expect(button(page, 'Sign out')).toHaveCount(0);
 }
 
-async function signIn(page) {
+async function signIn(page, { clockOffsetMs } = {}) {
   await open(page);
+  if (clockOffsetMs !== undefined) {
+    // Start the real Wasm host first. Keep Playwright's synthetic animation frames
+    // from driving the software renderer while advancing the wallet timers.
+    await page.evaluate(() => window.Module.pauseMainLoop());
+    await page.clock.install({ time: new Date(Date.now() + clockOffsetMs) });
+  }
   await link(page);
   await button(page, 'Sign message').click();
   await expect(page.getByText('Player verified')).toBeVisible();
@@ -191,8 +197,7 @@ for (const action of ['change network', 'return to game']) {
 
 for (const failure of ['network', 429, 503]) {
   test('a ' + failure + ' failure keeps the session through the next poll', async ({ page }) => {
-    await page.clock.install();
-    await signIn(page);
+    await signIn(page, { clockOffsetMs: 0 });
     let logouts = 0;
     page.on('request', req => { if (req.url().endsWith('/logout')) ++logouts; });
     await page.route('**/auth/session', route => {
@@ -238,8 +243,7 @@ for (const failure of ['401', 'different player']) {
 }
 
 test('a clock three minutes fast still allows sign-in', async ({ page }) => {
-  await page.clock.setFixedTime(new Date(Date.now() + 180_000));
-  await signIn(page);
+  await signIn(page, { clockOffsetMs: 180_000 });
 });
 
 test('a signed-in session expires while the panel is closed', async ({ page }) => {
