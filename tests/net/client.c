@@ -89,6 +89,12 @@ static void test_sparse(void);
 static void test_wrap(void);
 /* A dropped link reports LOST, and a fresh client joins the same server. */
 static void test_reconnect(void);
+/* Capture a real first piece for replay against a different session. */
+static net_event_t rig_piece(size_t index, size_t size);
+/* Only the fresh session can spend the server's receive budget or complete a message. */
+static void test_server_route(void);
+/* Repeats consume the budget and an incomplete transfer still reports a fault. */
+static void test_server_limits(void);
 /* Notices close the server's side. An unopened session closes at once. */
 static void test_disconnect(void);
 /* Stalled and oversized transfers end the session with a recorded fault. */
@@ -126,6 +132,8 @@ int main(void)
     test_stats();
     test_wrap();
     test_reconnect();
+    test_server_route();
+    test_server_limits();
     test_disconnect();
     test_faults();
     test_budget();
@@ -151,7 +159,7 @@ static void rig_event(void *context, const server_event_t *event)
             .storage = r->host_storage, .capacity = sizeof(r->host_storage),
             .transfer_ms = TRANSFER_MS, .retry_ms = RETRY_MS, .route = CLIENT_RELIABLE
         };
-        CHECK(delivery_init(&r->host, cfg) == DELIVERY_OK);
+        CHECK(server_attach_delivery(&r->server, event->client.ref, &r->host, cfg) == SERVER_OK);
         r->joined = event->client;
         r->admitted = true;
         r->joins++;
@@ -229,25 +237,13 @@ static client_status_t rig_step(void)
 static void rig_serve(void)
 {
     net_event_t event = {0};
-    delivery_session_t session = {.now_ms = rig.now_ms};
     while (net_poll(rig.ends[TEST_SERVER], &event) == NET_OK) {
-        session.identity = rig.joined.identity;
-        if (rig.admitted && event.size && event.bytes[0] == CLIENT_RELIABLE) {
-            CHECK(delivery_read(&rig.host, &event, session) == DELIVERY_OK);
-            continue;
-        }
         server_source_t source = {.endpoint = rig.ends[TEST_SERVER]};
         server_status_t status = server_receive(&rig.server, source, &event);
         /* Repeated notices reach a server that has already forgotten the client. */
         CHECK(status == SERVER_OK || status == SERVER_IGNORED ||
               (status == SERVER_ERR_PEER && !rig.admitted && rig.leaves));
     }
-    if (!rig.admitted || rig.joined.source.endpoint != rig.ends[TEST_SERVER])
-        return;
-    delivery_frame_t frame = {0};
-    session.identity = rig.joined.identity;
-    for (size_t i = 0; i < 8 && delivery_write(&rig.host, &frame, session) == DELIVERY_OK; i++)
-        (void)net_send(rig.ends[TEST_SERVER], rig.joined.peer, frame.bytes, frame.size);
 }
 
 static void rig_join(void)
@@ -498,6 +494,75 @@ static void test_reconnect(void)
     CHECK(rig.client_next == MESSAGES && rig.host_next == MESSAGES);
     rig_close();
     puts("PASS a fresh client rejoins and restarts its transfers");
+}
+
+static net_event_t rig_piece(size_t index, size_t size)
+{
+    delivery_payload_t payload = {messages[index], size};
+    CHECK(client_queue(&rig.client, payload) == CLIENT_OK);
+    CHECK(client_advance(&rig.client, rig.now_ms) == CLIENT_OK);
+    net_event_t event = {0};
+    CHECK(net_poll(rig.ends[TEST_SERVER], &event) == NET_OK);
+    CHECK(event.kind == NET_DATAGRAM && event.size && event.bytes[0] == CLIENT_RELIABLE);
+    return event;
+}
+
+static void test_server_route(void)
+{
+    const net_loop_config_t clean = {.seed = 1};
+    rig_open();
+    rig_connect(&clean, 1);
+    rig_join();
+    nn_ref_t old = rig.joined.ref;
+    net_event_t late = rig_piece(0, SMALL);
+    CHECK(net_disconnect(rig.ends[TEST_CLIENT], rig.client.session.peer) == NET_OK);
+    CHECK(rig_step() == CLIENT_OK && rig.leaves == 1);
+    rig_close();
+    rig_connect(&clean, 2);
+    rig_join();
+    server_source_t source = rig.joined.source;
+    CHECK(rig.joined.ref.slot == old.slot && rig.joined.ref.generation != old.generation);
+    CHECK(server_attach_delivery(&rig.server, old, &rig.host, (delivery_cfg_t){0}) ==
+          SERVER_ERR_PEER);
+    late.peer = rig.joined.peer;
+    CHECK(server_receive(&rig.server, source, &late) == SERVER_IGNORED);
+    net_event_t fresh = rig_piece(1, SMALL);
+    net_event_t other = fresh;
+    other.peer.id++;
+    CHECK(server_receive(&rig.server, source, &other) == SERVER_IGNORED);
+    other = fresh;
+    other.size = PACKET_ROUTE_BYTES;
+    CHECK(server_receive(&rig.server, source, &other) == SERVER_IGNORED);
+    CHECK(!rig.host.reply && rig.server.messages == 0);
+    CHECK(server_receive(&rig.server, source, &fresh) == SERVER_OK);
+    CHECK(rig.server.messages == 1 && rig.admitted && rig.joins == 2);
+    delivery_payload_t message = {0};
+    CHECK(delivery_take(&rig.host, &message, rig.now_ms) == DELIVERY_OK);
+    CHECK(message.size == SMALL && !memcmp(message.bytes, messages[1], SMALL));
+    CHECK(delivery_take(&rig.host, &message, rig.now_ms) == DELIVERY_EMPTY);
+    rig_close();
+    puts("PASS reliable server ignores stale, foreign and truncated frames after reconnect");
+}
+
+static void test_server_limits(void)
+{
+    const net_loop_config_t clean = {.seed = 1};
+    rig_open();
+    rig_connect(&clean, 1);
+    rig_join();
+    server_source_t source = rig.joined.source;
+    net_event_t piece = rig_piece(0, LARGE);
+    for (size_t i = 0; i < rig.server.cfg.messages_per_client; i++)
+        CHECK(server_receive(&rig.server, source, &piece) == SERVER_OK);
+    CHECK(server_receive(&rig.server, source, &piece) == SERVER_LIMIT);
+    delivery_payload_t message = {0};
+    CHECK(delivery_take(&rig.host, &message, rig.now_ms) == DELIVERY_EMPTY);
+    server_status_t status = SERVER_OK;
+    for (size_t i = 0; i < LIMIT && status == SERVER_OK; i++)
+        status = server_advance(&rig.server, STEP_S);
+    CHECK(status == SERVER_ERR_DELIVERY && rig.host.fault == DELIVERY_ERR_TIMEOUT);
+    CHECK(server_receive(&rig.server, source, &piece) == SERVER_ERR_DELIVERY);
+    rig_close();
 }
 
 static void test_disconnect(void)
