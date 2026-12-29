@@ -25,9 +25,12 @@ test('camera and truck seek together across rebinding and replay wrap', () => {
     const [truck, terrain] = scene.batches;
     const start = scene.clip.slice();
     truck.data = truck.data.slice();
+    truck.rigid.data = truck.rigid.data.slice();
     terrain.data = null;
     scene.update(639);
     assert.equal(truck.data[2], -639);
+    assert.deepEqual(truck.rigid.data.subarray(0,4), truck.data.subarray(0,4));
+    assert.equal(terrain.rigid.data[2], 0);
     assert.equal(scene.eye[2], -632);
     assert.notDeepEqual(scene.clip, start);
     scene.update(640);
@@ -36,7 +39,27 @@ test('camera and truck seek together across rebinding and replay wrap', () => {
     assert.equal(terrain.data, null);
 });
 
+test('reject packs that the native drive cannot render', () => {
+    const data = route();
+    const u = new Uint32Array(data), f = new Float32Array(data);
+    u[1] = 57;
+    assert.throws(() => driveScene(data, 1, camera), /header/);
+    u[1] = 2;
+    f[10] = NaN; // Native metalness.
+    assert.throws(() => driveScene(data, 1, camera), /geometry/);
+    f[10] = .1;
+    for (const field of [0, 180]) {
+        f[f.length - 1] = field;
+        assert.throws(() => driveScene(data, 1, camera), /field of view/);
+    }
+});
+
 test('bad geometry and truncated or non-finite routes fail before GPU setup', () => {
+    for (const flag of [0, 1]) {
+        const singleKind = route();
+        new Uint32Array(singleKind)[3] = new Uint32Array(singleKind)[32] = flag;
+        assert.throws(() => driveScene(singleKind, 1, camera), /trajectory/);
+    }
     const packet = route();
     assert.throws(() => driveScene(packet.slice(0, -4), 1, camera), /trajectory/);
     new Float32Array(packet)[65] = NaN;

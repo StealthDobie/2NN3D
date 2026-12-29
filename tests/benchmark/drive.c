@@ -1,9 +1,18 @@
-/* Native full-renderer replay. Usage: orbit_drive drive.orb empty-output-directory */
+/* Full-renderer replay. Native usage: orbit_drive drive.orb empty-output-directory */
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "nn3d/color.h"
 #include "nn3d/game.h"
@@ -13,8 +22,10 @@
 #include "nn3d/render.h"
 #include "nn3d/window.h"
 
+#include "grit.h"
+
 enum {
-    WIDTH = 960, HEIGHT = 540, TILE = 512, FACE = 128, FRAMES = 640, WARMUP = 48,
+    WIDTH = 960, HEIGHT = 540, FACE = 128, FRAMES = 640, WARMUP = 48,
     MAX_MESHES = 56, MAX_VERTICES = 1000000, MAX_INDICES = 3000000,
     RGB = 3, RGBA = 4, VERTEX_FLOATS = 6, FRAME_FLOATS = 11
 };
@@ -22,6 +33,14 @@ enum {
 typedef struct {
     uint64_t cpu_ns, elapsed_ns, draws, triangles;
 } timing_t;
+
+typedef struct {
+    fpos_t payload;
+    size_t vertices, indices;
+    bool moving;
+    vec3_t tint;
+    float roughness, metallic;
+} drive_part_t;
 
 struct game {
     window_t *window;
@@ -32,9 +51,13 @@ struct game {
     texture_t white, grit;
     skybox_t probe;
     mesh_t meshes[MAX_MESHES];
+#ifdef NN3D_DRIVE_TINTS
+    render_parts_t assemblies[MAX_MESHES];
+#endif
     float frames[FRAMES][FRAME_FLOATS];
     timing_t times[FRAMES];
     const char *directory;
+    bool stream;
 };
 
 static const window_cfg_t WINDOW = {.title = "Orbit", .width_px = WIDTH, .height_px = HEIGHT};
@@ -66,9 +89,6 @@ static bool drive_face(const char *path, size_t face);
 /* Load the six generated PPM files once outside the timed replay, then remove them. */
 static bool drive_probe(skybox_t *probe, const char *directory);
 
-/* Generate a repeatable sample on one octave of the seamless grit tile. */
-static float drive_grain(unsigned x, unsigned y, unsigned mask);
-
 /* Blend coarse mineral streaks with fine grains in a reusable, mipmapped surface map. */
 static bool drive_grit(texture_t *texture);
 
@@ -78,8 +98,23 @@ static bool drive_numbers(FILE *src, float *out, size_t count);
 /* Decode indexed triangles and check every index before upload. */
 static bool drive_geometry(FILE *src, mesh_cpu_t *cpu);
 
-/* Upload one material group and parent moving parts under the vehicle transform. */
-static bool drive_mesh(game_t *game, FILE *src, size_t slot);
+/* Index one bounded part and advance to the next record without retaining any geometry. */
+static bool drive_part(FILE *src, drive_part_t *part);
+
+/* Borrow an ordinary mesh or a multi-colour assembly under the correct transform. */
+static bool drive_place(game_t *game, mesh_t mesh, const drive_part_t *part);
+
+/* Load one contiguous range, staging at most one mesh at a time. */
+static bool drive_meshes(game_t *game, FILE *src, size_t count);
+
+#ifdef NN3D_DRIVE_TINTS
+/* Count the longest run with the same pose, texture and surface response. */
+static size_t drive_run(const drive_part_t *parts, size_t count);
+
+/* Assemble a run in source order. Leave partial storage owned by the game on error. */
+static bool drive_assemble(render_parts_t *owner, FILE *src, const drive_part_t *parts,
+                           size_t count);
+#endif
 
 /* Accept only the local little-endian ORB1 layout and a complete drive. */
 static bool drive_load(game_t *game, FILE *src);
@@ -89,6 +124,9 @@ static bool drive_render(game_t *game, size_t frame);
 
 /* Rerender one untimed checkpoint, writing upright RGB rows. */
 static bool drive_capture(game_t *game, size_t frame, uint8_t *rgba);
+
+/* Repeat the route outside the timed interval and pipe raw RGBA frames to the verifier. */
+static bool drive_stream(game_t *game, uint8_t *pixels);
 
 /* Write the timings once the entire run and all screenshots have succeeded. */
 static bool drive_report(const game_t *game);
@@ -125,8 +163,8 @@ static bool drive_face(const char *path, size_t face)
         uint8_t row[FACE * RGB];
         for (int x = 0; x < FACE; ++x) {
             /* The texture decoder inverts the file's row order on upload. */
-            float u = (2 * (float)x + 1) / FACE - 1;
-            float v = (2 * (float)y + 1) / FACE - 1;
+            float u = (2 * (float)x + 1) / (float)FACE - 1;
+            float v = (2 * (float)y + 1) / (float)FACE - 1;
             vec3_t rays[] = {
                 {1, v, -u}, {-1, v, u}, {u, 1, -v}, {u, -1, v}, {u, v, 1}, {-u, v, -1}
             };
@@ -164,40 +202,16 @@ static bool drive_probe(skybox_t *probe, const char *directory)
     return ok;
 }
 
-static float drive_grain(unsigned x, unsigned y, unsigned mask)
-{
-    uint32_t n = (x & mask) + TILE * (y & mask);
-    n ^= n >> 13;
-    n *= 0x85ebca6bu;
-    n ^= n >> 16;
-    n *= 0xc2b2ae35u;
-    return (float)(n >> 24) / 255 - 0.5f;
-}
-
 static bool drive_grit(texture_t *texture)
 {
-    uint8_t *pixels = malloc(TILE * TILE * RGBA);
+    uint8_t *pixels = malloc(GRIT_BYTES);
     if (!pixels)
         return false;
-    for (unsigned y = 0; y < TILE; ++y) {
-        for (unsigned x = 0; x < TILE; ++x) {
-            float value = 0;
-            for (unsigned step = 1; step <= 128; step *= 2) {
-                unsigned a = x / step, b = y / step, mask = TILE / step - 1;
-                float u = (float)(x % step) / (float)step;
-                float v = (float)(y % step) / (float)step;
-                float lo = (1 - u) * drive_grain(a, b, mask) + u * drive_grain(a + 1, b, mask);
-                float hi = (1 - u) * drive_grain(a, b + 1, mask);
-                hi += u * drive_grain(a + 1, b + 1, mask);
-                value += (1 - v) * lo + v * hi;
-            }
-            uint8_t *p = pixels + (y * TILE + x) * RGBA;
-            p[0] = p[1] = p[2] = (uint8_t)fminf(255, 184 + 39 * value);
-            p[3] = 255;
-        }
+    texture_rgba8_t image = {pixels, GRIT_BYTES, GRIT_EDGE, GRIT_EDGE};
+    bool ok = grit_pixels(pixels, GRIT_BYTES);
+    if (ok) {
+        ok = texture_upload_rgba(texture, image, TEXTURE_SRGB) == TEXTURE_OK;
     }
-    texture_rgba8_t image = {pixels, TILE * TILE * RGBA, TILE, TILE};
-    bool ok = texture_upload_rgba(texture, image, TEXTURE_SRGB) == TEXTURE_OK;
     free(pixels);
     return ok;
 }
@@ -237,7 +251,7 @@ static bool drive_geometry(FILE *src, mesh_cpu_t *cpu)
     return true;
 }
 
-static bool drive_mesh(game_t *game, FILE *src, size_t slot)
+static bool drive_part(FILE *src, drive_part_t *part)
 {
     uint32_t meta[3];
     float surface[5];
@@ -246,24 +260,99 @@ static bool drive_mesh(game_t *game, FILE *src, size_t slot)
     if (meta[0] > 1 || !meta[1] || meta[1] > MAX_VERTICES ||
         !meta[2] || meta[2] > MAX_INDICES || meta[2] % MESH_TRIANGLE_CORNERS)
         return false;
-    mesh_cpu_t cpu = {.vertex_count = meta[1], .index_count = meta[2]};
-    mesh_t *mesh = &game->meshes[slot];
-    bool ready = drive_geometry(src, &cpu) && mesh_upload(mesh, &cpu) == MESH_OK;
-    mesh_cpu_deinit(&cpu);
-    if (!ready)
-        return false;
+    part->moving = meta[0] != 0;
+    part->vertices = meta[1];
+    part->indices = meta[2];
+    part->tint = color_linear_rgb(vec_make(surface[0], surface[1], surface[2]));
+    part->roughness = surface[3];
+    part->metallic = surface[4];
+    size_t bytes = part->vertices * VERTEX_FLOATS * sizeof(float) +
+                   part->indices * sizeof(uint32_t);
+    return fgetpos(src, &part->payload) == 0 && fseek(src, (long)bytes, SEEK_CUR) == 0;
+}
+
+static bool drive_place(game_t *game, mesh_t mesh, const drive_part_t *part)
+{
     scene_material_t material = scene_material_default();
-    material.tint = color_linear_rgb(vec_make(surface[0], surface[1], surface[2]));
+    material.tint = part->tint;
     material.ggx = true;
-    material.roughness = surface[3];
-    material.metallic = surface[4];
+    material.roughness = part->roughness;
+    material.metallic = part->metallic;
     material.fog_per_m = 0.00084f;
-    size_t node = NN_NONE, parent = meta[0] ? game->truck : NN_NONE;
-    texture_t texture = meta[0] ? game->white : game->grit;
+    size_t node = NN_NONE, parent = part->moving ? game->truck : NN_NONE;
+    texture_t texture = part->moving ? game->white : game->grit;
     return scene_add(&game->scene, &node, parent) == SCENE_OK &&
-           scene_set_drawable(&game->scene, node, *mesh, texture) == SCENE_OK &&
+           scene_set_drawable(&game->scene, node, mesh, texture) == SCENE_OK &&
            scene_set_material(&game->scene, node, material) == SCENE_OK;
 }
+
+static bool drive_meshes(game_t *game, FILE *src, size_t count)
+{
+    drive_part_t parts[MAX_MESHES];
+    for (size_t i = 0; i < count; i++) {
+        if (!drive_part(src, &parts[i]))
+            return false;
+    }
+    for (size_t i = 0; i < count;) {
+        drive_part_t *part = &parts[i];
+#ifdef NN3D_DRIVE_TINTS
+        size_t run = drive_run(part, count - i);
+        if (run > 1) {
+            render_parts_t *owner = &game->assemblies[i];
+            mesh_t mesh = mesh_empty();
+            if (!drive_assemble(owner, src, part, run) ||
+                render_parts_drawable(owner, &mesh) != RENDER_OK)
+                return false;
+            part->tint = vec_make(1, 1, 1);
+            if (!drive_place(game, mesh, part))
+                return false;
+            i += run;
+            continue;
+        }
+#endif
+        mesh_cpu_t cpu = {.vertex_count = part->vertices, .index_count = part->indices};
+        mesh_t *mesh = &game->meshes[i++];
+        bool ok = fsetpos(src, &part->payload) == 0 && drive_geometry(src, &cpu) &&
+                  mesh_upload(mesh, &cpu) == MESH_OK;
+        mesh_cpu_deinit(&cpu);
+        if (!ok || !drive_place(game, *mesh, part))
+            return false;
+    }
+    return true;
+}
+
+#ifdef NN3D_DRIVE_TINTS
+static size_t drive_run(const drive_part_t *parts, size_t count)
+{
+    size_t n = 1;
+    while (n < count && parts[n].moving == parts->moving &&
+           parts[n].roughness == parts->roughness && parts[n].metallic == parts->metallic)
+        n++;
+    return n;
+}
+
+static bool drive_assemble(render_parts_t *owner, FILE *src, const drive_part_t *parts,
+                           size_t count)
+{
+    size_t vertices = 0, indices = 0;
+    for (size_t i = 0; i < count; ++i) {
+        vertices += parts[i].vertices;
+        indices += parts[i].indices;
+    }
+    if (render_parts_init(owner, vertices, indices) != RENDER_OK)
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        const drive_part_t *p = &parts[i];
+        mesh_cpu_t cpu = {.vertex_count = p->vertices, .index_count = p->indices};
+        bool ok = fsetpos(src, &p->payload) == 0 && drive_geometry(src, &cpu) &&
+                  render_parts_append(owner, &cpu, p->tint) == RENDER_OK;
+        mesh_cpu_deinit(&cpu);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+#endif
 
 static bool drive_load(game_t *game, FILE *src)
 {
@@ -275,10 +364,8 @@ static bool drive_load(game_t *game, FILE *src)
         memcmp(version, "ORB1", sizeof(version)) || fread(counts, sizeof(*counts), 2, src) != 2 ||
         !counts[0] || counts[0] > MAX_MESHES || counts[1] != FRAMES)
         return false;
-    for (size_t i = 0; i < counts[0]; ++i) {
-        if (!drive_mesh(game, src, i))
-            return false;
-    }
+    if (!drive_meshes(game, src, counts[0]))
+        return false;
     for (size_t i = 0; i < FRAMES; ++i) {
         float *f = game->frames[i];
         if (!drive_numbers(src, f, FRAME_FLOATS) || f[10] <= 0 || f[10] >= 180)
@@ -329,6 +416,20 @@ static bool drive_capture(game_t *game, size_t frame, uint8_t *rgba)
     return fclose(file) == 0 && ok;
 }
 
+static bool drive_stream(game_t *game, uint8_t *pixels)
+{
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+        return false;
+#endif
+    for (size_t i = 0; i < FRAMES; i++) {
+        if (!drive_render(game, i) || render_read_rgba(pixels, WIDTH, HEIGHT) != RENDER_OK ||
+            !render_device_is_ok() || fwrite(pixels, WIDTH * HEIGHT * RGBA, 1, stdout) != 1)
+            return false;
+    }
+    return fflush(stdout) == 0;
+}
+
 static bool drive_report(const game_t *game)
 {
     char path[PATH_BYTES];
@@ -368,8 +469,9 @@ static bool drive_sample(game_t *game, size_t frame)
 game_status_t game_create(game_t **out, int argc, char **argv)
 {
     *out = NULL;
-    if (argc != 3) {
-        fprintf(stderr, "Usage: orbit_drive FILE OUTDIR\n");
+    bool stream = argc == 4 && strcmp(argv[3], "--stream-rgba") == 0;
+    if (argc != 3 && !stream) {
+        fprintf(stderr, "Usage: orbit_drive FILE OUTDIR [--stream-rgba]\n");
         return GAME_ERR;
     }
     game_t *g = *out = calloc(1, sizeof(*g));
@@ -397,7 +499,9 @@ game_status_t game_create(game_t **out, int argc, char **argv)
         return GAME_ERR;
     }
     g->directory = argv[2];
-    printf("Renderer %s, %d x %d\n", render_device_name(), WIDTH, HEIGHT);
+    g->stream = stream;
+    fprintf(stream ? stderr : stdout, "Renderer %s, %d x %d\n",
+            render_device_name(), WIDTH, HEIGHT);
     return GAME_OK;
 }
 
@@ -421,10 +525,13 @@ game_status_t game_frame(game_t *game)
     bool ok = pixels != NULL;
     for (size_t i = 0; i < sizeof(CAPTURES) / sizeof(*CAPTURES) && ok; ++i)
         ok = drive_capture(game, CAPTURES[i], pixels);
+    if (ok && game->stream)
+        ok = drive_stream(game, pixels);
     free(pixels);
     if (!ok || !drive_report(game))
         return GAME_ERR;
-    printf("Wrote %d frames, %dx scene MSAA\n", FRAMES, game->renderer.scene_samples);
+    fprintf(game->stream ? stderr : stdout, "Wrote %d frames, %dx scene MSAA\n",
+            FRAMES, game->renderer.scene_samples);
     return GAME_DONE;
 }
 
@@ -433,8 +540,12 @@ void game_destroy(game_t *game)
     if (!game)
         return;
     if (game->window) {
-        for (size_t i = 0; i < MAX_MESHES; ++i)
+        for (size_t i = 0; i < MAX_MESHES; ++i) {
+#ifdef NN3D_DRIVE_TINTS
+            render_parts_deinit(&game->assemblies[i]);
+#endif
             mesh_deinit(&game->meshes[i]);
+        }
         texture_deinit(&game->white);
         texture_deinit(&game->grit);
         skybox_deinit(&game->probe);
@@ -443,3 +554,39 @@ void game_destroy(game_t *game)
     }
     free(game);
 }
+
+#ifdef __EMSCRIPTEN__
+/* The browser owns requestAnimationFrame and the timer queries. Use the native fixture
+ * and the same draw function, without a blocking read after each timed submission. */
+EMSCRIPTEN_KEEPALIVE game_t *drive_open(void)
+{
+    char *argv[] = {"orbit_drive", "/orbit.bin", "/tmp", NULL};
+    game_t *game = NULL;
+    if (game_create(&game, 3, argv) == GAME_OK)
+        return game;
+    game_destroy(game);
+    return NULL;
+}
+
+EMSCRIPTEN_KEEPALIVE int32_t drive_frame(game_t *game, size_t frame)
+{
+    if (!game || frame >= FRAMES || !drive_render(game, frame))
+        return 0;
+    return game->renderer.scene_samples;
+}
+
+EMSCRIPTEN_KEEPALIVE bool drive_floating(const game_t *game)
+{
+    return game && game->renderer.scene_target.floating;
+}
+
+EMSCRIPTEN_KEEPALIVE double drive_draws(const game_t *game)
+{
+    return game ? (double)game->renderer.stats.draw_calls : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE double drive_triangles(const game_t *game)
+{
+    return game ? (double)game->renderer.stats.triangles : 0;
+}
+#endif

@@ -80,8 +80,10 @@ def strict_table(summary, cfg, error):
         scene, rival = item["scene"], item["rival"]
         reasons = ", ".join(item["reasons"])
         status = f'<b class="loss">{reasons}</b>' if reasons else '<b class="gain">Pass</b>'
+        gpu = item["gpu_p95_ratio"]
         rows.append([SCENES[scene][0], ENGINES[rival],
                      f'{item["median_ratio"]-1:+.1%}', f'{item["p95_ratio"]-1:+.1%}',
+                     "—" if gpu is None else f"{gpu-1:+.1%}",
                      f'{item["wins"]}/{summary["rounds"]}', status])
     passed = sum(not c["reasons"] for c in checks)
     frames = cfg["groups"] * cfg["batch"] * len(cfg["scenes"])
@@ -96,8 +98,8 @@ def strict_table(summary, cfg, error):
             f'<p>Hitches are callback gaps above {1.5 * summary["interval"]:.2f} ms, '
             '1.5 times the observed median browser interval. Scene details show the longest '
             'streak and per-frame costs. Negative changes mean less time.</p>'
-            '<section>' + table(["Scene", "Rival", "Median", "Batch p95", "Margin wins",
-                                "Missed conditions"], rows) + '</section>')
+            '<section>' + table(["Scene", "Rival", "Median", "Batch p95", "GPU p95",
+                                "Margin wins", "Missed conditions"], rows) + '</section>')
 
 
 def panel(scene, trials, images, summary):
@@ -131,6 +133,8 @@ def panel(scene, trials, images, summary):
 
 
 def paired(data):
+    if data["manifest"].get("shader") == "white-vs-solid":
+        return "<p>Shaders differ. Diagnostic timings only.</p>"
     cfg = data["config"]
     if cfg["repeats"] < 4 or ("orbit" not in cfg["scenes"] and len(cfg["scenes"]) < 5):
         return ""
@@ -163,7 +167,7 @@ def report(folder):
     scenes = cfg["scenes"]
     orbit = "orbit" in scenes
     if orbit:
-        validate(data)
+        validate(data, smoke=True)
     summary, error = None, ""
     try:
         summary = strict.evaluate(folder / "results.json")
@@ -201,7 +205,17 @@ def report(folder):
         "white-vs-solid": "2NN3D detects the 1×1 white texture and skips sampling it. "
                           "Three.js and Babylon.js use the original textured shader.",
         "shared-white": "All three use the same optimized shader with no white texture lookup.",
+        "shared-grit": "All three sample the same 512 × 512 sRGB terrain tile and white truck "
+                       "texture with trilinear filtering. Each adapter passed the texture readback.",
     }[build["shader"]]
+    if orbit and build.get("rigid") == "grouped":
+        shaders += " All three group adjacent truck and terrain parts by pose."
+    elif orbit and build.get("rigid") == "separate":
+        shaders += " All four submit the original parts separately."
+    if not orbit and build.get("faceIndices") == "shared":
+        shaders += " All three share eligible flat-face indices."
+    elif not orbit and build.get("faceIndices") == "renderer":
+        shaders += " Only the C renderer reuses eligible flat-face indices."
     versions = build["versions"]
     buttons = "".join(f'<button data-scene="{s}">{SCENES[s][0]}</button>' for s in scenes)
     sizes = [[label, *(f'{sum(p[k] for p in build["bundles"][e])/1024:.1f}'
@@ -211,9 +225,12 @@ def report(folder):
                  "best rival in each scene. " if len(scenes) > 1 else "")
     scope = (f'The shared Orbit Rush input is excluded from adapter sizes. '
              f'Pack SHA-256 · <code>{build["bundles"]["orbit"][0]["sha256"]}</code>. '
-             "The recorded drive measures rendering with a shared shader. It excludes gameplay "
+             "The recorded drive measures rendering only. It excludes gameplay "
              "simulation, UI and the original game’s complete material pipeline." if orbit else
              "The arena and physics scenes replay motion without live networking or a full physics solver.")
+    if build["shader"] == "shared-grit":
+        title += " · Textured terrain"
+        scope += f' Tile SHA-256 · <code>{build["bundles"]["grit"][0]["sha256"]}</code>.'
     baseline = escape(build.get("baseline") or "same build, streaming path")
     gpu = escape(data["trials"][0]["gpu"])
     return f"""<!doctype html>
