@@ -88,6 +88,7 @@ add_library(nn3d_core STATIC
     src/core/replay_hash.c
     src/core/input.c
     src/core/scene.c
+    src/core/reload.c
     src/core/draw_queue.c
     src/core/scatter.c
     src/core/shadow.c
@@ -259,6 +260,7 @@ add_library(nn3d STATIC
     src/gfx/render_instances.c
     src/gfx/texture.c
     src/gfx/shader.c
+    src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render_metrics.c

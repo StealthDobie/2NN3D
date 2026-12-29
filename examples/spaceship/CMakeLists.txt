@@ -59,10 +59,12 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
         tests/multiplayer.c tests/multiplayer_link.c tests/rewind.c)
     add_test(NAME spaceship_render_test COMMAND spaceship --self-test)
     add_test(NAME spaceship_self_test COMMAND spaceship --flight --self-test)
+    add_test(NAME spaceship_preview_test COMMAND spaceship --preview --self-test)
     add_test(NAME spaceship_grayscale_test COMMAND spaceship --grayscale --self-test)
     add_test(NAME spaceship_multiplayer_test COMMAND spaceship --multiplayer --self-test)
     add_test(NAME spaceship_rewind_test COMMAND spaceship --rewind --self-test)
     set_tests_properties(spaceship_render_test spaceship_self_test spaceship_grayscale_test
+        spaceship_preview_test
         spaceship_multiplayer_test spaceship_rewind_test PROPERTIES LABELS gpu TIMEOUT 30)
 
     add_executable(spaceship_audio_test tests/test_audio.c)

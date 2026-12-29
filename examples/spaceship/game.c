@@ -11,6 +11,7 @@
 #include "nn3d/host.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
+#include "nn3d/reload.h"
 #include "nn3d/window.h"
 
 #include "view.h"
@@ -75,6 +76,11 @@ struct game {
     spaceship_course_t course;
     audio_sound_t *camera_cue;
     render_post_t grayscale;
+#ifndef __EMSCRIPTEN__
+    bool preview;
+    float preview_s;
+    reload_t edits;
+#endif
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -96,6 +102,11 @@ static bool flight_options(game_t *game, int argc, char **argv);
 
 /* Load and compile the optional grayscale effect from the game assets. */
 static bool flight_grayscale(render_post_t *post);
+
+#ifndef __EMSCRIPTEN__
+/* Replace development assets between frames. Failed edits leave the prior set live. */
+static bool flight_reload(game_t *game);
+#endif
 
 /* Set up the scene, the chase eye and the input map. */
 static bool flight_setup(game_t *game);
@@ -140,7 +151,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Run spaceship with optional --grayscale and/or --self-test.\n", stderr);
+        fputs("Run spaceship [--grayscale | --preview (desktop)] [--self-test].\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -209,6 +220,9 @@ void game_destroy(game_t *game)
         return;
     audio_sound_destroy(game->camera_cue);
     if (game->renderer_ready) {
+#ifndef __EMSCRIPTEN__
+        reload_deinit(&game->edits);
+#endif
         render_post_deinit(&game->grayscale);
         spaceship_course_deinit(&game->course);
         render_deinit(&game->renderer);
@@ -234,6 +248,12 @@ static bool flight_options(game_t *game, int argc, char **argv)
         game->monochrome = true;
         return true;
     }
+#ifndef __EMSCRIPTEN__
+    if (strcmp(argv[1], "--preview") == 0) {
+        game->preview = true;
+        return true;
+    }
+#endif
 #ifdef SPACESHIP_TESTS
     if (game->self_test && scenario_select(&game->scenario, argv[1])) {
         game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
@@ -262,9 +282,37 @@ static bool flight_grayscale(render_post_t *post)
     return render_post_init(post, source) == RENDER_OK;
 }
 
+#ifndef __EMSCRIPTEN__
+static bool flight_reload(game_t *game)
+{
+    assert(game && game->preview);
+    char material[PATH_BYTES], obj[PATH_BYTES], fragment[PATH_BYTES];
+    const char *base = host_base_path();
+    if (path_join(material, sizeof(material), base, "assets/hull.material") != PATH_OK ||
+        path_join(obj, sizeof(obj), base, "assets/meshes/hull.obj") != PATH_OK ||
+        path_join(fragment, sizeof(fragment), base, "assets/preview.frag") != PATH_OK)
+        return false;
+    reload_paths_t paths = {.material = material, .obj = obj, .fragment = fragment};
+    reload_status_t status = reload_files(&game->edits, paths);
+    if (status == RELOAD_OK) {
+        puts("Loaded hull, material and post effect.");
+        return true;
+    }
+    fprintf(stderr, "Preview unchanged. Reload status %d. Retry with F5.\n", status);
+    return false;
+}
+#endif
+
 static bool flight_setup(game_t *game)
 {
     assert(game);
+    render_pass_t features = {.env = FLIGHT_LIGHT};
+    if (render_prepare(&game->renderer, &features) != RENDER_OK)
+        return false;
+#ifndef __EMSCRIPTEN__
+    if (game->preview && !flight_reload(game) && game->self_test)
+        return false;
+#endif
     spaceship_pilot_reset(&game->pilot);
     return input_init(&game->input, SHIP_MAP) == INPUT_OK &&
            flight_init(&game->controller, &SHIP_FLIGHT) == FLIGHT_OK &&
@@ -296,6 +344,8 @@ static bool ship_frame(game_t *game, float elapsed)
                    spaceship_view_snap(&game->view, &game->course, &game->pilot);
         }
         scenario_input(game->scenario, game->frames, &scripted);
+        if (game->preview && game->frames == 1)
+            input_feed_key(&scripted, INPUT_KEY_F5, true);
 #endif
         input_feed_key(&scripted, INPUT_KEY_W, true);
         elapsed = 1.0f / (float)FLIGHT_TEST_HZ;
@@ -307,6 +357,13 @@ static bool ship_frame(game_t *game, float elapsed)
 static bool flight_controls(game_t *game, const input_t *input, float elapsed)
 {
     assert(game && input);
+#ifndef __EMSCRIPTEN__
+    if (game->preview) {
+        game->preview_s += elapsed;
+        if (input_is_pressed(input, SHIP_RELOAD) && !flight_reload(game) && game->self_test)
+            return false;
+    }
+#endif
     bool wide = game->pilot.wide;
     if (input_is_pressed(input, SHIP_FILTER))
         game->filtered = !game->filtered;
@@ -366,6 +423,16 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .post = game->monochrome ? &game->grayscale : NULL,
         .width_px = width_px, .height_px = height_px
     };
+#ifndef __EMSCRIPTEN__
+    if (render_post_is_live(&game->edits.post)) {
+        size_t ship = game->course.ship;
+        if (scene_set_drawable(&view->display, ship, game->edits.mesh, game->course.white) !=
+            SCENE_OK || scene_set_material(&view->display, ship, game->edits.material) != SCENE_OK)
+            return false;
+        pass.post = &game->edits.post;
+        pass.time_s = game->preview_s;
+    }
+#endif
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
         return false;
     pass.env.shadow.filtered = game->filtered;

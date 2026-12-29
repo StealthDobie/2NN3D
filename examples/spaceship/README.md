@@ -42,9 +42,22 @@ device is available. Run `spaceship --grayscale` for the monochrome view.
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
+## Preview local edits
+
+Run `./build/examples/spaceship/spaceship --preview` on desktop. While flying, edit the
+copies of `hull.material`, `meshes/hull.obj` or `preview.frag` in
+`build/examples/spaceship/assets/`. For example, replace the material's first row with
+`1 0 0` to tint the hull red. Press F5 to reload all three for the next draw without
+resetting the route or moving the camera. A bad edit keeps the previous set active.
+Check the console, correct the file and press F5 again.
+
+Copy any changes you want to keep back to the [source assets](assets/README.md#desktop-preview)
+before rebuilding. The build refreshes the staged copies. The browser package omits the
+developer material and effect.
+
 ## Test Spaceship
 
-Run all ten application checks from a native build with tests enabled. The five
+Run all eleven application checks from a native build with tests enabled. The six
 windowed checks use the same game entry point as interactive flight.
 
 ```sh
