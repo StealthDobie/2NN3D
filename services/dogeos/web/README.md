@@ -40,7 +40,9 @@ connected. In a browser, choose **Continue with wallet** to use the displayed ac
 or **Disconnect wallet** to pick another one without reloading. For a social wallet
 the latter action is **Sign out of MyDoge** and ends the DogeOS login as well.
 If the wallet disappears but sign-out is unconfirmed, the MyDoge login may still be
-active. Choose **Retry MyDoge sign-out** to finish signing out.
+active. Choose **Retry MyDoge sign-out** to finish signing out, or **Connect wallet**
+and then **Or connect a wallet** to use an external wallet. Using another wallet
+leaves the MyDoge warning in place until sign-out succeeds.
 An existing MyDoge login can reconnect a wallet, but the game still requires a fresh proof.
 
 For desktop approval, open the configured pairing path without a query string. Enter
