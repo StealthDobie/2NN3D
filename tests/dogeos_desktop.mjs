@@ -1,9 +1,10 @@
 // Drive the real C adapter over loopback TLS. No wallet, npm packages or global trust changes.
+import { certificate } from './certificate.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,15 +12,6 @@ import { join } from 'node:path';
 const [, , program, openssl] = process.argv;
 const tmp = await mkdtemp(join(tmpdir(), 'nn3d-https-'));
 const secret = () => randomBytes(32).toString('base64url');
-
-async function certificate(name, san) {
-  const file = join(tmp, name + '.pem');
-  const key = file + '.key';
-  execFileSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', '/CN=localhost', '-addext', 'subjectAltName=' + san,
-    '-keyout', key, '-out', file], { stdio: 'ignore' });
-  return { file, key: await readFile(key), cert: await readFile(file) };
-}
 
 async function run(tls, name, scenario, expected) {
   const device = secret();
@@ -149,8 +141,8 @@ async function run(tls, name, scenario, expected) {
 }
 
 try {
-  const valid = await certificate('site', 'IP:127.0.0.1');
-  const wrongHost = await certificate('other', 'DNS:localhost');
+  const valid = await certificate(tmp, openssl, 'site', 'IP:127.0.0.1');
+  const wrongHost = await certificate(tmp, openssl, 'other', 'DNS:localhost');
   await run(valid, 'untrusted', 'untrusted', '');
   await run(wrongHost, 'hostname', 'failure', '');
   await run(valid, 'redirect', 'failure', 'start');

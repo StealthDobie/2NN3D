@@ -84,8 +84,9 @@ jobs:
       - name: Test optional desktop sign-in over loopback HTTPS
         run: |
           apt-get install -y --no-install-recommends libcurl4-openssl-dev libjson-c-dev openssl
-          cmake -S . -B build -DNN3D_DOGEOS_DESKTOP=ON
-          cmake --build build --parallel --target rover nn3d_dogeos_desktop_test
+          cmake -S . -B build -DNN3D_DOGEOS_DESKTOP=ON -DNN3D_WSS=ON
+          cmake --build build --parallel --target rover nn3d_dogeos_desktop_test nn3d_wss_test nn3d_socket_test
+          ctest --test-dir build -R '^nn3d_wss_test$' --output-on-failure --no-tests=error
           ctest --test-dir build -R '^nn3d_dogeos_desktop_test$' --output-on-failure --no-tests=error
       - name: Fuzz core parsers with Clang
         run: |
