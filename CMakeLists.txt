@@ -17,6 +17,7 @@ endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
+option(NN3D_JOB_THREADS "Allow persistent POSIX workers in the optional job pool" ON)
 option(NN3D_DOGEOS_DESKTOP "Enable the native DogeOS sign-in adapter" OFF)
 option(NN3D_WSS "Enable native TLS WebSocket clients" OFF)
 option(NN3D_DOGEOS_MATCH_SERVER "Build the private DogeOS match server" OFF)
@@ -122,6 +123,20 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m PRIVATE nn3d_cgltf)
+
+# Jobs are optional, including for headless servers. Browser builds need no shared memory.
+add_library(nn3d_jobs STATIC EXCLUDE_FROM_ALL src/platform/jobs.c src/platform/jobs_world.c)
+target_link_libraries(nn3d_jobs PUBLIC nn3d_core)
+target_compile_options(nn3d_jobs PRIVATE ${NN3D_WARNINGS})
+set(nn3d_jobs_native OFF)
+if(NN3D_JOB_THREADS AND UNIX AND NOT EMSCRIPTEN)
+    find_package(Threads QUIET)
+    if(CMAKE_USE_PTHREADS_INIT)
+        set(nn3d_jobs_native ON)
+        target_compile_definitions(nn3d_jobs PRIVATE NN3D_JOB_THREADS _POSIX_C_SOURCE=200809L)
+        target_link_libraries(nn3d_jobs PRIVATE Threads::Threads)
+    endif()
+endif()
 
 # Games opt in by linking this target. No SDK runtime is needed by the C interface.
 add_library(nn3d_dogeos STATIC EXCLUDE_FROM_ALL src/dogeos/dogeos.c)

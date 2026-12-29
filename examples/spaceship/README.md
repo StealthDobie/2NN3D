@@ -42,9 +42,21 @@ device is available. Run `spaceship --grayscale` for the monochrome view.
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
+## Compare launch trajectories
+
+The headless planner uses the same flight controller and route. Each of nine steering
+choices gets up to two seconds at 120 Hz to cross the first gate. The planner compares
+their split times in input order. It requests two [background workers](../../src/platform/README.md#independent-jobs)
+and also runs with serial dispatch. The playable game does not link the planner.
+
+```sh
+cmake --build build --target spaceship_trajectories
+./build/examples/spaceship/spaceship_trajectories examples/spaceship/assets/route.txt
+```
+
 ## Test Spaceship
 
-Run all ten application checks from a native build with tests enabled. The five
+Run the application checks from a native build with tests enabled. The five
 windowed checks use the same game entry point as interactive flight.
 
 ```sh

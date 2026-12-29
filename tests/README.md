@@ -312,6 +312,10 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The pilot, course, windsock and network session checks run headless, including under Node in a WebAssembly
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
+- The launch planner evaluates nine steering choices and checks the fastest first split
+  on the shipped route. The engine's `nn3d_jobs_test` compares independent physics worlds
+  with serial replay hashes and event order on every tick. It also checks rejection
+  of shared scenes, bounded batches, failed callbacks, reentrancy and worker shutdown.
 - The native audio check plays the camera cue through SDL's dummy driver.
 - Five native window checks cover the visible hull and HUD, scripted flight and reset,
   grayscale rendering, two pilots switching seats on a loopback link, and delayed

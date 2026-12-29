@@ -88,6 +88,16 @@ endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
 
+add_executable(nn3d_jobs_test test_jobs.c)
+target_link_libraries(nn3d_jobs_test PRIVATE nn3d_jobs)
+target_compile_options(nn3d_jobs_test PRIVATE ${NN3D_WARNINGS})
+if(nn3d_jobs_native)
+    target_compile_definitions(nn3d_jobs_test PRIVATE NN3D_JOB_THREADS _POSIX_C_SOURCE=200809L)
+    target_link_libraries(nn3d_jobs_test PRIVATE Threads::Threads)
+endif()
+add_test(NAME nn3d_jobs_test COMMAND nn3d_jobs_test)
+set_tests_properties(nn3d_jobs_test PROPERTIES TIMEOUT 30)
+
 add_executable(nn3d_dogeos_test test_dogeos.c)
 target_link_libraries(nn3d_dogeos_test PRIVATE nn3d_dogeos)
 target_compile_options(nn3d_dogeos_test PRIVATE ${NN3D_WARNINGS})
