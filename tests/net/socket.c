@@ -79,6 +79,7 @@ static bool round_trip(net_carrier_t carrier, const char *host)
     bool ok = net_listen(&server, &port, &config) == NET_OK;
     config.port = port;
     ok = ok && net_connect(&client, &config) == NET_OK;
+    ok = ok && !net_is_wss(client) && !net_is_wss(server);
     echo_t echo = {0};
     for (size_t n = 0; n < TEST_POLLS && ok && !echo.client_closed; n++) {
         ok = echo_client(&echo, client) && echo_server(&echo, server);
