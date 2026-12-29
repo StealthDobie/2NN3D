@@ -146,16 +146,52 @@ test('game logout leaves MyDoge connected until the player switches wallets', as
   expect(await canvas.evaluate(node => node === document.querySelector('canvas'))).toBe(true);
 });
 
+test('an external wallet can sign in while MyDoge sign-out is unconfirmed', async ({ page }) => {
+  const other = privateKeyToAccount(generatePrivateKey());
+  await page.exposeFunction('signOther', message => other.signMessage({ message }));
+  await open(page);
+  await expect(button(page, 'Connect wallet')).toBeVisible();
+  await page.evaluate(address => {
+    window.changeAccount({ ...window.testAccount, embedded: true });
+    window.testAccount = { ...window.testAccount, address, embedded: false };
+    window.signTestMessage = window.signOther;
+    window.failLogout = true;
+    window.blocked = true;
+  }, other.address);
+  await button(page, 'Sign out of MyDoge').click();
+  const warning = page.getByText(/MyDoge sign-out was not confirmed/);
+  const retry = button(page, 'Retry MyDoge sign-out');
+  await expect(warning).toBeVisible();
+  await expect(retry).toBeVisible();
+  await button(page, 'Connect wallet').click();
+  await expect(page.getByText(/Allow pop-ups/)).toBeVisible();
+  await expect(warning).toBeVisible();
+  await expect(retry).toBeVisible();
+  await page.evaluate(() => { window.blocked = false; });
+  await button(page, 'Connect wallet').click();
+  await expect(page.locator('#panel code')).toHaveText(other.address);
+  await button(page, 'Sign message').click();
+  await expect(page.getByText('Player verified')).toBeVisible();
+  await button(page, 'Sign out').click();
+  await button(page, 'Disconnect wallet').click();
+  await expect(warning).toBeVisible();
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => window.logoutAttempts)).toBe(1);
+});
+
 test('a slow wallet login leaves the server challenge deadline intact', async ({ page }) => {
   await open(page);
   await page.evaluate(() => { window.Module.pauseMainLoop(); window.delayConnect = true; });
   await page.clock.install();
   await button(page, 'Connect wallet').click();
   await page.waitForFunction(() => !!window.finishConnect);
-  await page.clock.fastForward(180_000);
+  // Expire the two-minute challenge well before the five-minute connect limit.
+  await page.clock.fastForward(60_000);
   await page.evaluate(() => window.finishConnect());
   await expect(button(page, 'Sign message')).toBeVisible();
-  await page.clock.fastForward(121_000);
+  await page.clock.fastForward(90_000);
+  await expect(button(page, 'Sign message')).toBeVisible();
+  await page.clock.fastForward(31_000);
   await expect(page.getByText(/Sign-in expired/)).toBeVisible();
 });
 
