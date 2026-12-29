@@ -134,6 +134,8 @@ static bool tls_configure(CURL *stream, const net_config_t *config)
            curl_easy_setopt(stream, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1)
                == CURLE_OK &&
            curl_easy_setopt(stream, CURLOPT_CONNECT_ONLY, 1L) == CURLE_OK &&
+           curl_easy_setopt(stream, CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2) ==
+               CURLE_OK &&
            curl_easy_setopt(stream, CURLOPT_SSL_VERIFYPEER, 1L) == CURLE_OK &&
            curl_easy_setopt(stream, CURLOPT_SSL_VERIFYHOST, (long)TLS_HOST_CHECK) == CURLE_OK &&
            curl_easy_setopt(stream, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&

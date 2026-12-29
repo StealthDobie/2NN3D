@@ -59,7 +59,7 @@ afterEach(close);
 
 async function post(path, options = {}) {
   const { body = {}, cookie, token, headers, status = 200, raw, method = 'POST' } = options;
-  const native = path.startsWith('/auth/desktop/');
+  const native = path.startsWith('/auth/desktop/') || path === '/auth/match/redeem';
   const req = request({
     hostname: '127.0.0.1', port: server.address().port, servername: site.hostname,
     method, path, ca: tls.cert, agent: false,
@@ -561,4 +561,75 @@ test('browser and desktop credentials stay out of logs, including on error paths
   const session = (await post(redeem, { token })).data;
   await post('/auth/desktop/logout', { token: session.token });
   assert.equal(writes, 0);
+});
+
+const matchKeys = { ridge: 'a'.repeat(43), valley: 'b'.repeat(43) };
+const redemption = '/auth/match/redeem';
+
+test('match configuration rejects short keys, invalid names and shared credentials', () => {
+  for (const keys of [{ ridge: 'short' }, { 'bad/name': matchKeys.ridge },
+                      { ridge: matchKeys.ridge, valley: matchKeys.ridge }]) {
+    assert.throws(() => createService(site, game, Date.now, keys), /match/);
+  }
+});
+
+test('only the selected server can redeem a web pass and concurrent redemption wins once', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId } } = await login();
+  const body = { match: 'ridge', playerId };
+  await post('/auth/pass', { body, status: 401 });
+  await post('/auth/pass', { cookie, body: { ...body, playerId: 'someone' }, status: 401 });
+  await post('/auth/pass', { cookie, body: { ...body, match: 'other' }, status: 404 });
+  const { data } = await post('/auth/pass', { cookie, body });
+  assert.equal(data.expiresInMs, 30_000);
+  assert.match(data.pass, /^[\w-]{43}$/);
+  const join = { token: matchKeys.ridge, body: { match: 'ridge', pass: data.pass } };
+  await post(redemption, { body: join.body, status: 401 });
+  await post(redemption, { ...join, headers: { Origin: site.origin }, status: 403 });
+  await post(redemption, { ...join, cookie, status: 403 });
+  await post(redemption, { ...join, token: matchKeys.valley, status: 401 });
+  await post(redemption, {
+    token: matchKeys.valley, body: { match: 'valley', pass: data.pass }, status: 410,
+  });
+  const results = await Promise.all([1, 2].map(() => post(redemption, { ...join, status: [200, 410] })));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 410]);
+  assert.deepEqual(results.find(r => r.status === 200).data, { playerId });
+  await post(redemption, { ...join, status: 410 });
+});
+
+test('replacement, expiry and logout invalidate outstanding passes', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId } } = await login();
+  const issue = async () => (await post('/auth/pass', { cookie, body: { match: 'ridge', playerId } })).data;
+  const refused = pass => post(redemption, {
+    token: matchKeys.ridge, body: { match: 'ridge', pass }, status: 410,
+  });
+  const first = await issue();
+  const second = await issue();
+  await refused(first.pass);
+  now += second.expiresInMs;
+  await refused(second.pass);
+  const last = await issue();
+  await post('/auth/logout', { cookie });
+  await refused(last.pass);
+});
+
+test('desktop credentials issue a pass only after approval and private redemption', async () => {
+  await listen({ matchKeys });
+  const { data: { deviceCode, code, interval } } = await post(start);
+  const cookie = await review(code);
+  await post('/auth/pass', { cookie, body: { match: 'ridge' }, status: 401 });
+  await post('/auth/desktop/pass', { token: deviceCode, status: 401 });
+  await post('/auth/approve', { cookie, body: { ...account, code } });
+  now += interval * 1000;
+  const { data: { token, playerId } } = await post(redeem, { token: deviceCode });
+  const body = { match: 'ridge', playerId };
+  const { data: { pass } } = await post('/auth/desktop/pass', { token, body });
+  const joined = await post(redemption, { token: matchKeys.ridge, body: { match: 'ridge', pass } });
+  assert.deepEqual(joined.data, { playerId });
+  const fresh = await post('/auth/desktop/pass', { token, body });
+  await post('/auth/desktop/logout', { token });
+  await post(redemption, {
+    token: matchKeys.ridge, body: { match: 'ridge', pass: fresh.data.pass }, status: 410,
+  });
 });

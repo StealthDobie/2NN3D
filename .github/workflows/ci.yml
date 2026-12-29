@@ -81,11 +81,13 @@ jobs:
           name: renderer-difference
           path: build/llvmpipe-diff.ppm
           if-no-files-found: ignore
-      - name: Test optional desktop sign-in over loopback HTTPS
+      - name: Test optional desktop sign-in and match admission over HTTPS and WSS
         run: |
-          apt-get install -y --no-install-recommends libcurl4-openssl-dev libjson-c-dev openssl
-          cmake -S . -B build -DNN3D_DOGEOS_DESKTOP=ON -DNN3D_WSS=ON
-          cmake --build build --parallel --target rover nn3d_dogeos_desktop_test nn3d_wss_test nn3d_socket_test
+          apt-get install -y --no-install-recommends libcurl4-openssl-dev libjson-c-dev libssl-dev openssl
+          cmake -S . -B build -DNN3D_DOGEOS_DESKTOP=ON -DNN3D_WSS=ON -DNN3D_DOGEOS_MATCH_SERVER=ON
+          cmake --build build --parallel --target rover nn3d_dogeos_desktop_test \
+            nn3d_wss_test nn3d_socket_test nn3d_match_test
+          ctest --test-dir build -R '^nn3d_match_test$' --output-on-failure --no-tests=error
           ctest --test-dir build -R '^nn3d_wss_test$' --output-on-failure --no-tests=error
           ctest --test-dir build -R '^nn3d_dogeos_desktop_test$' --output-on-failure --no-tests=error
       - name: Fuzz core parsers with Clang
@@ -159,10 +161,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Test wallet sign-in and desktop approval in Chromium
+      - name: Build the native match server for browser admission
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev libjson-c-dev libssl-dev
+          cmake -S . -B build-match -DNN3D_HEADLESS=ON -DNN3D_DOGEOS_MATCH_SERVER=ON \
+            -DNN3D_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-match --target nn3d_match_server --parallel
+      - name: Test wallet sign-in, desktop approval and match admission in Chromium
         working-directory: services/dogeos/web
         env:
           GAME_SCRIPT: ../../../build-web-full/examples/rover/rover.js
+          MATCH_SERVER: ../../../build-match/nn3d_match_server
         run: |
           npm ci --prefix .. --ignore-scripts --no-audit --no-fund
           npm ci --ignore-scripts --no-audit --no-fund

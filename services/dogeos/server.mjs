@@ -8,7 +8,7 @@ const MAX_BYTES = 4096;
 function credential(req, site, cookieName) {
   const headers = req.headers;
   if (headers.host !== site.host) throw new Failure(403, 'wrong_host');
-  if (req.url.startsWith('/auth/desktop/')) {
+  if (req.url.startsWith('/auth/desktop/') || req.url === '/auth/match/redeem') {
     if (headers.origin !== undefined || headers.cookie !== undefined ||
         headers['sec-fetch-site'] !== undefined) throw new Failure(403, 'native_only');
     if (req.url === '/auth/desktop/start') return null;
@@ -64,12 +64,13 @@ function send(res, cookieName, { status = 200, data, cookie, retryAfter }) {
   res.end(JSON.stringify(data));
 }
 
-export function createAuthServer({ game, origin, key, cert, trustedProxy, clock = Date.now }) {
+export function createAuthServer({ game, origin, key, cert, trustedProxy, clock = Date.now,
+                                   matchKeys }) {
   const site = new URL(origin);
   if (site.protocol !== 'https:' || origin !== site.origin) {
     throw new Error('AUTH_ORIGIN must be a canonical HTTPS origin without a trailing slash');
   }
-  const { dispatch, exemptFromAddressLimit } = createService(site, game, clock);
+  const { dispatch, exemptFromAddressLimit } = createService(site, game, clock, matchKeys);
   const cookieName = '__Host-' + game.id;
   const limit = createLimiter(clock, trustedProxy);
   const tls = { key, cert, minVersion: 'TLSv1.2', requestTimeout: 15_000, headersTimeout: 10_000 };
@@ -113,9 +114,18 @@ if (import.meta.main) {
     origin: required('AUTH_ORIGIN'),
     key: readFileSync(required('AUTH_KEY')),
     cert: readFileSync(required('AUTH_CERT')),
+    matchKeys: process.env.AUTH_MATCH_KEYS ? parseMatchKeys(process.env.AUTH_MATCH_KEYS) : {},
     trustedProxy: AUTH_TRUSTED_PROXY !== undefined || AUTH_CLIENT_IP_HEADER !== undefined
       ? { address: AUTH_TRUSTED_PROXY, header: AUTH_CLIENT_IP_HEADER }
       : undefined,
   });
   server.listen(Number(AUTH_PORT), '127.0.0.1');
+}
+
+function parseMatchKeys(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error('Invalid AUTH_MATCH_KEYS JSON');
+  }
 }

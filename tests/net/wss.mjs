@@ -24,6 +24,13 @@ async function run(port, tls, scenario, ca = tls.file) {
     socket.on('error', () => upstream.destroy());
     upstream.on('error', () => socket.destroy());
     socket.on('close', () => upstream.destroy());
+    if (scenario === 'pressure') {
+      upstream.once('data', () => {
+        socket.pause();
+        setTimeout(() => socket.write(Buffer.from([0x89, 0x00])), 250);
+        setTimeout(() => socket.resume(), 750);
+      });
+    }
     if (scenario === 'drop') {
       // Drop the underlying connection after the HTTP response, without a close frame.
       upstream.once('data', () => socket.once('data', () => {
@@ -49,7 +56,7 @@ async function run(port, tls, scenario, ca = tls.file) {
     assert.equal(code, 0, scenario);
     assert.ok(connected);
     assert.equal(dropped, scenario === 'drop');
-    assert.equal(sentRequest, scenario === 'echo' || scenario === 'drop');
+    assert.equal(sentRequest, ['echo', 'drop', 'pressure'].includes(scenario));
   } finally {
     proxy.close();
   }
@@ -61,9 +68,12 @@ try {
   const wrong = await certificate(tmp, openssl, 'other', 'DNS:localhost');
   await run(port, valid, 'echo');
   await run(port, valid, 'refuse', '');
+  await run(port, { ...valid, minVersion: 'TLSv1', maxVersion: 'TLSv1.1',
+                    ciphers: 'DEFAULT@SECLEVEL=0' }, 'refuse');
   await run(port, wrong, 'refuse');
   await run(port, valid, 'drop');
   await run(port, valid, 'quit');
+  await run(port, valid, 'pressure');
 } finally {
   listener.kill();
   await rm(tmp, { recursive: true, force: true });

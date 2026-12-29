@@ -1,4 +1,4 @@
-/* desktop.c: the worker owns both credentials. Only public events leave this module. */
+/* desktop.c: the worker retains both credentials. Only the WSS client gets a pass. */
 
 #include "desktop_internal.h"
 #include "dogeos_https.h"
@@ -19,6 +19,7 @@ enum {
     CODE_GROUP = 5,
     CODE_LENGTH = CODE_GROUP + 1 + CODE_GROUP,
     KEY_LENGTH = 43,
+    PASS_BODY_BYTES = 160,
     JSON_DEPTH = 4,
     MS_PER_SECOND = 1000,
     PAIR_SECONDS = 300,
@@ -62,6 +63,13 @@ static void erase(void *buffer, size_t size);
 
 /* Make one fixed-route POST. Caller releases the returned JSON with json_object_put. */
 static response_t post(const attempt_t *attempt, const char *route, const char *bearer);
+
+/* Same ownership as post. Body stays on the worker stack through the request. */
+static response_t post_json(const attempt_t *attempt, const char *route, const char *bearer,
+                            const char *body);
+
+/* Issue a pass for the current signed-in identity. Fail closed on an invalid response. */
+static void issue_pass(const attempt_t *attempt, desktop_pass_t *pass);
 
 /* Accept one complete JSON object. Return NULL on malformed or incomplete input. */
 static json_object *parse_body(const https_reply_t *reply);
@@ -181,11 +189,17 @@ static void erase(void *buffer, size_t size)
 
 static response_t post(const attempt_t *attempt, const char *route, const char *bearer)
 {
+    return post_json(attempt, route, bearer, NULL);
+}
+
+static response_t post_json(const attempt_t *attempt, const char *route, const char *bearer,
+                            const char *body)
+{
     assert(attempt && route);
     const desktop_site_t *site = attempt->job->site;
     https_request_t request = {
         .origin = site->origin, .ca_file = site->ca_file, .route = route, .bearer = bearer,
-        .should_abort = desktop_should_abort, .context = attempt->job->client
+        .should_abort = desktop_should_abort, .context = attempt->job->client, .body = body
     };
     https_reply_t reply;
     response_t response = {.sent = desktop_now()};
@@ -360,15 +374,37 @@ static dogeos_kind_t pair(attempt_t *attempt)
     }
 }
 
+static void issue_pass(const attempt_t *attempt, desktop_pass_t *pass)
+{
+    assert(attempt && pass && pass->match[0]);
+    char body[PASS_BODY_BYTES];
+    int n = snprintf(body, sizeof(body), "{\"match\":\"%s\",\"playerId\":\"%s\"}",
+                     pass->match, attempt->event.text);
+    if (n > 0 && (size_t)n < sizeof(body)) {
+        response_t response = post_json(attempt, "pass", attempt->token, body);
+        const char *value = field(response.data, "pass");
+        if (response.status == HTTP_OK && valid_key(value) && strcmp(value, attempt->token) &&
+            strcmp(value, attempt->event.text) && desktop_now() < attempt->deadline)
+            memcpy(pass->value, value, sizeof(pass->value));
+        json_object_put(response.data);
+    }
+    desktop_complete(attempt->job, pass);
+    erase(pass, sizeof(*pass));
+}
+
 static void monitor(attempt_t *attempt)
 {
     assert(attempt && attempt->token[0]);
-    uint64_t wait = CHECK_MS;
+    uint64_t next = desktop_now() + CHECK_MS;
     for (;;) {
-        uint64_t next = desktop_now() + wait;
         if (!desktop_wait(attempt->job, next < attempt->deadline ? next : attempt->deadline) ||
             desktop_now() >= attempt->deadline)
             return;
+        desktop_pass_t pass = {0};
+        if (desktop_now() < next && desktop_pending(attempt->job, &pass)) {
+            issue_pass(attempt, &pass);
+            continue;
+        }
         response_t response = post(attempt, "session", attempt->token);
         bool valid = response.status == HTTP_OK && accept_player(attempt, response.data);
         if (valid) {
@@ -379,6 +415,6 @@ static void monitor(attempt_t *attempt)
         json_object_put(response.data);
         if (!valid && !transient(response.status))
             return;
-        wait = response.retry > CHECK_MS ? response.retry : CHECK_MS;
+        next = desktop_now() + (response.retry > CHECK_MS ? response.retry : CHECK_MS);
     }
 }

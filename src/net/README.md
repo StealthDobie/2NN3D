@@ -23,7 +23,7 @@ client supplies its Origin explicitly. Chrome and other browsers supply their pa
 
 For `wss`, set `secure = true` on a WebSocket client. Browsers provide TLS directly. For a
 native client configure CMake with `-DNN3D_WSS=ON` and libcurl 7.87+ with HTTPS and asynchronous
-DNS. This uses a verified HTTP/1.1 TLS stream and the engine's own WebSocket upgrade. The
+DNS. This uses HTTP/1.1 over TLS 1.2 or later and the engine's own WebSocket upgrade. The
 client checks the hostname and certificate against system trust or a configured `ca_file`.
 Poll until `NET_CONNECTED` before sending. Failure reports `NET_DISCONNECTED` without a
 plaintext retry. The default native build rejects secure connections.

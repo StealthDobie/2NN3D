@@ -2,6 +2,7 @@
 
 #include "desktop_internal.h"
 #include "dogeos_https.h"
+#include "match_internal.h"
 
 #include <SDL3/SDL.h>
 #include <assert.h>
@@ -14,12 +15,13 @@ struct dogeos_desktop {
     desktop_site_t site;
     dogeos_t *session;
     SDL_Thread *worker;
-    /* The mutex guards only the request ID, shutdown deadline and latest public event. */
+    /* Never hold the mutex during HTTPS. Pass data stays out of public events. */
     SDL_Mutex *mutex;
     SDL_Condition *changed;
     uint64_t requested;
     uint64_t stop_ms; /* Zero until shutdown. Shared by the current POST and revocation. */
     dogeos_event_t event;
+    desktop_pass_t pass;
 };
 
 /* Sleep between attempts, skipping any request replaced while the worker was busy. */
@@ -69,6 +71,7 @@ dogeos_status_t dogeos_desktop_update(dogeos_desktop_t *client)
     dogeos_current(client->session, &state);
     SDL_LockMutex(client->mutex);
     if (state.request != client->requested) {
+        match_clear(&client->pass, sizeof(client->pass));
         client->requested = state.request;
         SDL_SignalCondition(client->changed);
     }
@@ -112,7 +115,7 @@ bool desktop_wait(const desktop_job_t *job, uint64_t deadline)
     assert(job && job->client);
     dogeos_desktop_t *client = job->client;
     SDL_LockMutex(client->mutex);
-    while (desktop_active(job)) {
+    while (desktop_active(job) && (!client->pass.match[0] || client->pass.ready)) {
         uint64_t now = desktop_now();
         if (now >= deadline)
             break;
@@ -123,6 +126,57 @@ bool desktop_wait(const desktop_job_t *job, uint64_t deadline)
     bool active = desktop_active(job);
     SDL_UnlockMutex(client->mutex);
     return active;
+}
+
+dogeos_status_t desktop_pass(dogeos_desktop_t *client, uint64_t request,
+                             const char *match, char *out)
+{
+    assert(client && request && (!match || (match_name(match) && out)));
+    SDL_LockMutex(client->mutex);
+    desktop_pass_t *pass = &client->pass;
+    dogeos_status_t status = DOGEOS_BUSY;
+    if (client->requested != request) {
+        status = DOGEOS_STALE;
+    } else if (!match || pass->ready) {
+        if (match && !strcmp(match, pass->match) && pass->value[0]) {
+            memcpy(out, pass->value, sizeof(pass->value));
+            status = DOGEOS_OK;
+        } else {
+            status = DOGEOS_UNAVAILABLE;
+        }
+        uint64_t serial = pass->serial + 1;
+        match_clear(pass, sizeof(*pass));
+        pass->serial = serial;
+    } else if (!pass->match[0]) {
+        memcpy(pass->match, match, strlen(match) + 1);
+        SDL_SignalCondition(client->changed);
+    }
+    SDL_UnlockMutex(client->mutex);
+    return status;
+}
+
+bool desktop_pending(const desktop_job_t *job, desktop_pass_t *pass)
+{
+    assert(job && job->client && pass);
+    dogeos_desktop_t *client = job->client;
+    SDL_LockMutex(client->mutex);
+    bool pending = desktop_active(job) && client->pass.match[0] && !client->pass.ready;
+    if (pending)
+        *pass = client->pass;
+    SDL_UnlockMutex(client->mutex);
+    return pending;
+}
+
+void desktop_complete(const desktop_job_t *job, const desktop_pass_t *pass)
+{
+    assert(job && job->client && pass);
+    dogeos_desktop_t *client = job->client;
+    SDL_LockMutex(client->mutex);
+    if (desktop_active(job) && client->pass.serial == pass->serial) {
+        memcpy(client->pass.value, pass->value, sizeof(pass->value));
+        client->pass.ready = true;
+    }
+    SDL_UnlockMutex(client->mutex);
 }
 
 bool desktop_should_abort(void *context)
@@ -176,6 +230,7 @@ static void desktop_free(dogeos_desktop_t *client)
     assert(client != NULL);
     SDL_DestroyCondition(client->changed);
     SDL_DestroyMutex(client->mutex);
+    match_clear(&client->pass, sizeof(client->pass));
     free(client);
     https_deinit();
 }

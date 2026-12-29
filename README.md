@@ -98,6 +98,8 @@ Choose the CMake targets your game needs.
   [wallet panel and desktop approval page](services/dogeos/web/README.md).
 - `nn3d_dogeos_desktop` handles [native sign-in](src/dogeos/README.md#desktop-host)
   through that approval page. Enable it with `NN3D_DOGEOS_DESKTOP`.
+- `nn3d_dogeos_match` and `nn3d_dogeos_gate` handle [verified match admission](src/dogeos/README.md#match-admission).
+  Try [joining a match](examples/rover/README.md#join-a-match) on desktop or web.
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
 - `nn3d_main` provides the client entry point and calls the game's four callbacks.

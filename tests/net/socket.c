@@ -214,7 +214,8 @@ static int serve(const char *origin, size_t max_peers_per_address)
                 ok = net_send(server, event.peer, event.bytes, event.size) == NET_OK;
         } else if (status != NET_OK && status != NET_EMPTY)
             ok = false;
-        pause_poll();
+        if (status == NET_EMPTY)
+            pause_poll();
     }
     net_destroy(server);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

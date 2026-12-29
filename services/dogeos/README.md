@@ -184,6 +184,52 @@ deadline for redemption. Refusal, invalid proof, browser logout, an account mism
 approval or a replacement challenge in the claiming browser all yield 403 `denied` on
 the next eligible poll before expiry. That poll consumes the denial.
 
+### Match passes
+
+Set `AUTH_MATCH_KEYS` on the auth service to a JSON object mapping each match name
+to a different secret. The factory accepts the same object as `matchKeys`. Omitting
+it disables issuance. Use 1–48 ASCII letters, digits, underscores or hyphens for
+names. Generate each secret from 32 random bytes encoded as unpadded base64url
+(43 characters). Provide secrets through the server's private environment. Keep
+them out of client settings, command arguments, version control and logs.
+
+Build the optional POSIX match server from the repository root. It uses libcurl
+7.87+ with HTTPS and asynchronous DNS, json-c 0.15+ and OpenSSL libcrypto.
+On Ubuntu install `libcurl4-openssl-dev libjson-c-dev libssl-dev`. On macOS
+use system libcurl and `brew install json-c openssl@3`.
+
+```sh
+cmake -S . -B build/match -DNN3D_HEADLESS=ON -DNN3D_DOGEOS_MATCH_SERVER=ON
+cmake --build build/match --target nn3d_match_server
+./build/match/nn3d_match_server
+```
+
+Give this process the same `AUTH_ORIGIN`, one `MATCH_ID` and only its corresponding
+`MATCH_KEY`. Set `MATCH_PORT` to a private listener port or omit it for an ephemeral
+port. The server prints the bound port at startup. It connects to the HTTPS service
+using system trust or a PEM bundle specified by `MATCH_CA_FILE`.
+
+Terminate WSS on the sign-in site's TLS proxy. Forward WebSocket upgrades at `/`
+to that port on `127.0.0.1`, preserving Origin and the required WebSocket headers.
+Strip cookies and Authorization on this hop. Keep the listener private on the same
+trusted host because the pass crosses this hop in plaintext. Limit connections at
+the proxy and disable frame and body logging. Keep normal HTTPS requests for
+`/auth/` on the auth service. The [test proxy](../../tests/net/match-server.mjs)
+shows the split.
+
+| POST route | Credential | JSON body | Success |
+| --- | --- | --- | --- |
+| `/auth/pass` | Browser cookie and same Origin | `match`, `playerId` | `pass`, `expiresAt`, `expiresInMs` |
+| `/auth/desktop/pass` | Desktop session bearer | `match`, `playerId` | Same as browser |
+| `/auth/match/redeem` | Match server bearer | `match`, `pass` | `playerId` |
+
+The service derives identity from the verified session. A different expected
+`playerId` fails with `401 account_changed`. Each session can have one outstanding
+pass. A new one replaces it. It expires after 30 seconds or at session expiry,
+whichever comes first. Logout revokes unused passes. The server redeems once,
+without browser headers, and binds the result to the admitting connection. A
+disconnect requires fresh admission. Redeemed passes grant no session access.
+
 ## Errors
 
 Read both HTTP status and the exact `error` string, for example `{"error":"denied"}`.
@@ -199,11 +245,13 @@ Route names below omit the `/auth/` prefix. Browser and desktop session routes a
 | 401 | `invalid_proof` | `verify` | Account, message or signature check failed. The challenge is consumed. |
 | 401 | `account_changed` | `session`, `approve` | Invalid or changed Account. The session or approval is revoked. |
 | 403 | `denied` | `desktop/redeem` | Pairing refused or ended by the browser |
-| 403 | `native_only` | Desktop | Origin, Cookie or Sec-Fetch-Site present |
+| 403 | `native_only` | Desktop and match redemption | Origin, Cookie or Sec-Fetch-Site present |
 | 403 | `wrong_host` | All | Host differs from the configured authority |
 | 403 | `wrong_origin` | Browser | Missing or wrong Origin, or Authorization present |
 | 404 | `not_found` | All | Unknown path or query string |
+| 404 | `unknown_match` | Pass issuance | Match is unconfigured |
 | 405 | `post_required` | All | Method other than POST |
+| 410 | `invalid_pass` | Match redemption | Unknown, mismatched, expired, revoked or consumed pass |
 | 410 | `invalid_pair` | `challenge`, `approve`, `deny`, `desktop/redeem`, `desktop/cancel` | Unknown, mismatched, unavailable, cancelled, expired or consumed code |
 | 413 | `too_large` | All | Body exceeds 4096 bytes |
 | 415 | `json_required` | All | Wrong content type, charset or content encoding |
