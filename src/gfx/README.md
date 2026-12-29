@@ -185,3 +185,25 @@ Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128
 For emission, set a linear `emissive` colour and a positive `emissive_strength`. An
 optional `TEXTURE_SRGB` emissive map multiplies the result, including in shadow.
 The scene borrows all texture handles. Keep them live until the material is removed.
+
+## Rigid parts with different colours
+
+When adjacent opaque parts differ only in their linear tint, use the multipart
+uploader to draw them as one scene node. This also combines their shadow casters.
+All positions must already be in the same local space. Each group shares one pose,
+material, texture, visibility bound, detail selection and set of local lights. Keep
+moving parts, independently hidden objects and differing finishes separate.
+
+Reserve the exact vertex and index totals with
+`render_parts_init`. Append each source mesh in triangle order with
+`render_parts_append`, releasing its CPU storage after the call. Pass a zeroed
+`mesh_t` to `render_parts_drawable` and use the borrowed mesh in
+`scene_set_drawable`. Set the shared material tint to white to preserve the
+original colours. Other tints multiply the per-part colours. The GPU retains an
+extra four floats per vertex. Texture coordinates, tangents and normals are unchanged.
+
+Keep the `render_parts_t` owner alive through the last draw and release it with
+`render_parts_deinit`, including on error. Never release the borrowed mesh
+separately. For a resident instance batch use `render_parts_finish` instead.
+The [Copper Wash drive](../../tests/benchmark/ORBIT.md#compare-material-batching)
+shows how to stage a single source part at a time.

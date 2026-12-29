@@ -257,6 +257,8 @@ add_library(nn3d STATIC
     src/gfx/grass.c
     src/gfx/glsl_instances.c
     src/gfx/render_instances.c
+    src/gfx/render_parts.c
+    src/gfx/render_faces.c
     src/gfx/texture.c
     src/gfx/shader.c
     src/gfx/glsl.c

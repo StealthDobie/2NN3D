@@ -9,10 +9,14 @@ The renderer and the pilot read the same route.
 
 ## Meshes
 
-[hull.obj](meshes/hull.obj) contains the arrowhead hull with two-sided winglets.
+[hull.obj](meshes/hull.obj) and [wings.obj](meshes/wings.obj) share the same local space.
+The multipart uploader appends the arrowhead body first and the two-sided winglets second.
+Neutral part tints let the local and remote pilots share the same geometry with their
+own blue and magenta finishes. To colour just the winglets, supply a different tint
+on their `render_parts_append` call. Both use a single drawable per pilot.
 [rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and hull band.
 
-The six gate positions and both meshes
+The six gate positions and the meshes
 come from [splitdaai's original Spaceship example](https://github.com/splitdaai/2NN3D/blob/46819b86c1324f5e4cf8b1601e62fb745bc74967/examples/spaceship/course.c#L8-L24).
 They use the [project MIT licence](../../../LICENSE).
 
