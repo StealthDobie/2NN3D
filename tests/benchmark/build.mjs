@@ -46,7 +46,7 @@ function compile(source, stream) {
 }
 
 // An optional local Git revision supplies the unmodified engine for the streaming control.
-const ref = args.find(arg => arg !== '--shared-white');
+const ref = args.find(arg => !['--shared-white','--orbit'].includes(arg));
 let baseline = null;
 if (ref) {
     baseline = run('git', ['rev-parse','--verify','--end-of-options', ref+'^{commit}']).toString().trim();
@@ -78,6 +78,12 @@ for (const name of ['nn3d','stream','three','babylon','runner']) {
         const bytes = readFileSync(file);
         return {file, sha256:createHash('sha256').update(bytes).digest('hex'), raw:bytes.length, gzip:gzipSync(bytes, {level:9}).length};
     });
+}
+if (args.includes('--orbit')) {
+    const file = 'build/orbit.bin';
+    const bytes = readFileSync(file);
+    manifest.bundles.orbit = [{file, sha256:createHash('sha256').update(bytes).digest('hex'),
+                               raw:bytes.length, gzip:gzipSync(bytes).length}];
 }
 writeFileSync('build/manifest.json', JSON.stringify(manifest, null, 2));
 console.log(manifest);

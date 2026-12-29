@@ -1,4 +1,12 @@
-import { createScene } from './scenes.mjs';
+import { camera, createScene } from './scenes.mjs';
+import { driveScene } from './drive.mjs';
+
+export async function workload(name, aspect) {
+    if (name !== 'orbit') return createScene(name, aspect);
+    const response = await fetch('./orbit.bin');
+    if (!response.ok) throw Error('Generate the drive with node orbit.mjs before running');
+    return driveScene(await response.arrayBuffer(), aspect, camera);
+}
 
 const canvas = document.querySelector('canvas');
 const options = {alpha:false, antialias:false, depth:true, stencil:false, preserveDrawingBuffer:false};
@@ -11,7 +19,7 @@ export async function start({name, engine, width, height}) {
     const gl = canvas.getContext('webgl2', options);
     if (!gl) throw Error('WebGL 2 required');
     const {setup} = await import(new URL(engine + '.js', import.meta.url).href);
-    const w = createScene(name, width/height);
+    const w = await workload(name, width/height);
     const expected = w.batches.reduce((n,b) => n+b.indices.length*b.data.length/24,0);
     const draw = await setup(canvas, gl, w, engine === 'stream');
     const pixel = new Uint8Array(4);
@@ -75,17 +83,53 @@ export async function start({name, engine, width, height}) {
         check();
         return {submit, update, wall, gpuMs};
     };
+    // One update and draw per animation callback. Never drain or read query results in
+    // the timed loop. The callback gap includes browser scheduling, not just GPU work.
     window.pacing = async count => {
-        const intervals = [];
-        let prev = await nextFrame();
-        for (let i=0; i<count; ++i) {
-            render(i);
-            const time = await nextFrame();
-            intervals.push(time-prev);
-            prev = time;
+        const raf = [], frameCpu = [], frameGaps = [], frameGpu = [];
+        const queries = timed ? Array.from({length:count}, () => gl.createQuery()) : [];
+        let hidden = document.hidden;
+        const interrupted = () => { hidden = true; };
+        document.addEventListener('visibilitychange', interrupted);
+        try {
+            if (timed) gl.getParameter(timer.GPU_DISJOINT_EXT);
+            let stamp = await nextFrame();
+            let began = performance.now();
+            for (let i=0; i<count; ++i) {
+                const q = queries[i];
+                if (q) gl.beginQuery(timer.TIME_ELAPSED_EXT, q);
+                const start = performance.now();
+                render(i);
+                frameCpu.push(performance.now() - start);
+                if (q) gl.endQuery(timer.TIME_ELAPSED_EXT);
+                const next = await nextFrame();
+                const now = performance.now();
+                raf.push(next - stamp);
+                frameGaps.push(now - began);
+                stamp = next;
+                began = now;
+            }
+            drain();
+            check();
+            if (hidden) throw Error('Hidden tab during frame pacing');
+            if (timed) {
+                const deadline = performance.now()+3000;
+                while (!gl.getQueryParameter(queries.at(-1), gl.QUERY_RESULT_AVAILABLE)
+                       && performance.now()<deadline && !gl.isContextLost())
+                    await new Promise(r => setTimeout(r, 1));
+                const disjoint = gl.getParameter(timer.GPU_DISJOINT_EXT);
+                for (const q of queries) {
+                    const valid = !disjoint && gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
+                    const ns = valid ? gl.getQueryParameter(q, gl.QUERY_RESULT) : 0;
+                    frameGpu.push(ns > 0 ? ns / 1e6 : null);
+                }
+            }
+            check();
+            return {raf, frameGaps, frameCpu, frameGpu};
+        } finally {
+            document.removeEventListener('visibilitychange', interrupted);
+            for (const q of queries) gl.deleteQuery(q);
         }
-        drain();
-        return intervals;
     };
     let inputFrame = 0;
     window.latency = [];
@@ -101,6 +145,7 @@ export async function start({name, engine, width, height}) {
     window.audit = frame => {
         let triangles = 0, uploads = 0, draws = 0;
         const hooks = {
+            drawArrays: (mode,first,n) => { draws++; triangles += n/3; },
             drawArraysInstanced: (mode,first,n,count) => { draws++; triangles += n*count/3; },
             drawElementsInstanced: (mode,n,type,off,count) => { draws++; triangles += n*count/3; },
             drawElements: (mode,n) => { draws++; triangles += n/3; },

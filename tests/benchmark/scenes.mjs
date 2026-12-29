@@ -49,8 +49,8 @@ function ground(s, width, depth, color) {
 }
 
 // Projection times right-handed look-at, column major, near 0.1 and far 800.
-function camera(s, x, y, z, tx, ty, tz) {
-    const p = s.clip, f = 1.85, w = f / s.aspect;
+export function camera(s, x, y, z, tx, ty, tz, f = 1.85) {
+    const p = s.clip, w = f / s.aspect;
     const len = Math.hypot(x-tx, y-ty, z-tz);
     const a = (x-tx)/len, b = (y-ty)/len, c = (z-tz)/len;
     const h = Math.hypot(a, c), r = c/h, t = -a/h;

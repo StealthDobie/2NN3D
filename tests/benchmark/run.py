@@ -13,11 +13,12 @@ from threading import Thread
 from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
+from consistency import ALL_SCENES, SCENES, audit_frames, check_orbit, ORBIT_LENGTH
+from protocol import order
+
 HERE = Path(__file__).resolve().parent
 BUILD = HERE / "build"
 ENGINES = ("stream", "nn3d", "three", "babylon")
-SCENES = ("forest", "city", "physics", "flight", "arena")
-FRAMES = (0, 1, 61, 137, 240)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -58,7 +59,7 @@ def trial(browser, url, args, name, engine, repeat):
                 raise RuntimeError("Missing high resolution clock isolation")
             times = page.evaluate("a => measure(...a)", [args.groups, args.batch, args.warmup])
             if args.pacing:
-                times["raf"] = page.evaluate("n => pacing(n)", args.pacing)
+                times.update(page.evaluate("n => pacing(n)", args.pacing))
                 for i in range(args.inputs):
                     page.keyboard.press("ArrowRight")
                     page.wait_for_function("n => latency.length >= n", arg=i+1)
@@ -67,7 +68,7 @@ def trial(browser, url, args, name, engine, repeat):
             session.send("HeapProfiler.collectGarbage")
             heap = session.send("Runtime.getHeapUsage")
             audit = []
-            for frame in FRAMES:
+            for frame in audit_frames(name):
                 sample = page.evaluate("f => audit(f)", frame)
                 png = base64.b64decode(sample.pop("png").split(",")[1])
                 path = args.out / f"{name}-{engine}-{frame}.png"
@@ -89,7 +90,7 @@ def trial(browser, url, args, name, engine, repeat):
 
 def compare(out, name):
     checks = []
-    for frame in FRAMES:
+    for frame in audit_frames(name):
         with Image.open(out / f"{name}-stream-{frame}.png") as src:
             ref = src.convert("RGB")
         if all(lo == hi for lo, hi in ref.getextrema()):
@@ -107,20 +108,28 @@ def compare(out, name):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, default=HERE / "results")
-    p.add_argument("--scenes", type=str, nargs="+", choices=SCENES, default=SCENES)
+    p.add_argument("--scenes", type=str, nargs="+", choices=tuple(ALL_SCENES), default=tuple(SCENES))
     p.add_argument("--channel", default="chromium")
     p.add_argument("--angle", default=None)
-    for key, default in dict(width=1280, height=720, repeats=4, groups=32, batch=8,
+    for key, default in dict(width=1280, height=720, repeats=4, groups=None, batch=8,
                              warmup=48, pacing=30, inputs=5).items():
         p.add_argument("--"+key, type=int, default=default)
     args = p.parse_args()
-    args.out.mkdir(exist_ok=True, parents=True)
+    if (args.out / "results.json").exists():
+        p.error("Choose a fresh output directory to preserve previous measurements")
+    if args.groups is None:
+        args.groups = ORBIT_LENGTH // args.batch if "orbit" in args.scenes and args.batch > 0 else 32
     if min(args.width, args.height, args.groups, args.repeats, args.batch) < 1:
         p.error("dimensions and sample counts must be positive")
     if min(args.warmup, args.inputs, args.pacing) < 0:
         p.error("warmup, input and pacing counts must be nonnegative")
     result = dict(config={k:v for k,v in vars(args).items() if k != "out"}, manifest=json.loads((BUILD/"manifest.json").read_text()),
                   trials=[], parity=[])
+    try:
+        check_orbit(result["config"], result["manifest"])
+    except ValueError as error:
+        p.error(str(error))
+    args.out.mkdir(exist_ok=True, parents=True)
     for parts in result["manifest"]["bundles"].values():
         for part in parts:
             if sha256((HERE / part["file"]).read_bytes()).hexdigest() != part["sha256"]:
@@ -133,8 +142,7 @@ def main():
             result["browser"] = browser.version
             for repeat in range(args.repeats):
                 for idx, name in enumerate(args.scenes):
-                    shift = (repeat+idx) % len(ENGINES)
-                    for engine in ENGINES[shift:]+ENGINES[:shift]:
+                    for engine in order(ENGINES, repeat, idx):
                         row = trial(browser, url, args, name, engine, repeat)
                         if result["trials"] and result["trials"][0]["gpu"] != row["gpu"]:
                             raise RuntimeError("GPU changed between trials")

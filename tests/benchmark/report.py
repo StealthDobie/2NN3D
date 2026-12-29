@@ -8,7 +8,8 @@ from math import ceil, isfinite
 from pathlib import Path
 from statistics import geometric_mean, median
 
-from consistency import ENGINES, RIVALS, SCENES, comparisons, validate
+import strict
+from consistency import ALL_SCENES as SCENES, ENGINES, RIVALS, comparisons, validate
 
 
 def table(headers, rows):
@@ -46,14 +47,60 @@ def comparison(scenes, metric, scores, valid):
         reference.append(values[rival])
         rows.append([SCENES[name][0], *(f"{values[e]:.4f}" for e in ENGINES),
                      ENGINES[rival], delta(values["nn3d"], values[rival], valid)])
-    means = {e: geometric_mean(scores[s][metric][e] for s in scenes) for e in ENGINES}
-    target = geometric_mean(reference)
-    rows.append(["Geometric mean", *(f"{means[e]:.4f}" for e in ENGINES),
-                 f"{target:.4f}", delta(means["nn3d"], target, valid)])
+    if len(scenes) > 1:
+        means = {e: geometric_mean(scores[s][metric][e] for s in scenes) for e in ENGINES}
+        target = geometric_mean(reference)
+        rows.append(["Geometric mean", *(f"{means[e]:.4f}" for e in ENGINES),
+                     f"{target:.4f}", delta(means["nn3d"], target, valid)])
     return table(["Scene", *ENGINES.values(), "Best rival", "2NN3D vs rival"], rows)
 
 
-def panel(scene, trials, images):
+def paced_table(summary, scene):
+    if not summary:
+        return ""
+    rows = []
+    for engine, label in ENGINES.items():
+        f = summary["frames"][scene][engine]
+        gpu = "—" if f["gpu95"] is None else f'{f["gpu95"]:.3f}'
+        rows.append([label, f'{f["cpu95"]:.3f} / {f["cpu99"]:.3f}', gpu,
+                     f'{f["gpu_samples"]}/{f["frames"]}',
+                     f'{f["gap95"]:.2f} / {f["gap99"]:.2f}', f'{f["worst"]:.2f}',
+                     f'{f["hitches"]}/{f["frames"]}', f["longest"]])
+    return ("<h4>Individually paced frames · ms</h4>" +
+            table(["Engine", "CPU p95 / p99", "GPU p95", "GPU samples",
+                   "Gap p95 / p99", "Worst gap", "Hitches", "Longest streak"], rows))
+
+
+def strict_table(summary, cfg, error):
+    if not summary:
+        return f"<p><b>Strict comparison unavailable.</b> {escape(error)}</p>"
+    rows = []
+    checks = summary["checks"]
+    for item in checks:
+        scene, rival = item["scene"], item["rival"]
+        reasons = ", ".join(item["reasons"])
+        status = f'<b class="loss">{reasons}</b>' if reasons else '<b class="gain">Pass</b>'
+        rows.append([SCENES[scene][0], ENGINES[rival],
+                     f'{item["median_ratio"]-1:+.1%}', f'{item["p95_ratio"]-1:+.1%}',
+                     f'{item["wins"]}/{summary["rounds"]}', status])
+    passed = sum(not c["reasons"] for c in checks)
+    frames = cfg["groups"] * cfg["batch"] * len(cfg["scenes"])
+    paced = cfg["pacing"] * len(cfg["scenes"])
+    return (f'<h2>Strict comparison · {passed} of {len(checks)} passed</h2>'
+            f'<p>Exact RGBA replay matched all four renderers across {frames:,} timed frames '
+            f'and {paced:,} paced frames replayed from the start of each scene. '
+            'A pass requires at least 5% faster median throughput both overall within that scene '
+            'and in seven of every eight paired rounds. Batch and individual GPU p95 must stay '
+            'within 5% of the rival or improve. GPU coverage must reach 90%. '
+            'The hitch rate may rise by at most one percentage point.</p>'
+            f'<p>Hitches are callback gaps above {1.5 * summary["interval"]:.2f} ms, '
+            '1.5 times the observed median browser interval. Scene details show the longest '
+            'streak and per-frame costs. Negative changes mean less time.</p>'
+            '<section>' + table(["Scene", "Rival", "Median", "Batch p95", "Margin wins",
+                                "Missed conditions"], rows) + '</section>')
+
+
+def panel(scene, trials, images, summary):
     rows, memory = [], []
     for e, label in ENGINES.items():
         runs = trials[scene, e]
@@ -77,13 +124,15 @@ def panel(scene, trials, images):
         <div><h3>{title}</h3><p>{detail}</p>
           <p>{sample["expected"]:,} triangles per frame<br>2NN3D · Frame 61</p></div>
       </div>
+      {paced_table(summary, scene)}
       <h4>Time in milliseconds · Median <small>/ p95</small></h4>{timing}
       <h4>Startup and retained memory · Median &nbsp; / &nbsp; Draws and uploads · Frame 1</h4>{storage}
     </article>"""
 
 
 def paired(data):
-    if data["config"]["repeats"] < 4 or set(data["config"]["scenes"]) != set(SCENES):
+    cfg = data["config"]
+    if cfg["repeats"] < 4 or ("orbit" not in cfg["scenes"] and len(cfg["scenes"]) < 5):
         return ""
     try:
         samples, _ = validate(data)
@@ -92,7 +141,7 @@ def paired(data):
     results = list(comparisons([samples]))
     won = sum(status == "PASS" for *_, status in results)
     rows = []
-    for key in (*SCENES, "geo"):
+    for key in dict.fromkeys(row[0] for row in results):
         name = SCENES[key][0] if key in SCENES else "Geometric mean"
         row = [name]
         for scene, rival, _, _, _, _, ratio, wins, count, status in results:
@@ -101,10 +150,10 @@ def paired(data):
                 row.extend([f"{wins}/{count}", f"{(ratio - 1)*100:+.1f}%", text])
         rows.append(row)
     headings = ["Scene", "vs Three.js", "Change", "Result", "vs Babylon.js", "Change", "Result"]
-    verdict = "Consistent win" if won == len(results) else "Consistent win not established"
-    return (f"<h2>Paired rounds</h2><p><b>{verdict}.</b> A win requires at least 5% lower "
+    verdict = "Throughput target met" if won == len(results) else "Throughput target missed"
+    return (f"<h2>Throughput only</h2><p><b>{verdict}.</b> A win requires at least 5% lower "
             "median wall time and a faster median in at least 75% of paired rounds. "
-            "Every scene and the geometric mean must pass against both rivals. "
+            "Every comparison must pass against both rivals. "
             "Counts show rounds won. Changes compare pooled medians.</p>" + table(headings, rows))
 
 
@@ -112,6 +161,16 @@ def report(folder):
     data = json.loads((folder / "results.json").read_text())
     cfg, build = data["config"], data["manifest"]
     scenes = cfg["scenes"]
+    orbit = "orbit" in scenes
+    if orbit:
+        validate(data)
+    summary, error = None, ""
+    try:
+        summary = strict.evaluate(folder / "results.json")
+    except FileNotFoundError:
+        error = "Run replay.py to verify the full image sequence."
+    except (ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
+        error = str(exc)
     trials, scores, images = {}, {}, {}
     needed = set()
     for s in scenes:
@@ -147,33 +206,41 @@ def report(folder):
     buttons = "".join(f'<button data-scene="{s}">{SCENES[s][0]}</button>' for s in scenes)
     sizes = [[label, *(f'{sum(p[k] for p in build["bundles"][e])/1024:.1f}'
                         for k in ("raw", "gzip"))] for e, label in ENGINES.items()]
+    title = SCENES["orbit"][0] if orbit else "Renderer comparison"
+    averaging = ("The last row weights scenes equally and compares geometric means against the "
+                 "best rival in each scene. " if len(scenes) > 1 else "")
+    scope = (f'The shared Orbit Rush input is excluded from adapter sizes. '
+             f'Pack SHA-256 · <code>{build["bundles"]["orbit"][0]["sha256"]}</code>. '
+             "The recorded drive measures rendering with a shared shader. It excludes gameplay "
+             "simulation, UI and the original game’s complete material pipeline." if orbit else
+             "The arena and physics scenes replay motion without live networking or a full physics solver.")
     baseline = escape(build.get("baseline") or "same build, streaming path")
     gpu = escape(data["trials"][0]["gpu"])
     return f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>2NN3D · Renderer comparison</title>
+<title>2NN3D · {title}</title>
 <style>{CSS}</style>
 <header><strong>2NN3D &nbsp; / &nbsp; WebGL 2</strong><strong>{cfg["width"]} × {cfg["height"]}</strong></header>
 <main>
-<h1>Renderer comparison</h1>
+<h1>{title}</h1>
 <p>{escape(cfg["channel"].title())} {escape(data["browser"])} · {gpu}</p>
 <p class="badge">{quality}</p>
 <p>One instance pass in 2NN3D compared with optimized scene renders in Three.js
 {escape(versions["three"])} and Babylon.js {escape(versions["@babylonjs/core"])}.
 All three use the same geometry and camera paths. {shaders}
 The streaming baseline uses its original shader. Results apply to these workloads and this device.</p>
-<h2>Elapsed time <span>ms per frame</span></h2>
+{strict_table(summary, cfg, error)}
+<h2>Batch throughput <span>amortized ms per frame</span></h2>
 {comparison(scenes, "wall", scores, valid)}
 {paired(data)}
 <h2>CPU submission <span>ms per draw sequence</span></h2>
 {comparison(scenes, "submit", scores, valid)}
 <p>Lower is better. Each row compares 2NN3D with the faster JS renderer for that scene and metric.
-Negative numbers indicate less time. The last row weights scenes equally and compares geometric
-means against the best rival in each scene. The ±5% tie band is a practical threshold.
+Negative numbers indicate less time. {averaging}The ±5% tie band is a practical threshold.
 It does not establish statistical significance.</p>
-<h2>Inspect each scene</h2>
+<h2>Scene details</h2>
 <nav>{buttons}</nav>
-{"".join(panel(s, trials, images) for s in scenes)}
+{"".join(panel(s, trials, images, summary) for s in scenes)}
 <h2>Adapter size <span>KiB</span></h2>
 {table(["Build", "Raw", "Gzip"], sizes)}
 <p>Includes bundled renderer code, adapter, shaders and any Wasm binary. The common harness and
@@ -186,7 +253,9 @@ After {cfg["warmup"]} warmup frames each round recorded {cfg["groups"]} groups o
 size. CPU submission samples the first draw sequence in each group after its scene update.
 GPU queries measure elapsed time across the group, including possible idle gaps, divided by group size.
 Missing samples appear as a dash. These intervals overlap.</p>
-<p><b>Presentation</b> uses browser animation callbacks in a separate pass. The synthetic
+<p><b>Paced frames</b> render once per browser callback without a blocking read in the timed loop.
+CPU includes update and submission. Per-frame GPU results exclude unavailable and disjoint queries.
+Gaps measure actual callback starts. Browser and OS scheduling affect them. The synthetic
 key event triggers a camera advance at the next callback, timed through readback.
 Neither measures physical display latency. The first draw includes local module loading,
 scene construction, compilation and readback. Browser caches can persist across pages.</p>
@@ -194,8 +263,7 @@ scene construction, compilation and readback. Browser caches can persist across 
 Wasm reports linear memory capacity separately. These counters should not be added and exclude
 GPU allocations. Uploads count vertex buffer writes from frame 0 to frame 1 outside timing.</p>
 <p><b>Parity</b> checks every RGB channel of each sampled frame against the streaming reference.
-The captures verify sampled views only. The arena and physics scenes replay motion without
-live networking or a full physics solver.</p>
+The strict test also requires a separate full replay. {scope}</p>
 <footer>Base · {baseline}<br>{escape(build["compiler"])}</footer>
 </main>
 <script>
@@ -228,7 +296,7 @@ color:inherit;border-radius:32px}button:hover{background:#e3eae6}
 button[aria-pressed=true]{background:#143832;color:white;border-color:#143832}
 .preview{background:#143832;color:white;align-items:center;gap:0;border-radius:10px;overflow:hidden}
 .preview img{width:62%;display:block}.preview div{padding:26px}.preview p{color:#d1e9e0}
-footer{overflow-wrap:anywhere;margin-top:32px;padding:16px 0;border-top:1px solid}
+code{overflow-wrap:anywhere}footer{overflow-wrap:anywhere;margin-top:32px;padding:16px 0;border-top:1px solid}
 @media(max-width:720px){.preview{display:block}.preview img{width:100%}.preview div{padding:16px}
 table,small{font-size:13px}th:first-child{position:sticky;left:0;background:#e3eae6}}
 @media print{nav{display:none}article[hidden]{display:block}article{break-before:page}

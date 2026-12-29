@@ -3,6 +3,7 @@
 Run from this directory. Use an active Emscripten SDK, a host C compiler, Git, tar, Node
 and Python with Playwright and Pillow. The reference run used Emscripten 7.0.5, Node 24,
 Playwright 1.62.0 and Pillow 12.2.0. The regular engine build has no new dependencies.
+For game tests, see [Copper Wash](ORBIT.md) and [Spaceship](FLIGHT.md).
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -77,7 +78,7 @@ Wasm linear-memory capacity separately. No counter measures total process or GPU
 
 ## Reading the numbers
 
-Runs rotate the order of four fresh contexts in one browser. Use multiples of four
+Runs balance the order of four fresh contexts in one browser. Use multiples of four
 repeats and keep the machine otherwise idle. The default target is 1280 × 720.
 Each timed group starts after draining the previous group. CPU submission samples
 the first draw after its scene update. Wall time includes the full group and a blocking
@@ -93,7 +94,7 @@ a partial terrain update. The report pools the samples per scene, shows medians 
 p95s, and uses a 5% tie band for comparisons with the fastest rival in each scene.
 The band is a practical cutoff. Repeat runs are necessary for small differences.
 
-`consistency.py` requires all five scenes, at least four rounds, matching frame
+`consistency.py` checks the five synthetic scenes or the standalone drive, at least four rounds, matching frame
 hashes, equal triangle counts, and a complete set of positive wall samples. Each
 scene and the equally weighted geometric mean must beat each rival by at least
 5% on pooled median wall time and win at least 75% of paired round medians.
@@ -107,3 +108,57 @@ Run `replay.py` before rebuilding. It uses four independent WebGL contexts and
 checks every RGBA pixel against the streaming reference at every frame index from
 the timed sequence. It stops on the first difference. This additional readback
 happens in a separate browser session and does not contribute to timings.
+
+## Individual frames and stronger acceptance checks
+
+The batch measurement estimates throughput. It can hide a stall inside eight
+frames. A second pass draws once per animation callback and saves individual CPU
+durations, asynchronous GPU timings, animation timestamps and actual callback
+gaps. The loop has no blocking pixel reads. Unavailable GPU samples remain
+missing. A hidden tab invalidates the trace.
+
+For the stricter test, run the shared shader control in a fresh directory.
+
+```sh
+node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --shared-white
+python3 -B run.py --channel chrome --angle metal --groups 80 --warmup 144 \
+  --repeats 8 --pacing 64 --inputs 3 --out results/strict
+python3 -B replay.py results/strict/results.json
+python3 -B report.py results/strict
+python3 -B strict.py results/strict/results.json
+python3 -B -m unittest discover
+```
+
+Every four rounds, each renderer appears in each position once and follows
+each other renderer once. Use at least eight rounds in multiples of four,
+at least 40 batches covering frame 240, and 60 or more individually paced
+frames per trial. The scorer checks the observed order. Replaying the full
+throughput sequence followed by the paced sequence writes
+`results.replay.json`. Its digest binds the receipt to the complete timing
+file, including bundle identities. A modified timing file needs a new replay.
+
+A strict pass requires every scene to satisfy all of the following against
+each rival on the same browser, GPU and workload.
+
+- At least 5% lower median batch time per frame, both pooled and in at
+  least seven eighths of paired round medians.
+- No more than 5% higher p95 on either amortized batches or individual GPU
+  samples, with at least 90% GPU sample coverage for both renderers.
+- At most one extra percentage point of callback gaps longer than 1.5 times
+  the observed median animation interval. The report includes the worst gap,
+  p99, and longest consecutive hitch streak within a trial.
+- Exact RGBA agreement during replay. A missing receipt, changed cadence or
+  malformed input prevents a verdict. Exit codes are 0 for a pass, 1 for a
+  missed target and 2 for invalid evidence.
+
+These are engineering cutoffs. They do not establish statistical significance
+or physical display FPS. Browser scheduling, GPU disjoint events and thermal
+state matter. Repeat under comparable conditions and retain failures.
+
+## Game workloads
+
+- [Orbit Rush](ORBIT.md) compares a locally extracted Cybertruck and Copper
+  Wash route with the same 640 camera samples on each renderer. A separate
+  native driver checks the complete C renderer across revisions.
+- [Spaceship](FLIGHT.md) compares complete browser game packages with real
+  callback timings and a separate exact screenshot pass.

@@ -15,10 +15,13 @@ SCENES = {
     "flight": ("Flight", "Terrain streaming through a rolling buffer at 120 m/s"),
     "arena": ("Arena", "64 animated runners interpolated from synthetic 10 Hz updates"),
 }
+ALL_SCENES = {**SCENES, "orbit": ("Orbit Rush · Copper Wash",
+                                  "640-frame vehicle and camera replay on the Copper Wash route")}
 RIVALS = ("three", "babylon")
 
 # These views cover startup, partial terrain updates, a seek and a full ring wrap.
 FRAMES = {0, 1, 61, 137, 240}
+ORBIT_LENGTH = 640
 DIGEST = re.compile("[0-9a-f]{64}")
 
 
@@ -27,14 +30,31 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def audit_frames(name):
+    return sorted(FRAMES | {480} if name == "orbit" else FRAMES)
+
+
+def check_orbit(cfg, manifest):
+    if "orbit" not in cfg["scenes"]:
+        return
+    require(list(cfg["scenes"]) == ["orbit"], "run Orbit Rush as a standalone campaign")
+    require(cfg["groups"] * cfg["batch"] == ORBIT_LENGTH, "Orbit Rush requires 640 timed frames")
+    files = manifest["bundles"].get("orbit", [])
+    require(len(files) == 1 and files[0].get("file") == "build/orbit.bin"
+            and DIGEST.fullmatch(files[0].get("sha256", "")), "missing Orbit Rush build identity")
+
+
 def validate(data):
     """Reject partial runs before computing any ranks. The stored audits cover every round."""
     cfg = data["config"]
     rounds, groups = cfg["repeats"], cfg["groups"]
     require(type(rounds) is int and rounds >= 4, "need at least four rounds per run")
-    require(sorted(cfg["scenes"]) == sorted(SCENES), "need the five distinct scenes")
+    scenes = cfg["scenes"]
+    require(list(scenes) == ["orbit"] or sorted(scenes) == sorted(SCENES),
+            "need the five distinct scenes or standalone Orbit Rush")
     for field in ("groups", "batch", "width", "height", "warmup"):
         require(type(cfg[field]) is int and cfg[field] > 0, f"invalid {field}")
+    check_orbit(cfg, data["manifest"])
     for engine in (*ENGINES, "runner"):
         files = data["manifest"]["bundles"][engine]
         require(files and all(DIGEST.fullmatch(f["sha256"]) for f in files),
@@ -43,8 +63,8 @@ def validate(data):
     gpu = data["trials"][0]["gpu"]
     require(gpu and data["browser"], "missing device or browser identity")
     frames = {a["frame"] for a in data["trials"][0]["audit"]}
-    require(FRAMES <= frames, "missing audit frames")
-    remaining = set(product(SCENES, ("nn3d", *RIVALS), frames))
+    require(set(audit_frames(scenes[0])) <= frames, "missing audit frames")
+    remaining = set(product(scenes, ("nn3d", *RIVALS), frames))
     for check in data["parity"]:
         key = check["name"], check["engine"], check["frame"]
         require(key in remaining and check["worst"] == check["mae"] == 0,
@@ -55,7 +75,7 @@ def validate(data):
     samples, images, totals = {}, {}, {}
     for t in data["trials"]:
         scene, engine, i = key = t["name"], t["engine"], t["repeat"]
-        require(scene in SCENES and engine in ENGINES and type(i) is int and 0 <= i < rounds
+        require(scene in scenes and engine in ENGINES and type(i) is int and 0 <= i < rounds
                 and key not in samples, f"unexpected or duplicate trial {key}")
         require(t["gpu"] == gpu and t["isolated"] is True, f"device or clock changed in {key}")
         wall = t["wall"]
@@ -73,19 +93,24 @@ def validate(data):
             digest = a["sha256"]
             require(DIGEST.fullmatch(digest) and images.setdefault((scene, a["frame"]), digest)
                     == digest, f"capture mismatch in {key} at frame {a['frame']}")
-    require(len(samples) == rounds * len(SCENES) * len(ENGINES), "incomplete trials")
+    require(len(samples) == rounds * len(scenes) * len(ENGINES), "incomplete trials")
     return samples, (cfg, data["manifest"], data["browser"], gpu, images, totals)
 
 
 def scores(datasets):
     """Pool wall samples for medians and nearest-rank p95. Pair round medians by run and index."""
     result = {}
-    for scene, engine in product(SCENES, ("nn3d", *RIVALS)):
+    scenes = {scene for scene, _, _ in datasets[0]}
+    require(scenes == {"orbit"} or scenes == set(SCENES), "incomplete or mixed campaign")
+    require(all(set(run) == set(datasets[0]) for run in datasets), "mismatched trial sets")
+    for scene, engine in product(scenes, ("nn3d", *RIVALS)):
         rounds = [run[s, e, i] for run in datasets for s, e, i in sorted(run)
                   if s == scene and e == engine]
         values = sorted(x for row in rounds for x in row)
         result[scene, engine] = (median(values), values[ceil(.95 * len(values)) - 1],
                                  *map(median, rounds))
+    if scenes == {"orbit"}:
+        return result
     for engine in ("nn3d", *RIVALS):
         rows = (result[scene, engine] for scene in SCENES)
         result["geo", engine] = tuple(map(geometric_mean, zip(*rows)))
@@ -94,7 +119,8 @@ def scores(datasets):
 
 def comparisons(datasets):
     rows = scores(datasets)
-    for scene, rival in product((*SCENES, "geo"), RIVALS):
+    scenes = ("orbit",) if ("orbit", "nn3d") in rows else (*SCENES, "geo")
+    for scene, rival in product(scenes, RIVALS):
         ours, tail, *left = rows[scene, "nn3d"]
         theirs, p95, *right = rows[scene, rival]
         # performance.now subtraction can leave sub-nanosecond noise on equal medians.
@@ -106,7 +132,9 @@ def comparisons(datasets):
 
 
 def compare(datasets, label):
-    print(f"\n{label}  ·  Wall ms per frame  ·  geo weights each scene equally")
+    orbit = ("orbit", "nn3d", 0) in datasets[0]
+    detail = ALL_SCENES["orbit"][0] if orbit else "geo weights each scene equally"
+    print(f"\n{label}  ·  Wall ms per frame  ·  {detail}")
     print("Scene      Rival      2NN3D p50/p95   Rival p50/p95   Ratio    Won    Result")
     passed = True
     for scene, rival, ours, tail, theirs, p95, ratio, wins, count, status in comparisons(datasets):
@@ -127,7 +155,7 @@ def evaluate(paths):
             reference = identity
         datasets.append(samples)
     print("Require median 2NN3D/rival ≤ 0.95 and faster round medians in ≥ 75% of pairs."
-          "\nEvery scene and aggregate must pass against each rival. P95 is diagnostic.")
+          "\nEvery comparison must pass against each rival. P95 is diagnostic.")
     passed = [compare([samples], path) for samples, path in zip(datasets, paths)]
     if len(datasets) > 1:
         passed.append(compare(datasets, "Pooled runs"))
@@ -141,5 +169,5 @@ if __name__ == "__main__":
         success = evaluate(parser.parse_args().results)
     except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as error:
         parser.error(f"Invalid evidence ({error})")
-    print("Consistent win" if success else "Consistent win not established")
+    print("Throughput target met" if success else "Throughput target missed")
     raise SystemExit(0 if success else 1)
