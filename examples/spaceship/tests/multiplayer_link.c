@@ -47,7 +47,7 @@ link_status_t flight_link_advance(flight_link_t *link, uint64_t now_ms)
     uint32_t delta = (uint32_t)(now_ms - link->now_ms);
     link->now_ms = now_ms;
     if (net_loop_advance(link->ends[FLIGHT_CLIENT], delta) != NET_OK ||
-        client_advance(&link->client, now_ms) != CLIENT_OK)
+        client_advance(&link->client, now_ms) != CLIENT_OK || link->guide.fault != DELIVERY_OK)
         return LINK_ERR_STEP;
     return LINK_OK;
 }

@@ -55,7 +55,7 @@ rover_status_t convoy_link_advance(convoy_link_t *link, uint64_t now_ms)
     if (moved != NET_OK)
         return ROVER_ERR_STEP;
     client_status_t advanced = client_advance(&link->client, now_ms);
-    if (advanced != CLIENT_OK)
+    if (advanced != CLIENT_OK || link->guide.fault != DELIVERY_OK)
         return ROVER_ERR_STEP;
     return ROVER_OK;
 }

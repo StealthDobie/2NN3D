@@ -141,8 +141,10 @@ server_status_t server_receive(server_t *server, server_source_t source, const n
 
 /* Call once on SERVER_JOIN to initialize a CLIENT_RELIABLE route. The server borrows
  * dedicated caller storage until SERVER_LEAVE. Queue with delivery_send and drain with
- * delivery_take using (uint64_t)server->elapsed_ms. server_receive and server_advance
- * report ERR_DELIVERY on a route fault (see delivery->fault), ERR_SEND on send failure. */
+ * delivery_take using (uint64_t)server->elapsed_ms. A full send queue loses a frame.
+ * Other send failures and transfer faults stay on this route. Check delivery->fault
+ * or delivery_take on SERVER_TICK and decide whether to kick the player. server_receive
+ * reports ERR_DELIVERY on a failed route. server_advance continues serving every player. */
 server_status_t server_attach_delivery(server_t *server, nn_ref_t ref, delivery_t *delivery,
                                         delivery_cfg_t cfg);
 

@@ -14,9 +14,9 @@ static server_status_t server_step(server_t *server);
 /* Expire unadmitted transport handles independently of game slots. */
 static void server_expire_pending(server_t *server);
 /* Maintain one live session on the unclamped clock. */
-static server_status_t server_maintain(server_t *server, server_slot_t *slot);
+static void server_maintain(server_t *server, server_slot_t *slot);
 /* Send one due piece, retry or acknowledgement for a live session. */
-static server_status_t server_flush(server_slot_t *slot, uint64_t now_ms);
+static void server_flush(server_slot_t *slot, uint64_t now_ms);
 /* Read a reliable frame for an attached client within the shared receive budgets. */
 static server_status_t server_reliable(server_t *server, server_slot_t *slot,
                                        const net_event_t *event);
@@ -231,11 +231,8 @@ static server_status_t server_step(server_t *server)
     }
     for (size_t i = 0; i < server->cfg.capacity; i++) {
         server_slot_t *slot = &server->slots[i];
-        if (!slot->client.ref.generation)
-            continue;
-        server_status_t status = server_maintain(server, slot);
-        if (status != SERVER_OK)
-            return status;
+        if (slot->client.ref.generation)
+            server_maintain(server, slot);
     }
     server_emit(server, &(server_event_t){.kind = SERVER_TICK, .tick = server->tick});
     return SERVER_OK;
@@ -254,7 +251,7 @@ static void server_expire_pending(server_t *server)
     }
 }
 
-static server_status_t server_maintain(server_t *server, server_slot_t *slot)
+static void server_maintain(server_t *server, server_slot_t *slot)
 {
     assert(server && slot && slot->client.ref.generation);
     uint8_t wire[SERVER_CONTROL_BYTES] = {PACKET_CONTROL};
@@ -264,26 +261,27 @@ static server_status_t server_maintain(server_t *server, server_slot_t *slot)
     if (slot->session.phase != HANDSHAKE_OPEN ||
         (limit && server->tick - slot->last_message >= limit)) {
         server_remove(server, slot, true);
-        return SERVER_OK;
+        return;
     }
     if (send)
         (void)server_reply(&slot->client, wire); /* Best effort until the next keepalive. */
-    return slot->delivery ? server_flush(slot, (uint64_t)server->elapsed_ms) : SERVER_OK;
+    if (slot->delivery)
+        server_flush(slot, (uint64_t)server->elapsed_ms);
 }
 
-static server_status_t server_flush(server_slot_t *slot, uint64_t now_ms)
+static void server_flush(server_slot_t *slot, uint64_t now_ms)
 {
     assert(slot && slot->delivery);
     const server_client_t *client = &slot->client;
     delivery_session_t session = {.identity = client->identity, .now_ms = now_ms};
     delivery_frame_t frame = {0};
     delivery_status_t status = delivery_write(slot->delivery, &frame, session);
-    if (status == DELIVERY_EMPTY)
-        return SERVER_OK;
     if (status != DELIVERY_OK)
-        return SERVER_ERR_DELIVERY;
+        return; /* Nothing due, or this route has latched its fault for delivery_take. */
+    /* A full queue loses one frame. The normal retry or a duplicate will answer it. */
     net_status_t sent = net_send(client->source.endpoint, client->peer, frame.bytes, frame.size);
-    return sent == NET_OK ? SERVER_OK : SERVER_ERR_SEND;
+    if (sent != NET_OK && sent != NET_DROPPED)
+        slot->delivery->fault = DELIVERY_ERR_SEND;
 }
 
 static server_status_t server_reliable(server_t *server, server_slot_t *slot,

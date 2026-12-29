@@ -41,6 +41,7 @@ typedef struct {
     bool admitted;
     bool timed_out;
     bool skip_control;
+    bool skip_client_control;
 } rig_t;
 
 /* The full windows and message buffers stay off the WebAssembly stack. */
@@ -238,6 +239,8 @@ static void rig_serve(void)
 {
     net_event_t event = {0};
     while (net_poll(rig.ends[TEST_SERVER], &event) == NET_OK) {
+        if (rig.skip_client_control && event.size && event.bytes[0] == PACKET_CONTROL)
+            continue;
         server_source_t source = {.endpoint = rig.ends[TEST_SERVER]};
         server_status_t status = server_receive(&rig.server, source, &event);
         /* Repeated notices reach a server that has already forgotten the client. */
@@ -359,6 +362,8 @@ static void test_refresh(uint8_t route)
     rig_connect(&clean, 1);
     rig_join();
     rig.skip_control = true;
+    /* Only reliable acknowledgements may refresh the server in the second case. */
+    rig.skip_client_control = route == CLIENT_RELIABLE;
     size_t received = 0;
     for (size_t i = 0; i < 2 * HANDSHAKE_TIMEOUT_MS / STEP_MS; i++) {
         if (i % STEPS_PER_S == 0) {
@@ -376,6 +381,7 @@ static void test_refresh(uint8_t route)
             received++;
     }
     CHECK(route == SERVER_DATA ? rig.datagrams > 1 : received > 1);
+    CHECK(rig.admitted && !rig.leaves);
     rig_close();
 }
 
@@ -557,10 +563,10 @@ static void test_server_limits(void)
     CHECK(server_receive(&rig.server, source, &piece) == SERVER_LIMIT);
     delivery_payload_t message = {0};
     CHECK(delivery_take(&rig.host, &message, rig.now_ms) == DELIVERY_EMPTY);
-    server_status_t status = SERVER_OK;
-    for (size_t i = 0; i < LIMIT && status == SERVER_OK; i++)
-        status = server_advance(&rig.server, STEP_S);
-    CHECK(status == SERVER_ERR_DELIVERY && rig.host.fault == DELIVERY_ERR_TIMEOUT);
+    for (size_t i = 0; i < LIMIT && rig.host.fault == DELIVERY_OK; i++)
+        CHECK(server_advance(&rig.server, STEP_S) == SERVER_OK);
+    CHECK(rig.host.fault == DELIVERY_ERR_TIMEOUT);
+    CHECK(delivery_take(&rig.host, &message, rig.now_ms) == DELIVERY_ERR_TIMEOUT);
     CHECK(server_receive(&rig.server, source, &piece) == SERVER_ERR_DELIVERY);
     rig_close();
 }
