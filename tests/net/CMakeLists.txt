@@ -103,6 +103,17 @@ if(NN3D_WSS)
         add_test(NAME nn3d_wss_test COMMAND "${NN3D_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/wss.mjs"
             $<TARGET_FILE:nn3d_wss_test> $<TARGET_FILE:nn3d_socket_test> "${NN3D_OPENSSL}")
         set_tests_properties(nn3d_wss_test PROPERTIES TIMEOUT 30)
+        if(TARGET nn3d_match_server AND TARGET nn3d_dogeos_match)
+            add_executable(nn3d_match_test match.c)
+            target_compile_options(nn3d_match_test PRIVATE ${NN3D_WARNINGS})
+            target_compile_definitions(nn3d_match_test PRIVATE _POSIX_C_SOURCE=200809L)
+            target_link_libraries(nn3d_match_test PRIVATE nn3d_dogeos_match)
+            add_dependencies(nn3d_match_test nn3d_match_server)
+            add_test(NAME nn3d_match_test COMMAND "${NN3D_NODE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/match.mjs" $<TARGET_FILE:nn3d_match_test>
+                $<TARGET_FILE:nn3d_match_server> "${NN3D_OPENSSL}")
+            set_tests_properties(nn3d_match_test PROPERTIES TIMEOUT 35)
+        endif()
     endif()
 endif()
 find_package(Python3 QUIET COMPONENTS Interpreter)

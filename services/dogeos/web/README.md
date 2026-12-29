@@ -79,7 +79,9 @@ npx playwright install chromium --no-shell
 npm test
 ```
 
-Set `GAME_SCRIPT` if the optional Rover build is elsewhere. Tests use disposable
+Set `GAME_SCRIPT` if the optional Rover build is elsewhere. Set `MATCH_SERVER` to
+the path of [nn3d_match_server](../README.md#match-passes) to include the browser
+WSS admission and logout test. Tests use disposable
 loopback TLS certificates. Tests open the published SDK chooser on both pages with
 external traffic blocked. The other tests bundle a simulated wallet, use a temporary local
 signer and exercise the real service. The production command has no fixture option.

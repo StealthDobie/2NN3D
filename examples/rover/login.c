@@ -66,7 +66,7 @@ rover_status_t rover_login_init(rover_login_t *login)
 }
 
 #if defined(NN3D_ROVER_DOGEOS_WEB) || defined(NN3D_ROVER_DOGEOS_DESKTOP)
-rover_status_t rover_login_bind(rover_login_t *login)
+rover_status_t rover_login_bind(rover_login_t *login, bool join)
 {
     if (!login)
         return ROVER_ERR_ARG;
@@ -78,12 +78,30 @@ rover_status_t rover_login_bind(rover_login_t *login)
 #else
     dogeos_status_t status = dogeos_web_init(&login->online);
 #endif
-    if (status == DOGEOS_UNAVAILABLE)
+    if (status == DOGEOS_UNAVAILABLE && !join)
         return ROVER_OK;
     if (status != DOGEOS_OK)
         return ROVER_ERR_BOOT;
     login->live = true;
     login->notice = NULL;
+#ifdef NN3D_ROVER_MATCH
+    if (join) {
+        dogeos_match_config_t match = {
+            .session = &login->online, .match = ROVER_MATCH_ID,
+            .connection = {.carrier = NET_WEBSOCKET, .secure = true}
+        };
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+        match.desktop = login->desktop;
+        match.connection.origin = ROVER_LOGIN_ORIGIN;
+        match.connection.host = ROVER_MATCH_HOST;
+        match.connection.port = ROVER_MATCH_PORT;
+#endif
+        if (dogeos_match_create(&login->match, &match) != DOGEOS_OK) {
+            rover_login_deinit(login);
+            return ROVER_ERR_BOOT;
+        }
+    }
+#endif
     return ROVER_OK;
 }
 #endif
@@ -94,6 +112,10 @@ void rover_login_deinit(rover_login_t *login)
         return;
     login->notice = NULL;
     if (login->live) {
+#ifdef NN3D_ROVER_MATCH
+        dogeos_match_destroy(login->match);
+        login->match = NULL;
+#endif
 #ifdef NN3D_ROVER_DOGEOS_DESKTOP
         dogeos_desktop_destroy(login->desktop);
         login->desktop = NULL;
@@ -114,6 +136,9 @@ rover_status_t rover_login_step(rover_login_t *login, const input_t *input)
 #ifdef NN3D_ROVER_DOGEOS_DESKTOP
         if (login_desktop_step(login, input) != DOGEOS_OK)
             return ROVER_ERR_STEP;
+#endif
+#ifdef NN3D_ROVER_MATCH
+        login->phase = dogeos_match_update(login->match);
 #endif
         return login_drain(login);
     }
@@ -193,6 +218,15 @@ static rover_status_t login_live_prompt(char *out, size_t capacity, const rover_
     assert(out && capacity && login && map);
     dogeos_event_t state = {0};
     dogeos_current(&login->online, &state);
+#ifdef NN3D_ROVER_MATCH
+    static const char *const phases[] = {
+        [DOGEOS_MATCH_IDLE] = "SIGNED IN", [DOGEOS_MATCH_CONNECTING] = "JOINING MATCH",
+        [DOGEOS_MATCH_JOINED] = "MATCH JOINED", [DOGEOS_MATCH_REFUSED] = "JOIN FAILED"
+    };
+    const char *signed_in = phases[login->phase];
+#else
+    const char *signed_in = "SIGNED IN";
+#endif
 #ifdef NN3D_ROVER_DOGEOS_DESKTOP
     const char *advance = login_label(map, DEMO_ACTION_LOGIN_ADVANCE);
     const char *cancel = login_label(map, DEMO_ACTION_LOGIN_CANCEL);
@@ -201,19 +235,16 @@ static rover_status_t login_live_prompt(char *out, size_t capacity, const rover_
         const char *notice = login->notice ? login->notice : "DOGEOS";
         bytes = snprintf(out, capacity, "%s   %s SIGN IN", notice, advance);
     } else if (state.kind == DOGEOS_SIGNED_IN) {
-        bytes = snprintf(out, capacity, "SIGNED IN   %s LOG OUT", advance);
+        bytes = snprintf(out, capacity, "%s   %s LOG OUT", signed_in, advance);
     } else {
         const char *code = state.kind == DOGEOS_PAIRING ? state.text : "WAITING";
         bytes = snprintf(out, capacity, "DOGEOS   %s   %s CANCEL", code, cancel);
     }
 #else
     (void)map;
-    static const char *const labels[] = {
-        [DOGEOS_PENDING] = "CONNECTING",
-        [DOGEOS_CONNECTED] = "WALLET LINKED",
-        [DOGEOS_SIGNED_IN] = "SIGNED IN"
-    };
-    const char *label = state.kind == DOGEOS_IDLE ? login->notice : labels[state.kind];
+    const char *label = state.kind == DOGEOS_IDLE ? login->notice : signed_in;
+    if (state.kind == DOGEOS_PENDING || state.kind == DOGEOS_CONNECTED)
+        label = state.kind == DOGEOS_PENDING ? "CONNECTING" : "WALLET LINKED";
     out[0] = '\0';
     if (!label)
         return ROVER_OK;

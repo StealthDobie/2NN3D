@@ -59,9 +59,9 @@ cancel or sign out so the service also receives the revocation request.
 ## Desktop host
 
 Set `NN3D_DOGEOS_DESKTOP=ON` for a native SDL3 build. Link `nn3d_dogeos_desktop`
-and include [`nn3d/dogeos_desktop.h`](../../include/nn3d/dogeos_desktop.h). Only
-this target needs libcurl 7.87+ with HTTPS and asynchronous DNS, and json-c 0.15+.
-The default, headless and browser builds have no dependency on either library.
+and include [`nn3d/dogeos_desktop.h`](../../include/nn3d/dogeos_desktop.h). This
+target needs libcurl 7.87+ with HTTPS and asynchronous DNS, and json-c 0.15+.
+The default native and browser builds have no dependency on either library.
 
 - On Ubuntu with SDL3 installed, run `sudo apt install libcurl4-openssl-dev libjson-c-dev`.
 - On macOS use the system libcurl with `brew install sdl3 json-c`.
@@ -113,6 +113,34 @@ lost, the next poll reports that the code was consumed. Start a new pairing in t
 With tests enabled, Node.js and the OpenSSL CLI installed, build the
 `nn3d_dogeos_desktop_test` target and run `ctest --test-dir build-desktop -C Release
 -R dogeos_desktop --output-on-failure`. The test uses temporary loopback certificates.
+
+## Match admission
+
+Link `nn3d_dogeos_match` and include [dogeos_match.h](../../include/nn3d/dogeos_match.h).
+On desktop enable both `NN3D_DOGEOS_DESKTOP` and `NN3D_WSS`. Emscripten uses the
+browser host. Configure a [match and private listener](../../services/dogeos/README.md#match-passes)
+on the sign-in site. The client needs only its public match name and trusted site settings.
+
+1. After initializing the sign-in host, call `dogeos_match_create` once per host.
+   Set `connection.carrier = NET_WEBSOCKET` and `connection.secure = true`. On desktop
+   set the desktop host, WSS hostname, port, and HTTPS Origin. On web leave those
+   fields zero to connect to the current HTTPS site.
+2. Call `dogeos_match_update` after pumping sign-in every frame. The client requests a
+   pass only after a verified sign-in and a successful WSS and engine handshake. It
+   sends the pass as its first data message and waits for the server to confirm the
+   same player ID. Only `DOGEOS_MATCH_JOINED` indicates membership. Logout drops
+   the connection. After refusal or disconnection, sign out and back in to retry.
+3. Call `dogeos_match_destroy` before shutting down the host.
+
+For a custom POSIX server, link `nn3d_dogeos_gate` and use
+[dogeos_gate.h](../../include/nn3d/dogeos_gate.h). Use a dedicated private WebSocket
+listener, the protocol and version in `dogeos_match.h` and a fresh handshake cookie
+key. Pass every server event to `dogeos_gate_event` first. The gate advances HTTPS
+redemption on ticks without waiting for network activity. A transport join alone
+gives no access. Require a non-null `dogeos_gate_player(gate, ref)` for every game
+action and every recipient. Avoid broadcasting to pending peers. Leave cancels
+pending work and removes the binding for that exact slot and generation. Destroy the
+gate before the listener. See [match_server.c](match_server.c) for a complete host.
 
 ## Offline fixture
 

@@ -6,6 +6,9 @@
 
 #include "demo.h"
 #include "nn3d/dogeos.h"
+#ifdef NN3D_ROVER_MATCH
+#include "nn3d/dogeos_match.h"
+#endif
 #ifdef NN3D_ROVER_DOGEOS_DESKTOP
 #include "nn3d/dogeos_desktop.h"
 #endif
@@ -80,6 +83,10 @@ typedef struct {
 /* A closing event supplies the static notice shown while idle. */
 typedef struct {
     bool live;
+#ifdef NN3D_ROVER_MATCH
+    dogeos_match_t *match;
+    dogeos_match_phase_t phase;
+#endif
 #ifdef NN3D_ROVER_DOGEOS_DESKTOP
     dogeos_desktop_t *desktop;
 #endif
@@ -195,7 +202,7 @@ rover_status_t rover_login_init(rover_login_t *login);
 
 #if defined(NN3D_ROVER_DOGEOS_WEB) || defined(NN3D_ROVER_DOGEOS_DESKTOP)
 /* Bind the configured host when available. Missing hosts leave solo play unchanged. */
-rover_status_t rover_login_bind(rover_login_t *login);
+rover_status_t rover_login_bind(rover_login_t *login, bool join);
 #endif
 
 /* Detach sign-in before releasing the game. NULL is harmless. */

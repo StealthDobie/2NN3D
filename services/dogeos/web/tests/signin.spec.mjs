@@ -16,6 +16,21 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(value => { window.testAccount = value; }, identity);
 });
 
+test('join over WSS redeems once and sign-out closes the peer', async ({ page }) => {
+  test.skip(!process.env.MATCH_SERVER, 'Set MATCH_SERVER to the native match executable');
+  const match = await local.startMatch(process.env.MATCH_SERVER);
+  await page.goto(local.origin + game.webPath + '?quality=low&join=1');
+  await button(page, 'Sign in · DogeOS').click();
+  await link(page);
+  await button(page, 'Sign message').click();
+  await expect(page.getByText('Player verified')).toBeVisible();
+  await expect.poll(() => local.redemptions).toEqual([200]);
+  await expect.poll(() => match.peers.size).toBe(1);
+  await button(page, 'Sign out').click();
+  await expect.poll(() => match.peers.size).toBe(0);
+  expect(local.redemptions).toEqual([200]);
+});
+
 async function open(page) {
   await page.goto(local.origin + game.webPath + '?quality=low');
   await button(page, 'Sign in · DogeOS').click();

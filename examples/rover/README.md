@@ -372,6 +372,26 @@ or **1** to log out after sign-in. Closing the browser leaves the game running.
 An expired or failed attempt can be retried with **1**. The corresponding gamepad
 buttons are right and down on the face of the controller.
 
+### Join a match
+
+Configure the [match server and TLS proxy](../../services/dogeos/README.md#match-passes)
+at the sign-in site. Use match name `practice` or set `NN3D_ROVER_MATCH_ID` at build time.
+For desktop, build with the sign-in dependencies above and run
+
+```sh
+cmake -S . -B build-desktop -DNN3D_DOGEOS_DESKTOP=ON -DNN3D_WSS=ON \
+  -DNN3D_ROVER_DOGEOS_ORIGIN=https://play.example.org
+cmake --build build-desktop --target rover
+./build-desktop/examples/rover/rover --join
+```
+
+On the [browser host](../../services/dogeos/web/README.md#build) open
+`/rover.html?join=1`. Sign in as usual. The HUD shows **JOINING MATCH** and then
+**MATCH JOINED** when the remote server has verified the pass. Sign out to leave.
+After **JOIN FAILED**, sign out and back in for a fresh pass. This mode demonstrates
+remote match membership while driving locally. Use `--multiplayer` separately for
+the local convoy.
+
 ### Offline DogeOS sign-in
 
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
