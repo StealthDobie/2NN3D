@@ -18,6 +18,7 @@ extern const char *const GLSL_MESH_FRAG;
 extern const char GLSL_INSTANCE_VERT[];
 extern const char GLSL_INSTANCE_FRAG[];
 extern const char GLSL_INSTANCE_SOLID_FRAG[];
+extern const char GLSL_INSTANCE_PLAIN_FRAG[];
 
 /* Depth-only alpha-tested casters. */
 extern const char GLSL_CUTOUT_VERT[];

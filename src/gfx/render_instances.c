@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <string.h>
 
 #include "gl.h"
 #include "glsl.h"
@@ -80,6 +81,10 @@ static void render_batch(renderer_t *renderer, render_field_t *field,
 static void render_bind_batch(render_field_t *field, const render_instances_t *state,
                               const render_batch_t *batch);
 
+/* White receivers only need fresh uniforms when lighting, tint or fading changes. */
+static void render_plain_material(render_instances_t *state, const render_batch_t *batch,
+                                  const render_field_t *field);
+
 /* Bind the borrowed batch's texture and material for this view. */
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
                                   const render_field_t *field);
@@ -135,7 +140,12 @@ render_status_t render_resident_update(render_resident_t *resident, size_t first
     GLintptr offset = (GLintptr)(first * sizeof(*items));
     GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(*items));
     glBindBuffer(GL_ARRAY_BUFFER, resident->vbo);
-    glBufferSubData(GL_ARRAY_BUFFER, offset, bytes, items);
+    /* A complete replacement can retire storage still being read by an earlier frame.
+     * Subranges must preserve the records on both sides of the edit. */
+    if (count == resident->count)
+        glBufferData(GL_ARRAY_BUFFER, bytes, items, GL_STREAM_DRAW);
+    else
+        glBufferSubData(GL_ARRAY_BUFFER, offset, bytes, items);
     return RENDER_OK;
 }
 
@@ -190,6 +200,7 @@ void render_instances_deinit(render_instances_t *state)
     if (state == NULL)
         return;
     shader_deinit(&state->props.shader);
+    shader_deinit(&state->plain.shader);
     shader_deinit(&state->solid.shader);
     shader_deinit(&state->general.shader);
     glDeleteVertexArrays(1, &state->vao);
@@ -293,11 +304,23 @@ static const render_instance_program_t *render_choose_instances(render_instances
     if (!pass->batch_count || pass->daylight || pass->planar || pass->env.shadow.strength > 0 ||
         pass->appearance->lighting.light_props)
         return &state->general;
+    bool plain = true;
     for (size_t i = 0; i < pass->batch_count; ++i) {
         const render_batch_t *batch = pass->batches + i;
         if (batch->count && (batch->grass || batch->material.blend != SCENE_OPAQUE))
             return &state->general;
+        if (batch->count && !batch->texture.solid_white)
+            plain = false;
     }
+    if (plain && !state->tried_plain) {
+        state->tried_plain = true;
+        shader_t *shader = &state->plain.shader;
+        const char *frag = GLSL_INSTANCE_PLAIN_FRAG;
+        if (shader_build(shader, GLSL_INSTANCE_VERT, frag) == SHADER_OK)
+            render_cache_instances(&state->plain);
+    }
+    if (plain && state->plain.shader.program)
+        return &state->plain;
     if (!state->tried_solid) {
         state->tried_solid = true;
         shader_t *shader = &state->solid.shader;
@@ -335,7 +358,8 @@ static bool render_has_source(const render_batch_t *batch)
     mesh_t source = resident->mesh;
     return !batch->instances && resident->vao && resident->vbo && resident->count == batch->count &&
            mesh.vao == source.vao && mesh.vbo == source.vbo && mesh.ebo == source.ebo &&
-           mesh.index_count == source.index_count && mesh.radius_m == source.radius_m;
+           mesh.index_count == source.index_count && mesh.radius_m == source.radius_m &&
+           mesh.sequential == source.sequential;
 }
 
 static render_status_t render_check_batch(const render_batch_t *batch)
@@ -397,6 +421,8 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field, bool 
     const render_instance_program_t *program = field->program;
     render_bind_program(renderer, program->shader);
     glUniformMatrix4fv(program->view_proj, 1, GL_FALSE, clip.m);
+    if (program == &state->plain)
+        return;
     render_bind_lighting(&program->lighting, pass, field->day);
     if (program == &state->general) {
         vec3_t wind = field->wind;
@@ -456,6 +482,30 @@ static void render_bind_batch(render_field_t *field, const render_instances_t *s
         render_attach_mesh(batch->mesh, state->vbo);
 }
 
+static void render_plain_material(render_instances_t *state, const render_batch_t *batch,
+                                  const render_field_t *field)
+{
+    assert(state && batch && field && field->program == &state->plain);
+    const render_env_t *env = &field->pass->env;
+    render_plain_inputs_t inputs = {
+        .light_dir = env->light_dir, .sun = vec_scale(env->sun_color, env->sun_intensity),
+        .ambient = env->ambient, .fog = env->fog_color, .tint = batch->material.tint,
+        .fog_per_m = batch->material.fog_per_m, .distance_m = batch->max_distance_m
+    };
+    /* The vertex shader reads the eye only for distance fading. */
+    if (inputs.distance_m > 0)
+        inputs.eye = field->day->eye;
+    if (state->plain_cached && !memcmp(&inputs, &state->plain_inputs, sizeof(inputs)))
+        return;
+    const render_instance_program_t *program = &state->plain;
+    render_bind_lighting(&program->lighting, field->pass, field->day);
+    glUniform1f(program->distance, inputs.distance_m);
+    glUniform1f(program->fog_density, inputs.fog_per_m);
+    glUniform3f(program->tint, inputs.tint.x, inputs.tint.y, inputs.tint.z);
+    state->plain_inputs = inputs;
+    state->plain_cached = true;
+}
+
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
                                   const render_field_t *field)
 {
@@ -472,6 +522,10 @@ static void render_batch_material(renderer_t *renderer, const render_batch_t *ba
         glDisable(GL_CULL_FACE);
     else
         glEnable(GL_CULL_FACE);
+    if (field->program == &state->plain) {
+        render_plain_material(&renderer->instances, batch, field);
+        return;
+    }
     if (field->full_material) {
         glUniform1i(state->prop_coverage, coverage);
         glUniform1f(state->prop_distance, batch->max_distance_m);
@@ -542,7 +596,10 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
         render_set_base(first);
         resident->first = first;
     }
-    glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,
-                            (GLsizei)count);
+    if (batch->mesh.sequential)
+        glDrawArraysInstanced(GL_TRIANGLES, 0, batch->mesh.index_count, (GLsizei)count);
+    else
+        glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,
+                                (GLsizei)count);
     render_count_instances(renderer, batch->mesh, count);
 }

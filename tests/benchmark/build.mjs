@@ -9,14 +9,17 @@ const root = '../..';
 const gfx = root + '/src/gfx';
 const run = (cmd, args, input) => execFileSync(cmd, args, { input, maxBuffer:32<<20, stdio: ['pipe','pipe','inherit'] });
 
-// Share the exact production shaders, including preprocessor expansions, with both JS engines.
+// Keep the original comparison reproducible. Also measure both JS engines with
+// the same constant-white shader selected by the optimized C renderer.
+const args = process.argv.slice(2);
+const shared = args.includes('--shared-white');
 run(process.env.CC || 'cc', ['-I'+gfx, '-x', 'c', '-', '-o', 'build/shaders'], `
 #include <stdio.h>
 #include "glsl_instances.c"
 int main(void) {
     puts(GLSL_INSTANCE_VERT);
     putchar(0);
-    puts(GLSL_INSTANCE_SOLID_FRAG);
+    puts(${shared ? 'GLSL_INSTANCE_PLAIN_FRAG' : 'GLSL_INSTANCE_SOLID_FRAG'});
     return 0;
 }`);
 const [vertex, fragment] = run('build/shaders', []).toString().split('\0');
@@ -43,7 +46,7 @@ function compile(source, stream) {
 }
 
 // An optional local Git revision supplies the unmodified engine for the streaming control.
-const ref = process.argv[2];
+const ref = args.find(arg => arg !== '--shared-white');
 let baseline = null;
 if (ref) {
     baseline = run('git', ['rev-parse','--verify','--end-of-options', ref+'^{commit}']).toString().trim();
@@ -59,7 +62,7 @@ if (ref) {
     compile(root, true);
 }
 compile(root, false);
-const manifest = { baseline, shader:'solid', versions: JSON.parse(readFileSync('package.json')).dependencies,
+const manifest = { baseline, shader:shared ? 'shared-white' : 'white-vs-solid', versions: JSON.parse(readFileSync('package.json')).dependencies,
     compiler: run('emcc',['--version']).toString().split('\n')[0], bundles: {} };
 for (const name of ['nn3d','stream','three','babylon','runner']) {
     const output = 'build/' + name + '.js';

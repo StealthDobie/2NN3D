@@ -119,7 +119,7 @@ int bench_draw(const float *clip, const float *eye, const uint32_t *ranges)
         return 0;
     render_instances_draw(&renderer, &pass, vp, &view);
 #ifndef BENCH_STREAM
-    if (!renderer.instances.solid.shader.program)
+    if (!renderer.instances.plain.shader.program)
         return 0;
 #endif
     return 1;

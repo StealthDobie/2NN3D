@@ -101,6 +101,7 @@ export async function start({name, engine, width, height}) {
     window.audit = frame => {
         let triangles = 0, uploads = 0, draws = 0;
         const hooks = {
+            drawArraysInstanced: (mode,first,n,count) => { draws++; triangles += n*count/3; },
             drawElementsInstanced: (mode,n,type,off,count) => { draws++; triangles += n*count/3; },
             drawElements: (mode,n) => { draws++; triangles += n/3; },
             bufferData: (target,data,usage,off,len) => {

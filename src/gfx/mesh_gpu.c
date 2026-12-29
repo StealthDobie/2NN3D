@@ -140,6 +140,9 @@ static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     out_mesh->vbo = (uint32_t)vbo;
     out_mesh->ebo = (uint32_t)ebo;
     out_mesh->index_count = (int32_t)cpu->index_count;
+    out_mesh->sequential = cpu->index_count <= cpu->vertex_count;
+    for (size_t i = 0; out_mesh->sequential && i < cpu->index_count; ++i)
+        out_mesh->sequential = cpu->indices[i] == i;
     assert(out_mesh->index_count > 0);
     return MESH_OK;
 }

@@ -8,15 +8,7 @@ from math import ceil, isfinite
 from pathlib import Path
 from statistics import geometric_mean, median
 
-ENGINES = {"nn3d": "2NN3D", "three": "Three.js", "babylon": "Babylon.js", "stream": "2NN3D base"}
-SCENES = {
-    "forest": ("Forest", "100,000 trees along a winding river"),
-    "city": ("Night city", "256 moving lights with CPU shading for 8,192 window strips"),
-    "physics": ("Physics", "1,000 independent balls following analytic bounce trajectories"),
-    "flight": ("Flight", "Terrain streaming through a rolling buffer at 120 m/s"),
-    "arena": ("Arena", "64 animated runners interpolated from synthetic 10 Hz updates"),
-}
-RIVALS = ("three", "babylon")
+from consistency import ENGINES, RIVALS, SCENES, comparisons, validate
 
 
 def table(headers, rows):
@@ -90,6 +82,32 @@ def panel(scene, trials, images):
     </article>"""
 
 
+def paired(data):
+    if data["config"]["repeats"] < 4 or set(data["config"]["scenes"]) != set(SCENES):
+        return ""
+    try:
+        samples, _ = validate(data)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return "<p>Incomplete or inconsistent evidence. No paired verdict.</p>"
+    results = list(comparisons([samples]))
+    won = sum(status == "PASS" for *_, status in results)
+    rows = []
+    for key in (*SCENES, "geo"):
+        name = SCENES[key][0] if key in SCENES else "Geometric mean"
+        row = [name]
+        for scene, rival, _, _, _, _, ratio, wins, count, status in results:
+            if key == scene:
+                text = {"PASS": "Win", "BEHIND": "Behind", "INCONCLUSIVE": "Inconclusive"}[status]
+                row.extend([f"{wins}/{count}", f"{(ratio - 1)*100:+.1f}%", text])
+        rows.append(row)
+    headings = ["Scene", "vs Three.js", "Change", "Result", "vs Babylon.js", "Change", "Result"]
+    verdict = "Consistent win" if won == len(results) else "Consistent win not established"
+    return (f"<h2>Paired rounds</h2><p><b>{verdict}.</b> A win requires at least 5% lower "
+            "median wall time and a faster median in at least 75% of paired rounds. "
+            "Every scene and the geometric mean must pass against both rivals. "
+            "Counts show rounds won. Changes compare pooled medians.</p>" + table(headings, rows))
+
+
 def report(folder):
     data = json.loads((folder / "results.json").read_text())
     cfg, build = data["config"], data["manifest"]
@@ -119,6 +137,12 @@ def report(folder):
     passed = {(c["name"], c["engine"], c["frame"]) for c in data["parity"] if c["worst"] == 0}
     valid = bool(needed) and needed == passed and len(data["parity"]) == len(needed)
     quality = f"{len(needed)} exact RGB matches" if valid else "Visual parity failed or incomplete"
+    shaders = {
+        "solid": "All three use the same opaque shader.",
+        "white-vs-solid": "2NN3D detects the 1×1 white texture and skips sampling it. "
+                          "Three.js and Babylon.js use the original textured shader.",
+        "shared-white": "All three use the same optimized shader with no white texture lookup.",
+    }[build["shader"]]
     versions = build["versions"]
     buttons = "".join(f'<button data-scene="{s}">{SCENES[s][0]}</button>' for s in scenes)
     sizes = [[label, *(f'{sum(p[k] for p in build["bundles"][e])/1024:.1f}'
@@ -136,10 +160,11 @@ def report(folder):
 <p class="badge">{quality}</p>
 <p>One instance pass in 2NN3D compared with optimized scene renders in Three.js
 {escape(versions["three"])} and Babylon.js {escape(versions["@babylonjs/core"])}.
-All three use the same geometry, camera paths and opaque shader.
+All three use the same geometry and camera paths. {shaders}
 The streaming baseline uses its original shader. Results apply to these workloads and this device.</p>
 <h2>Elapsed time <span>ms per frame</span></h2>
 {comparison(scenes, "wall", scores, valid)}
+{paired(data)}
 <h2>CPU submission <span>ms per draw sequence</span></h2>
 {comparison(scenes, "submit", scores, valid)}
 <p>Lower is better. Each row compares 2NN3D with the faster JS renderer for that scene and metric.

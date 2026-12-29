@@ -10,6 +10,8 @@ npm test
 npm run build -- 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54
 python3 -B run.py --channel chrome --angle metal --groups 80 --warmup 144
 python3 -B report.py results
+python3 -B consistency.py results/results.json
+python3 -B replay.py results/results.json
 ```
 
 The optional build argument is a trusted, locally available Git revision with the
@@ -28,6 +30,23 @@ machines. The runner serves only `build/` on an ephemeral loopback port. Use a n
 python3 -B run.py --scenes forest flight --repeats 1 --groups 6 --pacing 0 --out results/smoke
 ```
 
+### Shader control
+
+The default build preserves the original Three.js and Babylon.js adapters, including
+the opaque texture lookup. The C renderer detects verified opaque white 1×1 textures
+and skips that lookup automatically. Also run the matched shader control to see which
+gains persist when both JS adapters use the same specialized shader. Keep the two
+sets of results separate.
+
+```sh
+npm run build -- 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --shared-white
+python3 -B run.py --channel chrome --angle metal --groups 80 --warmup 144 --out results/shared
+python3 -B report.py results/shared
+python3 -B consistency.py results/shared/results.json
+python3 -B replay.py results/shared/results.json
+python3 -B test_consistency.py
+```
+
 ## What runs
 
 - Forest renders 100,000 pines plus the river and banks.
@@ -43,11 +62,12 @@ an opaque white albedo and no display transform. All geometry is submitted. Each
 2NN3D batch has one enclosing cell. The optimized JS adapters use explicit instance
 counts and fixed batch membership. Three.js uses InstancedBufferGeometry with
 RawShaderMaterial. Babylon.js uses interleaved instance buffers with ShaderMaterial.
-Both call their scene renderer and receive the production opaque shader directly from
+Both call their scene renderer and receive the selected production opaque shader from
 `src/gfx/glsl_instances.c`. The C adapter invokes mesh and texture upload, validation and
 the production `render_instances_draw` pass in WebAssembly. This deliberately bypasses
 the rest of `render_draw`, including its scene queue and display passes. The control
-retains the shader of the selected engine revision.
+retains the shader of the selected engine revision. The C renderer may issue an
+array draw for an identity index stream. This submits the same vertices in the same order.
 
 The benchmark isolates instance rendering. It cannot rank complete games, the engines'
 physics solvers, live network latency, per-pixel light selection, post-processing, or
@@ -66,9 +86,24 @@ so they may include idle time. Invalid or unavailable queries are omitted. Timin
 components overlap. Browser animation intervals and synthetic key-to-readback samples
 are measured separately. Neither a drained group nor a callback measures scanout.
 
-After timing, the runner instruments indexed draw and buffer upload calls. It rejects
+After timing, the runner instruments array and indexed draw and buffer upload calls. It rejects
 incorrect triangle totals, GL errors, blank or frozen frames, changed replay images and
 any RGB mismatch against the control at frames 0, 1, 61, 137 and 240. Frame 1 exercises
 a partial terrain update. The report pools the samples per scene, shows medians and
 p95s, and uses a 5% tie band for comparisons with the fastest rival in each scene.
 The band is a practical cutoff. Repeat runs are necessary for small differences.
+
+`consistency.py` requires all five scenes, at least four rounds, matching frame
+hashes, equal triangle counts, and a complete set of positive wall samples. Each
+scene and the equally weighted geometric mean must beat each rival by at least
+5% on pooled median wall time and win at least 75% of paired round medians.
+A difference under one nanosecond between round medians counts as a tie
+to ignore floating point noise. The p95 column reports tail cost separately. Pass files from
+identical builds, devices and configurations to check each run as well as the
+pool. Exit codes 0, 1 and 2 indicate a consistent win, an unmet target and
+invalid evidence respectively.
+
+Run `replay.py` before rebuilding. It uses four independent WebGL contexts and
+checks every RGBA pixel against the streaming reference at every frame index from
+the timed sequence. It stops on the first difference. This additional readback
+happens in a separate browser session and does not contribute to timings.

@@ -391,7 +391,22 @@ static bool gpu_field_update(game_t *game, render_pass_t pass, render_batch_t *m
     if (changed != RENDER_OK)
         return false;
     captured = gpu_field_frame(game, &pass, &game->candidate);
-    return captured && !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+    if (!captured || memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return false;
+    /* Replacing every record now turns both neighbouring spans red as well. */
+    if (render_resident_update(resident, 0, items, resident->count) != RENDER_OK ||
+        !gpu_field_frame(game, &pass, &game->candidate) ||
+        !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return false;
+    /* Replay the same spans from the CPU to verify every replacement. */
+    render_batch_t batches[] = {pass.batches[0], *middle, pass.batches[FIELD_LAST_BATCH]};
+    for (size_t i = 0; i < pass.batch_count; ++i) {
+        batches[i].resident = NULL;
+        batches[i].instances = items;
+    }
+    pass.batches = batches;
+    return gpu_field_frame(game, &pass, &game->baseline) &&
+           !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
 }
 
 static bool gpu_field_bounds(render_resident_t *resident, const instance_t *items)

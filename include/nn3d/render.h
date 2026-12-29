@@ -317,13 +317,30 @@ typedef struct {
     render_lighting_t lighting;
 } render_instance_program_t;
 
+/* Inputs retained by the dedicated white-albedo program across views.
+ * Its only other varying uniform is the view-projection matrix. */
+typedef struct {
+    vec3_t light_dir;
+    vec3_t sun;
+    vec3_t fog;
+    vec3_t tint;
+    vec3_t eye;
+    float ambient;
+    float distance_m;
+    float fog_per_m;
+} render_plain_inputs_t;
+
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
     uint32_t vao;
     uint32_t vbo;
     render_instance_program_t general;
     render_instance_program_t solid;
+    render_instance_program_t plain;
     bool tried_solid;
+    bool tried_plain;
+    bool plain_cached;
+    render_plain_inputs_t plain_inputs;
     render_mesh_program_t props; /* Built on first request for full prop lighting. */
     int32_t prop_view_proj;
     int32_t prop_distance;
