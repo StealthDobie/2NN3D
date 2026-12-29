@@ -5,6 +5,19 @@ tests and tools can keep their own `main`. `audio.c` queues sounds for the SDL p
 For [native replay comparisons](../../docs/run-comparison.md), `runner.c` validates the command
 line, runs the game's fixed-step callbacks and writes the JSON record.
 
+## Interruptions
+
+The platform clears physical input on focus loss or hide and ignores device events while
+`input_t.suspended` is set. Both focus and visibility must return before input resumes.
+Check `input_t.interrupted` before stepping to discard elapsed time and clear pending
+controller commands, even if focus returned between frames. The platform resets this flag
+at frame end. Games choose whether to pause simulation.
+
+Opt into WebGL recovery with [`window_watch_context`](../../include/nn3d/window.h).
+On loss, release GPU handles and keep game state. While suspended the drawable size is zero.
+On restoration, rebuild GPU resources and return true to resume drawing. If the rebuild
+fails, the window keeps the reload option visible. Native registration is a no-op.
+
 ## Shipped asset packs
 
 Use `host_base_path` and `path_join` to locate an

@@ -97,11 +97,17 @@ static bool flight_options(game_t *game, int argc, char **argv);
 /* Load and compile the optional grayscale effect from the game assets. */
 static bool flight_grayscale(render_post_t *post);
 
+/* Release or recreate graphics without resetting the simulation or loading audio. */
+static bool flight_context(void *user, bool restored);
+
+/* Build the renderer and course with optional saved windsock motion. */
+static bool flight_graphics(game_t *game, const windsock_t *saved);
+
 /* Set up the scene, the chase eye and the input map. */
 static bool flight_setup(game_t *game);
 
 /* Rebuild the flight graph from the same uploaded meshes at launch or on reset. */
-static bool flight_scene(game_t *game);
+static bool flight_scene(game_t *game, const windsock_t *saved);
 
 /* Read the input map and step the shared pilot, or drive fixed smoke input. */
 static bool ship_frame(game_t *game, float elapsed);
@@ -148,14 +154,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         fprintf(stderr, "Spaceship window failed. %s\n", window_last_error());
         return GAME_ERR;
     }
-    if (render_init(&game->renderer) != RENDER_OK) {
-        fputs("Spaceship renderer failed to initialize.\n", stderr);
-        return GAME_ERR;
-    }
-    game->renderer_ready = true;
-    if (game->monochrome && !flight_grayscale(&game->grayscale))
-        return GAME_ERR;
-    if (!flight_setup(game)) {
+    if (!flight_setup(game) ||
+        window_watch_context(game->window, flight_context, game) != WINDOW_OK) {
         fputs("Spaceship course failed to initialize.\n", stderr);
         return GAME_ERR;
     }
@@ -183,9 +183,16 @@ game_status_t game_frame(game_t *game)
     uint64_t now = host_ticks_ns();
     float elapsed = (float)((double)(now - game->last_ns) * FLIGHT_NS_TO_S);
     game->last_ns = now;
-    if (width_px <= 0 || height_px <= 0)
+    if (!game->self_test && game->input.interrupted) {
+        elapsed = 0;
+        flight_cancel_input(&game->controller);
+    }
+    if (width_px <= 0 || height_px <= 0) {
+        input_interrupt(&game->input);
+        flight_cancel_input(&game->controller);
         return GAME_OK;
-    if (!ship_frame(game, elapsed)) {
+    }
+    if ((game->self_test || !game->input.suspended) && !ship_frame(game, elapsed)) {
         fputs("Spaceship simulation failed.\n", stderr);
         return GAME_ERR;
     }
@@ -208,11 +215,7 @@ void game_destroy(game_t *game)
     if (!game)
         return;
     audio_sound_destroy(game->camera_cue);
-    if (game->renderer_ready) {
-        render_post_deinit(&game->grayscale);
-        spaceship_course_deinit(&game->course);
-        render_deinit(&game->renderer);
-    }
+    flight_context(game, false);
     window_destroy(game->window);
     free(game);
 }
@@ -262,6 +265,33 @@ static bool flight_grayscale(render_post_t *post)
     return render_post_init(post, source) == RENDER_OK;
 }
 
+static bool flight_context(void *user, bool restored)
+{
+    game_t *game = user;
+    input_interrupt(&game->input);
+    flight_cancel_input(&game->controller);
+    if (!restored) {
+        if (game->renderer_ready) {
+            render_post_deinit(&game->grayscale);
+            spaceship_course_deinit(&game->course);
+            render_deinit(&game->renderer);
+            game->renderer_ready = false;
+        }
+        return true;
+    }
+    windsock_t wind = game->course.wind;
+    return flight_graphics(game, &wind);
+}
+
+static bool flight_graphics(game_t *game, const windsock_t *saved)
+{
+    if (render_init(&game->renderer) != RENDER_OK)
+        return false;
+    game->renderer_ready = true;
+    return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
+           spaceship_course_init(&game->course) && flight_scene(game, saved);
+}
+
 static bool flight_setup(game_t *game)
 {
     assert(game);
@@ -269,15 +299,18 @@ static bool flight_setup(game_t *game)
     return input_init(&game->input, SHIP_MAP) == INPUT_OK &&
            flight_init(&game->controller, &SHIP_FLIGHT) == FLIGHT_OK &&
            timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK &&
-           spaceship_course_init(&game->course) && flight_scene(game);
+           flight_graphics(game, NULL);
 }
 
-static bool flight_scene(game_t *game)
+static bool flight_scene(game_t *game, const windsock_t *saved)
 {
     assert(game);
-    return spaceship_view_init(&game->view) &&
-           spaceship_course_place(&game->course, &game->view.scene) &&
-           spaceship_view_snap(&game->view, &game->course, &game->pilot);
+    if (!spaceship_view_init(&game->view) ||
+        !spaceship_course_place(&game->course, &game->view.scene))
+        return false;
+    if (saved)
+        game->course.wind = *saved;
+    return spaceship_view_snap(&game->view, &game->course, &game->pilot);
 }
 
 static bool ship_frame(game_t *game, float elapsed)
@@ -313,7 +346,8 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
     if (input_is_pressed(input, SHIP_RESET)) {
         flight_reset(&game->controller);
         spaceship_pilot_reset(&game->pilot);
-        return timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK && flight_scene(game);
+        return timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK &&
+               flight_scene(game, NULL);
     }
     if (input_is_pressed(input, SHIP_CAMERA))
         game->pilot.wide = !wide;
@@ -359,7 +393,8 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
     spaceship_view_t *view = &game->view;
-    if (!spaceship_view_present(view, &game->course, &game->pilot, &game->clock))
+    spaceship_frame_t frame = {&game->controller, timestep_alpha(&game->clock)};
+    if (!spaceship_view_present(view, &game->course, &game->pilot, frame))
         return false;
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
