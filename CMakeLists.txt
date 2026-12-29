@@ -141,7 +141,7 @@ if(NN3D_DOGEOS_DESKTOP)
         message(FATAL_ERROR "NN3D_DOGEOS_DESKTOP requires a native SDL build")
     endif()
     find_package(SDL3 REQUIRED CONFIG)
-    find_package(CURL 7.85 REQUIRED)
+    find_package(CURL 7.87 REQUIRED)
     find_package(json-c REQUIRED CONFIG)
     add_library(nn3d_dogeos_desktop STATIC EXCLUDE_FROM_ALL
         src/dogeos/desktop.c

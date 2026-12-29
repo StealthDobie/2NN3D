@@ -60,7 +60,7 @@ cancel or sign out so the service also receives the revocation request.
 
 Set `NN3D_DOGEOS_DESKTOP=ON` for a native SDL3 build. Link `nn3d_dogeos_desktop`
 and include [`nn3d/dogeos_desktop.h`](../../include/nn3d/dogeos_desktop.h). Only
-this target needs libcurl 7.85+ with HTTPS and asynchronous DNS, and json-c 0.15+.
+this target needs libcurl 7.87+ with HTTPS and asynchronous DNS, and json-c 0.15+.
 The default, headless and browser builds have no dependency on either library.
 
 - On Ubuntu with SDL3 installed, run `sudo apt install libcurl4-openssl-dev libjson-c-dev`.
@@ -100,8 +100,9 @@ CA, `ca_file` can name a PEM bundle. The browser also needs to trust the site.
 5. At shutdown call `dogeos_desktop_destroy(client)` before releasing game storage.
    This joins the worker. An outstanding request and best-effort revocation share a
    250 ms grace period. The worker checks for shutdown at least every 50 ms while
-   waiting for network activity. If revocation cannot finish, the server session
-   may remain valid until it expires.
+   waiting for network activity. A [resolver thread](https://curl.se/libcurl/c/CURLOPT_QUICK_EXIT.html)
+   can finish after the client is destroyed. If revocation cannot finish, the server
+   session may remain valid until it expires.
 
 During pairing the worker honors the poll interval and `Retry-After`. Rate limiting
 increases the minimum interval by five seconds. Lost replies double the retry delay

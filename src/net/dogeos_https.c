@@ -123,6 +123,8 @@ static bool configure(CURL *curl, const https_request_t *request, const char *ur
            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, (long)VERIFY_HOST) == CURLE_OK &&
            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L) == CURLE_OK &&
            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L) == CURLE_OK &&
+           /* Otherwise cleanup can join a stalled resolver after transfer stops. */
+           curl_easy_setopt(curl, CURLOPT_QUICK_EXIT, 1L) == CURLE_OK &&
            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, (long)CONNECT_SECONDS) == CURLE_OK &&
            curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)REQUEST_SECONDS) == CURLE_OK &&
            curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "{}") == CURLE_OK &&
