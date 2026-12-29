@@ -13,6 +13,8 @@ function credential(req, site, cookieName) {
         headers['sec-fetch-site'] !== undefined) throw new Failure(403, 'native_only');
     if (req.url === '/auth/desktop/start') return null;
     const match = /^Bearer ([\w-]{43})$/.exec(headers.authorization ?? '');
+    // Charge absent or malformed server credentials to the address before rejecting them.
+    if (!match && req.url === '/auth/match/redeem') return null;
     if (!match) throw new Failure(401, 'unauthorized');
     return match[1];
   }
@@ -80,6 +82,7 @@ export function createAuthServer({ game, origin, key, cert, trustedProxy, clock 
       if (!/^\/auth\/[a-z/]+$/.test(req.url)) throw new Failure(404, 'not_found');
       const token = credential(req, site, cookieName);
       if (!exemptFromAddressLimit(req.url, token)) limit(req);
+      if (req.url === '/auth/match/redeem' && !token) throw new Failure(401, 'unauthorized');
       const body = await readBody(req);
       const result = await dispatch(req.url, token, body);
       // Client clocks can disagree with ours. Include only the time still available

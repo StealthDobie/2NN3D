@@ -40,7 +40,8 @@ int main(int argc, char **argv)
     attempt(&fixture, DOGEOS_MATCH_JOINED);
     attempt(&fixture, DOGEOS_MATCH_REFUSED); /* Disconnect while redemption is stalled. */
     attempt(&fixture, DOGEOS_MATCH_JOINED);  /* A different player reuses the slot. */
-    attempt(&fixture, DOGEOS_MATCH_REFUSED); /* Service rejected the pass. */
+    attempt(&fixture, DOGEOS_MATCH_REFUSED); /* HTTP error with a plausible player ID. */
+    attempt(&fixture, DOGEOS_MATCH_REFUSED); /* Different identity in the server reply. */
     dogeos_match_destroy(fixture.match);
     cfg.connection.ca_file = argv[4]; /* Only the WSS trust root is wrong. */
     CHECK(dogeos_match_create(&fixture.match, &cfg) == DOGEOS_OK);

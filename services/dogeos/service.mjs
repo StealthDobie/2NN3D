@@ -26,6 +26,11 @@ function key(token) {
   return createHash('sha256').update(token).digest('hex');
 }
 
+function authenticates(token, expected) {
+  return expected !== undefined && typeof token === 'string' && /^[\w-]{43}$/.test(token) &&
+    timingSafeEqual(expected, Buffer.from(token));
+}
+
 function displayCode() {
   const group = () => Array.from({ length: 5 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
   return group() + '-' + group();
@@ -41,12 +46,15 @@ export function createService(site, game, clock = Date.now, matchKeys = {}) {
   if (!matchKeys || typeof matchKeys !== 'object' || Array.isArray(matchKeys))
     throw new Error('Expected a match key map');
   const matches = new Map();
-  if (new Set(Object.values(matchKeys)).size !== Object.keys(matchKeys).length)
-    throw new Error('Use a separate key for each match');
+  const servers = new Map(); // Check server credentials before reading the match from the body.
   for (const [match, value] of Object.entries(matchKeys)) {
     if (!/^[A-Za-z0-9_-]{1,48}$/.test(match) || typeof value !== 'string' ||
         !/^[\w-]{43}$/.test(value)) throw new Error('Invalid match configuration');
-    matches.set(match, Buffer.from(value));
+    const digest = key(value);
+    if (servers.has(digest)) throw new Error('Use a separate key for each match');
+    const bytes = Buffer.from(value);
+    matches.set(match, bytes);
+    servers.set(digest, bytes);
   }
   const passes = new Map(); // One outstanding pass per live session, stored by digest.
   const tickets = new Map(); // Hashed cookie or session token -> challenge, approval or session.
@@ -138,9 +146,7 @@ export function createService(site, game, clock = Date.now, matchKeys = {}) {
   }
 
   function redeemPass(token, { match, pass }) {
-    const expected = matches.get(match);
-    if (!expected || typeof token !== 'string' || !/^[\w-]{43}$/.test(token) ||
-        !timingSafeEqual(expected, Buffer.from(token))) throw new Failure(401, 'unauthorized');
+    if (!authenticates(token, matches.get(match))) throw new Failure(401, 'unauthorized');
     if (typeof pass !== 'string' || !/^[\w-]{43}$/.test(pass)) throw new Failure(410, 'invalid_pass');
     const digest = key(pass);
     const grant = passes.get(digest);
@@ -208,6 +214,8 @@ export function createService(site, game, clock = Date.now, matchKeys = {}) {
   function exemptFromAddressLimit(path, token) {
     if (!token) return false;
     const id = key(token);
+    // Many players share a server address. Redemption still checks the specific match key.
+    if (path === '/auth/match/redeem') return authenticates(token, servers.get(id));
     if (path === '/auth/desktop/redeem' || path === '/auth/desktop/cancel') {
       const pair = devices.get(id);
       return pair !== undefined && clock() < pair.expiresAt;

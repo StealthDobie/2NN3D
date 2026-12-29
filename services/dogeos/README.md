@@ -79,8 +79,12 @@ Each IPv4 address or IPv6 /64 network gets 60 requests in a 60-second window, in
 to 10 starts across `/auth/challenge` and `/auth/desktop/start`. An IPv4-mapped address such as
 `::ffff:192.0.2.5` counts as its IPv4 address, also when matching the trusted proxy. Host,
 Origin and credential header checks run first. Known pairings poll on their own 5-second
-interval. Valid logout, denial and cancellation requests bypass the address budget. Unknown
-codes and tokens have no exemption.
+interval. Valid logout, denial and cancellation requests bypass the address budget.
+On `/auth/match/redeem` only, a configured match server key also bypasses this budget
+so joins from one server do not exhaust a shared player limit. Redemption still requires
+the key for the named match and a live pass for it. Missing, malformed and unknown
+server keys count against the address limit. Limit incoming WSS connections per client
+at the proxy before players share the server address.
 
 There are separate limits of 4096 address budgets, 4096 pairings and 4096 tickets
 (challenges, pending reviews and sessions combined). State lives in one process and opaque

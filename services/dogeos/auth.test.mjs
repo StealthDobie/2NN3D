@@ -597,6 +597,46 @@ test('only the selected server can redeem a web pass and concurrent redemption w
   await post(redemption, { ...join, status: 410 });
 });
 
+test('server redemption stays available when player address budgets fill', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId } } = await login();
+  const match = 'ridge';
+  const { data: { pass } } = await post('/auth/pass', { cookie, body: { match, playerId } });
+  const server = { token: matchKeys.ridge, body: { match, pass: 'z'.repeat(43) } };
+  for (let i = 0; i < 65; ++i) await post(redemption, { ...server, status: 410 });
+  const joined = await post(redemption, { ...server, body: { match, pass } });
+  assert.deepEqual(joined.data, { playerId });
+  // The exemption is specific to the redemption route and still checks the named match.
+  await post(redemption, { ...server, token: matchKeys.valley, status: 401 });
+  await post('/auth/desktop/session', { token: matchKeys.ridge, status: 401 });
+});
+
+test('unknown and missing server keys use the address budget, known keys do not', async () => {
+  await listen({ matchKeys });
+  const body = { match: 'ridge', pass: 'z'.repeat(43) };
+  const token = 'w'.repeat(43);
+  for (let i = 0; i < 60; ++i) await post(redemption, { body, token, status: 401 });
+  await post(redemption, { body, token, status: 429 });
+  await post(redemption, { body, status: 429 });
+  await post('/auth/desktop/session', { token: matchKeys.ridge, status: 429 });
+  await post(redemption, { body, token: matchKeys.ridge, status: 410 });
+  await post(redemption, { body, token: matchKeys.valley, status: 401 });
+});
+
+test('a pass cannot outlive the session that issued it', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId, expiresAt } } = await login();
+  now = expiresAt - 1000;
+  const match = 'ridge';
+  const { data } = await post('/auth/pass', { cookie, body: { match, playerId } });
+  assert.equal(data.expiresAt, expiresAt);
+  assert.equal(data.expiresInMs, 1000);
+  now = expiresAt;
+  await post(redemption, {
+    token: matchKeys.ridge, body: { match, pass: data.pass }, status: 410,
+  });
+});
+
 test('replacement, expiry and logout invalidate outstanding passes', async () => {
   await listen({ matchKeys });
   const { cookie, data: { playerId } } = await login();

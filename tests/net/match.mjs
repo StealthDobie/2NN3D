@@ -39,7 +39,7 @@ async function auth(req, res) {
       assert.deepEqual(body, { match: 'practice', playerId });
       assert.equal(game.peers.size, 1);
       assert.equal(++issued, attempts);
-      assert.ok(attempts < 5, 'no pass may be issued after TLS failure');
+      assert.ok(attempts < 6, 'no pass may be issued after TLS failure');
       pass = secret();
       return response({ pass, expiresInMs: 30000 });
     case '/auth/match/redeem':
@@ -58,7 +58,8 @@ async function auth(req, res) {
         assert.ok(Date.now() - pendingAt < 4500, 'pending redemption stopped other ticks');
         stalled();
       }
-      if (attempts === 4) return response({ error: 'invalid_pass' }, 410);
+      if (attempts === 4) return response({ playerId }, 410);
+      if (attempts === 5) return response({ playerId: secret() });
       return response({ playerId });
     case '/auth/desktop/logout':
       bearer(token);
@@ -83,7 +84,7 @@ try {
   });
   const [code] = await once(child, 'close');
   assert.equal(code, 0, 'attempt ' + attempts + ', issued ' + issued + ', redeemed ' + redeemed);
-  assert.deepEqual([attempts, issued, redeemed], [5, 4, 4]);
+  assert.deepEqual([attempts, issued, redeemed], [6, 5, 5]);
 } finally {
   site.close();
   site.closeAllConnections();
