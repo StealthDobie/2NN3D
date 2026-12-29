@@ -34,7 +34,13 @@ async function run(tls, name, scenario, expected) {
     expiresInMs: name === 'session-expiry' ? 400 : keep ? 34000 : 3600000,
   };
   const routes = [];
-  let client, start, poll, output = '', connections = 0;
+  // Expected waits in ms. Losses back off up to 10 s, but never shorten a service interval.
+  const waits = {
+    recover: [2000, 4000, 8000, 10000, 2000],
+    'long-interval': [11000, 11000],
+    success: [1000, 2000, 6000],
+  }[name];
+  let client, start, poll, quit, output = '', connections = 0;
   const server = createServer(tls, async (req, res) => {
     // Boolean checks keep Node assertion diagnostics free of raw headers and bodies.
     assert.ok(req.method === 'POST' && req.headers['content-type'] === 'application/json');
@@ -55,6 +61,12 @@ async function run(tls, name, scenario, expected) {
       res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
       res.end(JSON.stringify(data));
     }
+    if ((name === 'quit-poll' && route === 'redeem') ||
+        (name === 'quit-cancel' && route === 'cancel')) {
+      quit = performance.now();
+      if (route === 'redeem') client.stdin.write('S');
+      return; // Leave the request open until the client interrupts it.
+    }
     if ((name === 'replace' && !second && route === 'start') ||
         (name === 'late' && route === 'redeem')) {
       client.stdin.write('S');
@@ -66,7 +78,8 @@ async function run(tls, name, scenario, expected) {
       start = performance.now();
       return send(200, {
         code: name === 'bad-code' ? 'BAD' : 'ABCDE-FG234', deviceCode: credential,
-        expiresInMs: name === 'timeout' ? 400 : 15000, interval: 1,
+        expiresInMs: name === 'timeout' ? 400 : waits ? 35000 : 15000,
+        interval: waits ? waits[0] / 1000 : 1,
         page: 'https://unrelated.invalid/',
       });
     }
@@ -83,13 +96,19 @@ async function run(tls, name, scenario, expected) {
     if (route === 'logout' && keep)
       assert.ok(now - poll >= session.expiresInMs - 250, 'premature session expiry');
     if (route !== 'redeem') return send(200, {});
-    const interval = name === 'success' && routes.length === 4 ? 6000 : poll ? 2000 : 1000;
-    assert.ok(now - (poll ?? start) >= interval - 20, 'early redemption');
+    const elapsed = now - (poll ?? start);
+    const interval = waits ? waits[routes.length - 2] : poll ? 2000 : 1000;
+    assert.ok(elapsed >= interval - 20, name + ' early redemption');
     poll = now;
+    if (name === 'recover') {
+      assert.ok(elapsed < interval + 2000, 'outage delay exceeded the cap or did not reset');
+      if (routes.length <= 4) return res.destroy();
+      if (routes.length === 5) return send(202, { status: 'pending' });
+    }
     if (name === 'deny') return send(403, { error: 'denied' });
     if (name === 'replay') return send(410, { error: 'invalid_pair' });
     if (routes.length === 2) {
-      if (name === 'drop' || name === 'lost') return res.destroy();
+      if (name === 'drop' || name === 'lost' || name === 'long-interval') return res.destroy();
       if (name === 'busy') return send(503, { error: 'busy' }, { 'Retry-After': '2' });
       if (name === 'hang') return; // Force libcurl's transfer timeout.
     }
@@ -116,6 +135,8 @@ async function run(tls, name, scenario, expected) {
       stream.on('data', chunk => { output += chunk; });
     }
     const [code] = await once(client, 'close');
+    if (quit !== undefined)
+      assert.ok(performance.now() - quit < 1500, name + ' waited for the request timeout');
     for (const value of [device, token, replacement]) assert.ok(!output.includes(value));
     assert.equal(code, 0, name + ' ' + output);
     assert.deepEqual(routes, expected.split(' ').filter(Boolean), name);
@@ -143,13 +164,16 @@ try {
     run(valid, 'deny', 'deny', 'start redeem'),
     run(valid, 'replay', 'expired', 'start redeem'),
     run(valid, 'late', 'late', 'start redeem logout'),
+    run(valid, 'quit-poll', 'quit', 'start redeem'),
+    run(valid, 'quit-cancel', 'shutdown', 'start cancel'),
+    run(valid, 'recover', 'success', 'start redeem redeem redeem redeem redeem logout'),
     run(valid, 'lost', 'expired', 'start redeem redeem'),
     run(valid, 'echo', 'invalid', 'start redeem logout'),
     run(valid, 'wrong-chain', 'invalid', 'start redeem logout'),
     run(valid, 'missing-address', 'invalid', 'start redeem logout'),
     run(valid, 'session-expiry', 'session-expiry', 'start redeem logout'),
     run(valid, 'success', 'success', 'start redeem redeem redeem logout'),
-    ...['drop', 'busy', 'hang'].map(name =>
+    ...['drop', 'busy', 'hang', 'long-interval'].map(name =>
       run(valid, name, 'success', 'start redeem redeem logout')),
     ...['drop', 'busy', 'limit', '401', 'other', 'longer'].map(reason =>
       run(valid, 'session-' + reason, 'session-expiry', 'start redeem session logout')),

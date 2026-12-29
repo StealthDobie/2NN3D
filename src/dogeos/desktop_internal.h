@@ -30,6 +30,9 @@ void desktop_run(const desktop_job_t *job);
 uint64_t desktop_now(void);
 bool desktop_wait(const desktop_job_t *job, uint64_t deadline);
 
+/* Worker callback. True after the client's shared shutdown grace period. */
+bool desktop_should_abort(void *context);
+
 /* Replace undelivered progress for this job. Only public data crosses to the game. */
 void desktop_publish(const desktop_job_t *job, const dogeos_event_t *event);
 

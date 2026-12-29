@@ -8,15 +8,17 @@
 #include <limits.h>
 #include <stdlib.h>
 
+enum { SHUTDOWN_GRACE_MS = 250 };
+
 struct dogeos_desktop {
     desktop_site_t site;
     dogeos_t *session;
     SDL_Thread *worker;
-    /* The mutex guards only the request ID, stop flag and latest public event. */
+    /* The mutex guards only the request ID, shutdown deadline and latest public event. */
     SDL_Mutex *mutex;
     SDL_Condition *changed;
     uint64_t requested;
-    bool stopping;
+    uint64_t stop_ms; /* Zero until shutdown. Shared by the current POST and revocation. */
     dogeos_event_t event;
 };
 
@@ -92,7 +94,7 @@ void dogeos_desktop_destroy(dogeos_desktop_t *client)
     if (!client)
         return;
     SDL_LockMutex(client->mutex);
-    client->stopping = true;
+    client->stop_ms = desktop_now() + SHUTDOWN_GRACE_MS;
     SDL_SignalCondition(client->changed);
     SDL_UnlockMutex(client->mutex);
     SDL_WaitThread(client->worker, NULL);
@@ -123,6 +125,16 @@ bool desktop_wait(const desktop_job_t *job, uint64_t deadline)
     return active;
 }
 
+bool desktop_should_abort(void *context)
+{
+    dogeos_desktop_t *client = context;
+    assert(client);
+    SDL_LockMutex(client->mutex);
+    uint64_t deadline = client->stop_ms;
+    SDL_UnlockMutex(client->mutex);
+    return deadline && desktop_now() >= deadline;
+}
+
 void desktop_publish(const desktop_job_t *job, const dogeos_event_t *event)
 {
     assert(job && job->client && event && event->request == job->request);
@@ -139,7 +151,7 @@ static int SDLCALL desktop_worker(void *context)
     assert(client != NULL);
     desktop_job_t job = {.client = client, .site = &client->site};
     SDL_LockMutex(client->mutex);
-    while (!client->stopping) {
+    while (!client->stop_ms) {
         if (!client->requested || client->requested == job.request) {
             SDL_WaitCondition(client->changed, client->mutex);
             continue;
@@ -156,7 +168,7 @@ static int SDLCALL desktop_worker(void *context)
 static bool desktop_active(const desktop_job_t *job)
 {
     assert(job && job->client);
-    return !job->client->stopping && job->client->requested == job->request;
+    return !job->client->stop_ms && job->client->requested == job->request;
 }
 
 static void desktop_free(dogeos_desktop_t *client)

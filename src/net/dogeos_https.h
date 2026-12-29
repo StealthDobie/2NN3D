@@ -12,6 +12,8 @@ typedef struct {
     const char *ca_file;
     const char *route;
     const char *bearer;
+    bool (*should_abort)(void *context);
+    void *context;
 } https_request_t;
 
 typedef struct {
