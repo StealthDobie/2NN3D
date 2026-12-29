@@ -308,6 +308,14 @@ Supply those arrays, the uploaded mesh, texture and material in a `render_batch_
 `pass.batches` and `pass.batch_count` for each draw. The renderer borrows the arrays, culls
 cells and shrinks instances near `max_distance_m`. Set the distance to zero to disable that limit.
 
+For stable batches, keep one zeroed `render_resident_t` per mesh and call
+`render_resident_init(&storage, &batch)` with the original CPU data. On success set
+`batch.resident = &storage` and `batch.instances = NULL`. You may release the CPU records.
+Keep the cell array, count and mesh live. On failure the batch can still stream.
+Use `render_resident_update(&storage, first, items, count)` between draws for contiguous
+edits. Maintain conservative cell bounds and advance the planar revision after edits.
+Call `render_resident_deinit(&storage)` before freeing the mesh with its context current.
+
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the

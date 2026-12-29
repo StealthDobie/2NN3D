@@ -90,8 +90,14 @@ its gap and a shadow under the solid board.
 See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
 
+The [WebGL 2 comparison](benchmark/README.md) measures the instance pass against a
+streaming control, Three.js and Babylon.js. It includes deterministic scenes,
+per-frame samples, triangle counts and matched image checks.
+
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
-motion, repeatable captures, shadow reception and fully culled batches. Compare the
+motion, repeatable captures, shadow reception and fully culled batches. It compares
+resident and streamed spans across views, replaces a subrange and checks that returning
+from opaque rendering restores alpha cutouts. Compare the
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
 the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
 in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.

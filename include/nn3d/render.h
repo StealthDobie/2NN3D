@@ -82,8 +82,22 @@ typedef struct {
     float wind_time_s;
 } render_env_t;
 
+/* Caller-owned GPU copy of one batch's instance records. The private vertex
+ * array borrows the mesh buffers. Only its first-record offset changes during drawing.
+ * Do not copy live owners or modify their fields. */
+typedef struct {
+    mesh_t mesh;
+    size_t count;
+    size_t first;
+    uint32_t vao;
+    uint32_t vbo;
+} render_resident_t;
+
 /* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
  * Supply a mesh_upload mesh, one opaque or cutout material and positive scales.
+ * Choose exactly one source for a nonempty batch. Set instances for per-draw streaming,
+ * or set resident with the original mesh and count. Both paths use the current cells.
+ * Advance the planar surface revision when replacing data, including reused GL names.
  * Material and instance tints are linear RGB. Albedo textures use TEXTURE_SRGB.
  * Instances receive shadows without casting. Grass enables wind, two-sided rendering
  * and wrapped lighting. Zero distance disables shrinking and the distance gate. */
@@ -97,6 +111,7 @@ typedef struct {
     size_t cell_count;
     float max_distance_m;
     bool grass;
+    render_resident_t *resident;
 } render_batch_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -285,11 +300,9 @@ typedef struct {
     int32_t skin;
 } render_mesh_program_t;
 
-/* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
+/* Uniform locations belong to one linked program. */
 typedef struct {
     shader_t shader;
-    uint32_t vao;
-    uint32_t vbo;
     int32_t view_proj;
     int32_t wind;
     int32_t time;
@@ -302,6 +315,15 @@ typedef struct {
     int32_t fog_density;
     render_receiver_t shadow;
     render_lighting_t lighting;
+} render_instance_program_t;
+
+/* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
+typedef struct {
+    uint32_t vao;
+    uint32_t vbo;
+    render_instance_program_t general;
+    render_instance_program_t solid;
+    bool tried_solid;
     render_mesh_program_t props; /* Built on first request for full prop lighting. */
     int32_t prop_view_proj;
     int32_t prop_distance;
@@ -388,6 +410,23 @@ typedef struct {
     render_vert_t line_verts[RENDER_MAX_LINE_VERTS];
     size_t line_count;
 } renderer_t;
+
+/* Upload a nonempty streaming batch once with its GL context current. Start with zeroed
+ * storage. The CPU instances can be released on success. Keep the mesh live until deinit.
+ * Fails with RENDER_ERR_ARG for NULL, live storage or an invalid source, RENDER_ERR_LIMIT
+ * for oversized data, or RENDER_ERR_GL on device failure. */
+render_status_t render_resident_init(render_resident_t *resident, const render_batch_t *batch);
+
+/* Submit a contiguous replacement between draws with the original GL context current.
+ * first and count are measured in instance records. Items are borrowed for this
+ * call only. Keep cell bounds conservative after movement and advance any planar surface
+ * revision. RENDER_ERR_ARG means NULL, a released owner, an empty or out-of-bounds range.
+ * RENDER_OK reports submission without waiting for the GPU. */
+render_status_t render_resident_update(render_resident_t *resident, size_t first,
+                                        const instance_t *items, size_t count);
+
+/* Release the GPU copy in its original context. Safe on NULL or a zeroed owner. */
+void render_resident_deinit(render_resident_t *resident);
 
 /* Builds the mesh, sky, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.

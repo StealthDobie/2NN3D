@@ -103,3 +103,28 @@ const char GLSL_INSTANCE_FRAG[] =
     "    vec3 lit = albedo * (ambient_light(normal) + u_sun * direct);\n"
     "    f_color = vec4(fog_surface(lit), u_coverage ? texel.a : 1.0);\n"
     "}\n";
+
+/* The WebGL opaque path has no clipping, cutouts, daylight or shadow map. Keep
+ * the same diffuse and fog equations without discard or unused interpolation. */
+const char GLSL_INSTANCE_SOLID_FRAG[] =
+    "in vec3 v_normal;\n"
+    "in vec2 v_uv;\n"
+    "flat in vec3 v_tint;\n"
+    "uniform highp sampler2D u_albedo;\n"
+    "uniform vec3 u_tint;\n"
+    "uniform vec3 u_light_dir;\n"
+    "uniform vec3 u_sun;\n"
+    "uniform float u_ambient;\n"
+    "uniform vec3 u_fog_color;\n"
+    "uniform float u_fog_density;\n"
+    "out vec4 f_color;\n"
+    "void main()\n"
+    "{\n"
+    "    vec3 travel = u_light_dir / max(length(u_light_dir), 1e-20);\n"
+    "    float direct = max(dot(normalize(v_normal), -travel), 0.0);\n"
+    "    vec3 albedo = texture(u_albedo, v_uv).rgb * v_tint * u_tint;\n"
+    "    vec3 lit = albedo * (vec3(u_ambient) + u_sun * direct);\n"
+    "    if (u_fog_density > 0.0)\n"
+    "        lit = mix(u_fog_color, lit, exp(-u_fog_density / gl_FragCoord.w));\n"
+    "    f_color = vec4(lit, 1.0);\n"
+    "}\n";
