@@ -8,7 +8,6 @@
 /* The client half of a server.h session. It owns connection setup, keepalives, receipts,
  * the byte budget and one reliable route. The game owns the endpoint and every payload. */
 enum {
-    CLIENT_RELIABLE = SERVER_DATA + 1,
     /* One full reliable piece beside the two keepalives that one second can hold. */
     CLIENT_MIN_BYTES_PER_S = PACKET_ROUTED_BYTES + 2 * SERVER_CONTROL_BYTES
 };

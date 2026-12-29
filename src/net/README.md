@@ -48,10 +48,16 @@ while (client_take(&client, &message) == CLIENT_OK)
 ```
 
 `client_send` carries inputs that a newer one can replace. `client_queue` carries messages of
-up to 64 KiB that must arrive in order. To send these from the server, start one
-[`delivery_t`](../../include/nn3d/delivery.h) per player on `SERVER_JOIN` with the route
-`CLIENT_RELIABLE`. Pass datagrams on that route to `delivery_read` and send what
-`delivery_write` returns each tick.
+up to 64 KiB that must arrive in order. On `SERVER_JOIN`, call
+[`server_attach_delivery`](../../include/nn3d/server.h) with the new reference, a dedicated
+[`delivery_t`](../../include/nn3d/delivery.h) and a configuration using `CLIENT_RELIABLE`.
+Keep that storage until `SERVER_LEAVE`. Queue messages with `delivery_send` and drain
+`delivery_take` each tick using the server's elapsed milliseconds. Feed every transport
+event to `server_receive`. Allow room in both receive budgets for reliable pieces and
+acknowledgements alongside game inputs. `server_advance` sends at most one reliable frame
+per player per tick, including retries and acknowledgements. A full send queue counts
+as packet loss. Check each route's `fault` on `SERVER_TICK` so the game can remove a
+player whose transfer failed while other players continue.
 
 To reconnect, open a new endpoint and call `client_init` with a fresh unpredictable nonce.
 Reliable messages from the old session do not carry over. The session has no encryption or
