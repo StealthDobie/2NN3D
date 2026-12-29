@@ -12,6 +12,8 @@
 enum {
     GPU_QUEUE_DRAWS = 20,
     GPU_QUEUE_CENTRE = (GPU_HEIGHT / 2) * GPU_WIDTH + GPU_WIDTH / 2,
+    GPU_QUEUE_WALL_DARK = GPU_QUEUE_CENTRE + 58,
+    GPU_QUEUE_WALL_LIT = GPU_QUEUE_CENTRE + 91,
     GPU_QUEUE_UPPER_LEFT = GPU_QUEUE_CENTRE + 20 * GPU_WIDTH - 30,
     GPU_QUEUE_LOWER_LEFT = GPU_QUEUE_CENTRE - 35 * GPU_WIDTH - 30,
     GPU_QUEUE_MIRROR_EDGE = GPU_QUEUE_CENTRE + 9 * GPU_WIDTH,
@@ -20,6 +22,7 @@ enum {
     GPU_QUEUE_RECEIVER_BOARD_X = 304
 };
 
+static const float GPU_QUEUE_OUTSIDE_M = 64;
 static const float GPU_QUEUE_LIGHT_STEPS = 100.0f;
 static const float GPU_QUEUE_WIND_M = 0.4f;
 static const float GPU_QUEUE_PHASE_S = 2;
@@ -32,8 +35,20 @@ typedef struct {
     size_t b;
 } gpu_queue_pair_t;
 
-/* Builds a pair of front-facing triangles about the local origin. */
-static bool gpu_queue_quad(mesh_t *out);
+/* Upload a front-facing quad or just its upper triangle. The caller owns the resulting mesh. */
+static bool gpu_queue_quad(mesh_t *out, bool upper);
+
+/* Compare one quad with two pieces in the borrowed camera and shadow fixture. */
+static bool gpu_queue_parts(game_t *game, render_pass_t pass, scene_t *scene,
+                            const size_t *nodes);
+
+/* Draw two triangles at one transform, restoring the shared quad before release. */
+static bool gpu_queue_split(game_t *game, render_pass_t pass, scene_t *scene,
+                            const size_t *nodes);
+
+/* Test per-caster culling for two coincident nodes borrowed from the queue fixture. */
+static bool gpu_queue_bounds(game_t *game, render_pass_t pass, scene_t *scene,
+                             gpu_queue_pair_t pair);
 
 /* Runs the checks with borrowed GPU handles. The caller releases them even on failure. */
 static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, texture_t other);
@@ -65,6 +80,9 @@ static gpu_status_t gpu_queue_detail(game_t *game, render_pass_t pass, scene_t *
 /* Verify the live scene uses the coarse triangle in both passes of the required fixture. */
 static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *scene,
                                    gpu_queue_pair_t pair);
+
+/* Check the stripe on the required triangle through a cutout to opaque round trip. */
+static bool gpu_queue_toggle(game_t *game, render_pass_t pass, scene_t *scene, size_t node);
 
 /* Sample a lit gap beside the board's cast shadow on a second quad in the live scene. */
 static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *scene,
@@ -107,7 +125,7 @@ gpu_status_t gpu_check_queue(game_t *game)
         return GPU_ERR_ASSET;
     scene_t *scene = calloc(1, sizeof(*scene));
     gpu_status_t status = scene ? GPU_ERR_RENDER : GPU_ERR_ALLOC;
-    if (scene && gpu_queue_quad(&quad))
+    if (scene && gpu_queue_quad(&quad, false))
         status = gpu_queue_run(game, scene, quad, other);
     free(scene);
     mesh_deinit(&quad);
@@ -116,7 +134,7 @@ gpu_status_t gpu_check_queue(game_t *game)
     return status;
 }
 
-static bool gpu_queue_quad(mesh_t *out)
+static bool gpu_queue_quad(mesh_t *out, bool upper)
 {
     assert(out);
     mesh_vertex_t vertices[] = {
@@ -124,8 +142,8 @@ static bool gpu_queue_quad(mesh_t *out)
         {.px = 1, .py = 1, .nz = 1, .u = 1, .v = 1}, {.px = -1, .py = 1, .nz = 1, .v = 1}
     };
     uint32_t indices[] = {0, 1, 2, 0, 2, 3};
-    mesh_cpu_t cpu = {.vertices = vertices, .indices = indices,
-                      .vertex_count = 4, .index_count = 6};
+    mesh_cpu_t cpu = {.vertices = vertices, .indices = upper ? indices + 3 : indices,
+                      .vertex_count = 4, .index_count = upper ? 3 : 6};
     return mesh_upload(out, &cpu) == MESH_OK;
 }
 
@@ -167,7 +185,8 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
             return GPU_ERR_SCENE;
     }
     gpu_queue_pair_t pair = {.a = nodes[0], .b = nodes[1]};
-    if (!gpu_queue_foliage(game, pass, scene, pair) ||
+    if (!gpu_queue_parts(game, pass, scene, nodes) ||
+        !gpu_queue_foliage(game, pass, scene, pair) ||
         !gpu_queue_mirror(game, pass, scene, pair))
         return GPU_ERR_PICTURE;
     bool tied = gpu_queue_tie(game, scene, pass, pair);
@@ -198,6 +217,97 @@ static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *p
     if (draws != GPU_QUEUE_DRAWS || binds != 3)
         return GPU_ERR_PICTURE;
     return GPU_OK;
+}
+
+static bool gpu_queue_parts(game_t *game, render_pass_t pass, scene_t *scene,
+                            const size_t *nodes)
+{
+    assert(game && nodes && scene && nodes[2] < scene->count);
+    gpu_queue_pair_t pair = {.a = nodes[0], .b = nodes[1]};
+    size_t receiver = nodes[2];
+    /* The angled light shifts the quad's shadow two metres to the right on the rear wall. */
+    pass.env.ambient = 0;
+    pass.env.light_dir = vec_make(1, 0, -1);
+    pass.env.sun_color = vec_make(1, 1, 1);
+    pass.env.sun_intensity = 1;
+    pass.env.shadow = (shadow_cfg_t){
+        .strength = 1, .cascades = SHADOW_MIN_CASCADES, .distance_m = 12,
+        .size_px = SHADOW_DEFAULT_SIZE / 2
+    };
+    scene_material_t wall = {.tint = {1, 1, 1}, .no_shadow = true};
+    if (scene_set_visible(scene, pair.b, false) != SCENE_OK ||
+        scene_set_material(scene, receiver, wall) != SCENE_OK ||
+        scene_set_visible(scene, receiver, true) != SCENE_OK ||
+        scene_set_scale(scene, receiver, vec_make(2, 2, 1)) != SCENE_OK ||
+        scene_set_position(scene, receiver, vec_make(2, 0, -6)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    if (!gpu_queue_frame(&game->renderer, pass, &game->baseline))
+        return false;
+    uint8_t dark = game->baseline.pixels[GPU_QUEUE_WALL_DARK][0];
+    uint8_t lit = game->baseline.pixels[GPU_QUEUE_WALL_LIT][0];
+    printf("Shared model shadow and light %u %u\n", (unsigned)dark, (unsigned)lit);
+    return dark == 0 && lit > 100 && gpu_queue_split(game, pass, scene, nodes) &&
+           gpu_queue_bounds(game, pass, scene, pair);
+}
+
+static bool gpu_queue_split(game_t *game, render_pass_t pass, scene_t *scene,
+                            const size_t *nodes)
+{
+    assert(game && nodes && scene && nodes[2] < scene->count);
+    size_t first = nodes[0];
+    size_t second = nodes[1];
+    mesh_t quad = scene->nodes[first].mesh;
+    texture_t other = scene->nodes[second].texture;
+    mesh_t lower = quad;
+    lower.index_count = MESH_TRIANGLE_CORNERS;
+    mesh_t upper = {0};
+    if (!gpu_queue_quad(&upper, true))
+        return false;
+    renderer_t *renderer = &game->renderer;
+    uint64_t whole = renderer->stats.draw_calls;
+    bool ok = scene_set_drawable(scene, first, lower, game->white) == SCENE_OK &&
+              scene_set_drawable(scene, second, upper, game->white) == SCENE_OK &&
+              gpu_queue_frame(renderer, pass, &game->candidate);
+    /* One more camera draw and one more draw per tile, with every pixel preserved. */
+    ok = ok && renderer->stats.draw_calls == whole + 1 + SHADOW_MIN_CASCADES &&
+         !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+    bool restored = scene_set_drawable(scene, first, quad, game->white) == SCENE_OK &&
+                    scene_set_drawable(scene, second, quad, other) == SCENE_OK &&
+                    scene_set_visible(scene, nodes[2], false) == SCENE_OK;
+    mesh_deinit(&upper);
+    return ok && restored;
+}
+
+static bool gpu_queue_bounds(game_t *game, render_pass_t pass, scene_t *scene,
+                             gpu_queue_pair_t pair)
+{
+    assert(game && scene && pair.a < pair.b && pair.b < scene->count);
+    mesh_t quad = scene->nodes[pair.a].mesh;
+    mesh_t wide = quad;
+    wide.radius_m = 2 * GPU_QUEUE_OUTSIDE_M;
+    vec3_t centre = mat_translation(scene->nodes[pair.a].local);
+    vec3_t outside = vec_make(GPU_QUEUE_OUTSIDE_M, 0, centre.z);
+    if (scene_set_drawable(scene, pair.a, wide, game->white) != SCENE_OK ||
+        scene_set_position(scene, pair.a, outside) != SCENE_OK ||
+        scene_set_position(scene, pair.b, outside) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    renderer_t *renderer = &game->renderer;
+    if (!gpu_queue_frame(renderer, pass, &game->candidate))
+        return false;
+    /* Both are casters. Only the first bound spans the camera and both shadow tiles.
+     * Reusing its clip matrix must not admit the second, tightly bounded quad. */
+    const draw_queue_t *queue = &renderer->queue;
+    if (queue->count != 2 || queue->entries[0].node != pair.a || !queue->entries[1].caster ||
+        renderer->stats.draw_calls != 1 + SHADOW_MIN_CASCADES + GPU_OUTPUT_DRAWS)
+        return false;
+    if (scene_set_drawable(scene, pair.a, quad, game->white) != SCENE_OK ||
+        scene_set_position(scene, pair.a, centre) != SCENE_OK ||
+        scene_set_position(scene, pair.b, centre) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    return true;
 }
 
 static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,
@@ -358,7 +468,7 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
     bool shared = renderer->stats.triangles == 2 + GPU_OUTPUT_TRIANGLES &&
                   renderer->stats.draw_calls == 2 + GPU_OUTPUT_DRAWS;
     printf("Cutout gap and board: %u %u\n", (unsigned)gap, (unsigned)board);
-    if (!shared || gap != 0 || board != 255)
+    if (!shared || gap != 0 || board != 255 || !gpu_queue_toggle(game, pass, scene, pair.b))
         return GPU_ERR_PICTURE;
     /* At z = -4 this light shifts the mask three metres to the right. */
     pass.env.light_dir = vec_make(1.5f, 0, -1);
@@ -380,6 +490,24 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
         return fitted;
     uint64_t expected = 1 + SHADOW_MIN_CASCADES + GPU_OUTPUT_DRAWS;
     return renderer->stats.draw_calls == expected ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_queue_toggle(game_t *game, render_pass_t pass, scene_t *scene, size_t node)
+{
+    assert(game && scene && node < scene->count);
+    scene_material_t mask = scene->nodes[node].material;
+    scene_material_t solid = mask;
+    solid.blend = SCENE_OPAQUE;
+    renderer_t *renderer = &game->renderer;
+    if (scene_set_material(scene, node, solid) != SCENE_OK ||
+        !gpu_queue_frame(renderer, pass, &game->baseline))
+        return false;
+    /* The texture stays fixed. Low-alpha texels must fill the gap only in the opaque draw. */
+    size_t gap = (GPU_HEIGHT / 6) * GPU_WIDTH + GPU_WIDTH / 2 - GPU_WIDTH / 8;
+    return game->baseline.pixels[gap][0] == 255 &&
+           scene_set_material(scene, node, mask) == SCENE_OK &&
+           gpu_queue_frame(renderer, pass, &game->baseline) &&
+           !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
 }
 
 static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *scene,

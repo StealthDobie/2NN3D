@@ -353,6 +353,7 @@ typedef struct {
     bool float_supported;
     bool fallback_logged;
     render_mesh_program_t mesh;
+    render_mesh_program_t opaque_mesh; /* Optional variant for unclipped opaque views. */
     render_mesh_program_t lit_mesh;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
