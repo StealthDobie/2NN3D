@@ -75,6 +75,8 @@ struct game {
     spaceship_course_t course;
     audio_sound_t *camera_cue;
     render_post_t grayscale;
+    draw_occluder_t face;
+    bool occlusion;
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -93,6 +95,9 @@ struct game {
 
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
+
+/* Keep the first actual hull triangle only in the optional occlusion demo. */
+static bool flight_occluder(game_t *game);
 
 /* Load and compile the optional grayscale effect from the game assets. */
 static bool flight_grayscale(render_post_t *post);
@@ -140,7 +145,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Run spaceship with optional --grayscale and/or --self-test.\n", stderr);
+        fputs("Usage: spaceship [--grayscale | --occlusion] [--self-test]\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -230,6 +235,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+    if (strcmp(argv[1], "--occlusion") == 0) {
+        game->occlusion = true;
+        return true;
+    }
     if (strcmp(argv[1], "--grayscale") == 0) {
         game->monochrome = true;
         return true;
@@ -262,6 +271,23 @@ static bool flight_grayscale(render_post_t *post)
     return render_post_init(post, source) == RENDER_OK;
 }
 
+static bool flight_occluder(game_t *game)
+{
+    assert(game);
+    char path[PATH_BYTES];
+    mesh_cpu_t hull = {0};
+    if (path_join(path, sizeof(path), host_base_path(), "assets/meshes/hull.obj") != PATH_OK ||
+        mesh_cpu_parse_obj(&hull, path) != MESH_OK)
+        return false;
+    game->face.vao = game->course.hull.vao;
+    for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; ++i) {
+        mesh_vertex_t v = hull.vertices[hull.indices[i]];
+        game->face.triangle[i] = vec_make(v.px, v.py, v.pz);
+    }
+    mesh_cpu_deinit(&hull);
+    return true;
+}
+
 static bool flight_setup(game_t *game)
 {
     assert(game);
@@ -269,7 +295,8 @@ static bool flight_setup(game_t *game)
     return input_init(&game->input, SHIP_MAP) == INPUT_OK &&
            flight_init(&game->controller, &SHIP_FLIGHT) == FLIGHT_OK &&
            timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK &&
-           spaceship_course_init(&game->course) && flight_scene(game);
+           spaceship_course_init(&game->course) &&
+           (!game->occlusion || flight_occluder(game)) && flight_scene(game);
 }
 
 static bool flight_scene(game_t *game)
@@ -277,6 +304,8 @@ static bool flight_scene(game_t *game)
     assert(game);
     return spaceship_view_init(&game->view) &&
            spaceship_course_place(&game->course, &game->view.scene) &&
+           (!game->occlusion || scene_capture_ref(&game->view.scene, &game->face.node,
+                                                  game->course.ship) == SCENE_OK) &&
            spaceship_view_snap(&game->view, &game->course, &game->pilot);
 }
 
@@ -364,6 +393,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .post = game->monochrome ? &game->grayscale : NULL,
+        .occluder = game->occlusion ? &game->face : NULL,
         .width_px = width_px, .height_px = height_px
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)

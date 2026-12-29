@@ -193,6 +193,8 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Optional borrowed front face for conservative main-camera occlusion only. */
+    const draw_occluder_t *occluder;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */

@@ -89,6 +89,7 @@ add_library(nn3d_core STATIC
     src/core/input.c
     src/core/scene.c
     src/core/draw_queue.c
+    src/core/draw_occlusion.c
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
@@ -106,6 +107,7 @@ add_library(nn3d_core STATIC
     src/core/wheel.c
     src/core/physics_ray.c
     src/core/physics.c
+    src/core/spatial.c
     src/core/camera.c
     src/core/control.c
     src/core/control_vehicle.c

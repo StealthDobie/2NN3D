@@ -297,6 +297,38 @@ script. Pass a `pathlib.Path` and a mapping from keys to encoded bytes. Add nn3d
 [Rover's generator](examples/rover/tools/gen_assets.py) for a caller and the
 [platform guide](src/platform/README.md#shipped-asset-packs) for packaging.
 
+## Spatial queries and occlusion
+
+Use [spatial.h](include/nn3d/spatial.h) for candidate queries over world-space boxes.
+Supply `SPATIAL_BOXES_PER_SLOT * count` boxes to `spatial_init`. Put nearby objects
+in adjacent slots where practical. Call `spatial_set` after moving each object or
+pass `NULL` to remove it. Use `spatial_bounds` with matching endpoints and half
+extents for a mesh, or the light radius on each axis for a point light. For a ray
+segment, supply both endpoints and zero half extents. A failed update or bounds
+calculation requires a direct scan until the index is valid again.
+
+```c
+for (size_t i = spatial_next(&index, query, 0); i != NN_NONE;
+     i = spatial_next(&index, query, i + 1)) {
+    /* Apply exact tests to slot i. Touching bounds are included. */
+}
+```
+
+`physics_step` uses this index for 16 through 256 body slots. The solid solver
+refits moved bodies before visiting the next pair in slot order. Dense passes
+fall back to direct scans. `world.report.pair_tests` counts actual solid pair
+tests. The scratch array uses 48 bytes per configured slot, capped at 12 KiB.
+Trigger events and isolated player replay still use their original scans.
+
+For a large opaque surface, set `render_pass_t.occluder` to a
+[draw_occluder_t](include/nn3d/draw_queue.h) with the current scene reference,
+immutable VAO and three local vertices of one actual triangle in index order.
+Refresh the face if you replace its mesh. The main view skips a rigid colour
+draw only when its entire bound projects inside and behind that face. A clipped
+face disables the test. Shadow casters, reflected views and detail requests are
+unchanged. Leave the pointer null to avoid the extra CPU work. See
+[Spaceship](examples/spaceship/README.md) for the opt-in hull example.
+
 ## Instanced ground cover
 
 Use [scatter_generate](include/nn3d/scatter.h) to fill caller-owned instance and cell arrays.

@@ -313,8 +313,8 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
 - The native audio check plays the camera cue through SDL's dummy driver.
-- Five native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, two pilots switching seats on a loopback link, and delayed
+- Native window checks cover the visible hull and HUD, scripted flight and reset,
+  grayscale rendering, hull occlusion, two pilots switching seats on a loopback link and delayed
   reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
