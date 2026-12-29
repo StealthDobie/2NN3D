@@ -89,7 +89,9 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
 
-Choose the CMake targets your game needs.
+Choose the CMake targets your game needs. For a smaller browser package, see the
+[game and asset compilers](tools/compilation.md) and the
+[Spaceship release profile](examples/spaceship/README.md#compact-web-release).
 
 - `nn3d_core` provides the simulation, asset loaders, multiplayer protocol, and loopback simulator.
 - `nn3d_dogeos` tracks [sign-in attempts](src/dogeos/README.md) reported by a game host.

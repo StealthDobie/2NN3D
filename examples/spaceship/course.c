@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #include "course.h"
+#include "nn3d/compiled.h"
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
@@ -20,7 +21,7 @@ typedef struct {
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
-/* Load an OBJ from the asset directory and release the CPU mesh after upload. */
+/* Load a mesh from the asset directory and release the CPU mesh after upload. */
 static bool course_upload(mesh_t *mesh, const char *relative);
 
 /* Place an illuminated octagon around one checkpoint. */
@@ -106,7 +107,11 @@ static bool course_upload(mesh_t *mesh, const char *relative)
     if (path_join(path, sizeof(path), host_base_path(), relative) != PATH_OK)
         return false;
     mesh_cpu_t cpu = {0};
+#ifdef NN3D_COMPILED_ASSETS
+    if (compiled_mesh_load(&cpu, path) != COMPILED_OK)
+#else
     if (mesh_cpu_parse_obj(&cpu, path) != MESH_OK)
+#endif
         return false;
     mesh_status_t status = mesh_upload(mesh, &cpu);
     mesh_cpu_deinit(&cpu);
