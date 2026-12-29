@@ -23,6 +23,7 @@ enum {
     MS_PER_SECOND = 1000,
     PAIR_SECONDS = 300,
     SLOW_DOWN_MS = 5 * MS_PER_SECOND,
+    MAX_BACKOFF_MS = 10 * MS_PER_SECOND,
     SESSION_SECONDS = 3600,
     CHECK_MS = 30000,
     HTTP_OK = 200,
@@ -183,7 +184,8 @@ static response_t post(const attempt_t *attempt, const char *route, const char *
     assert(attempt && route);
     const desktop_site_t *site = attempt->job->site;
     https_request_t request = {
-        .origin = site->origin, .ca_file = site->ca_file, .route = route, .bearer = bearer
+        .origin = site->origin, .ca_file = site->ca_file, .route = route, .bearer = bearer,
+        .should_abort = desktop_should_abort, .context = attempt->job->client
     };
     https_reply_t reply;
     response_t response = {.sent = desktop_now()};
@@ -334,8 +336,11 @@ static dogeos_kind_t pair(attempt_t *attempt)
     if (desktop_now() >= attempt->deadline)
         return DOGEOS_EXPIRED;
     desktop_publish(attempt->job, &attempt->event);
+    uint64_t backoff = 0;
     for (;;) {
         uint64_t wait = response.retry > attempt->interval ? response.retry : attempt->interval;
+        if (backoff > wait)
+            wait = backoff;
         uint64_t next = desktop_now() + wait;
         if (!desktop_wait(attempt->job, next < attempt->deadline ? next : attempt->deadline))
             return DOGEOS_CANCELLED;
@@ -346,10 +351,11 @@ static dogeos_kind_t pair(attempt_t *attempt)
         json_object_put(response.data);
         if (result != DOGEOS_PENDING)
             return result;
-        /* A lost success is safe to retry. The single-use grant then returns 410. */
-        if (!response.status)
-            attempt->interval = wait + wait;
-        else if (response.status == HTTP_LIMIT)
+        /* Only transport loss backs off. A reply restores the service's polling floor. */
+        backoff = response.status ? 0 : wait + wait;
+        if (backoff > MAX_BACKOFF_MS)
+            backoff = MAX_BACKOFF_MS;
+        if (response.status == HTTP_LIMIT)
             attempt->interval += SLOW_DOWN_MS;
     }
 }

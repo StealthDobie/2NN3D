@@ -30,8 +30,8 @@ dogeos_status_t dogeos_desktop_update(dogeos_desktop_t *client);
 /* Borrow the fixed HTTPS page for manual entry until destroy. NULL gives NULL. */
 const char *dogeos_desktop_page(const dogeos_desktop_t *client);
 
-/* On shutdown, stop and join the worker, then clear session storage. May wait for an
- * in-flight request and best-effort revocation. NULL is harmless. */
+/* Stop and join the worker, then clear session storage. An in-flight request and
+ * best-effort revocation share one short shutdown grace period. NULL is harmless. */
 void dogeos_desktop_destroy(dogeos_desktop_t *client);
 
 #endif /* NN_DOGEOS_DESKTOP_H */

@@ -98,12 +98,15 @@ CA, `ca_file` can name a PEM bundle. The browser also needs to trust the site.
    in memory and checks the session every 30 seconds. Transient failures never extend
    its original lifetime. Cancellation and logout clear local state immediately.
 5. At shutdown call `dogeos_desktop_destroy(client)` before releasing game storage.
-   This joins the worker. An outstanding request and best-effort revocation can each
-   take up to five seconds.
+   This joins the worker. An outstanding request and best-effort revocation share a
+   250 ms grace period. The worker checks for shutdown at least every 50 ms while
+   waiting for network activity. If revocation cannot finish, the server session
+   may remain valid until it expires.
 
-During pairing the worker honors the poll interval and `Retry-After`. It doubles the
-delay after a lost reply, waits five seconds longer after rate limiting and retries
-temporary server errors until the original deadline. If a successful redemption was
+During pairing the worker honors the poll interval and `Retry-After`. Rate limiting
+increases the minimum interval by five seconds. Lost replies double the retry delay
+up to ten seconds, always respecting longer service delays. The next reply clears
+that backoff. Retries stop at the original deadline. If a successful redemption was
 lost, the next poll reports that the code was consumed. Start a new pairing in that case.
 
 With tests enabled, Node.js and the OpenSSL CLI installed, build the

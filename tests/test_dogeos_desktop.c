@@ -138,6 +138,10 @@ static void run(game_t *game, const char *scenario)
         begin(game);
     }
     expect(game, DOGEOS_PAIRING, CODE);
+    if (!strcmp(scenario, "quit")) {
+        CHECK(getchar() == 'S');
+        return;
+    }
     if (!strcmp(scenario, "late")) {
         cancel_pending(game);
         return;

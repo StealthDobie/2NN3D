@@ -34,7 +34,7 @@ async function run(tls, name, scenario, expected) {
     expiresInMs: name === 'session-expiry' ? 400 : keep ? 34000 : 3600000,
   };
   const routes = [];
-  let client, start, poll, output = '', connections = 0;
+  let client, start, poll, quit, output = '', connections = 0;
   const server = createServer(tls, async (req, res) => {
     // Boolean checks keep Node assertion diagnostics free of raw headers and bodies.
     assert.ok(req.method === 'POST' && req.headers['content-type'] === 'application/json');
@@ -55,6 +55,12 @@ async function run(tls, name, scenario, expected) {
       res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
       res.end(JSON.stringify(data));
     }
+    if ((name === 'quit-poll' && route === 'redeem') ||
+        (name === 'quit-cancel' && route === 'cancel')) {
+      quit = performance.now();
+      if (route === 'redeem') client.stdin.write('S');
+      return; // Leave the request open until the client interrupts it.
+    }
     if ((name === 'replace' && !second && route === 'start') ||
         (name === 'late' && route === 'redeem')) {
       client.stdin.write('S');
@@ -66,7 +72,8 @@ async function run(tls, name, scenario, expected) {
       start = performance.now();
       return send(200, {
         code: name === 'bad-code' ? 'BAD' : 'ABCDE-FG234', deviceCode: credential,
-        expiresInMs: name === 'timeout' ? 400 : 15000, interval: 1,
+        expiresInMs: name === 'timeout' ? 400 : name === 'recover' ? 35000 : 15000,
+        interval: name === 'recover' ? 2 : 1,
         page: 'https://unrelated.invalid/',
       });
     }
@@ -83,9 +90,17 @@ async function run(tls, name, scenario, expected) {
     if (route === 'logout' && keep)
       assert.ok(now - poll >= session.expiresInMs - 250, 'premature session expiry');
     if (route !== 'redeem') return send(200, {});
-    const interval = name === 'success' && routes.length === 4 ? 6000 : poll ? 2000 : 1000;
-    assert.ok(now - (poll ?? start) >= interval - 20, 'early redemption');
+    const elapsed = now - (poll ?? start);
+    // Three losses, a capped retry, then a pending reply restores the original interval.
+    const interval = name === 'recover' ? [2000, 4000, 8000, 10000, 2000][routes.length - 2]
+      : name === 'success' && routes.length === 4 ? 6000 : poll ? 2000 : 1000;
+    assert.ok(elapsed >= interval - 20, 'early redemption');
     poll = now;
+    if (name === 'recover') {
+      assert.ok(elapsed < interval + 2000, 'outage delay exceeded the cap or did not reset');
+      if (routes.length <= 4) return res.destroy();
+      if (routes.length === 5) return send(202, { status: 'pending' });
+    }
     if (name === 'deny') return send(403, { error: 'denied' });
     if (name === 'replay') return send(410, { error: 'invalid_pair' });
     if (routes.length === 2) {
@@ -116,6 +131,8 @@ async function run(tls, name, scenario, expected) {
       stream.on('data', chunk => { output += chunk; });
     }
     const [code] = await once(client, 'close');
+    if (quit !== undefined)
+      assert.ok(performance.now() - quit < 1500, name + ' waited for the request timeout');
     for (const value of [device, token, replacement]) assert.ok(!output.includes(value));
     assert.equal(code, 0, name + ' ' + output);
     assert.deepEqual(routes, expected.split(' ').filter(Boolean), name);
@@ -143,6 +160,9 @@ try {
     run(valid, 'deny', 'deny', 'start redeem'),
     run(valid, 'replay', 'expired', 'start redeem'),
     run(valid, 'late', 'late', 'start redeem logout'),
+    run(valid, 'quit-poll', 'quit', 'start redeem'),
+    run(valid, 'quit-cancel', 'shutdown', 'start cancel'),
+    run(valid, 'recover', 'success', 'start redeem redeem redeem redeem redeem logout'),
     run(valid, 'lost', 'expired', 'start redeem redeem'),
     run(valid, 'echo', 'invalid', 'start redeem logout'),
     run(valid, 'wrong-chain', 'invalid', 'start redeem logout'),
