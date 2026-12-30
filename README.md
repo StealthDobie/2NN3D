@@ -263,6 +263,36 @@ and displacement, accounting for nonuniform scale and shear.
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.
 
+### Animated crowds
+
+Use [crowd.h](include/nn3d/crowd.h) for many copies of one opaque skinned mesh
+playing the same loop at different phases. The [Rover flags](examples/rover/pennant.c)
+show the upload and playback lifecycle.
+
+1. Call `anim_bake_loop(clip, samples, out)` once for a positive-duration clip with
+   the mesh's joint order. Supply one local pose and one model matrix per joint as
+   scratch space. The engine writes `samples * clip->skeleton.count` skin matrices
+   to `out.skin` at even intervals, excluding the repeated endpoint. Pass this array
+   and its matrix count to `crowd_create` on a null handle with the graphics context current.
+   The RGBA32F texture uses four texels per joint and one row per sample, or 64 bytes
+   per joint per frame. Both dimensions must fit the device texture limit.
+   The CPU array can be released immediately.
+2. Call `crowd_set_actors` with position, yaw, positive uniform scale, linear tint and
+   phase in frames. Update this buffer only when placements or offsets change.
+   Pass zero actors to hide the group.
+3. Call `crowd_seek` with the fractional frame, for example elapsed seconds times the
+   sample rate. Add the group to `render_pass_t.crowds` and set `crowd_count`.
+   The vertex shader interpolates between neighbouring samples including the loop
+   seam. Each visible group costs one instanced draw per view. The caller chooses
+   which groups to submit. Mirrors track playback and placement changes automatically.
+   Advance the mirror revision after editing borrowed textures or recycling GPU names.
+4. Call `crowd_destroy` before releasing the mesh, opaque sRGB albedo or graphics context.
+
+Crowds use instance lighting, fog and shadow receiving. Keep individual skins for
+shadow casters, local lights, material maps, per-actor culling or exact joint rotations.
+Linear interpolation of matrices can shorten limbs across large angular steps.
+Use closely spaced samples and compare the poses against the original clip.
+
 ## Loading an asset pack
 
 [asset_pack.h](include/nn3d/asset_pack.h) reads a bounded pack from a native or virtual
