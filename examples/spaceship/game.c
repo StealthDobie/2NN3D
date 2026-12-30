@@ -85,6 +85,7 @@ struct game {
     render_post_t grayscale;
     quality_t resolution;
     bool temporal;
+    bool motion_vectors;
     bool reset_history;
     bool filtered;
     bool monochrome;
@@ -155,7 +156,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Run spaceship [--grayscale | --adaptive | --temporal "
-              "| --adaptive-temporal] [--self-test].\n", stderr);
+              "| --motion-vectors | --adaptive-temporal] [--self-test].\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -248,7 +249,8 @@ static bool flight_options(game_t *game, int argc, char **argv)
     if (options != 1)
         return false;
     bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
-    game->temporal = both || strcmp(argv[1], "--temporal") == 0;
+    game->motion_vectors = strcmp(argv[1], "--motion-vectors") == 0;
+    game->temporal = both || game->motion_vectors || strcmp(argv[1], "--temporal") == 0;
     if (both || strcmp(argv[1], "--adaptive") == 0)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
     if (game->temporal)
@@ -288,7 +290,9 @@ static bool flight_grayscale(render_post_t *post)
 static bool flight_setup(game_t *game)
 {
     assert(game);
-    render_pass_t features = {.env = FLIGHT_LIGHT, .temporal = game->temporal};
+    render_pass_t features = {
+        .env = FLIGHT_LIGHT, .temporal = game->temporal, .motion_vectors = game->motion_vectors
+    };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
         return false;
     if (game->self_test &&
@@ -403,13 +407,13 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .post = game->monochrome ? &game->grayscale : NULL,
+        .temporal = game->temporal, .motion_vectors = game->motion_vectors,
         .width_px = width_px, .height_px = height_px
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
         return false;
     pass.env.shadow.filtered = game->filtered;
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
-    pass.temporal = game->temporal;
     pass.reset_history = game->reset_history;
     game->reset_history = false;
     if (render_draw_adaptive(&game->renderer, &pass, &game->resolution, false) != RENDER_OK ||

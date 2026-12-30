@@ -132,6 +132,16 @@ typedef struct {
     int32_t height_px;
 } render_target_t;
 
+/* Program-local bindings for the camera and optional rigid-motion resolves. */
+typedef struct {
+    int32_t depth;
+    int32_t past;
+    int32_t transform;
+    int32_t clip;
+    int32_t reuse;
+    int32_t velocity;
+} render_temporal_inputs_t;
+
 /* A single temporal view per renderer. The alternating HDR or RGBA8 targets never
  * alias each other. Alpha stores logarithmic depth for history rejection. */
 enum { RENDER_HISTORY_TARGETS = 2 };
@@ -142,11 +152,8 @@ typedef struct {
     mat4_t projection;
     mat4_t reproject;
     nn_ref_t camera;
-    int32_t depth;
-    int32_t past;
-    int32_t transform;
-    int32_t clip;
-    int32_t reuse;
+    render_temporal_inputs_t inputs;
+    struct render_motion *motion; /* Owned only after requesting object vectors. */
     int32_t width_px;
     int32_t height_px;
     unsigned phase;
@@ -224,6 +231,8 @@ typedef struct {
      * Request a fresh unjittered frame on teleports, cuts or unrelated scene changes. */
     bool temporal;
     bool reset_history;
+    /* Opt in to screen velocities for opaque rigid nodes. Requires temporal. */
+    bool motion_vectors;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -433,8 +442,8 @@ render_status_t render_init(renderer_t *renderer);
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
  * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene,
  * targets, lights or batches are read. A non-null daylight supersedes a sky. Temporal
- * with MSAA returns RENDER_ERR_ARG. Repeated calls reuse linked programs. Failures
- * leave prior links available. Uses the current GL context. */
+ * with MSAA or motion_vectors without temporal returns RENDER_ERR_ARG. Repeated calls
+ * reuse linked programs. Failures leave prior links available. Uses the current GL context. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
@@ -456,8 +465,8 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid scale, simultaneous temporal and MSAA, invalid appearance, lighting or exposure,
- * an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, temporal with MSAA, motion_vectors without temporal, invalid appearance,
+ * lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.
