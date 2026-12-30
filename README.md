@@ -288,9 +288,11 @@ Use [crowd.h](include/nn3d/crowd.h) for many copies of one opaque skinned mesh
 playing the same loop at different phases. The [Rover flags](examples/rover/pennant.c)
 show the upload and playback lifecycle.
 
-1. Sample a full loop at evenly spaced times, excluding the repeated endpoint.
-   Write the skin matrices from `anim_build_palette` in frame order with one matrix
-   per joint. With the graphics context current, call `crowd_create` on a null handle.
+1. Call `anim_bake_loop(clip, samples, out)` once for a positive-duration clip with
+   the mesh's joint order. Supply one local pose and one model matrix per joint as
+   scratch space. The engine writes `samples * clip->skeleton.count` skin matrices
+   to `out.skin` at even intervals, excluding the repeated endpoint. Pass this array
+   and its matrix count to `crowd_create` on a null handle with the graphics context current.
    The RGBA32F texture uses four texels per joint and one row per sample, or 64 bytes
    per joint per frame. Both dimensions must fit the device texture limit.
    The CPU array can be released immediately.
