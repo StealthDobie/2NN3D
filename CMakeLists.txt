@@ -84,6 +84,8 @@ add_library(nn3d_core STATIC
     src/core/path.c
     src/core/world.c
     src/core/compiled.c
+    src/core/asset_checksum.c
+    src/core/texture_ktx.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -290,6 +292,7 @@ add_library(nn3d STATIC
     src/gfx/glsl_instances.c
     src/gfx/render_instances.c
     src/gfx/texture.c
+    src/gfx/texture_ktx.c
     src/gfx/shader.c
     src/gfx/glsl.c
     src/gfx/skybox.c

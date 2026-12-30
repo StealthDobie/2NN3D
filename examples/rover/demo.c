@@ -301,6 +301,9 @@ static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char
 static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail,
                                        texture_space_t space);
 
+/* Select a supplied rock texture with the original BMP as the portable fallback. */
+static demo_status_t demo_load_rock(demo_t *demo);
+
 /* Load the rover finish into the borrowed demo. demo_deinit releases partial uploads. */
 static demo_status_t demo_load_finish(demo_t *demo);
 
@@ -775,7 +778,7 @@ static demo_status_t demo_load(demo_t *demo)
     }
     DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
-    DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
+    DEMO_TRY(demo_load_rock(demo));
     DEMO_TRY(demo_load_marker(demo));
     DEMO_TRY(demo_load_terrain(demo));
     return demo_load_sky(demo);
@@ -828,6 +831,22 @@ static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, c
         return DEMO_ERR_IO;
     assert(texture_is_live(*texture));
     return DEMO_OK;
+}
+
+static demo_status_t demo_load_rock(demo_t *demo)
+{
+    assert(demo);
+    const char *original = "textures/rock.bmp";
+#ifdef NN3D_ROVER_KTX2
+    char blocks[PATH_BYTES] = {0};
+    char fallback[PATH_BYTES] = {0};
+    DEMO_TRY(demo_path(demo, blocks, "rock.ktx2"));
+    DEMO_TRY(demo_path(demo, fallback, original));
+    texture_status_t status = texture_load_ktx2(&demo->rock_tex, blocks, fallback, TEXTURE_SRGB);
+    return status == TEXTURE_OK ? DEMO_OK : DEMO_ERR_IO;
+#else
+    return demo_load_texture(demo, &demo->rock_tex, original, TEXTURE_SRGB);
+#endif
 }
 
 static demo_status_t demo_load_finish(demo_t *demo)
