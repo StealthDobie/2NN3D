@@ -416,6 +416,32 @@ the run. Each comparison uses the same pixel budget and per-channel thresholds.
 
 A PR that changes a golden shows the before and after images and explains the visible change.
 
+## Wasm transforms
+
+`NN3D_WASM_SIMD` is off by default. With Emscripten it enables SIMD128 only for
+`src/core/mat.c`. Release builds can vectorize across the rows of a matrix product
+without changing the ordered additions within each dot product. Native builds ignore
+the switch. The WebAssembly test keeps its reference calculation scalar and checks all
+16 results byte for byte across 16,384 pairs of poses plus two products covering
+cancellation, signed zero and subnormals.
+
+After activating the SDK, run these commands from the repository root.
+
+```sh
+for mode in OFF ON; do
+    build="build-matrix-$mode"
+    emcmake cmake -S . -B "$build" -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release \
+        -DNN3D_WASM_SIMD="$mode"
+    cmake --build "$build" --target nn3d_matrix_test
+    node "$build/tests/nn3d_matrix_test.js" --time
+done
+```
+
+The optional timing loop composes a 128-joint hierarchy under a moving root and
+projects its children. Compare corresponding checksums and repeat with the order
+reversed. Timings cover matrix products and their call overhead in Node. They give
+no estimate of total browser frame time. CTest only enforces arithmetic agreement.
+
 ## Run in Chrome
 
 ```sh

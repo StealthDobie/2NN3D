@@ -21,6 +21,12 @@ cmake --build build-web --target spaceship
 python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/examples/spaceship
 ```
 
+For a SIMD128 flight build, add `-DNN3D_WASM_SIMD=ON` to the Release configure command.
+This lets Emscripten multiply four rows together when composing the ship, gates and
+camera transforms. The resulting module requires a browser with WebAssembly SIMD.
+Keep the default build for older browsers. See the [matrix test](../../tests/README.md#wasm-transforms)
+to compare the two builds before choosing one.
+
 Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 
 | Flight control | Keyboard or mouse | Xbox layout |
