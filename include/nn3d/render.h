@@ -14,6 +14,7 @@
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/planar.h"
+#include "nn3d/quality.h"
 #include "nn3d/render_samples.h"
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
@@ -193,6 +194,10 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* 0 or 100 draws at full size. 50..99 scales the scene, preserving the output
+     * dimensions, camera aspect, HUD and post stages. Never changes by itself. */
+    uint8_t scene_percent;
+    bool reset_history; /* Interrupt timing samples on a camera cut or teleport. */
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -423,7 +428,7 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.
@@ -435,6 +440,13 @@ void render_post_deinit(render_post_t *post);
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
+
+/* Draw at the current tier's scene percentage, then update the initialized policy for
+ * the next frame. A zeroed policy draws unchanged. A budget enables CPU and GPU timing. Pauses,
+ * stage profiling, cuts, scene target replacements and failures interrupt sampling.
+ * Pass one policy per view. Returns render_draw errors or RENDER_ERR_ARG on NULL. */
+render_status_t render_draw_adaptive(renderer_t *renderer, const render_pass_t *pass,
+                                     quality_t *quality, bool paused);
 
 /* Finest (lowest) level requested for this reference across the views collected by the
  * last render_draw, before residency fallback. SCENE_MAX_LODS means no request, including
