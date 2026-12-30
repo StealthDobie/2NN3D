@@ -174,6 +174,13 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+For local iteration, [reload_files](include/nn3d/reload.h) stages a material, an OBJ and a
+fullscreen fragment shader together between frames. Start with a zeroed `reload_t`. Keep
+the old bindings if a load fails. After success, refresh all borrowed handles and update
+any affected planar revision before drawing. Call `reload_deinit` before closing the GL
+context. [Spaceship](examples/spaceship/README.md#preview-local-edits) shows the complete
+flow without per-frame file checks.
+
 ## Moving sounds
 
 Load a WAV with `audio_sound_create` and build a request with

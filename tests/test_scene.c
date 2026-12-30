@@ -3,6 +3,7 @@
 #include <float.h>
 #include <math.h>
 
+#include "nn3d/reload.h"
 #include "test.h"
 
 static const float SCENE_QUARTER_TURN_RAD = 1.57079633f;
@@ -11,6 +12,9 @@ typedef struct {
     scene_material_t material;
     const char *label;
 } scene_bad_material_t;
+
+/* Bad live edits must not replace the material used by the current frame. */
+static void test_scene_reload(void);
 
 /* A child's world position is its parent's plus its own offset. */
 static void test_scene_parenting(void);
@@ -50,6 +54,7 @@ static void test_scene_slots(scene_t *scene, size_t node, scene_detail_t detail)
 
 void test_scene_run(void)
 {
+    test_scene_reload();
     test_scene_normal();
     test_scene_reference();
     test_scene_parenting();
@@ -59,6 +64,25 @@ void test_scene_run(void)
     test_scene_presentation();
     test_scene_reuse();
     test_scene_detail();
+}
+
+static void test_scene_reload(void)
+{
+    scene_material_t material = {0};
+    test_check(reload_material(&material, "1 2 3\r\n0 1 0\n2 0.5 0.75\n") == RELOAD_OK &&
+               material.tint.z == 3 && material.emissive.y == 1 &&
+               material.emissive_strength == 2 && material.metallic == 0.5f &&
+               material.roughness == 0.75f,
+               "material preview decodes RGBs and physical factors");
+    const char *bad[] = {
+        "", "2 0 0 0 0 0 0 0", "2 0 0 0 0 0 0 0 0 extra", "2+0 0 0 0 0 0 0 0",
+        "2 0 0 0 0 0 0 0 nan", "2 0 0 0 0 0 0 -1 0", "2 0 0 1e38 0 0 10 1 1",
+        "2 0 0 0 0 0 0 1 1.01", "2 1e100 0 0 0 0 0 1 1"
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+        test_check(reload_material(&material, bad[i]) == RELOAD_ERR_MATERIAL &&
+                   material.tint.z == 3 && material.roughness == 0.75f,
+                   "invalid edit preserves the previous material");
 }
 
 static void test_scene_detail(void)

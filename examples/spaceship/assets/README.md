@@ -22,6 +22,16 @@ They use the [project MIT licence](../../../LICENSE).
 [Rover luminance shader](https://github.com/StealthDobie/2NN3D/commit/5fa50ab3b039a97b9e5dd92dd1ef9fd4314c4086)
 under the [project MIT licence](../../../LICENSE). Spaceship loads it for `--grayscale`.
 
+## Desktop preview
+
+[hull.material](hull.material) uses nine whitespace-separated numbers for the linear tint
+RGB, emissive RGB, emission strength, metallic and roughness. Metallic and roughness range
+from 0 to 1. The other values must be finite and nonnegative.
+[preview.frag](preview.frag) copies the scene unchanged. Its active uniforms can include
+`float u_time` and `vec2 u_resolution` alongside the required `sampler2D u_scene`. Write
+to `out vec4 f_color` and omit the GLSL version line. Both files were created for this
+example under the [project MIT licence](../../../LICENSE).
+
 ## Camera cue
 
 `switch.wav` is the [original nn3d camera cue](https://github.com/StealthDobie/2NN3D/commit/b3cfbad17326cc9d0b8f075aa88ee2c0f3b6ecbc)
