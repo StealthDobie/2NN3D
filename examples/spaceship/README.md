@@ -42,6 +42,19 @@ device is available. Run `spaceship --grayscale` for the monochrome view.
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
+## Adaptive resolution
+
+Use `--adaptive` or `?render=adaptive` to adjust scene resolution. The HUD
+shows the current scene dimensions. Full resolution remains the default.
+
+The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
+does not guarantee 144 Hz gameplay. At least 24 over-budget samples in a 32-sample
+window lower the scale one step from 100% to 88% to 75%. After 24 settling samples,
+120 consecutive samples under 70% of the budget raise it one step. The controller uses
+CPU draw time and fresh GPU results where available. Reducing resolution can soften
+detail. Keep this mode off for fixed-quality benchmarks. See the [renderer guide](../../src/gfx/README.md#scene-resolution)
+for details.
+
 ## Test Spaceship
 
 Run all ten application checks from a native build with tests enabled. The five

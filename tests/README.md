@@ -53,6 +53,9 @@ The texture stays white at all filter settings, so the check reads the parameter
 including a request beyond the reported limit and a reset. Both accessors must preserve
 another texture's binding and reject cubemaps.
 
+The scene scaling test checks a reduced scene with full-size postprocessing, MSAA,
+daylight at two scales and adaptive timing after pauses, resizes and view cuts.
+
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
