@@ -100,7 +100,7 @@ Choose the CMake targets your game needs.
   through that approval page. Enable it with `NN3D_DOGEOS_DESKTOP`.
 - `nn3d_dogeos_match` and `nn3d_dogeos_gate` handle [verified match admission](src/dogeos/README.md#match-admission).
   Try [joining a match](examples/rover/README.md#join-a-match) on desktop or web.
-- `nn3d_jobs` runs [independent batches](src/platform/README.md#independent-jobs)
+- `nn3d_jobs` runs [independent batches and physics worlds](src/platform/README.md#independent-jobs)
   with optional native background workers. It also works in headless builds.
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.

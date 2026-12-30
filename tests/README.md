@@ -242,8 +242,9 @@ the checked-in world corpus, run
 
 ## Fixed-step replay
 
-`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times.
-It also checks bounded batches, failure order, reentrancy and
+`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times,
+then compares physics worlds against serial replay hashes and event order at every tick.
+It also checks shared scene rejection, bounded batches, failure order, reentrancy and
 worker shutdown. Run with `-DNN3D_JOB_THREADS=OFF` to check the serial fallback.
 
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
