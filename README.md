@@ -325,10 +325,11 @@ fall back to direct scans. `world.report.pair_tests` counts actual solid pair
 tests. The scratch array uses 48 bytes per configured slot, capped at 12 KiB.
 Trigger events and isolated player replay still use their original scans.
 
-For a large opaque surface, set `render_pass_t.occluder` to a
-[draw_occluder_t](include/nn3d/draw_queue.h) with the current scene reference,
-immutable VAO and three local vertices of one actual triangle in index order.
-Refresh the face if you replace its mesh. The main view skips a rigid colour
+For a large opaque surface, call [draw_capture_occluder](include/nn3d/draw_queue.h)
+after uploading its mesh. Pass the same CPU mesh and a zero-based triangle index.
+The function copies that face so you can release the CPU arrays. Set its `node`
+with `scene_capture_ref` after placement and pass the face to `render_pass_t.occluder`.
+Capture it again if you replace the mesh. The main view skips a rigid colour
 draw only when its entire bound projects inside and behind that face. A clipped
 face disables the test. Shadow casters and main-view detail requests stay intact.
 Reflected views skip the occlusion test. A fully hidden mirror can skip capture

@@ -20,8 +20,8 @@ typedef struct {
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
-/* Load an OBJ from the asset directory and release the CPU mesh after upload. */
-static bool course_upload(mesh_t *mesh, const char *relative);
+/* Upload one OBJ, optionally retaining its first triangle for occlusion. */
+static bool course_upload(mesh_t *mesh, draw_occluder_t *face, const char *relative);
 
 /* Place an illuminated octagon around one checkpoint. */
 static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, gate_t gate);
@@ -29,7 +29,7 @@ static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, ga
 /* Create one visible root node with the supplied local transform and material. */
 static bool course_add_mesh(scene_t *scene, size_t *node, const course_mesh_t *part);
 
-bool spaceship_course_init(spaceship_course_t *course)
+bool spaceship_course_init(spaceship_course_t *course, draw_occluder_t *face)
 {
     static const uint8_t rgba[TEXTURE_CHANNELS] = {UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX};
     assert(course);
@@ -38,8 +38,8 @@ bool spaceship_course_init(spaceship_course_t *course)
     texture_rgba8_t white = {.pixels = rgba, .bytes = sizeof(rgba), .width_px = 1, .height_px = 1};
     if (texture_upload_rgba(&course->white, white, TEXTURE_SRGB) != TEXTURE_OK)
         return false;
-    return course_upload(&course->hull, "assets/meshes/hull.obj") &&
-           course_upload(&course->rail, "assets/meshes/rail.obj");
+    return course_upload(&course->hull, face, "assets/meshes/hull.obj") &&
+           course_upload(&course->rail, NULL, "assets/meshes/rail.obj");
 }
 
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
@@ -99,7 +99,7 @@ static bool course_load_route(spaceship_route_t *route)
     return status == GATE_OK;
 }
 
-static bool course_upload(mesh_t *mesh, const char *relative)
+static bool course_upload(mesh_t *mesh, draw_occluder_t *face, const char *relative)
 {
     assert(mesh && relative);
     char path[PATH_BYTES];
@@ -108,9 +108,10 @@ static bool course_upload(mesh_t *mesh, const char *relative)
     mesh_cpu_t cpu = {0};
     if (mesh_cpu_parse_obj(&cpu, path) != MESH_OK)
         return false;
-    mesh_status_t status = mesh_upload(mesh, &cpu);
+    bool ready = mesh_upload(mesh, &cpu) == MESH_OK &&
+                 (!face || draw_capture_occluder(face, *mesh, &cpu, 0) == DRAW_OK);
     mesh_cpu_deinit(&cpu);
-    return status == MESH_OK;
+    return ready;
 }
 
 static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, gate_t gate)

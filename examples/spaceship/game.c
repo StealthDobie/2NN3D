@@ -102,9 +102,6 @@ struct game {
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
 
-/* Keep the first actual hull triangle only in the optional occlusion demo. */
-static bool flight_occluder(game_t *game);
-
 /* Load and compile the optional grayscale effect from the game assets. */
 static bool flight_grayscale(render_post_t *post);
 
@@ -286,23 +283,6 @@ static bool flight_grayscale(render_post_t *post)
     return render_post_init(post, source) == RENDER_OK;
 }
 
-static bool flight_occluder(game_t *game)
-{
-    assert(game);
-    char path[PATH_BYTES];
-    mesh_cpu_t hull = {0};
-    if (path_join(path, sizeof(path), host_base_path(), "assets/meshes/hull.obj") != PATH_OK ||
-        mesh_cpu_parse_obj(&hull, path) != MESH_OK)
-        return false;
-    game->face.vao = game->course.hull.vao;
-    for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; ++i) {
-        mesh_vertex_t v = hull.vertices[hull.indices[i]];
-        game->face.triangle[i] = vec_make(v.px, v.py, v.pz);
-    }
-    mesh_cpu_deinit(&hull);
-    return true;
-}
-
 static bool flight_lamps(game_t *game)
 {
     static const vec3_t offsets[FLIGHT_LAMPS_PER_GATE] = {
@@ -338,8 +318,8 @@ static bool flight_setup(game_t *game)
     return input_init(&game->input, SHIP_MAP) == INPUT_OK &&
            flight_init(&game->controller, &SHIP_FLIGHT) == FLIGHT_OK &&
            timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK &&
-           spaceship_course_init(&game->course) &&
-           (!game->occlusion || flight_occluder(game)) && flight_scene(game);
+           spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
+           flight_scene(game);
 }
 
 static bool flight_scene(game_t *game)
