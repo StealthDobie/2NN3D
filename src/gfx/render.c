@@ -332,8 +332,10 @@ render_status_t render_init(renderer_t *renderer)
     }
     render_cache(renderer);
     status = render_make_lines(renderer);
+#ifndef NN3D_NO_INSTANCES
     if (status == RENDER_OK)
         status = render_instances_init(&renderer->instances);
+#endif
     if (status == RENDER_OK)
         status = render_make_reflection_fallback(renderer);
     if (status != RENDER_OK) {
@@ -368,8 +370,10 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     if (pass->daylight != NULL)
         RENDER_TRY(render_day_environment(&sampled));
     pass = &sampled;
+#ifndef NN3D_NO_INSTANCES
     if (pass->batch_count && pass->appearance->lighting.light_props)
         RENDER_TRY(render_props_init(&renderer->instances));
+#endif
     bool measure = pass->measure_gpu && !pass->measure_stages;
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
@@ -419,7 +423,9 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
+#ifndef NN3D_NO_INSTANCES
     render_instances_deinit(&renderer->instances);
+#endif
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
     texture_deinit(&renderer->reflection_fallback);
@@ -559,8 +565,10 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     /* Reflection reverses winding for world geometry, including instanced draws. */
     if (batch->capturing)
         glFrontFace(GL_CW);
+#ifndef NN3D_NO_INSTANCES
     if (pass->batch_count)
         render_instances_draw(renderer, pass, view_proj, day);
+#endif
     render_scene(renderer, batch, view_proj, day);
     if (batch->capturing)
         glFrontFace(GL_CCW);
@@ -842,7 +850,11 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
+#ifdef NN3D_NO_INSTANCES
+    return pass->batch_count ? RENDER_ERR_ARG : RENDER_OK;
+#else
     return render_instances_validate(pass);
+#endif
 }
 
 static bool render_is_chain_valid(const render_pass_t *pass)

@@ -23,6 +23,15 @@ option(NN3D_DOGEOS_MATCH_SERVER "Build the private DogeOS match server" OFF)
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UBSan" OFF)
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
+option(NN3D_WITH_GLTF "Build glTF and world loading" ON)
+option(NN3D_WITH_INSTANCES "Build instanced drawing and its shader variants" ON)
+if(NOT NN3D_WITH_GLTF AND NN3D_BUILD_FUZZERS)
+    message(FATAL_ERROR "The glTF and world fuzzers require NN3D_WITH_GLTF")
+endif()
+if((NOT NN3D_WITH_GLTF OR NOT NN3D_WITH_INSTANCES) AND
+   (NN3D_BUILD_TESTS OR NN3D_BUILD_EXAMPLES))
+    message(FATAL_ERROR "The full test suite and example set require glTF and instances")
+endif()
 set(NN3D_SCENE_MAX_NODES 64 CACHE STRING "Scene node capacity")
 set(NN3D_PARTICLE_CAPACITY 16 CACHE STRING "Maximum particles per emitter")
 set(NN3D_PHYSICS_MAX_BODIES 32 CACHE STRING "Physics body capacity")
@@ -35,10 +44,6 @@ endif()
 add_library(nn3d_stb STATIC third_party/stb_image.c)
 target_include_directories(nn3d_stb PUBLIC third_party)
 target_compile_options(nn3d_stb PRIVATE -w)
-
-add_library(nn3d_cgltf STATIC third_party/cgltf.c)
-target_include_directories(nn3d_cgltf PUBLIC third_party)
-target_compile_options(nn3d_cgltf PRIVATE -w)
 
 # nn3d_core: math, scene, physics, terrain, input state, OBJ parsing.
 # No SDL and no OpenGL, so it builds and tests headless.
@@ -77,7 +82,6 @@ add_library(nn3d_core STATIC
     src/core/quality.c
     src/core/perf_overlay.c
     src/core/path.c
-    src/core/world.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -93,14 +97,6 @@ add_library(nn3d_core STATIC
     src/core/shadow.c
     src/core/mesh.c
     src/core/mesh_cache.c
-    src/core/gltf.c
-    src/core/gltf_validate.c
-    src/core/gltf_scene.c
-    src/core/gltf_mesh.c
-    src/core/gltf_skin.c
-    src/core/gltf_clip.c
-    src/core/gltf_frame.c
-    src/core/gltf_image.c
     src/core/mesh_tangent.c
     src/core/terrain.c
     src/core/wheel.c
@@ -121,7 +117,23 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
-target_link_libraries(nn3d_core PUBLIC nn3d_stb m PRIVATE nn3d_cgltf)
+target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
+if(NN3D_WITH_GLTF)
+    add_library(nn3d_cgltf STATIC third_party/cgltf.c)
+    target_include_directories(nn3d_cgltf PUBLIC third_party)
+    target_compile_options(nn3d_cgltf PRIVATE -w)
+    target_link_libraries(nn3d_core PRIVATE nn3d_cgltf)
+    target_sources(nn3d_core PRIVATE
+        src/core/world.c
+        src/core/gltf.c
+        src/core/gltf_validate.c
+        src/core/gltf_scene.c
+        src/core/gltf_mesh.c
+        src/core/gltf_skin.c
+        src/core/gltf_clip.c
+        src/core/gltf_frame.c
+        src/core/gltf_image.c)
+endif()
 
 # Games opt in by linking this target. No SDK runtime is needed by the C interface.
 add_library(nn3d_dogeos STATIC EXCLUDE_FROM_ALL src/dogeos/dogeos.c)
@@ -253,10 +265,6 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
-    src/gfx/gltf_gpu.c
-    src/gfx/grass.c
-    src/gfx/glsl_instances.c
-    src/gfx/render_instances.c
     src/gfx/texture.c
     src/gfx/shader.c
     src/gfx/glsl.c
@@ -269,6 +277,14 @@ add_library(nn3d STATIC
     src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )
+if(NN3D_WITH_GLTF)
+    target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
+endif()
+if(NN3D_WITH_INSTANCES)
+    target_sources(nn3d PRIVATE src/gfx/grass.c src/gfx/glsl_instances.c src/gfx/render_instances.c)
+else()
+    target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
+endif()
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
 
