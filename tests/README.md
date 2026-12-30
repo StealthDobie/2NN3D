@@ -64,6 +64,9 @@ at its new position. It doubles the geometry depth at fixed projected size to ch
 history rejection, samples partial coverage on a subpixel edge, and verifies fresh
 frames after a cut, camera replacement, failed draw and resize. A 75% scene passes
 through FXAA and post-processing at full output size. A 50% scene returns to MSAA.
+Two sky probes check daylight ray directions at full and half resolution. Adaptive
+draws verify that target replacement, pauses, stage profiling and cuts clear timing
+evidence, including a pending GPU query from the resize.
 
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
