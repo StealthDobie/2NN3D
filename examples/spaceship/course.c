@@ -116,7 +116,7 @@ static bool course_upload_hull(spaceship_course_t *course)
     assert(course && !mesh_is_live(course->hull));
     mesh_cpu_t body = {0};
     mesh_cpu_t wings = {0};
-    bool ready = course_read_obj(&body, "assets/meshes/hull.obj") &&
+    bool ready = course_read_obj(&body, "assets/meshes/body.obj") &&
                  course_read_obj(&wings, "assets/meshes/wings.obj") &&
                  course_join_hull(course, &body, &wings);
     mesh_cpu_deinit(&wings);

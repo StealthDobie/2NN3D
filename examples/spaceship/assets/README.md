@@ -9,11 +9,15 @@ The renderer and the pilot read the same route.
 
 ## Meshes
 
-[hull.obj](meshes/hull.obj) and [wings.obj](meshes/wings.obj) share the same local space.
+[body.obj](meshes/body.obj) and [wings.obj](meshes/wings.obj) share the same local space.
 The multipart uploader appends the arrowhead body first and the two-sided winglets second.
 Neutral part tints let the local and remote pilots share the same geometry with their
 own blue and magenta finishes. To colour just the winglets, supply a different tint
 on their `render_parts_append` call. Both use a single drawable per pilot.
+
+[hull.obj](meshes/hull.obj) keeps the same ten triangles in draw order for tools that
+read a single mesh. Keep the complete hull in sync when editing either part.
+
 [rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and hull band.
 
 The six gate positions and the meshes
