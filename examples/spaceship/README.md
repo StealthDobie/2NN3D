@@ -38,6 +38,9 @@ Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 The HUD and window title show speed and checkpoint progress. Fly through the six gates in
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
+Use `spaceship --compare-grayscale` to compare the original on the left with the
+monochrome effect on the right. Both inputs come from one scene draw. The final stage
+samples the display and the first stage's output, then the game draws the HUD.
 
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many

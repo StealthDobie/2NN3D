@@ -157,6 +157,30 @@ result. Without it the last array entry must have divisor one. The renderer reus
 intermediate targets by size and format. It owns their GL names until replacement
 or render_deinit.
 
+For an effect with two inputs, declare an active `uniform sampler2D u_stage` in its
+fragment shader and set `secondary` to an earlier stage number, counting from one.
+The usual `u_scene` input still selects the previous result or the display. For example,
+[Spaceship's comparison view](../../examples/spaceship/README.md) uses two stages.
+
+```c
+const render_stage_t effects[] = {
+    {.program = &grayscale, .divisor = 1},
+    {.program = &comparison, .input = RENDER_DISPLAY, .divisor = 1, .secondary = 1}
+};
+pass.stages = effects;
+pass.stage_count = sizeof(effects) / sizeof(effects[0]);
+```
+
+Leave `secondary` zero when the shader has no active `u_stage`. The optional final
+`pass.post` shorthand accepts only the primary input. A missing producer, forward
+reference or sampler mismatch rejects the entire draw before any GPU work.
+
+The renderer compiles the game effects from the final image backwards. It validates
+every declaration, but requests a target and draws only when a later pass reads the
+result or it is the final output. A shared producer runs once. Each shader must write
+every output pixel. The graph leaves the caller's array unchanged and preserves the
+scene, bloom, display, FXAA and HUD order.
+
 Set pass.measure_stages to query elapsed GPU time for bloom, output and the game effects
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results

@@ -45,6 +45,14 @@ enum {
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
+static const char FLIGHT_COMPARE[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_scene;\n"
+    "uniform sampler2D u_stage;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "    color = mix(texture(u_scene, v_uv), texture(u_stage, v_uv), step(0.5, v_uv.x));\n"
+    "}\n";
 static const render_env_t FLIGHT_LIGHT = {
     .clear_color = {0.009f, 0.016f, 0.034f},
     .light_dir = {0.3f, -0.9f, -0.3f},
@@ -81,6 +89,8 @@ struct game {
     light_t *lamps;
     nn_ref_t lamp_origin;
     render_post_t grayscale;
+    render_post_t comparison;
+    bool split;
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -149,8 +159,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
-              stderr);
+        fputs("Usage: spaceship [--grayscale | --compare-grayscale | --gate-lights] "
+              "[--self-test]\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -163,7 +173,9 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     }
     game->renderer_ready = true;
-    if (game->monochrome && !flight_grayscale(&game->grayscale))
+    if ((game->monochrome || game->split) && !flight_grayscale(&game->grayscale))
+        return GAME_ERR;
+    if (game->split && render_post_init(&game->comparison, FLIGHT_COMPARE) != RENDER_OK)
         return GAME_ERR;
     if (!flight_setup(game)) {
         fputs("Spaceship course failed to initialize.\n", stderr);
@@ -219,6 +231,7 @@ void game_destroy(game_t *game)
         return;
     audio_sound_destroy(game->camera_cue);
     if (game->renderer_ready) {
+        render_post_deinit(&game->comparison);
         render_post_deinit(&game->grayscale);
         spaceship_course_deinit(&game->course);
         render_deinit(&game->renderer);
@@ -244,6 +257,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
+    }
+    if (strcmp(argv[1], "--compare-grayscale") == 0) {
+        game->split = true;
+        return true;
     }
     if (strcmp(argv[1], "--grayscale") == 0) {
         game->monochrome = true;
@@ -410,7 +427,13 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     if (game->lamps && !flight_lamps(game))
         return false;
+    const render_stage_t comparison[] = {
+        {.program = &game->grayscale, .divisor = 1},
+        {.program = &game->comparison, .input = RENDER_DISPLAY, .divisor = 1, .secondary = 1}
+    };
     render_pass_t pass = {
+        .stages = comparison,
+        .stage_count = game->split ? sizeof(comparison) / sizeof(comparison[0]) : 0,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,
@@ -491,6 +514,9 @@ static bool flight_picture(const game_t *game, const uint8_t *pixels, hud_view_t
     flight_pixels_t counts = {.monochrome = game->monochrome};
     for (int32_t y = 0; y < view.height_px; ++y) {
         const uint8_t *row = pixels + (size_t)y * width * FLIGHT_RGBA;
+        size_t half = width / FLIGHT_HALF_DIV;
+        if (game->split && !flight_is_gray(row + half * FLIGHT_RGBA, width - half))
+            return false;
         flight_measure_row(&counts, row, view, y);
     }
     if (counts.hull >= FLIGHT_MIN_HULL_PIXELS && counts.sky >= width &&

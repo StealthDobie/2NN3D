@@ -12,6 +12,7 @@
 #include "nn3d/render.h"
 #include "render_crowd.h"
 #include "render_day.h"
+#include "render_graph.h"
 #include "render_instances.h"
 #include "render_material.h"
 #include "render_metrics.h"
@@ -358,6 +359,8 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     RENDER_TRY(render_check_skin_limit(renderer, pass));
     appearance_t neutral = appearance_default();
     render_pass_t sampled = *pass;
+    render_stage_t stages[RENDER_GAME_STAGES];
+    render_graph_compile(&sampled, stages);
     if (pass->appearance == NULL)
         sampled.appearance = &neutral;
     indirect_t world;
@@ -869,12 +872,14 @@ static bool render_is_chain_valid(const render_pass_t *pass)
     if (!render_is_unit_value(env->bloom_strength) ||
         !isfinite(pass->time_s) || pass->stage_count > RENDER_GAME_STAGES ||
         (pass->stage_count != 0 && pass->stages == NULL) ||
-        (pass->post != NULL && !render_post_is_live(pass->post)))
+        (pass->post && (!render_post_is_live(pass->post) || pass->post->stage_sampler >= 0)))
         return false;
     const render_stage_t *stages = pass->stages;
     for (size_t i = 0; i < pass->stage_count; i++) {
         const render_stage_t *stage = &stages[i];
-        if (!render_post_is_live(stage->program) || stage->divisor == 0 ||
+        const render_post_t *program = stage->program;
+        if (!render_post_is_live(program) || stage->divisor == 0 ||
+            stage->secondary > i || (stage->secondary != 0) != (program->stage_sampler >= 0) ||
             (stage->input != RENDER_DISPLAY && stage->input != RENDER_PREVIOUS) ||
             (i + 1 == pass->stage_count && pass->post == NULL && stage->divisor != 1))
             return false;

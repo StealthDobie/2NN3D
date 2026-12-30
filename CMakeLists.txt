@@ -295,6 +295,7 @@ add_library(nn3d STATIC
     src/gfx/skybox.c
     src/gfx/render_metrics.c
     src/gfx/render.c
+    src/gfx/render_graph.c
     src/gfx/render_planar.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
