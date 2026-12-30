@@ -126,6 +126,11 @@ Call `net_listen` to accept connections and `net_poll` to process events on the 
 
 When you include nn3d as a dependency, `NN3D_BUILD_EXAMPLES`, `NN3D_BUILD_TESTS`, and `NN3D_WERROR` default to `OFF`. Use `NN3D_SCENE_MAX_NODES` and `NN3D_PHYSICS_MAX_BODIES` to set the scene and physics capacities.
 
+A larger physics world adds trigger bits to each saved body. If a controller checkpoint
+outgrows the default 256 bytes, set `NN3D_PREDICTION_STATE_BYTES` to fit it and rebuild
+all consumers. This changes local history storage per tick and leaves wire commands unchanged.
+See the [257-body example](tests/README.md#spatial-queries).
+
 `nn3d_main` provides the entry point and calls `game_frame` once per frame on desktop and web. Define your game state and implement the four callbacks declared in [game.h](include/nn3d/game.h).
 
 ```c
@@ -298,6 +303,29 @@ script. Pass a `pathlib.Path` and a mapping from keys to encoded bytes. Add nn3d
 `tools/` directory to the script's Python module search path. See
 [Rover's generator](examples/rover/tools/gen_assets.py) for a caller and the
 [platform guide](src/platform/README.md#shipped-asset-packs) for packaging.
+
+## Spatial queries
+
+Use [spatial.h](include/nn3d/spatial.h) for candidate queries over world-space boxes.
+Supply `SPATIAL_BOXES_PER_SLOT * count` boxes to `spatial_init`. Put nearby objects
+in adjacent slots where practical. Call `spatial_set` after moving each object or
+pass `NULL` to remove it. Use `spatial_bounds` with matching endpoints and half
+extents for a mesh, or the light radius on each axis for a point light. For a ray
+segment, supply both endpoints and zero half extents. A failed update or bounds
+calculation requires a direct scan until the index is valid again.
+
+```c
+for (size_t i = spatial_next(&index, query, 0); i != NN_NONE;
+     i = spatial_next(&index, query, i + 1)) {
+    /* Apply exact tests to slot i. Touching bounds are included. */
+}
+```
+
+`physics_step` uses this index for 16 through 256 body slots. The solid solver
+refits moved bodies before visiting the next pair in slot order. Dense passes
+fall back to direct scans. `world.report.pair_tests` counts actual solid pair
+tests. The scratch array uses 48 bytes per configured slot, capped at 12 KiB.
+Trigger events and isolated player replay still use their original scans.
 
 ## Instanced ground cover
 
