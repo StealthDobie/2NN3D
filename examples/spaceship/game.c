@@ -25,6 +25,8 @@ enum {
     FLIGHT_TEST_FRAMES = 24,
     FLIGHT_TEST_HZ = 60,
     FLIGHT_MAX_ARGS = 3,
+    FLIGHT_LAMPS_PER_GATE = 8,
+    FLIGHT_LAMPS = SPACESHIP_GATE_COUNT * FLIGHT_LAMPS_PER_GATE,
     FLIGHT_MIN_HULL_PIXELS = 256,
     FLIGHT_MIN_HUD_PIXELS = 32,
     FLIGHT_HUD_END_X = 160,
@@ -49,7 +51,9 @@ static const render_env_t FLIGHT_LIGHT = {
     .sun_color = {0.78f, 0.89f, 1},
     .sun_intensity = 1.6f,
     .ambient = 0.45f,
-    .shadow = {.radius_m = 40, .bias = 0.001f, .strength = 0.6f, .filtered = true},
+    /* Course mesh buffers and texture contents stay immutable throughout a flight. */
+    .shadow = {.radius_m = 40, .bias = 0.001f, .strength = 0.6f,
+               .filtered = true, .cache_revision = 1},
     .sky_intensity = 1,
     .exposure = 1,
     .sky_ambient = {0.12f, 0.19f, 0.29f}
@@ -74,6 +78,8 @@ struct game {
     timestep_t clock;
     spaceship_course_t course;
     audio_sound_t *camera_cue;
+    light_t *lamps;
+    nn_ref_t lamp_origin;
     render_post_t grayscale;
     bool filtered;
     bool monochrome;
@@ -102,6 +108,9 @@ static bool flight_context(void *user, bool restored);
 
 /* Build the renderer and course with optional saved windsock motion. */
 static bool flight_graphics(game_t *game, const windsock_t *saved);
+
+/* Position two rows of cool approach lamps at each gate for the optional lights view. */
+static bool flight_lamps(game_t *game);
 
 /* Set up the scene, the chase eye and the input map. */
 static bool flight_setup(game_t *game);
@@ -146,7 +155,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Run spaceship with optional --grayscale and/or --self-test.\n", stderr);
+        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
+              stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -217,6 +227,7 @@ void game_destroy(game_t *game)
     audio_sound_destroy(game->camera_cue);
     flight_context(game, false);
     window_destroy(game->window);
+    free(game->lamps);
     free(game);
 }
 
@@ -233,6 +244,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+    if (strcmp(argv[1], "--gate-lights") == 0) {
+        game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
+        return game->lamps != NULL;
+    }
     if (strcmp(argv[1], "--grayscale") == 0) {
         game->monochrome = true;
         return true;
@@ -292,6 +307,34 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
            spaceship_course_init(&game->course) && flight_scene(game, saved);
 }
 
+static bool flight_lamps(game_t *game)
+{
+    static const vec3_t offsets[FLIGHT_LAMPS_PER_GATE] = {
+        {-7, 0, 2}, {7, 0, 2}, {0, -7, 2}, {0, 7, 2},
+        {-7, 0, -2}, {7, 0, -2}, {0, -7, -2}, {0, 7, -2}
+    };
+    static const light_t lamp = {
+        .color = {0.12f, 0.55f, 1}, .intensity = 12, .range_m = 12
+    };
+    assert(game && game->lamps);
+    /* The route stays in simulation coordinates. Track any shift of the displayed roots. */
+    const scene_t *display = &game->view.display;
+    size_t origin = NN_NONE;
+    vec3_t shift;
+    if (scene_resolve_ref(display, &origin, game->lamp_origin) != SCENE_OK ||
+        scene_world_position(display, &shift, origin) != SCENE_OK)
+        return false;
+    for (size_t i = 0; i < SPACESHIP_GATE_COUNT; ++i) {
+        vec3_t center = vec_add(game->course.route.records[i].center, shift);
+        for (size_t j = 0; j < FLIGHT_LAMPS_PER_GATE; ++j) {
+            light_t *light = &game->lamps[i * FLIGHT_LAMPS_PER_GATE + j];
+            *light = lamp;
+            light->position = vec_add(center, offsets[j]);
+        }
+    }
+    return true;
+}
+
 static bool flight_setup(game_t *game)
 {
     assert(game);
@@ -310,7 +353,11 @@ static bool flight_scene(game_t *game, const windsock_t *saved)
         return false;
     if (saved)
         game->course.wind = *saved;
-    return spaceship_view_snap(&game->view, &game->course, &game->pilot);
+    scene_t *scene = &game->view.scene;
+    size_t origin = NN_NONE;
+    return (!game->lamps || (scene_add(scene, &origin, NN_NONE) == SCENE_OK &&
+                             scene_capture_ref(scene, &game->lamp_origin, origin) == SCENE_OK)) &&
+           spaceship_view_snap(&game->view, &game->course, &game->pilot);
 }
 
 static bool ship_frame(game_t *game, float elapsed)
@@ -395,8 +442,11 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     spaceship_view_t *view = &game->view;
     if (!spaceship_view_present(view, &game->course, &game->pilot, &game->clock))
         return false;
+    if (game->lamps && !flight_lamps(game))
+        return false;
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
+        .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,
         .width_px = width_px, .height_px = height_px
     };
@@ -453,6 +503,14 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
                 (int)drawn, (int)device_ok, draws, (double)game->pilot.state.motion.speed_mps,
                 (double)game->pilot.state.motion.position.z);
         return false;
+    }
+    if (game->lamps) {
+        const light_clusters_t *clusters = &game->renderer.light_clusters;
+        uint64_t total = clusters->queries * FLIGHT_LAMPS;
+        if (!clusters->candidates || clusters->candidates >= total)
+            return false;
+        printf("Gate lighting tested %" PRIu64 " of %" PRIu64 " candidates.\n",
+               clusters->candidates, total);
     }
     puts("Spaceship self-test passed.");
     return true;
