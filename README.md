@@ -187,6 +187,25 @@ The [audio API](include/nn3d/audio.h) returns `AUDIO_ERR_VOICE` if the mixer rej
 request or the voice has ended. Use `audio_play(NULL, &request)` for a one-shot you can
 leave playing. Release the sound with `audio_sound_destroy` when done.
 
+## Batching static geometry
+
+Use [mesh_batch_next](include/nn3d/mesh_batch.h) at load time to combine rigid
+parts that always move, draw and cast shadows together. Supply the CPU meshes in
+draw order, each with a batch-local transform, texture and shared material pointer.
+Each call consumes the first run with the same material pointer and texture ID.
+Exact vertex matches share an index. UV seams, hard edges and tangent signs survive.
+
+Start with a zeroed `mesh_cpu_t`, then call `mesh_batch_next(&cpu, &used, parts, count)`.
+On success, upload `cpu` with `mesh_upload`, release it with `mesh_cpu_deinit` and use
+the first part's material and texture on the node. Repeat at `parts + used` with
+`count - used` remaining. The [flight course](examples/spaceship/course.c) uploads
+one eight-rail ring and places that mesh at each checkpoint.
+
+Keep separate batches for different visibility, detail or local-light selections.
+Each resulting mesh has one bound, so a larger batch can trade fewer draws for
+more submitted triangles. Blended and individually animated geometry should stay
+on separate nodes to preserve sorting and motion.
+
 ## Loading a glTF scene
 
 [gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque
