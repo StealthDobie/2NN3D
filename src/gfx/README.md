@@ -205,3 +205,5 @@ extra four floats per vertex. Texture coordinates, tangents and normals are unch
 Keep the `render_parts_t` owner alive through the last draw and release it with
 `render_parts_deinit`, including on error. Never release the borrowed mesh
 separately. For a resident instance batch use `render_parts_finish` instead.
+The [Copper Wash drive](../../tests/benchmark/ORBIT.md#compare-material-batching)
+shows how to stage a single source part at a time.

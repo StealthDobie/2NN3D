@@ -66,6 +66,7 @@ delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
 The [test guide](tests/README.md) covers application checks, renderer checks and reference images.
+For renderer timing and image comparisons, start with the [Cybertruck drive on Copper Wash](tests/benchmark/README.md).
 Run `./build/examples/spaceship/spaceship` to fly or `./build/examples/rover/rover` to drive.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
@@ -322,7 +323,8 @@ both uploads. Use `storage.mesh` as the batch mesh and release only the resident
 The opaque white WebGL pass can reuse coincident positions on small repeated
 meshes when all three normals of each triangle agree exactly. This keeps the
 last corner for the face normal. Smooth, textured, grass, shadowed and fully lit
-passes use the original geometry.
+passes use the original geometry. The [benchmarks](tests/benchmark/README.md)
+exercise both paths.
 
 ### One pose for several tinted meshes
 
@@ -339,6 +341,7 @@ one instance and a conservative cell. Use unit scale and white root tint, move
 or yaw the root with `render_resident_update`, and tint the whole shape through
 the material. Check each result. On failure call `render_parts_deinit(&parts)`.
 Call `render_resident_deinit(&storage)` once to release the mesh and its buffers.
+The [Cybertruck drive](tests/benchmark/ORBIT.md) exercises the upload and movement.
 
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
