@@ -28,7 +28,7 @@ bool spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *cours
                          const spaceship_pilot_t *pilot)
 {
     view->previous_speed_mps = pilot->state.motion.speed_mps;
-    view->consumed_look = false;
+    view->look = (flight_look_t){0};
     return view_pose(&view->scene, course, &pilot->state) &&
            scene_snapshot(&view->scene) == SCENE_OK;
 }
@@ -37,13 +37,7 @@ bool spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
                          spaceship_pilot_t *pilot, flight_t *controller)
 {
     view->previous_speed_mps = pilot->state.motion.speed_mps;
-    /* Start rotation interpolation at the already previewed look, so consuming the
-     * drag cannot pull the camera back for a tick. Never edit a simulation endpoint. */
-    const physics_kinematic_t *motion = &pilot->state.motion;
-    vec3_t angles = {motion->pitch_rad, motion->yaw_rad, pilot->state.roll_rad};
-    view->consumed_look = flight_preview_look(controller, &angles);
-    if (view->consumed_look)
-        view->look_start = quat_from_euler(angles);
+    view->look = flight_snapshot_look(controller);
     return scene_snapshot(&view->scene) == SCENE_OK &&
            spaceship_tick(pilot, controller, &course->route.course, SHIP_CLOCK.step_s) &&
            spaceship_wind(&course->wind, &pilot->state, SHIP_CLOCK.step_s) &&
@@ -64,12 +58,7 @@ bool spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *co
         scene_world_position(display, &target.position_m, course->ship) != SCENE_OK ||
         scene_euler(display, &target.euler_rad, course->ship) != SCENE_OK)
         return false;
-    if (view->consumed_look) {
-        quat_t end = flight_rotation(&pilot->state);
-        target.euler_rad = quat_euler(quat_nlerp(view->look_start, end, alpha));
-    }
-    bool preview = flight_preview_look(frame.controller, &target.euler_rad);
-    if (preview || view->consumed_look) {
+    if (flight_present_look(frame.controller, &target.euler_rad, view->look, alpha)) {
         quat_t pose = quat_from_euler(target.euler_rad);
         if (scene_set_rotation_immediate(display, course->ship, pose) != SCENE_OK)
             return false;
