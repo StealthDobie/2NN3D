@@ -282,6 +282,34 @@ and displacement, accounting for nonuniform scale and shear.
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.
 
+### Animated crowds
+
+Use [crowd.h](include/nn3d/crowd.h) for many copies of one opaque skinned mesh
+playing the same loop at different phases. The [Rover flags](examples/rover/pennant.c)
+show the upload and playback lifecycle.
+
+1. Sample a full loop at evenly spaced times, excluding the repeated endpoint.
+   Write the skin matrices from `anim_build_palette` in frame order with one matrix
+   per joint. With the graphics context current, call `crowd_create` on a null handle.
+   The RGBA32F texture uses four texels per joint and one row per sample, or 64 bytes
+   per joint per frame. Both dimensions must fit the device texture limit.
+   The CPU array can be released immediately.
+2. Call `crowd_set_actors` with position, yaw, positive uniform scale, linear tint and
+   phase in frames. Update this buffer only when placements or offsets change.
+   Pass zero actors to hide the group.
+3. Call `crowd_seek` with the fractional frame, for example elapsed seconds times the
+   sample rate. Add the group to `render_pass_t.crowds` and set `crowd_count`.
+   The vertex shader interpolates between neighbouring samples including the loop
+   seam. Each visible group costs one instanced draw per view. The caller chooses
+   which groups to submit. Mirrors track playback and placement changes automatically.
+   Advance the mirror revision after editing borrowed textures or recycling GPU names.
+4. Call `crowd_destroy` before releasing the mesh, opaque sRGB albedo or graphics context.
+
+Crowds use instance lighting, fog and shadow receiving. Keep individual skins for
+shadow casters, local lights, material maps, per-actor culling or exact joint rotations.
+Linear interpolation of matrices can shorten limbs across large angular steps.
+Use closely spaced samples and compare the poses against the original clip.
+
 ## Loading an asset pack
 
 [asset_pack.h](include/nn3d/asset_pack.h) reads a bounded pack from a native or virtual
@@ -371,6 +399,47 @@ The caller owns scheduling, byte estimates, eviction order and device cleanup. T
 budget covers admitted payloads only. On `MESH_ERR_LIMIT`, free the new upload or evict
 another with `mesh_cache_evict` and release its handle before retrying. Keep permanent
 meshes, upload scratch space and driver overhead in the game's own memory budget.
+
+### Loading visible pages in the background
+
+[mesh_stream.h](include/nn3d/mesh_stream.h) can own the cache and schedule its uploads.
+One source corresponds to one slot. Supply a loose OBJ path or an asset pack path and
+entry key. Choose a residency budget that fits both a promoted page and any coarser
+resident meshes still needed by this frame. Keep the coarsest drawable permanently
+available outside that budget.
+
+```c
+const mesh_source_t sources[] = {
+    {.path = "assets/arch.obj"},
+    {.path = "assets/near.pack", .key = "arch-trim.obj"}
+};
+mesh_stream_t *pages = NULL;
+mesh_status_t status = mesh_stream_create(&pages, sources, 2, 128 * 1024);
+if (status == MESH_OK)
+    detail.cache = mesh_stream_cache(pages);
+```
+
+On success attach the detail table to your presentation nodes. After each successful
+`render_draw`, call `mesh_stream_step(pages, renderer, presentation, 32 * 1024)`
+on the context thread. This example allows up to 32 KiB of vertex and index data
+per frame. The returned frame reports uploaded and evicted bytes, pending work,
+discarded results and errors. An allowance of zero pauses new reads and uploads.
+The budgets exclude file bytes, decoder scratch, the permanent mesh and driver overhead.
+
+Each stream handles one read or decode at a time, preferring lower slot numbers.
+Requests combine the main and reflected views. A coarser resident stays drawable
+during promotion. Unused pages are evicted between draws. Files that fail to decode
+are skipped until demand drops and returns. Pages too large for the current allowance
+wait until both budgets can fit them, then load again. If demand disappears, a web
+fetch is aborted and late results on either platform are discarded before upload.
+Call `mesh_stream_destroy` on the original context before destroying it. This joins
+the native thread, so an active file read may finish during shutdown.
+
+For Emscripten, build the optional `nn3d_mesh_worker` target and serve
+`nn3d_mesh_worker.js` beside the main script. Worker URLs are same-origin and
+relative to that script's directory. Each request downloads a whole OBJ or pack,
+bounded by the pack file limit. Choose small independent shards. See the
+[Rover example](examples/rover/README.md#streamed-mesh-preview) for packaging.
 
 ## Recording and replaying input
 
