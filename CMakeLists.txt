@@ -83,6 +83,7 @@ add_library(nn3d_core STATIC
     src/core/perf_overlay.c
     src/core/path.c
     src/core/world.c
+    src/core/compiled.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -219,6 +220,12 @@ if(NN3D_BUILD_FUZZERS)
         -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
     target_link_options(nn3d_core INTERFACE -fsanitize=address,undefined)
     add_subdirectory(tests/fuzz)
+endif()
+
+if(NOT EMSCRIPTEN)
+    add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
+    target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
+    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS})
 endif()
 
 if(NN3D_BUILD_TESTS)
