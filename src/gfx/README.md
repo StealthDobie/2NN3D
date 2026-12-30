@@ -6,6 +6,27 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
+## Clustered forward lighting
+
+Set `pass.clustered_lights = true` with a nonempty `pass.local_lights` list to
+select point and spot emitters per fragment. This covers ordinary meshes and
+full-material instanced props (`appearance.lighting.light_props`). Grass, ordinary
+instance lighting and crowd shading stay unchanged. [Spaceship](../../examples/spaceship/README.md)
+can compare this mode with the default nearest-eight draw selection.
+
+For up to `LIGHT_CLUSTER_MAX` (256) lights, each colour view projects the range
+spheres into 12 × 8 tiles and 16 logarithmic eye-depth slices. Depth limits double
+from 0.5 metres. The end slices include nearer and farther fragments. Each tile
+stores up to 15 candidates in input order. A denser tile scans the complete list
+to preserve every contribution. The shader evaluates exact distance, cone and
+material response after lookup. Clusters rebuild for a reflected view with its
+own projection. The mirror cache also tracks the selection mode.
+
+The first use allocates one 112 KiB CPU table and one matching nearest-filtered
+RGBA32F texture per renderer. Both persist until `render_deinit`. Large overlapping
+lights can erase the benefit of tile lookup. Lists above 256 lights revert to
+ordinary nearest-eight selection. A zero light count skips the atlas entirely.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.

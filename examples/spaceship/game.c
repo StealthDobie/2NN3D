@@ -80,6 +80,7 @@ struct game {
     audio_sound_t *camera_cue;
     light_t *lamps;
     nn_ref_t lamp_origin;
+    bool clustered;
     render_post_t grayscale;
     bool filtered;
     bool monochrome;
@@ -149,7 +150,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --clustered] [--self-test]\n",
               stderr);
         return GAME_ERR;
     }
@@ -241,7 +242,8 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
-    if (strcmp(argv[1], "--gate-lights") == 0) {
+    game->clustered = strcmp(argv[1], "--clustered") == 0;
+    if (game->clustered || strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
     }
@@ -412,6 +414,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
+        .clustered_lights = game->clustered,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,
         .width_px = width_px, .height_px = height_px
@@ -470,7 +473,7 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
                 (double)game->pilot.state.motion.position.z);
         return false;
     }
-    if (game->lamps) {
+    if (game->lamps && !game->clustered) {
         const light_clusters_t *clusters = &game->renderer.light_clusters;
         uint64_t total = clusters->queries * FLIGHT_LAMPS;
         if (!clusters->candidates || clusters->candidates >= total)

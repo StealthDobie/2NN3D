@@ -102,6 +102,7 @@ static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass)
     RENDER_HASH(a->lighting.sky);
     RENDER_HASH(a->lighting.local);
     RENDER_HASH(a->lighting.light_props);
+    RENDER_HASH(pass->clustered_lights);
     RENDER_HASH(a->water.tint);
     RENDER_HASH(a->water.ripple);
     if (a->water.ripple > 0)

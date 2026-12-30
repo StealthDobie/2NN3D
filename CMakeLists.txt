@@ -293,6 +293,8 @@ add_library(nn3d STATIC
     src/gfx/shader.c
     src/gfx/glsl.c
     src/gfx/skybox.c
+    src/gfx/light_tiles.c
+    src/gfx/render_forward.c
     src/gfx/render_metrics.c
     src/gfx/render.c
     src/gfx/render_planar.c

@@ -43,6 +43,10 @@ Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
 
+Use `spaceship --clustered` for the same 48 lamps with per-fragment light selection.
+This includes distant lamps on large meshes even when eight others are closer to
+the mesh origin. Use `--clustered --self-test` for the scripted flight.
+
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
