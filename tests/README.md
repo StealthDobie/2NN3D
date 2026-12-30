@@ -417,3 +417,24 @@ It checks that restoration fires no bound action, exercises failed writes, faile
 readback and denied storage, and verifies that malformed, reserved, duplicate,
 newer and oversized preferences survive a camera change, including when a second
 tab writes an incompatible value during play.
+
+## WebGPU instance comparison
+
+Build the optional test with Emscripten and run it with Python Playwright and a
+WebGPU-capable Chrome. The test loads the [hull mesh](../examples/spaceship/assets/meshes/hull.obj)
+directly. Neither example needs to be built.
+
+```sh
+emcmake cmake -S . -B build-web -DNN3D_BUILD_TESTS=ON -DNN3D_BUILD_EXAMPLES=OFF
+cmake --build build-web --target formation
+python3 -B tests/gpu/web_instances.py build-web/tests/gpu
+```
+
+The test compares every RGBA pixel and the ordered visible instance IDs for 18 views,
+including a resize, a coplanar leader and an empty view. It also denies the adapter request
+to verify WebGL 2 fallback. If rasterization differs across drivers, inspect the differing
+pixels before comparing speed.
+
+For manual inspection, serve the same directory on localhost and open
+`formation.html` for WebGL 2 or `formation.html?webgpu` to request WebGPU.
+Pan the camera and toggle the leader to expose the instance below it.
