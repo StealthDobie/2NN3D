@@ -44,7 +44,7 @@ COMPARE = """async () => {
         ctx.drawImage(canvas, 0, 0);
         return new Uint32Array(ctx.getImageData(0,0,width,canvas.height).data.buffer);
     }
-    let views = 0;
+    const counts = [];
     try {
         let initial;
         for (const [width, pan, leader] of [
@@ -56,21 +56,27 @@ COMPARE = """async () => {
         ]) {
             const ref = pixels(gl, width, pan, leader);
             const result = pixels(gpu, width, pan, leader);
+            const expected = [];
+            for (let i = 0; i < gpu.total; ++i)
+                if (gpu.engine._formation_visible(i)) expected.push(i);
+            const actual = await gpu.device.selection();
+            if (actual.length !== expected.length || actual.some((v,i) => v !== expected[i]))
+                throw Error('Incorrect GPU selection or unstable order at ' + pan);
             if (pan === 138) {
-                if (ref.some(v => v !== ref[0])) throw Error('Expected empty view');
-            } else if (new Set(ref).size < 5) {
-                throw Error('Trivial draw');
+                if (actual.length || ref.some(v => v !== ref[0])) throw Error('Expected empty view');
+            } else if (actual.length === 0 || actual.length === gpu.total || new Set(ref).size < 5) {
+                throw Error('Trivial draw or no culling');
             }
             const changed = ref.reduce((sum,v,i) => sum + (v !== result[i]), 0);
             if (changed) throw Error(changed + ' pixels differ at pan ' + pan);
-            if (!views) initial = result;
-            if (views === 1 && !initial.some((v,i) => result[i] !== v))
+            if (!counts.length) initial = result;
+            if (counts.length === 1 && !initial.some((v,i) => result[i] !== v))
                 throw Error('Partial update left the leader visible');
-            if (views === 7 && initial.some((v,i) => result[i] !== v))
+            if (counts.length === 7 && initial.some((v,i) => result[i] !== v))
                 throw Error('Unstable replay');
-            ++views;
+            counts.push(actual.length);
         }
-        return {views, total:gpu.total};
+        return {counts, total:gpu.total};
     } finally {
         for (const {engine, device} of [gl, gpu]) {
             engine._formation_deinit();
@@ -90,7 +96,7 @@ def check(browser, url):
         body='<!doctype html><link rel="icon" href="data:,">', content_type="text/html"))
     page.goto(url + "check.html")
     result = page.evaluate(COMPARE)
-    print("Exact RGBA", result)
+    print("Exact RGBA and ordered instance IDs", result)
     # Deny the requested adapter before either context can claim the canvas.
     page.add_init_script("""
         Object.defineProperty(navigator,'gpu',{value:{requestAdapter:async()=>null}})

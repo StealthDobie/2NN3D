@@ -422,7 +422,7 @@ tab writes an incompatible value during play.
 
 Build the optional test with Emscripten and run it with Python Playwright and a
 WebGPU-capable Chrome. The test uses a [fixed hull fixture](assets/formation/README.md).
-The wasm CI job builds the comparison. Run the pixel checks locally
+The wasm CI job builds the comparison. Run the pixel and ID checks locally
 with the commands below. Neither example needs to be built.
 
 ```sh
@@ -431,7 +431,7 @@ cmake --build build-web --target formation
 python3 -B tests/gpu/web_instances.py build-web/tests/gpu
 ```
 
-The test compares every RGBA pixel for 18 views,
+The test compares every RGBA pixel and the ordered visible instance IDs for 18 views,
 including a resize, a coplanar leader and an empty view. It also denies the adapter request
 to verify WebGL 2 fallback. If rasterization differs across drivers, inspect the differing
 pixels before comparing speed.

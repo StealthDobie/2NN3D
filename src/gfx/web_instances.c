@@ -35,7 +35,7 @@ struct web_instances {
 
 typedef struct {
     web_instances_view_t view;
-    float padding;
+    float radius;
 } web_uniforms_t;
 
 _Static_assert(sizeof(mesh_cpu_t) == WEB_MESH_WORDS * sizeof(uint32_t), "wasm32 mesh descriptor");
@@ -54,7 +54,7 @@ extern bool web_gpu_upload(web_instances_t *owner, const mesh_cpu_t *mesh,
 extern bool web_gpu_update(web_instances_t *owner, size_t first, const instance_t *items,
                            size_t count);
 
-/* Encode an indexed instanced draw on the attached canvas. */
+/* Encode one compute and indirect raster pass on the attached canvas. */
 extern bool web_gpu_draw(web_instances_t *owner, const web_uniforms_t *uniforms);
 
 /* Drop all buffers for one batch. Safe after a failed upload. */
@@ -126,7 +126,7 @@ bool web_instances_draw(web_instances_t *batch, const web_instances_view_t *view
             return false;
     if (batch->gl)
         return web_gl_draw(batch->gl, view);
-    web_uniforms_t uniforms = {.view = *view};
+    web_uniforms_t uniforms = {.view = *view, .radius = batch->radius};
     return web_gpu_draw(batch, &uniforms);
 }
 

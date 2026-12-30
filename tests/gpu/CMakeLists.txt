@@ -49,7 +49,7 @@ else()
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
 endif()
 
-# Exercise WebGPU drawing and the WebGL 2 fallback on the same mesh and views.
+# Exercise GPU selection and the WebGL 2 fallback on the same mesh and views.
 if(EMSCRIPTEN)
     set(hull "${CMAKE_CURRENT_SOURCE_DIR}/../assets/formation/hull.obj")
     add_executable(formation EXCLUDE_FROM_ALL formation.c web_instances.c)
@@ -63,7 +63,7 @@ if(EMSCRIPTEN)
     set(formation_exports "_formation_init,_formation_draw,_formation_leader,_formation_deinit")
     target_link_options(formation PRIVATE
         --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web
-        "-sEXPORTED_FUNCTIONS=${formation_exports},_formation_check"
+        "-sEXPORTED_FUNCTIONS=${formation_exports},_formation_check,_formation_visible"
         "--preload-file=${hull}@/hull.obj")
     add_custom_command(TARGET formation POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${formation_files}

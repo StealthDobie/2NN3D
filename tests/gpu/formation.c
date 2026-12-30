@@ -17,6 +17,7 @@ static const vec3_t FORMATION_PALETTE[] = {
 static web_instances_t *batch;
 static instance_t fleet[FORMATION_COUNT];
 static web_instances_view_t view;
+static float radius;
 
 /* Return the record count, or zero on invalid input or upload failure. */
 size_t formation_init(void)
@@ -26,6 +27,7 @@ size_t formation_init(void)
     mesh_cpu_t hull = {0};
     if (mesh_cpu_parse_obj(&hull, "/hull.obj") != MESH_OK)
         return 0;
+    radius = mesh_radius(&hull);
     const size_t colors = sizeof(FORMATION_PALETTE) / sizeof(FORMATION_PALETTE[0]);
     for (size_t i = 0; i < FORMATION_COUNT - 1; ++i) {
         float x = (float)(i % FORMATION_COLS) - (float)(FORMATION_COLS / 2);
@@ -35,7 +37,7 @@ size_t formation_init(void)
             .yaw_rad = x * 0.035f, .scale = 1, .tint = FORMATION_PALETTE[i % colors]
         };
     }
-    /* The coplanar leader must cover the centre hull when submitted last. */
+    /* Coplanar leader tests that compaction preserves input order across workgroups. */
     fleet[FORMATION_COUNT - 1] = fleet[FORMATION_CENTRE];
     fleet[FORMATION_COUNT - 1].tint = vec_make(1, 0.4f, 0.12f);
     batch = web_instances_create(&hull, fleet, FORMATION_COUNT);
@@ -73,6 +75,13 @@ bool formation_draw(float pan)
         .sun_color = {1, 0.91f, 0.8f}
     };
     return web_instances_draw(batch, &view);
+}
+
+/* CPU oracle for the standalone browser check. Never runs during a draw. */
+bool formation_visible(size_t i)
+{
+    return batch && i < FORMATION_COUNT &&
+           mat_is_sphere_visible_at(view.view_proj, fleet[i].position, radius * fleet[i].scale);
 }
 
 void formation_deinit(void)

@@ -209,7 +209,9 @@ one device. Create batches after attachment and use `web_instances_update` betwe
 Destroy every batch before calling `device.close()`. If a device is lost after attachment,
 draws fail and the host must recreate the device and batches on a fresh canvas.
 
-WebGPU submits the entire batch with one indexed draw. The raster pass uses WebGL's
+WebGPU tests scaled mesh spheres against all six planes, computes stable offsets and
+compacts visible IDs on the GPU. The GPU writes the instance count for `drawIndexedIndirect`.
+Only the diagnostic `device.selection()` reads the IDs back. The raster pass uses WebGL's
 bottom-up orientation to match subpixel rounding. This costs one additional full-size
 colour texture and a fullscreen pass that copies rows in reverse order without filtering.
 See the [browser comparison](../../tests/README.md#webgpu-instance-comparison).
