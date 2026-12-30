@@ -12,7 +12,7 @@ verify the software limit.
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
 The renderer check starts a second renderer with three programs and prepares shadows,
-local lighting and FXAA separately. It checks for reused links and no render target
+local lighting, FXAA and temporal antialiasing. It checks for reused links and no target
 allocation. Bad material, mesh and shader edits must leave the original red ridge
 byte-identical. A valid post effect turns the ridge blue. Swapping the geometry and material
 then replaces it with a smaller green block.
@@ -58,6 +58,12 @@ average one to three pixels per row. Tracing across the edge spreads them over f
 The texture stays white at all filter settings, so the check reads the parameter back,
 including a request beyond the reported limit and a reset. Both accessors must preserve
 another texture's binding and reject cubemaps.
+
+The temporal test moves the camera six pixels across a lit edge and checks reuse
+at its new position. It doubles the geometry depth at fixed projected size to check
+history rejection, samples partial coverage on a subpixel edge, and verifies fresh
+frames after a cut, camera replacement, failed draw and resize. A 75% scene passes
+through FXAA and post-processing at full output size. A 50% scene returns to MSAA.
 
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
@@ -319,8 +325,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
 - The native audio check plays the camera cue through SDL's dummy driver.
-- Six native window checks cover the visible hull and HUD, scripted flight and reset,
-  desktop preview with F5, grayscale rendering, two pilots switching seats and delayed
+- Seven native window checks cover the visible hull and HUD, scripted flight and reset,
+  desktop preview with F5, grayscale rendering, adaptive scaling with temporal
+  antialiasing, two pilots switching seats on a loopback link, and delayed
   reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
