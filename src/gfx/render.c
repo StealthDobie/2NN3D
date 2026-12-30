@@ -1414,7 +1414,8 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
     render_mat3(mesh->normal, normal);
     render_apply_material(renderer, batch, &node->material);
-    render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
+    render_surface_t surface = {.texture = node->texture, .clip = &mvp};
+    render_submit_color(renderer, &batch->bindings, entry->mesh, surface);
 }
 
 static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)

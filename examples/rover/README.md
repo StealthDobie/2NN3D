@@ -468,6 +468,23 @@ in both `keys` pairs and `edge` records.
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
 
+## Terrain meshlets
+
+Run `./build/examples/rover/rover --vehicle=cybertruck --meshlets` or use
+`?vehicle=cybertruck&meshlets=1` in the browser. The terrain keeps one draw per view,
+trimming hidden rows of triangles at either end of its index buffer.
+Terrain sampling, collision and the shadow pass are unchanged.
+
+To compare the standard 300-tick drive with and without this option, run
+
+```sh
+python3 tools/compare_runs.py run --spec examples/rover/compare-meshlets.json \
+  --binary build/examples/rover/rover
+```
+
+Check for zero changed pixels in the final capture and compare the triangle and draw
+counts at each tick.
+
 ## Grass preview
 
 Press **G** to scatter grass and small stones over the course. The first press uploads

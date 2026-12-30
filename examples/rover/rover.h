@@ -146,6 +146,7 @@ typedef struct {
 
 /* Startup choices for the game. A zeroed configuration runs a rigid scripted view. */
 typedef struct {
+    bool meshlets;
     bool truck;
     bool interactive;
     bool camera_motion;

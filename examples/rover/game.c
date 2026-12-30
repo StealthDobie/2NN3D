@@ -35,11 +35,13 @@ enum {
     GAME_FILTERED,
     GAME_LEAN,
     GAME_QUEUE,
+    GAME_MESHLETS,
     GAME_SETTINGS
 };
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_JOIN_FLAG[] = "--join";
+static const char GAME_MESHLETS_FLAG[] = "--meshlets";
 static const char GAME_TRUCK_FLAG[] = "--vehicle=cybertruck";
 static const char GAME_CLASSIC_FLAG[] = "--vehicle=classic";
 static const char GAME_CLASSIC_SHORT[] = "--classic";
@@ -116,6 +118,7 @@ typedef struct {
     size_t hold;
     bool rewind;
     bool motion;
+    bool meshlets;
     bool truck;
     const char *frame_path;
 } game_args_t;
@@ -196,7 +199,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = NULL;
 
     if (runner_requested() && !game_replay_flags(argc, argv)) {
-        fprintf(stderr, "rover: replay supports only --grayscale and --lod=full or --lod=lean\n");
+        fprintf(stderr, "rover: replay accepts --meshlets --grayscale --lod=full|lean\n");
         return GAME_ERR;
     }
     game_args_t args = game_parse_args(argc, argv);
@@ -209,6 +212,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     game->args = args;
     bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
     rover_options_t options = {
+        .meshlets = args.meshlets,
         .truck = args.truck,
         .interactive = interactive,
         .planar = args.planar,
@@ -351,6 +355,8 @@ static void game_parse_run(game_args_t *args, const char *arg)
 #endif
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
+    } else if (strcmp(arg, GAME_MESHLETS_FLAG) == 0) {
+        args->meshlets = true;
     } else if (strcmp(arg, GAME_RUN_FLAG) == 0) {
         args->run = true;
     } else if (strncmp(arg, GAME_HOLD_FLAG, prefix) == 0) {
@@ -589,6 +595,7 @@ static bool game_replay_flags(int argc, char **argv)
     for (int idx = GAME_FIRST_ARG; idx < argc; ++idx) {
         const char *arg = argv[idx];
         if (!arg || (strcmp(arg, GAME_GRAYSCALE_FLAG) != 0 &&
+                     strcmp(arg, GAME_MESHLETS_FLAG) != 0 &&
                      strcmp(arg, GAME_LEAN_FLAG) != 0 && strcmp(arg, GAME_FULL_FLAG) != 0))
             return false;
     }
@@ -614,6 +621,9 @@ static game_status_t game_configure_replay(game_t *game)
     };
     game->settings[GAME_QUEUE] = (runner_setting_t){
         .name = "show_queue", .value = rover->demo.show_queue, .boolean = true
+    };
+    game->settings[GAME_MESHLETS] = (runner_setting_t){
+        .name = "meshlets", .value = game->args.meshlets, .boolean = true
     };
     runner_status_t status = runner_configure((runner_config_t){
         .window = rover->window, .stats = &rover->renderer.stats, .callbacks = &callbacks,
