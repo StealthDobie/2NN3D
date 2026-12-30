@@ -9,6 +9,7 @@
 #include "nn3d/audio.h"
 #include "nn3d/game.h"
 #include "nn3d/host.h"
+#include "nn3d/particle_gpu.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
 #include "nn3d/window.h"
@@ -25,6 +26,7 @@ enum {
     FLIGHT_TEST_FRAMES = 24,
     FLIGHT_TEST_HZ = 60,
     FLIGHT_MAX_ARGS = 3,
+    FLIGHT_JETS = 2,
     FLIGHT_LAMPS_PER_GATE = 8,
     FLIGHT_LAMPS = SPACESHIP_GATE_COUNT * FLIGHT_LAMPS_PER_GATE,
     FLIGHT_MIN_HULL_PIXELS = 256,
@@ -45,6 +47,13 @@ enum {
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
+static const vec3_t FLIGHT_NOZZLES[FLIGHT_JETS] = {
+    {-1.25f, 0, 1.3f}, {1.25f, 0, 1.3f}
+};
+static const particle_jet_t FLIGHT_JET = {
+    .velocity_mps = {0, 0, 7}, .spread_mps = {0.8f, 0.8f, 1.5f},
+    .radiance = {0.008f, 0.09f, 0.32f}, .radius_m = 0.12f, .lifetime_s = 0.28f, .count = 96
+};
 static const render_env_t FLIGHT_LIGHT = {
     .clear_color = {0.009f, 0.016f, 0.034f},
     .light_dir = {0.3f, -0.9f, -0.3f},
@@ -81,6 +90,9 @@ struct game {
     light_t *lamps;
     nn_ref_t lamp_origin;
     render_post_t grayscale;
+    particle_gpu_t *exhaust;
+    double exhaust_s;
+    bool jets;
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -121,6 +133,9 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed);
 /* Expose current speed and course progress in the native and browser title. */
 static void flight_update_title(game_t *game);
 
+/* Place both optional jets on the borrowed game's interpolated hull. */
+static bool flight_exhaust(game_t *game);
+
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
@@ -149,7 +164,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --exhaust] [--self-test]\n",
               stderr);
         return GAME_ERR;
     }
@@ -163,6 +178,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     }
     game->renderer_ready = true;
+    if (game->jets && particle_gpu_create(&game->exhaust, FLIGHT_JETS) != PARTICLE_GPU_OK)
+        return GAME_ERR;
     if (game->monochrome && !flight_grayscale(&game->grayscale))
         return GAME_ERR;
     if (!flight_setup(game)) {
@@ -219,6 +236,7 @@ void game_destroy(game_t *game)
         return;
     audio_sound_destroy(game->camera_cue);
     if (game->renderer_ready) {
+        particle_gpu_destroy(game->exhaust);
         render_post_deinit(&game->grayscale);
         spaceship_course_deinit(&game->course);
         render_deinit(&game->renderer);
@@ -244,6 +262,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
+    }
+    if (strcmp(argv[1], "--exhaust") == 0) {
+        game->jets = true;
+        return true;
     }
     if (strcmp(argv[1], "--grayscale") == 0) {
         game->monochrome = true;
@@ -358,6 +380,7 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
     if (input_is_pressed(input, SHIP_FILTER))
         game->filtered = !game->filtered;
     if (input_is_pressed(input, SHIP_RESET)) {
+        game->exhaust_s = 0;
         flight_reset(&game->controller);
         spaceship_pilot_reset(&game->pilot);
         return timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK && flight_scene(game);
@@ -375,6 +398,8 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
         if (!spaceship_view_step(&game->view, &game->course, &game->pilot, &game->controller))
             return false;
     }
+    if (game->jets)
+        game->exhaust_s += (double)steps * SHIP_CLOCK.step_s;
     if (wide != game->pilot.wide && !game->self_test && game->camera_cue &&
         audio_sound_play(game->camera_cue) != AUDIO_OK) {
         fputs("Spaceship camera audio disabled after playback failure.\n", stderr);
@@ -402,6 +427,21 @@ static void flight_update_title(game_t *game)
     game->title_ready = true;
 }
 
+static bool flight_exhaust(game_t *game)
+{
+    assert(game && game->exhaust);
+    mat4_t hull = mat_identity();
+    if (scene_world(&game->view.display, &hull, game->course.ship) != SCENE_OK)
+        return false;
+    particle_jet_t jets[FLIGHT_JETS];
+    for (size_t i = 0; i < FLIGHT_JETS; ++i) {
+        jets[i] = FLIGHT_JET;
+        jets[i].world = mat_mul(hull, mat_translate(FLIGHT_NOZZLES[i]));
+        jets[i].time_s = game->exhaust_s + game->clock.accumulator_s;
+    }
+    return particle_gpu_set(game->exhaust, jets, FLIGHT_JETS) == PARTICLE_GPU_OK;
+}
+
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
@@ -410,7 +450,10 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     if (game->lamps && !flight_lamps(game))
         return false;
+    if (game->exhaust && !flight_exhaust(game))
+        return false;
     render_pass_t pass = {
+        .particles = game->exhaust,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,

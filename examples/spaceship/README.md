@@ -39,6 +39,9 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+Run `spaceship --exhaust` for two blue GPU particle jets mounted on the interpolated hull.
+Each nozzle emits 96 particles in one instanced draw. Add `--self-test` for a scripted flight.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.

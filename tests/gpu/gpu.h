@@ -162,6 +162,9 @@ gpu_status_t gpu_check_bar(game_t *game);
 /* Reuse the bar upload in an animated crowd with staggered phases. */
 bool gpu_check_crowd(game_t *game, scene_t *scene, mesh_t mesh);
 
+/* Verify ballistic motion, overlap and opaque depth with the borrowed GPU fixture. */
+gpu_status_t gpu_check_particles(game_t *game);
+
 /* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
 gpu_status_t gpu_check_bloom(game_t *game);
 

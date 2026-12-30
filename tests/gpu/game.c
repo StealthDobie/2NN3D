@@ -82,6 +82,10 @@ static game_status_t gpu_regression_checks(game_t *game)
     gpu_status_t planar = gpu_check_planar(game);
     bool checks = switches == GPU_OK && queue == GPU_OK &&
                   field == GPU_OK && instances == GPU_OK && planar == GPU_OK;
+    if (gpu_check_particles(game) != GPU_OK) {
+        fputs("FAIL GPU particles\n", stderr);
+        checks = false;
+    }
     if (planar != GPU_OK)
         fprintf(stderr, "FAIL planar reflection (status %d)\n", planar);
 #ifndef __EMSCRIPTEN__
