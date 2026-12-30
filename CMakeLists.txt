@@ -27,6 +27,10 @@ option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
 set(NN3D_SCENE_MAX_NODES 64 CACHE STRING "Scene node capacity")
 set(NN3D_PARTICLE_CAPACITY 16 CACHE STRING "Maximum particles per emitter")
 set(NN3D_PHYSICS_MAX_BODIES 32 CACHE STRING "Physics body capacity")
+set(NN3D_PREDICTION_STATE_BYTES 256 CACHE STRING "Local checkpoint bytes per prediction tick")
+if(NOT NN3D_PREDICTION_STATE_BYTES MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "NN3D_PREDICTION_STATE_BYTES must be a positive integer")
+endif()
 
 set(NN3D_WARNINGS -Wall -Wextra -Wconversion -Wshadow)
 if(NN3D_WERROR)
@@ -79,6 +83,7 @@ add_library(nn3d_core STATIC
     src/core/perf_overlay.c
     src/core/path.c
     src/core/world.c
+    src/core/compiled.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -93,7 +98,9 @@ add_library(nn3d_core STATIC
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
+    src/core/mesh_batch.c
     src/core/mesh_cache.c
+    src/core/mesh_pages.c
     src/core/gltf.c
     src/core/gltf_validate.c
     src/core/gltf_scene.c
@@ -107,6 +114,7 @@ add_library(nn3d_core STATIC
     src/core/wheel.c
     src/core/physics_ray.c
     src/core/physics.c
+    src/core/spatial.c
     src/core/camera.c
     src/core/control.c
     src/core/control_vehicle.c
@@ -121,7 +129,8 @@ target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
-    NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
+    NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES}
+    NN3D_PREDICTION_STATE_BYTES=${NN3D_PREDICTION_STATE_BYTES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m PRIVATE nn3d_cgltf)
 
 # Jobs are optional, including for headless servers. Browser builds need no shared memory.
@@ -213,6 +222,12 @@ if(NN3D_BUILD_FUZZERS)
     add_subdirectory(tests/fuzz)
 endif()
 
+if(NOT EMSCRIPTEN)
+    add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
+    target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
+    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS})
+endif()
+
 if(NN3D_BUILD_TESTS)
     enable_testing()
     if(NOT EMSCRIPTEN)
@@ -268,8 +283,10 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
+    src/gfx/mesh_stream.c
     src/gfx/gltf_gpu.c
     src/gfx/grass.c
+    src/gfx/crowd.c
     src/gfx/glsl_instances.c
     src/gfx/render_instances.c
     src/gfx/texture.c
@@ -282,8 +299,19 @@ add_library(nn3d STATIC
     src/gfx/render_post.c
     src/gfx/render_aa.c
     src/gfx/render_shadow.c
+    src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
 )
+if(EMSCRIPTEN)
+    target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)
+    add_executable(nn3d_mesh_worker EXCLUDE_FROM_ALL src/platform/mesh_decode.c)
+    target_link_libraries(nn3d_mesh_worker PRIVATE nn3d_core)
+    target_compile_options(nn3d_mesh_worker PRIVATE ${NN3D_WARNINGS})
+    target_link_options(nn3d_mesh_worker PRIVATE -sENVIRONMENT=worker -sSINGLE_FILE=1
+        -sWASM_ASYNC_COMPILATION=0 -sALLOW_MEMORY_GROWTH=1 -sFORCE_FILESYSTEM=1 -sEXIT_RUNTIME=0)
+else()
+    target_sources(nn3d PRIVATE src/platform/mesh_worker.c)
+endif()
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
 
