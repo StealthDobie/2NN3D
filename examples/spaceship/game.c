@@ -73,6 +73,8 @@ struct game {
     spaceship_view_t view;
     window_t *window;
     input_t input;
+    inspector_t inspector;
+    bool inspecting;
     spaceship_pilot_t pilot;
     flight_t controller;
     timestep_t clock;
@@ -123,6 +125,9 @@ static void flight_update_title(game_t *game);
 
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
+
+/* Handle one inspection command against the completed flight pass. */
+static bool flight_inspect(game_t *game, const render_pass_t *pass);
 
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
@@ -429,7 +434,23 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     }
 #endif
-    return true;
+    return game->self_test || flight_inspect(game, &pass);
+}
+
+static bool flight_inspect(game_t *game, const render_pass_t *pass)
+{
+    assert(game && pass);
+    const input_t *input = &game->input;
+    if (input_is_pressed(input, SHIP_INSPECT))
+        game->inspecting = !game->inspecting;
+    if (!game->inspecting)
+        return true;
+    inspector_step_t step = INSPECTOR_STAY;
+    if (input_is_pressed(input, SHIP_NEXT))
+        step = INSPECTOR_NEXT;
+    if (input_is_pressed(input, SHIP_PREVIOUS))
+        step = INSPECTOR_PREVIOUS;
+    return render_draw_inspector(&game->renderer, &game->inspector, pass, step) == RENDER_OK;
 }
 
 static bool flight_hud(game_t *game, hud_view_t view)

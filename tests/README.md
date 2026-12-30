@@ -91,6 +91,11 @@ the base and tip of a moving quad, then evicts it and compares the fallback fram
 byte for byte. A second card behind the camera appears only in a planar reflection.
 Its reflected tip changes sides while its base stays fixed, and two identical
 frames reuse one capture.
+
+The inspector check follows reduced geometry and hidden nodes across slot reuse.
+With a window, the GPU test reads the projected marker and panel, checks HUD work
+is counted separately, then requires an exact match after omitting the overlay.
+
 An animated mesh crosses a screen threshold when posed. A coarse mesh with an
 incompatible joint count must fail before either pass starts.
 The GPU checks expect two albedo binds for 20 alternating draws. Blends at different

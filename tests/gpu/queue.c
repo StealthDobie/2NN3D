@@ -44,6 +44,9 @@ static bool gpu_queue_camera(scene_t *scene, camera_t *camera);
 /* Draw the required alternating batch. Report submission failure or a bind-count mismatch. */
 static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *pass);
 
+/* Verify inspection marks a projected node without changing the next uninspected frame. */
+static bool gpu_queue_inspect(game_t *game, const render_pass_t *pass);
+
 /* Check the triangle fallback, resident quad and bend in actual framebuffer pixels. */
 static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,
                               gpu_queue_pair_t pair);
@@ -170,6 +173,8 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
     gpu_status_t batch = gpu_queue_batch(&game->renderer, &pass);
     if (batch != GPU_OK)
         return batch;
+    if (!gpu_queue_inspect(game, &pass))
+        return GPU_ERR_PICTURE;
     for (size_t i = 2; i < GPU_QUEUE_DRAWS; i++) {
         if (scene_set_visible(scene, nodes[i], false) != SCENE_OK)
             return GPU_ERR_SCENE;
@@ -206,6 +211,27 @@ static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *p
     if (draws != GPU_QUEUE_DRAWS || binds != 3)
         return GPU_ERR_PICTURE;
     return GPU_OK;
+}
+
+static bool gpu_queue_inspect(game_t *game, const render_pass_t *pass)
+{
+    enum { PANEL_PIXEL = 12 * GPU_WIDTH + GPU_WIDTH - 18 };
+    assert(game && pass);
+    renderer_t *renderer = &game->renderer;
+    inspector_t sample = {0};
+    gpu_frame_t *before = &game->baseline;
+    gpu_frame_t *after = &game->candidate;
+    uint64_t draws = renderer->stats.draw_calls;
+    if (render_read_rgba((uint8_t *)before->pixels, GPU_WIDTH, GPU_HEIGHT) != RENDER_OK ||
+        render_draw_inspector(renderer, &sample, pass, INSPECTOR_STAY) != RENDER_OK ||
+        render_read_rgba((uint8_t *)after->pixels, GPU_WIDTH, GPU_HEIGHT) != RENDER_OK)
+        return false;
+    if (!sample.colour || !renderer->stats.hud_draws || renderer->stats.draw_calls != draws)
+        return false;
+    if (!memcmp(before->pixels[GPU_QUEUE_CENTRE], after->pixels[GPU_QUEUE_CENTRE], GPU_RGB) ||
+        !memcmp(before->pixels[PANEL_PIXEL], after->pixels[PANEL_PIXEL], GPU_RGB))
+        return false;
+    return gpu_queue_frame(renderer, *pass, after) && !memcmp(before, after, sizeof(*before));
 }
 
 static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,

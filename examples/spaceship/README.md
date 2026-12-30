@@ -34,6 +34,14 @@ Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 | Reset the flight and gates | R | B |
 | Preview the next crosswind curve | F2 | |
 | Switch between filtered and nearest shadows | F3 | |
+| Toggle the scene inspector | I | |
+| Inspect the previous or next mesh | J or K | |
+
+Press **I** to inspect the hull. Press **K** to follow the marker to the first
+windsock band and compare its parent and material with the hull. **J** steps back.
+The marker turns white at the screen edge for a node outside the view.
+Inspecting a mesh leaves controls and simulation running. Close the
+[inspector](../../src/gfx/README.md#scene-inspection) with **I**.
 
 The HUD and window title show speed and checkpoint progress. Fly through the six gates in
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio

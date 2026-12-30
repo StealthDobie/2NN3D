@@ -21,6 +21,7 @@ static const input_axis_bind_t SHIP_AXES[] = {
 };
 
 static const input_edge_bind_t SHIP_EDGES[] = {
+    {SHIP_INSPECT, INPUT_KEY_I}, {SHIP_PREVIOUS, INPUT_KEY_J}, {SHIP_NEXT, INPUT_KEY_K},
     {SHIP_SEAT, INPUT_KEY_TAB},
     {SHIP_RESET, INPUT_KEY_R}, {SHIP_RESET, INPUT_PAD_EAST},
     {SHIP_CAMERA, INPUT_KEY_C}, {SHIP_CAMERA, INPUT_PAD_WEST},

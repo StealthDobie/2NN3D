@@ -81,6 +81,7 @@ add_library(nn3d_core STATIC
     src/core/perf.c
     src/core/quality.c
     src/core/perf_overlay.c
+    src/core/inspector.c
     src/core/path.c
     src/core/world.c
     src/core/compiled.c
@@ -301,6 +302,7 @@ add_library(nn3d STATIC
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
+    src/gfx/render_inspector.c
 )
 if(EMSCRIPTEN)
     target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)

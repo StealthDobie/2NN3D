@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "nn3d/draw_queue.h"
+#include "nn3d/inspector.h"
 #include "test.h"
 
 /* Keep test-only scene storage off the 64 KiB WebAssembly stack. */
@@ -116,6 +117,12 @@ static void test_queue_pose_levels(test_queue_fixture_t *fixture, size_t slot, d
 /* Tests the intersection of the colour and shadow lists. */
 static void test_queue_shadows(test_queue_fixture_t *fixture);
 
+/* Inspect a live child at reduced detail across a hidden sibling and a vacant slot. */
+static void test_queue_inspector(test_queue_fixture_t *fixture);
+
+/* Reuse the selected child's index. A stale generation starts a fresh inspection. */
+static void test_queue_reselect(test_queue_fixture_t *fixture, inspector_t *sample);
+
 void test_queue_run(void)
 {
     test_queue_fixture_t *fixture = calloc(1, sizeof(*fixture));
@@ -136,6 +143,7 @@ void test_queue_run(void)
     test_queue_wind_limits(fixture);
     test_queue_shadows(fixture);
     test_queue_pose(fixture);
+    test_queue_inspector(fixture);
     free(fixture);
 }
 
@@ -939,4 +947,63 @@ static void test_queue_presets(test_queue_fixture_t *fixture)
     test_check(draw_level(&capped, 1, 15) == 0, "invalid cap selects the base mesh");
     test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "return to a single mesh");
     test_check(test_queue_mesh(fixture, view, 20) == UINT32_MAX, "single mesh stays available");
+}
+
+static void test_queue_inspector(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    inspector_t sample = {0};
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               nn_ref_is_none(sample.selected), "empty scene has no selection");
+    size_t root = NN_NONE;
+    bool ready = test_add_root(scene, &root, vec_make(2, 0, 0)) &&
+                 test_queue_item(scene, 5, 10, SCENE_OPAQUE) &&
+                 test_queue_item(scene, 8, 11, SCENE_OPAQUE) &&
+                 test_queue_item(scene, 40, 12, SCENE_CUTOUT) &&
+                 scene_set_parent(scene, 3, root) == SCENE_OK &&
+                 scene_set_detail(scene, 3, &TEST_QUEUE_LEVELS) == SCENE_OK &&
+                 scene_set_visible(scene, 1, false) == SCENE_OK &&
+                 scene_remove(scene, 2) == SCENE_OK;
+    if (!test_check(ready, "configure inspected scene"))
+        return;
+    scene_update(scene);
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK, "collect inspected draw");
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               sample.selected.slot == 1 && !sample.visible && !sample.colour &&
+               sample.triangles == 0, "hidden mesh remains inspectable");
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_PREVIOUS) == INSPECTOR_OK &&
+               sample.selected.slot == 3 && sample.parent == root && sample.texture == 12 &&
+               sample.material.blend == SCENE_CUTOUT && sample.colour && sample.caster &&
+               sample.triangles == 1 && test_near_vec(sample.position, vec_make(2, 0, -40)),
+               "inspect queued level and presentation transform across wrap");
+    test_queue_reselect(fixture, &sample);
+}
+
+static void test_queue_reselect(test_queue_fixture_t *fixture, inspector_t *sample)
+{
+    assert(fixture && sample);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    test_check(inspector_sample(sample, scene, queue, INSPECTOR_NEXT) == INSPECTOR_OK &&
+               sample->selected.slot == 1 && !sample->caster && !sample->colour,
+               "inspection wraps past non-drawable root and clears stale flags");
+    test_check(inspector_sample(sample, scene, queue, INSPECTOR_NEXT) == INSPECTOR_OK &&
+               sample->selected.slot == 3, "inspection skips vacant slot");
+    nn_ref_t saved = sample->selected;
+    test_check(inspector_sample(sample, scene, NULL, INSPECTOR_NEXT) == INSPECTOR_ERR_ARG &&
+               sample->selected.generation == saved.generation, "bad queue keeps selection");
+    bool replaced = scene_remove(scene, 3) == SCENE_OK &&
+                    test_queue_item(scene, 10, 13, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 11, 14, SCENE_OPAQUE);
+    scene_update(scene);
+    test_check(replaced && draw_collect(queue, scene, test_queue_view()) == DRAW_OK &&
+               inspector_sample(sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               sample->selected.slot == 1 && sample->texture == 10,
+               "reused slot cannot inherit a stale selection");
 }
