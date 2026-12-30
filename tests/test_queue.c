@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/mesh_stream_internal.h"
 #include "nn3d/draw_queue.h"
 #include "test.h"
 
@@ -31,6 +32,9 @@ static void test_queue_presets(test_queue_fixture_t *fixture);
 
 /* Load, miss and evict screen-error levels across two independent view histories. */
 static void test_queue_cache(test_queue_fixture_t *fixture);
+
+/* Compare a predicted view with the real draw without contaminating history. */
+static void test_queue_preview(test_queue_fixture_t *fixture);
 
 /* Complete the resident ladder, compare both view histories and evict its two levels. */
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
@@ -128,6 +132,7 @@ void test_queue_run(void)
     test_queue_detail(fixture);
     test_queue_presets(fixture);
     test_queue_cache(fixture);
+    test_queue_preview(fixture);
     test_queue_cache_bounds(fixture);
     /* At 4 m near depth and 3 m radial extent the perspective multiplier is 5/4. */
     test_queue_density(fixture, vec_make(1.2f, 1.6f, -5), 1, 31.25f);
@@ -640,6 +645,45 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
                history->requested == 0 && history->level == 1,
                "budget and overflow rejection preserve the nearest coarser resident");
     test_queue_residents(fixture, &cache, view);
+}
+
+static void test_queue_preview(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    mesh_cache_t cache = {0};
+    mesh_slot_t slots[2] = {0};
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 1, .max_error_px = 1, .max_distance_m = 12,
+        .levels = {{.slot = 0, .error_m = 0.05f}, {.slot = 1, .error_m = 0.1f}}
+    };
+    scene_t *scene = &fixture->scene;
+    draw_view_t view = test_queue_view();
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 100) == MESH_OK &&
+                    test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 0, &detail) == SCENE_OK, "preview setup"))
+        return;
+    scene_update(scene);
+    const scene_node_t *node = &scene->nodes[0];
+    test_check(draw_preview_level(node, &view) == SCENE_MAX_LODS, "too far for a hint");
+    view.view = mat_translate(vec_make(0, 0, 8));
+    test_check(draw_collect(&fixture->queue, scene, view) == DRAW_OK &&
+               fixture->queue.history[0].requested == 1, "actual view wants trim");
+    view.view = mat_translate(vec_make(0, 0, 12));
+    mesh_page_t pages[2] = {0};
+    mesh_page_predict(pages, &cache, scene, &view);
+    test_check(pages[0].predicted && !pages[1].wanted &&
+               fixture->queue.history[0].requested == 1, "approach predicts fine in isolation");
+    pages[0].wanted = false;
+    pages[0].failed = true;
+    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[0].wanted &&
+               !pages[0].failed && !pages[0].predicted && !pages[1].wanted,
+               "speculative failure cannot suppress the first real request");
+    detail.finest = 1;
+    test_check(draw_preview_level(node, &view) == 1, "future view respects cap");
+    view.view = mat_translate(vec_make(100, 0, 12));
+    test_check(draw_preview_level(node, &view) == SCENE_MAX_LODS, "no hint outside frustum");
 }
 
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,

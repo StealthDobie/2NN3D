@@ -479,6 +479,19 @@ fetch is aborted and late results on either platform are discarded before upload
 Call `mesh_stream_destroy` on the original context before destroying it. This joins
 the native thread, so an active file read may finish during shutdown.
 
+For moving views, call `mesh_stream_step_ahead(pages, renderer, pass, motion)` instead.
+Supply the completed render pass and a `mesh_lookahead_t` with world-space camera velocity
+in `velocity_mps`, a `horizon_s` between zero and one, and the usual `upload_bytes`.
+The forecast translates the main view at constant velocity, keeping the current orientation,
+lens and object transforms. It uses nominal screen-error thresholds without changing draw
+history. Stationary views and jumps beyond the far plane distance skip prediction.
+
+When the main and reflected views have no outstanding serviceable demand, the same
+worker can prepare one additional page, preferring lower slots. The usual upload and
+residency limits still apply. New demand discards unrelated work and releases unneeded
+pages. A native read already in progress may finish first. A failed prediction gets a
+fresh attempt if the page becomes visible.
+
 For Emscripten, build the optional `nn3d_mesh_worker` target and serve
 `nn3d_mesh_worker.js` beside the main script. Worker URLs are same-origin and
 relative to that script's directory. Each request downloads a whole OBJ or pack,
