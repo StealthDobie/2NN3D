@@ -227,6 +227,9 @@ on separate nodes to preserve sorting and motion.
 
 ## Loading a glTF scene
 
+For Meshopt or Draco geometry, [convert the model to a GLB](tools/gltf/README.md)
+before packaging. The native and browser loaders share the same decoded file.
+
 [gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque
 metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
 for a local `.gltf` or `.glb` and its relative files. Use `gltf_asset_create_memory`
