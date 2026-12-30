@@ -1,9 +1,35 @@
-/* mesh_pages.c: merge shared detail requests. */
+/* mesh_pages.c: decode independent OBJ pages and merge shared detail requests. */
 
 #include <math.h>
+#include <stdlib.h>
 
 #include "../mesh_stream_internal.h"
 #include "scene_internal.h"
+
+mesh_status_t mesh_page_read(mesh_cpu_t *cpu, const mesh_file_t *file)
+{
+    if (!cpu || !file || !*file->path)
+        return MESH_ERR_ARG;
+    if (!*file->key)
+        return mesh_cpu_parse_obj(cpu, file->path);
+
+    *cpu = (mesh_cpu_t){0};
+    asset_pack_t *pack = NULL;
+    if (asset_pack_create(&pack, file->path) != ASSET_PACK_OK)
+        return MESH_ERR_FILE;
+    size_t size = 0;
+    mesh_status_t status = MESH_ERR_FILE;
+    if (asset_pack_size(pack, &size, file->key) == ASSET_PACK_OK) {
+        uint8_t *data = malloc(size);
+        if (!data)
+            status = MESH_ERR_ALLOC;
+        else if (asset_pack_read(pack, data, size, file->key) == ASSET_PACK_OK)
+            status = mesh_cpu_parse_obj_buffer(cpu, data, size);
+        free(data);
+    }
+    asset_pack_destroy(pack);
+    return status;
+}
 
 mesh_status_t mesh_page_request(mesh_page_t *pages, const scene_detail_t *detail, size_t level)
 {
