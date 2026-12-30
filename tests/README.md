@@ -242,6 +242,10 @@ the checked-in world corpus, run
 
 ## Fixed-step replay
 
+`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times.
+It also checks bounded batches, failure order, reentrancy and
+worker shutdown. Run with `-DNN3D_JOB_THREADS=OFF` to check the serial fallback.
+
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
 records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
 before opening a window. The GPU test `rover_compare_test` records the actual pair.
