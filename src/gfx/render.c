@@ -20,6 +20,7 @@
 #include "render_post.h"
 #include "render_shadow.h"
 #include "render_skin.h"
+#include "render_temporal.h"
 #include "render_units.h"
 
 enum {
@@ -354,7 +355,11 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     if (!renderer || !renderer->output.shader.program || !pass)
         return RENDER_ERR_ARG;
+    if (pass->temporal && pass->samples)
+        return RENDER_ERR_ARG;
     RENDER_TRY(render_prepare_view(renderer, pass));
+    if (pass->temporal)
+        RENDER_TRY(render_temporal_init(&renderer->temporal));
     if (pass->fxaa)
         RENDER_TRY(render_fxaa_prepare(renderer));
     if (pass->env.bloom_strength > 0 && renderer->float_supported && !pass->force_rgba8)
@@ -366,6 +371,9 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
 {
     if (renderer == NULL)
         return RENDER_ERR_ARG;
+    bool history = renderer->temporal.valid;
+    renderer->temporal.valid = false;
+    renderer->temporal.used = false;
     renderer->stats = (perf_render_t){0};
     renderer->request_slots = 0;
     RENDER_TRY(render_validate(pass));
@@ -388,9 +396,12 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
     bool timing = measure && render_timer_begin(renderer);
+    renderer->temporal.valid = pass->temporal && history && !pass->reset_history;
     render_status_t status = render_view(renderer, pass);
-    if (status != RENDER_OK)
+    if (status != RENDER_OK) {
+        renderer->temporal.valid = false;
         renderer->request_slots = 0;
+    }
     if (timing)
         render_timer_end(&renderer->timer);
     return status;
@@ -465,9 +476,8 @@ void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *sk
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
 {
     float aspect = (float)pass->width_px / (float)pass->height_px;
-    mat4_t view = mat_identity();
+    mat4_t view, projection;
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
-    mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     bool planar = pass->planar && pass->planar->strength > 0;
     render_day_view_t day = {.eye = render_eye(view)};
@@ -493,10 +503,12 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)destination);
         return status;
     }
+    if (pass->temporal)
+        batch.projection = render_temporal_project(renderer, pass, view, projection);
     render_color(renderer, &batch, view, &day);
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
-        render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
+        render_flush_lines(renderer, mat_mul(batch.projection, view), pass->env.line_color);
     }
     render_post_present(renderer, pass, destination);
     return RENDER_OK;
@@ -856,7 +868,8 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if (!quality_scene_pixels(pass->width_px, pass->scene_percent))
+    if ((pass->samples && pass->temporal) ||
+        !quality_scene_pixels(pass->width_px, pass->scene_percent))
         return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
