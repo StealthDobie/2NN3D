@@ -254,6 +254,7 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
+    src/gfx/mesh_stream.c
     src/gfx/gltf_gpu.c
     src/gfx/grass.c
     src/gfx/glsl_instances.c
