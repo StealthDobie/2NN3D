@@ -37,17 +37,7 @@ target_compile_options(spaceship PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 
 set(cue "${CMAKE_CURRENT_SOURCE_DIR}/assets/switch.wav")
 if(EMSCRIPTEN)
-    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/assets/grayscale.frag")
-    set(meshes "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes")
-    set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS "${route}" "${cue}"
-        "${meshes}/hull.obj" "${meshes}/rail.obj" "${shader}")
-    set_target_properties(spaceship PROPERTIES SUFFIX ".html")
-    target_link_options(spaceship PRIVATE
-        "--preload-file=${route}@/assets/route.txt"
-        "--preload-file=${meshes}/hull.obj@/assets/meshes/hull.obj"
-        "--preload-file=${meshes}/rail.obj@/assets/meshes/rail.obj"
-        "--preload-file=${shader}@/assets/grayscale.frag"
-        "--preload-file=${cue}@/assets/switch.wav")
+    nn3d_web_assets(spaceship route.txt meshes/hull.obj meshes/rail.obj grayscale.frag switch.wav)
 else()
     nn3d_stage_assets(spaceship spaceship_assets)
 endif()
