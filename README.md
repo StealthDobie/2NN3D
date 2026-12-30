@@ -124,6 +124,11 @@ Call `net_listen` to accept connections and `net_poll` to process events on the 
 
 When you include nn3d as a dependency, `NN3D_BUILD_EXAMPLES`, `NN3D_BUILD_TESTS`, and `NN3D_WERROR` default to `OFF`. Use `NN3D_SCENE_MAX_NODES` and `NN3D_PHYSICS_MAX_BODIES` to set the scene and physics capacities.
 
+A larger physics world adds trigger bits to each saved body. If a controller checkpoint
+outgrows the default 256 bytes, set `NN3D_PREDICTION_STATE_BYTES` to fit it and rebuild
+all consumers. This changes local history storage per tick and leaves wire commands unchanged.
+See the [257-body example](tests/README.md#spatial-queries).
+
 `nn3d_main` provides the entry point and calls `game_frame` once per frame on desktop and web. Define your game state and implement the four callbacks declared in [game.h](include/nn3d/game.h).
 
 ```c
@@ -325,8 +330,9 @@ For a large opaque surface, set `render_pass_t.occluder` to a
 immutable VAO and three local vertices of one actual triangle in index order.
 Refresh the face if you replace its mesh. The main view skips a rigid colour
 draw only when its entire bound projects inside and behind that face. A clipped
-face disables the test. Shadow casters, reflected views and detail requests are
-unchanged. Leave the pointer null to avoid the extra CPU work. See
+face disables the test. Shadow casters and main-view detail requests stay intact.
+Reflected views skip the occlusion test. A fully hidden mirror can skip capture
+and its own detail requests. Leave the pointer null to avoid the extra CPU work. See
 [Spaceship](examples/spaceship/README.md) for the opt-in hull example.
 
 ## Instanced ground cover
@@ -438,6 +444,16 @@ selects the lights closest to the mesh origin whose ranges overlap the draw queu
 bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
 Equal distances keep list order. If more lights overlap a mesh, its selection can change
 abruptly as it moves. Large terrain meshes use their origin for the whole surface.
+With 32 to 256 local lights, the renderer builds a world-space cluster index once per
+draw, shared by the main and mirror views and lit prop cells. Three sets of 16 slice
+masks reject distant emitters before the exact sphere test. These masks occupy 3 KiB
+in the renderer and require no heap allocations. Shorter and larger lists use the
+same linear selection as before, without truncating the list. After a successful
+draw, compare `renderer.light_clusters.candidates` with
+`renderer.light_clusters.queries * pass.local_lights.count` to measure the reduction
+in sphere tests. Large overlapping ranges can still select the whole list.
+See the [gate light example](examples/spaceship/README.md#run-from-this-checkout).
+
 By default, instanced batches receive sun, sky and fog only.
 Consecutive meshes in one view with the same ordered selection share a single
 uniform upload. A zero count skips light selection and uses a program without a
@@ -446,6 +462,24 @@ local loop for ordinary meshes.
 GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
+
+### Reusing shadow maps
+
+Fixed maps skip casters whose posed bounds miss the light cube. Fitted cascades keep
+casters beyond the near plane so an object toward the light can still shadow the view.
+Neither test requires the caster to appear on camera.
+
+By default every shadow tile is redrawn. Set `pass.env.shadow.cache_revision = 1`
+when the mesh buffers and cutout textures stay unchanged, as in
+[Spaceship](examples/spaceship/game.c). Change this nonzero value after editing
+their contents, changing sampling state or reusing GL names, including across scenes
+that share a renderer. A zero value disables reuse.
+
+Each renderer keeps one atlas. It compares light projections and caster inputs,
+including wind poses, selected meshes and alpha cutoffs. A moved caster invalidates
+tiles intersecting either its previous or current bounds. Skinned casters always
+refresh affected tiles because the palette can change in place. Changing the
+receiver filter, bias or nonzero strength alone leaves depth intact.
 
 ## Surface and image controls
 

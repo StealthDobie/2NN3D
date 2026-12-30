@@ -18,7 +18,10 @@ The switch scene keeps its sunlight, fog and shadows within one code when an out
 light selects the local program. A tinted receiver checks the predicted sum at full capacity.
 Two adjacent receivers each need one different emitter, which checks for stale uniforms
 when the count stays constant. The headless suite checks the distance window, cone
-interpolation and per-mesh selection separately.
+interpolation and per-mesh selection separately. A 256-light moving field compares
+8,192 clustered selections to the linear scan, including the order of the selected
+indices. Separate cases cover tangencies, outliers and linear fallbacks. The GPU test
+compares every pixel with and without clustering before and after moving an emitter.
 
 The indirect lighting check reads back a red baked field, green live sunlight bounced
 onto a backlit plane and a blue reflection in front of another proxy. It checks the
@@ -75,7 +78,9 @@ from the original glTF buffers. Its silhouette and shadow must both move.
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
 They exercise independent error histories, byte limits, missing and evicted levels,
-and an anchored reed under a reflected camera. The GPU queue check reads pixels at
+and an anchored reed under a reflected camera. Moving the camera or hiding the
+occluding face must reveal the target without dropping its shadow.
+The GPU queue check reads pixels at
 the base and tip of a moving quad, then evicts it and compares the fallback frame
 byte for byte. A second card behind the camera appears only in a planar reflection.
 Its reflected tip changes sides while its base stays fixed, and two identical
@@ -86,7 +91,12 @@ The GPU checks expect two albedo binds for 20 alternating draws. Blends at diffe
 depths produce identical pixels in either insertion order. At equal depth they follow
 scene order even when texture names descend. An opaque quad hides the layer behind it.
 Both passes submit the same cutout triangle. A second quad receives light through
-its gap and a shadow under the solid board.
+its gap and a shadow under the solid board. The same fixed and fitted views must
+match byte for byte with no caster draws on a cache hit. Moving the fixed cube
+away removes the caster draw. Changing only the far cascade refreshes one tile,
+preserves the near tile and matches a forced redraw of both. The headless checks
+cover projection changes, moved and removed casters, skins, mesh selection,
+cutouts, atlas layout and explicit resource revisions.
 See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
 
@@ -240,6 +250,21 @@ verify that failed placements preserve a populated scene. To fuzz the parser wit
 the checked-in world corpus, run
 `cmake --build build-fuzz --target smoke_nn3d_fuzz_world` from the Clang build above.
 
+## Spatial queries
+
+The [headless spatial checks](test_spatial.c) compare query order with a direct
+scan and verify contact order after either body moves. Configure a native headless
+build to exercise the direct fallback. The last sphere must collide with the
+first and move away from it. Allow extra local checkpoint space for the trigger
+pairs in this larger world.
+
+```sh
+cmake -S . -B build-spatial -DNN3D_HEADLESS=ON -DNN3D_SCENE_MAX_NODES=257 \
+    -DNN3D_PHYSICS_MAX_BODIES=257 -DNN3D_PREDICTION_STATE_BYTES=320
+cmake --build build-spatial --target nn3d_core_test
+ctest --test-dir build-spatial -R '^nn3d_core_test$' --output-on-failure
+```
+
 ## Fixed-step replay
 
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
@@ -314,8 +339,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   and wind response.
 - The native audio check plays the camera cue through SDL's dummy driver.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, hull occlusion, two pilots switching seats on a loopback link and delayed
-  reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
+  grayscale rendering, hull occlusion, clustered gate lights, two pilots switching
+  seats on a loopback link and delayed reconciliation with historical queries.
+  Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
 [WebAssembly client](../examples/spaceship/README.md#run-from-this-checkout) with window
