@@ -14,6 +14,9 @@
 #include "nn3d/window.h"
 
 #include "view.h"
+#ifdef SPACESHIP_WEB_CHART
+#include "chart.h"
+#endif
 #ifdef SPACESHIP_TESTS
 #include "scenario.h"
 #endif
@@ -70,6 +73,11 @@ typedef struct {
 
 struct game {
     renderer_t renderer;
+#ifdef SPACESHIP_WEB_CHART
+    web_inset_t chart;
+    bool show_chart;
+    bool gpu_chart;
+#endif
     spaceship_view_t view;
     window_t *window;
     input_t input;
@@ -163,6 +171,10 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     }
     game->renderer_ready = true;
+#ifdef SPACESHIP_WEB_CHART
+    if (game->show_chart && !chart_init(&game->chart, game->gpu_chart))
+        return GAME_ERR;
+#endif
     if (game->monochrome && !flight_grayscale(&game->grayscale))
         return GAME_ERR;
     if (!flight_setup(game)) {
@@ -219,6 +231,9 @@ void game_destroy(game_t *game)
         return;
     audio_sound_destroy(game->camera_cue);
     if (game->renderer_ready) {
+#ifdef SPACESHIP_WEB_CHART
+        web_inset_deinit(&game->chart);
+#endif
         render_post_deinit(&game->grayscale);
         spaceship_course_deinit(&game->course);
         render_deinit(&game->renderer);
@@ -241,6 +256,13 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+#ifdef SPACESHIP_WEB_CHART
+    if (strcmp(argv[1], "--chart-gl") == 0 || strcmp(argv[1], "--chart-gpu") == 0) {
+        game->show_chart = true;
+        game->gpu_chart = strcmp(argv[1], "--chart-gpu") == 0;
+        return true;
+    }
+#endif
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
@@ -443,6 +465,14 @@ static bool flight_hud(game_t *game, hud_view_t view)
                          (int32_t)game->pilot.state.motion.speed_mps, game->pilot.run.next,
                          SPACESHIP_GATE_COUNT,
                          gust ? gust : filter);
+#ifdef SPACESHIP_WEB_CHART
+    if (game->show_chart && view.width_px >= CHART_MIN_VIEW_PX &&
+        view.height_px >= CHART_MIN_VIEW_PX) {
+        if (!chart_present(&game->chart, &game->course, &game->view.display, &game->pilot) ||
+            !chart_label(&game->renderer, view, &game->course.route, &game->pilot))
+            return false;
+    }
+#endif
     return bytes > 0 && (size_t)bytes < sizeof(line) &&
            render_draw_hud_text(&game->renderer, view, line, style) == RENDER_OK;
 }
