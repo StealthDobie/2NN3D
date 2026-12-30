@@ -39,6 +39,10 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+On desktop, run `spaceship --wing-morph` to fly the folding hull. Its tips lift at idle
+and sweep back as the ship accelerates. At 36 m/s the cruise clip fully replaces the
+hover clip. The moving wings affect the silhouette and shadows only.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.

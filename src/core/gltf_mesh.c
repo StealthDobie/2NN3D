@@ -87,7 +87,7 @@ gltf_status_t gltf_read_meshes(gltf_asset_t *asset, const cgltf_data *data, size
             return status;
         index += mesh->primitives_count;
     }
-    return GLTF_OK;
+    return gltf_read_morph(asset, data, remaining);
 }
 
 static gltf_status_t gltf_allocate_meshes(gltf_asset_t *asset, const cgltf_data *data)

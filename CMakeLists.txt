@@ -105,6 +105,8 @@ add_library(nn3d_core STATIC
     src/core/gltf_validate.c
     src/core/gltf_scene.c
     src/core/gltf_mesh.c
+    src/core/gltf_morph.c
+    src/core/gltf_deform.c
     src/core/gltf_skin.c
     src/core/gltf_clip.c
     src/core/gltf_frame.c

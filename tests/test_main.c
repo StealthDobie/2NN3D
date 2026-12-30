@@ -126,6 +126,7 @@ static void test_assets(const char *dir)
 {
     test_world_run(dir);
     test_gltf_run(dir);
+    test_morph_run();
     test_asset_pack_run(dir);
 }
 

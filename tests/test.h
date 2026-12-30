@@ -79,6 +79,7 @@ void test_particle_run(void);
 void test_mesh_run(const char *dir);
 void test_world_run(const char *dir);
 void test_gltf_run(const char *dir);
+void test_morph_run(void);
 void test_asset_pack_run(const char *dir);
 
 #endif /* NN_TEST_H */
