@@ -72,6 +72,26 @@ Headless CTest also [checks generated scenes, physics drops and quaternion prope
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
 can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz target is opt-in.
 
+### Keep only the image decoders a game uses
+
+`NN3D_IMAGE_FORMATS` defaults to `ALL`. To build both examples with only the decoders
+their assets use, run
+
+```sh
+cmake -S . -B build/small -DCMAKE_BUILD_TYPE=Release -DNN3D_BUILD_TESTS=OFF \
+    '-DNN3D_IMAGE_FORMATS=BMP;PNG'
+cmake --build build/small --target spaceship rover
+```
+
+Choose a semicolon-separated list of `BMP`, `GIF`, `HDR`, `JPEG`, `PNG`, `PNM` (PPM and PGM),
+`PSD` and `TGA`, or `NONE` for a game using only raw or compiled pixels. Deflate support
+for compiled meshes and textures stays available. Source images in asset packs, glTF
+materials and height maps still need their decoders. Omitted formats fail at load time.
+
+After adding the engine, call `nn3d_require_image_formats(my_game PNG JPEG)` in the game's
+CMake file to catch missing formats at configuration time. Rover requires BMP and PNG.
+The engine tests also need PNM and PNG, plus TGA for the native asset compiler test.
+
 ## Layout
 
 | Path | Contents |

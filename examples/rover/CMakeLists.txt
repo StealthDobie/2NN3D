@@ -44,6 +44,7 @@ if(NN3D_HEADLESS)
     return()
 endif()
 
+nn3d_require_image_formats(Rover BMP PNG)
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
                preferences.c selftest.c turf.c pennant.c login.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)

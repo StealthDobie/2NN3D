@@ -37,7 +37,9 @@ if(NN3D_WERROR)
     list(APPEND NN3D_WARNINGS -Werror)
 endif()
 
+include(cmake/image_formats.cmake)
 add_library(nn3d_stb STATIC third_party/stb_image.c)
+nn3d_select_image_formats(nn3d_stb "${NN3D_IMAGE_FORMATS}")
 target_include_directories(nn3d_stb PUBLIC third_party)
 target_compile_options(nn3d_stb PRIVATE -w)
 

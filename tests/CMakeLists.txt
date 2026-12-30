@@ -1,5 +1,6 @@
 # Headless tests need no window, GPU or SDL. The core suite takes a scratch directory.
 
+nn3d_require_image_formats("Engine fixtures" PNM PNG)
 if(EMSCRIPTEN)
     # Check the default stack in every Node and browser test in this directory tree.
     add_link_options(-sSTACK_OVERFLOW_CHECK=2)
@@ -15,6 +16,19 @@ else()
 endif()
 
 if(NOT EMSCRIPTEN)
+    nn3d_require_image_formats("The native asset compilation test" TGA)
+    # Exercise a restricted build alongside the normal decoder in the headless suite.
+    add_executable(nn3d_image_formats_test image_formats.c ../third_party/stb_image.c)
+    set_source_files_properties(../third_party/stb_image.c PROPERTIES COMPILE_OPTIONS -w)
+    nn3d_select_image_formats(nn3d_image_formats_test "BMP;PNM")
+    target_include_directories(nn3d_image_formats_test PRIVATE ../third_party)
+    target_compile_options(nn3d_image_formats_test PRIVATE ${NN3D_WARNINGS})
+    target_link_libraries(nn3d_image_formats_test PRIVATE m)
+    add_test(NAME nn3d_image_formats_test COMMAND nn3d_image_formats_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../examples/rover/assets/textures/rover.bmp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu/assets/white.ppm"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu/assets/memory.png")
+
     add_executable(nn3d_compiled_test compiled.c)
     target_link_libraries(nn3d_compiled_test PRIVATE nn3d_core)
     target_compile_options(nn3d_compiled_test PRIVATE ${NN3D_WARNINGS})
