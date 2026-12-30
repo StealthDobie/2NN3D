@@ -44,6 +44,10 @@ static const float DEMO_SPLIT_BLEND = 0.6f;
 static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_PENNANT_X_M = 2.4f;
 static const float DEMO_PENNANT_Z_M = 13.5f;
+static const char DEMO_TRIM_MODEL[] = "meshes/crate-trim.obj";
+#ifndef NN3D_ROVER_THIN
+static const char DEMO_FINE_MODEL[] = "meshes/crate-fine.obj";
+#endif
 static const char DEMO_MARKER_MODEL[] = "meshes/marker.glb";
 
 /* The roof windsock's cloth and its F2 gust, which blows toward the rover's left. */
@@ -294,8 +298,12 @@ static demo_status_t demo_load_sound(const demo_t *demo, audio_sound_t **out, co
 /* Joins the asset root and a tail. Fails with DEMO_ERR_LIMIT. */
 static demo_status_t demo_path(const demo_t *demo, char *buf, const char *tail);
 
-/* Parses one OBJ file and uploads it into mesh. */
-static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char *tail);
+/* Fill an empty CPU slot once. Borrow all inputs. Path or parse errors leave it empty. */
+static demo_status_t demo_read_mesh(const demo_t *demo, mesh_cpu_t *cpu, const char *tail);
+
+/* Upload one OBJ from the borrowed demo. Consume an optional staged copy even on GPU error. */
+static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, mesh_cpu_t *staged,
+                                    const char *tail);
 
 /* Uploads one image into texture. */
 static demo_status_t demo_load_texture(const demo_t *demo, texture_t *texture, const char *tail,
@@ -530,6 +538,8 @@ void demo_deinit(demo_t *demo)
     gltf_asset_destroy(demo->truck);
     demo->truck = NULL;
     mesh_deinit(&demo->rover_mesh);
+    mesh_cpu_deinit(&demo->staged_fine);
+    mesh_cpu_deinit(&demo->staged_trim);
     mesh_deinit(&demo->crate_fine);
     mesh_deinit(&demo->crate_trim);
     mesh_deinit(&demo->crate_mesh);
@@ -546,18 +556,34 @@ void demo_deinit(demo_t *demo)
     terrain_deinit(&demo->terrain);
 }
 
+demo_status_t demo_stage_detail(demo_t *demo, bool fine)
+{
+    if (!demo || !demo->host.asset_root || !mesh_is_live(demo->crate_mesh))
+        return DEMO_ERR_ARG;
+    demo_status_t status = DEMO_OK;
+    if (!mesh_is_live(demo->crate_trim))
+        status = demo_read_mesh(demo, &demo->staged_trim, DEMO_TRIM_MODEL);
+#ifdef NN3D_ROVER_THIN
+    (void)fine;
+#else
+    if (status == DEMO_OK && fine && !mesh_is_live(demo->crate_fine))
+        status = demo_read_mesh(demo, &demo->staged_fine, DEMO_FINE_MODEL);
+#endif
+    return status;
+}
+
 demo_status_t demo_load_detail(demo_t *demo, bool fine, bool stream)
 {
     if (!demo || !demo->host.asset_root || !mesh_is_live(demo->crate_mesh))
         return DEMO_ERR_ARG;
     demo_status_t status = DEMO_OK;
     if (!stream && !mesh_is_live(demo->crate_trim))
-        status = demo_load_mesh(demo, &demo->crate_trim, "meshes/crate-trim.obj");
+        status = demo_load_mesh(demo, &demo->crate_trim, &demo->staged_trim, DEMO_TRIM_MODEL);
 #ifdef NN3D_ROVER_THIN
     (void)fine;
 #else
     if (!stream && status == DEMO_OK && fine && !mesh_is_live(demo->crate_fine))
-        status = demo_load_mesh(demo, &demo->crate_fine, "meshes/crate-fine.obj");
+        status = demo_load_mesh(demo, &demo->crate_fine, &demo->staged_fine, DEMO_FINE_MODEL);
 #endif
     if (status == DEMO_OK && !texture_is_live(demo->crate_slats))
         status = demo_upload_slats(&demo->crate_slats);
@@ -769,11 +795,11 @@ static demo_status_t demo_load(demo_t *demo)
     if (demo->host.truck) {
         DEMO_TRY(demo_load_truck(demo));
     } else {
-        DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, "meshes/rover.obj"));
+        DEMO_TRY(demo_load_mesh(demo, &demo->rover_mesh, NULL, "meshes/rover.obj"));
         DEMO_TRY(demo_load_texture(demo, &demo->rover_tex, "textures/rover.bmp", TEXTURE_SRGB));
         DEMO_TRY(demo_load_finish(demo));
     }
-    DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, "meshes/crate.obj"));
+    DEMO_TRY(demo_load_mesh(demo, &demo->crate_mesh, NULL, "meshes/crate.obj"));
     DEMO_TRY(demo_load_texture(demo, &demo->crate_tex, "textures/crate.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_texture(demo, &demo->rock_tex, "textures/rock.bmp", TEXTURE_SRGB));
     DEMO_TRY(demo_load_marker(demo));
@@ -799,17 +825,28 @@ static demo_status_t demo_path(const demo_t *demo, char *buf, const char *tail)
     return DEMO_OK;
 }
 
-static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, const char *tail)
+static demo_status_t demo_read_mesh(const demo_t *demo, mesh_cpu_t *cpu, const char *tail)
 {
-    char path[PATH_BYTES];
-    mesh_cpu_t cpu;
-
+    assert(demo && cpu && tail);
+    if (cpu->vertices)
+        return DEMO_OK;
+    assert(!cpu->indices);
+    char path[PATH_BYTES] = {0};
     DEMO_TRY(demo_path(demo, path, tail));
-    if (mesh_cpu_parse_obj(&cpu, path) != MESH_OK)
-        return DEMO_ERR_IO;
+    return mesh_cpu_parse_obj(cpu, path) == MESH_OK ? DEMO_OK : DEMO_ERR_IO;
+}
 
-    mesh_status_t uploaded = mesh_upload(mesh, &cpu);
-    mesh_cpu_deinit(&cpu);
+static demo_status_t demo_load_mesh(const demo_t *demo, mesh_t *mesh, mesh_cpu_t *staged,
+                                    const char *tail)
+{
+    assert(demo && mesh && tail);
+    mesh_cpu_t local = {0};
+    mesh_cpu_t *cpu = staged ? staged : &local;
+    demo_status_t status = demo_read_mesh(demo, cpu, tail);
+    if (status != DEMO_OK)
+        return status;
+    mesh_status_t uploaded = mesh_upload(mesh, cpu);
+    mesh_cpu_deinit(cpu);
     if (uploaded != MESH_OK)
         return DEMO_ERR_IO;
     assert(mesh_is_live(*mesh));

@@ -93,6 +93,7 @@ int main(int argc, char **argv)
     test_utf8_run();
     test_mixer_run();
     test_perf_run();
+    test_gpu_schedule_run();
     test_quality_run();
     test_hud_run();
     test_menu_run();

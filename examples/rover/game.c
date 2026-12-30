@@ -49,6 +49,7 @@ static const char GAME_LOGIN_FLAG[] = "--dogeos-offline";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
+static const char GAME_WARM_FLAG[] = "--warm-detail";
 static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
@@ -103,6 +104,7 @@ typedef struct {
     bool self_test;
     bool planar;
     planar_preset_t planar_preset;
+    bool warm_detail;
     bool wet_track;
     bool grayscale;
     rover_indirect_t indirect;
@@ -344,6 +346,8 @@ static void game_parse_run(game_args_t *args, const char *arg)
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
     if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
+    } else if (strcmp(arg, GAME_WARM_FLAG) == 0) {
+        args->warm_detail = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0 ||
                strcmp(arg, GAME_STREAM_FLAG) == 0) {
 #ifndef __EMSCRIPTEN__
@@ -461,6 +465,18 @@ static game_status_t game_finish_startup(game_t *game)
         status = game_start(game);
     if (status == GAME_OK && runner_requested())
         status = game_configure_replay(game);
+    if (status == GAME_OK && game->args.warm_detail && !game->args.preview &&
+        !game->args.stream && !game->args.run && !runner_requested()) {
+        rover_t *rover = &game->rover;
+        demo_status_t staged = demo_stage_detail(&rover->demo, !rover->lean_lod);
+        if (staged == DEMO_OK)
+            rover->warm_limit_ns = GAME_TARGET_BUDGET_NS;
+        else {
+            fprintf(stderr, "rover: optional detail staging failed (%d)\n", (int)staged);
+            if (game->args.self_test)
+                return GAME_ERR;
+        }
+    }
     return status;
 }
 
