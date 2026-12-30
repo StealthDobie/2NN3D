@@ -308,6 +308,38 @@ Supply those arrays, the uploaded mesh, texture and material in a `render_batch_
 `pass.batches` and `pass.batch_count` for each draw. The renderer borrows the arrays, culls
 cells and shrinks instances near `max_distance_m`. Set the distance to zero to disable that limit.
 
+For stable batches, keep one zeroed `render_resident_t` per mesh and call
+`render_resident_init(&storage, &batch)` with the original CPU data. On success set
+`batch.resident = &storage` and `batch.instances = NULL`. You may release the CPU records.
+Keep the cell array, count and mesh live. On failure the batch can still stream.
+Use `render_resident_update(&storage, first, items, count)` between draws for contiguous
+edits. Maintain conservative cell bounds and advance the planar revision after edits.
+Call `render_resident_deinit(&storage)` before freeing the mesh with its context current.
+
+When the CPU mesh is available at setup, use
+`render_resident_init_mesh(&storage, &cpu, items, count)` to let the resident own
+both uploads. Use `storage.mesh` as the batch mesh and release only the resident.
+The opaque white WebGL pass can reuse coincident positions on small repeated
+meshes when all three normals of each triangle agree exactly. This keeps the
+last corner for the face normal. Smooth, textured, grass, shadowed and fully lit
+passes use the original geometry.
+
+### One pose for several tinted meshes
+
+Use `render_parts_t` for adjacent rigid parts with one material, visibility bound,
+light selection and coordinate system. Start with a zeroed builder and resident.
+Call `render_parts_init(&parts, total_vertices, total_indices)`, then
+`render_parts_append(&parts, &mesh, tint)` for each CPU mesh in draw order.
+The GPU retains the geometry, UVs, tangents and tint. Release each input after
+appending it. Only one part needs to be in CPU memory at a time.
+
+On success `render_parts_finish(&parts, &storage, &root)` transfers the buffers.
+Use `storage.mesh` with `batch.resident = &storage`, a null CPU instance pointer,
+one instance and a conservative cell. Use unit scale and white root tint, move
+or yaw the root with `render_resident_update`, and tint the whole shape through
+the material. Check each result. On failure call `render_parts_deinit(&parts)`.
+Call `render_resident_deinit(&storage)` once to release the mesh and its buffers.
+
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the

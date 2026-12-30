@@ -9,6 +9,8 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
+static const vec3_t COURSE_NEUTRAL = {1, 1, 1};
+
 typedef struct {
     mesh_t mesh;
     texture_t texture;
@@ -20,8 +22,18 @@ typedef struct {
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
-/* Load an OBJ from the asset directory and release the CPU mesh after upload. */
-static bool course_upload(mesh_t *mesh, const char *relative);
+/* Load owned CPU meshes for the shared hull. Leave partial GPU ownership with course. */
+static bool course_upload_hull(spaceship_course_t *course);
+
+/* Upload a borrowed pair in asset order. Fail if the assembly cannot be completed. */
+static bool course_join_hull(spaceship_course_t *course, const mesh_cpu_t *body,
+                             const mesh_cpu_t *wings);
+
+/* Load the shared rail into a required empty output. Fail on asset or upload errors. */
+static bool course_upload_rail(mesh_t *mesh);
+
+/* Read an asset into required empty CPU storage. Fail on invalid paths or malformed OBJ. */
+static bool course_read_obj(mesh_cpu_t *cpu, const char *relative);
 
 /* Place an illuminated octagon around one checkpoint. */
 static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, gate_t gate);
@@ -38,8 +50,7 @@ bool spaceship_course_init(spaceship_course_t *course)
     texture_rgba8_t white = {.pixels = rgba, .bytes = sizeof(rgba), .width_px = 1, .height_px = 1};
     if (texture_upload_rgba(&course->white, white, TEXTURE_SRGB) != TEXTURE_OK)
         return false;
-    return course_upload(&course->hull, "assets/meshes/hull.obj") &&
-           course_upload(&course->rail, "assets/meshes/rail.obj");
+    return course_upload_hull(course) && course_upload_rail(&course->rail);
 }
 
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
@@ -82,7 +93,8 @@ void spaceship_course_deinit(spaceship_course_t *course)
 {
     assert(course);
     mesh_deinit(&course->rail);
-    mesh_deinit(&course->hull);
+    course->hull = mesh_empty();
+    render_parts_deinit(&course->airframe);
     texture_deinit(&course->white);
 }
 
@@ -99,18 +111,50 @@ static bool course_load_route(spaceship_route_t *route)
     return status == GATE_OK;
 }
 
-static bool course_upload(mesh_t *mesh, const char *relative)
+static bool course_upload_hull(spaceship_course_t *course)
 {
-    assert(mesh && relative);
-    char path[PATH_BYTES];
-    if (path_join(path, sizeof(path), host_base_path(), relative) != PATH_OK)
-        return false;
+    assert(course && !mesh_is_live(course->hull));
+    mesh_cpu_t body = {0};
+    mesh_cpu_t wings = {0};
+    bool ready = course_read_obj(&body, "assets/meshes/body.obj") &&
+                 course_read_obj(&wings, "assets/meshes/wings.obj") &&
+                 course_join_hull(course, &body, &wings);
+    mesh_cpu_deinit(&wings);
+    mesh_cpu_deinit(&body);
+    return ready;
+}
+
+static bool course_join_hull(spaceship_course_t *course, const mesh_cpu_t *body,
+                             const mesh_cpu_t *wings)
+{
+    assert(course && body && wings);
+    render_parts_t *owner = &course->airframe;
+    size_t vertices = body->vertex_count + wings->vertex_count;
+    size_t indices = body->index_count + wings->index_count;
+    return render_parts_init(owner, vertices, indices) == RENDER_OK &&
+           render_parts_append(owner, body, COURSE_NEUTRAL) == RENDER_OK &&
+           render_parts_append(owner, wings, COURSE_NEUTRAL) == RENDER_OK &&
+           render_parts_drawable(owner, &course->hull) == RENDER_OK;
+}
+
+static bool course_upload_rail(mesh_t *mesh)
+{
+    assert(mesh);
     mesh_cpu_t cpu = {0};
-    if (mesh_cpu_parse_obj(&cpu, path) != MESH_OK)
+    if (!course_read_obj(&cpu, "assets/meshes/rail.obj"))
         return false;
     mesh_status_t status = mesh_upload(mesh, &cpu);
     mesh_cpu_deinit(&cpu);
     return status == MESH_OK;
+}
+
+static bool course_read_obj(mesh_cpu_t *cpu, const char *relative)
+{
+    assert(cpu && relative);
+    char path[PATH_BYTES];
+    if (path_join(path, sizeof(path), host_base_path(), relative) != PATH_OK)
+        return false;
+    return mesh_cpu_parse_obj(cpu, path) == MESH_OK;
 }
 
 static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, gate_t gate)

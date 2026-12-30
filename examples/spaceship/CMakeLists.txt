@@ -40,11 +40,12 @@ if(EMSCRIPTEN)
     set(shader "${CMAKE_CURRENT_SOURCE_DIR}/assets/grayscale.frag")
     set(meshes "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes")
     set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS "${route}" "${cue}"
-        "${meshes}/hull.obj" "${meshes}/rail.obj" "${shader}")
+        "${meshes}/body.obj" "${meshes}/wings.obj" "${meshes}/rail.obj" "${shader}")
     set_target_properties(spaceship PROPERTIES SUFFIX ".html")
     target_link_options(spaceship PRIVATE
         "--preload-file=${route}@/assets/route.txt"
-        "--preload-file=${meshes}/hull.obj@/assets/meshes/hull.obj"
+        "--preload-file=${meshes}/body.obj@/assets/meshes/body.obj"
+        "--preload-file=${meshes}/wings.obj@/assets/meshes/wings.obj"
         "--preload-file=${meshes}/rail.obj@/assets/meshes/rail.obj"
         "--preload-file=${shader}@/assets/grayscale.frag"
         "--preload-file=${cue}@/assets/switch.wav")
