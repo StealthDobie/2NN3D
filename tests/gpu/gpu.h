@@ -97,6 +97,9 @@ struct game {
     window_t *window;
     renderer_t renderer;
     render_post_t post;
+    render_post_t queued_post;
+    size_t shader_frames;
+    bool shader_checked;
     scene_t scene;
     camera_t camera;
     mesh_t ridge;
@@ -116,6 +119,10 @@ struct game {
     bool strict;
     bool write_golden;
 };
+
+/* Compare an asynchronously linked effect with the original program on live frames.
+ * Keeps the borrowed fixture usable while the replacement compiles. */
+gpu_status_t gpu_check_post_job(game_t *game);
 
 /* Builds a fixed view in zeroed caller-owned storage. On failure release partial resources
  * through gpu_fixture_deinit while the window context is still current. */

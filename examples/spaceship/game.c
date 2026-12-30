@@ -100,7 +100,7 @@ struct game {
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
 
-/* Load and compile the optional grayscale effect from the game assets. */
+/* Submit the optional grayscale effect before loading the course. */
 static bool flight_grayscale(render_post_t *post);
 
 /* Position two rows of cool approach lamps at each gate for the optional lights view. */
@@ -193,6 +193,11 @@ game_status_t game_frame(game_t *game)
     uint64_t now = host_ticks_ns();
     float elapsed = (float)((double)(now - game->last_ns) * FLIGHT_NS_TO_S);
     game->last_ns = now;
+    if (game->monochrome && !render_post_is_live(&game->grayscale)) {
+        render_status_t status = render_post_poll(&game->grayscale);
+        if (status != RENDER_OK)
+            return status == RENDER_PENDING ? GAME_OK : GAME_ERR;
+    }
     if (width_px <= 0 || height_px <= 0)
         return GAME_OK;
     if (!ship_frame(game, elapsed)) {
@@ -274,7 +279,7 @@ static bool flight_grayscale(render_post_t *post)
         return false;
     }
     source[bytes] = 0;
-    return render_post_init(post, source) == RENDER_OK;
+    return render_post_submit(post, source) == RENDER_OK;
 }
 
 static bool flight_lamps(game_t *game)

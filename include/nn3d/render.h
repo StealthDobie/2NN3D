@@ -36,6 +36,7 @@ enum {
 
 typedef enum {
     RENDER_OK = 0,
+    RENDER_PENDING = 1,
     RENDER_ERR_ARG = -1,
     RENDER_ERR_SHADER = -2,
     RENDER_ERR_GL = -3,
@@ -105,6 +106,7 @@ typedef struct {
     int32_t scene_sampler;
     int32_t resolution;
     int32_t time;
+    shader_job_t pending; /* Never owns a program at the same time as shader. */
 } render_post_t;
 
 /* Each stage samples the previous result or the original display-space scene. Divide the
@@ -435,6 +437,15 @@ render_status_t render_init(renderer_t *renderer);
  * pointers are required.
  * Start with unused storage. On success release it with render_post_deinit. */
 render_status_t render_post_init(render_post_t *post, const char *fragment);
+
+/* Submit the same effect into a zeroed post. Discard the fragment source on return.
+ * Reject NULL arguments or a busy post. Call render_post_deinit to cancel or release. */
+render_status_t render_post_submit(render_post_t *post, const char *fragment);
+
+/* Poll the submitted effect once per frame. Returns RENDER_PENDING until completion,
+ * RENDER_OK for a usable effect or RENDER_ERR_SHADER on compile/link failure.
+ * Requires the submitting context. Without parallel support the first poll may block. */
+render_status_t render_post_poll(render_post_t *post);
 
 /* True for a built program. NULL and a released effect return false. */
 bool render_post_is_live(const render_post_t *post);
