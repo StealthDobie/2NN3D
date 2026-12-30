@@ -111,8 +111,17 @@ void shader_job_deinit(shader_job_t *job)
 {
     if (!job)
         return;
-    if (job->program)
+    if (job->program) {
+#ifdef __EMSCRIPTEN__
+        /* Chrome can query a deleted pending link on the next WebGL call.
+         * Synchronize cancellations only. Successful polls transfer their handle. */
+        if (job->parallel) {
+            GLint linked = GL_FALSE;
+            glGetProgramiv(job->program, GL_LINK_STATUS, &linked);
+        }
+#endif
         glDeleteProgram(job->program);
+    }
     if (job->vertex)
         glDeleteShader(job->vertex);
     if (job->fragment)

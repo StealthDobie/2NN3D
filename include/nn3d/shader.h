@@ -52,7 +52,7 @@ shader_status_t shader_job_submit(shader_job_t *job, const char *vertex, const c
  * to out. Compile or link failure clears the job. Invalid arguments preserve it. */
 shader_status_t shader_job_poll(shader_job_t *job, shader_t *out);
 
-/* Cancel a submitted job. Safe on NULL or empty storage. */
+/* Cancel a submitted job. May wait for a WebGL link. Safe on NULL or empty storage. */
 void shader_job_deinit(shader_job_t *job);
 
 /* Reads two source files and builds them like shader_build.

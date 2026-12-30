@@ -142,6 +142,8 @@ gpu_status_t gpu_check_post_job(game_t *game)
     render_status_t status = render_post_poll(queued);
     if (status == RENDER_PENDING)
         return render_post_is_live(queued) ? GPU_ERR_RENDER : GPU_OK;
+    if (!render_device_is_ok())
+        return GPU_ERR_RENDER;
     if (status != RENDER_OK || !render_post_is_live(queued) || queued->pending.program)
         return GPU_ERR_RENDER;
     render_post_deinit(&game->post);
