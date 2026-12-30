@@ -136,10 +136,15 @@ typedef struct {
     bool visible;
 } scene_node_t;
 
-/* Private change flags indexed by stable node slots. */
+/* Private traversal data. Live slots form a dense parent-first sequence. The other
+ * arrays use stable slot indices so checking an unchanged branch touches no mesh data. */
 typedef struct {
+    uint32_t slots[SCENE_MAX_NODES];
+    uint32_t parent[SCENE_MAX_NODES];
     bool changed[SCENE_MAX_NODES];
+    size_t count;
     bool pending;
+    bool reorder;
 } scene_transforms_t;
 
 /* Only slots below count participate in the graph. For a vacant slot in this range,

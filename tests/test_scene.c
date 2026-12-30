@@ -16,6 +16,9 @@ typedef struct {
 /* Verify work counts for a static forest, an edited leaf and propagated root motion. */
 static void test_scene_changed(void);
 
+/* Reparent and fill holes after deleting a dirty leaf. Compare with a full refresh. */
+static void test_scene_changed_links(void);
+
 /* Compare the displayed child with exhaustive interpolation of the same graph. */
 static bool test_scene_view_matches(const scene_t *scene, scene_t *view, size_t child);
 
@@ -61,6 +64,7 @@ static void test_scene_slots(scene_t *scene, size_t node, scene_detail_t detail)
 void test_scene_run(void)
 {
     test_scene_changed();
+    test_scene_changed_links();
     test_scene_changed_view();
     test_scene_normal();
     test_scene_reference();
@@ -423,6 +427,45 @@ static void test_scene_changed(void)
     scene_update(&scene);
     test_check(scene_update_changed(&scene) == 0 &&
                mat_translation(scene.nodes[leaf].world).x == 7, "raw edits refresh cache");
+}
+
+static void test_scene_changed_links(void)
+{
+    static scene_t scene;
+    size_t a = NN_NONE;
+    size_t b = NN_NONE;
+    size_t child = NN_NONE;
+    size_t leaf = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &a, vec_up()) &&
+                    test_add_root(&scene, &b, vec_make(2, 0, 0)) &&
+                    scene_add(&scene, &child, a) == SCENE_OK &&
+                    scene_add(&scene, &leaf, child) == SCENE_OK, "editable hierarchy"))
+        return;
+    scene_update(&scene);
+    if (!test_check(scene_set_parent(&scene, child, b) == SCENE_OK &&
+                    scene_update_changed(&scene) == 2 &&
+                    mat_translation(scene.nodes[leaf].world).x == 2 &&
+                    scene_set_position(&scene, b, vec_make(3, 0, 0)) == SCENE_OK &&
+                    scene_update_changed(&scene) == 3 &&
+                    mat_translation(scene.nodes[leaf].world).x == 3,
+                    "a clean subtree follows its new parent"))
+        return;
+    scene_set_position(&scene, a, vec_make(5, 0, 0));
+    if (!test_check(scene_remove(&scene, a) == SCENE_OK && scene_update_changed(&scene) == 0,
+                    "a removed root drops out of the pending work"))
+        return;
+    size_t replacement = NN_NONE;
+    if (!test_check(test_add_root(&scene, &replacement, vec_up()) && replacement == a &&
+                    scene_update_changed(&scene) == 1, "dirty replacement in first slot"))
+        return;
+    scene_set_parent(&scene, child, replacement);
+    scene_set_position(&scene, replacement, vec_make(0, 0, 9));
+    test_check(scene_update_changed(&scene) == 3, "replacement precedes its subtree");
+    mat4_t incremental = scene.nodes[leaf].world;
+    scene_update(&scene);
+    test_check(!memcmp(&incremental, &scene.nodes[leaf].world, sizeof(incremental)),
+               "tracked world matches exhaustive traversal");
 }
 
 static bool test_scene_view_matches(const scene_t *scene, scene_t *view, size_t child)

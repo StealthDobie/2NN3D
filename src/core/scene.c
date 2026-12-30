@@ -20,8 +20,13 @@
             return scene_try_s_;              \
     } while (0)
 
+_Static_assert(SCENE_MAX_NODES <= UINT32_MAX, "scene slots must fit the traversal index");
+
 /* Record a local change for propagation through the parent-first sequence. */
 static void scene_changed(scene_t *scene, size_t idx);
+
+/* Append a live node to the dense traversal. A root refers to itself. */
+static void scene_index(scene_t *scene, size_t idx);
 
 /* Build a separate graph, optionally inheriting clean matrices from the simulation. */
 static scene_status_t scene_present(const scene_t *scene, scene_t *out, float alpha, bool reuse);
@@ -88,7 +93,9 @@ scene_status_t scene_init(scene_t *scene)
     if (scene == NULL)
         return SCENE_ERR_ARG;
     scene->count = 0;
+    scene->transforms.count = 0;
     scene->transforms.pending = false;
+    scene->transforms.reorder = false;
     return SCENE_OK;
 }
 
@@ -110,6 +117,7 @@ scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent)
         return SCENE_ERR_GENERATIONS;
     scene_clear_node(&scene->nodes[slot], parent);
     scene->nodes[slot].generation = generation;
+    scene->transforms.reorder = true;
     scene_changed(scene, slot);
     *out_node = slot;
     if (slot == scene->count)
@@ -149,6 +157,7 @@ scene_status_t scene_remove(scene_t *scene, size_t node)
             return SCENE_ERR_CHILDREN;
     }
     scene->nodes[node].occupied = false;
+    scene->transforms.reorder = true;
     scene->transforms.pending = true;
     scene_trim_slots(scene);
     return SCENE_OK;
@@ -240,6 +249,7 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent)
         return SCENE_ERR_PARENT;
     if (scene->nodes[node].parent != parent) {
         scene_changed(scene, node);
+        scene->transforms.reorder = true;
         scene->nodes[node].previous.valid = false;
     }
     scene->nodes[node].parent = parent;
@@ -306,13 +316,16 @@ void scene_update(scene_t *scene)
 {
     assert(scene != NULL);
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
+    scene->transforms.count = 0;
     for (size_t idx = 0; idx < scene->count; idx++) {
         if (scene->nodes[idx].occupied) {
+            scene_index(scene, idx);
             scene_compose(scene, idx, true);
             scene->transforms.changed[idx] = false;
         }
     }
     scene->transforms.pending = false;
+    scene->transforms.reorder = false;
 }
 
 size_t scene_update_changed(scene_t *scene)
@@ -321,11 +334,17 @@ size_t scene_update_changed(scene_t *scene)
     scene_transforms_t *cache = &scene->transforms;
     if (!cache->pending)
         return 0;
-    size_t rebuilt = 0;
-    for (size_t idx = 0; idx < scene->count; ++idx) {
-        if (scene->nodes[idx].occupied)
-            rebuilt += scene_refresh(scene, idx);
+    if (cache->reorder) {
+        cache->count = 0;
+        for (size_t idx = 0; idx < scene->count; ++idx) {
+            if (scene->nodes[idx].occupied)
+                scene_index(scene, idx);
+        }
+        cache->reorder = false;
     }
+    size_t rebuilt = 0;
+    for (size_t i = 0; i < cache->count; ++i)
+        rebuilt += scene_refresh(scene, cache->slots[i]);
     memset(cache->changed, 0, scene->count * sizeof(cache->changed[0]));
     cache->pending = false;
     return rebuilt;
@@ -376,6 +395,8 @@ scene_status_t scene_present_root(scene_t *view, nn_ref_t *root, vec3_t position
     view->count++;
     scene_compose(view, slot, true);
     view->transforms.changed[slot] = false;
+    if (!view->transforms.reorder)
+        scene_index(view, slot);
     *root = (nn_ref_t){.slot = slot, .generation = generation};
     return SCENE_OK;
 }
@@ -509,13 +530,25 @@ static void scene_changed(scene_t *scene, size_t idx)
     scene->transforms.pending = true;
 }
 
+static void scene_index(scene_t *scene, size_t idx)
+{
+    assert(scene && idx < scene->count && scene->nodes[idx].occupied);
+    scene_transforms_t *cache = &scene->transforms;
+    size_t parent = scene->nodes[idx].parent;
+    assert(parent == NN_NONE || parent < idx);
+    cache->slots[cache->count++] = (uint32_t)idx;
+    cache->parent[idx] = (uint32_t)(parent == NN_NONE ? idx : parent);
+}
+
 static scene_status_t scene_present(const scene_t *scene, scene_t *out, float alpha, bool reuse)
 {
     if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
         return SCENE_ERR_ARG;
     out->count = scene->count;
     scene_transforms_t *cache = &out->transforms;
+    cache->count = 0;
     cache->pending = false;
+    cache->reorder = false;
     for (size_t idx = 0; idx < out->count; idx++) {
         const scene_node_t *source = &scene->nodes[idx];
         if (!source->occupied) {
@@ -524,6 +557,7 @@ static scene_status_t scene_present(const scene_t *scene, scene_t *out, float al
         }
         scene_node_t *node = &out->nodes[idx];
         *node = *source;
+        scene_index(out, idx);
         if (node->previous.valid)
             scene_blend_node(node, alpha);
         cache->changed[idx] = !reuse || scene->transforms.changed[idx] ||
@@ -539,8 +573,7 @@ static bool scene_refresh(scene_t *scene, size_t idx)
     assert(scene && idx < scene->count);
     scene_transforms_t *cache = &scene->transforms;
     bool local = cache->changed[idx];
-    size_t parent = scene->nodes[idx].parent;
-    if (!local && (parent == NN_NONE || !cache->changed[parent]))
+    if (!local && !cache->changed[cache->parent[idx]])
         return false;
     scene_compose(scene, idx, local);
     cache->changed[idx] = true;
