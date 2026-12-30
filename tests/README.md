@@ -240,6 +240,21 @@ verify that failed placements preserve a populated scene. To fuzz the parser wit
 the checked-in world corpus, run
 `cmake --build build-fuzz --target smoke_nn3d_fuzz_world` from the Clang build above.
 
+## Spatial queries
+
+The [headless spatial checks](test_spatial.c) compare query order with a direct
+scan and verify contact order after either body moves. Configure a native headless
+build to exercise the direct fallback. The last sphere must collide with the
+first and move away from it. Allow extra local checkpoint space for the trigger
+pairs in this larger world.
+
+```sh
+cmake -S . -B build-spatial -DNN3D_HEADLESS=ON -DNN3D_SCENE_MAX_NODES=257 \
+    -DNN3D_PHYSICS_MAX_BODIES=257 -DNN3D_PREDICTION_STATE_BYTES=320
+cmake --build build-spatial --target nn3d_core_test
+ctest --test-dir build-spatial -R '^nn3d_core_test$' --output-on-failure
+```
+
 ## Fixed-step replay
 
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
