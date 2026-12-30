@@ -68,7 +68,12 @@ static bool view_pose(scene_t *scene, const spaceship_course_t *course,
 {
     static const vec3_t anchor = {0, 0.1f, 1.25f};
     static const float cube_half = 0.5f;
-    if (scene_set_position(scene, course->ship, state->motion.position) != SCENE_OK ||
+    static const double cell_m = 1024;
+    vec3_t position = state->motion.position;
+    scene_point_t ship = {position.x, position.y, position.z};
+    vec3_t local;
+    if (scene_center_xz(scene, &local, ship, cell_m) != SCENE_OK ||
+        scene_set_position(scene, course->ship, local) != SCENE_OK ||
         scene_set_rotation(scene, course->ship, flight_rotation(state)) != SCENE_OK)
         return false;
     windsock_pose_t pose = windsock_pose(&course->wind, anchor);
