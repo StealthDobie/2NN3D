@@ -514,6 +514,8 @@ For a spike, inspect `perf_summary_t.p95_ns` and `worst`. The latter retains all
 and counters for the slowest frame. `worst_index` counts from zero at the oldest retained frame.
 `renderer.stats.stream_bytes` counts vertex and instance data streamed during `render_draw`.
 Read `hud_draws` and `hud_bytes` after drawing the HUD and before the next `render_draw`.
+The [Spaceship replay](examples/spaceship/README.md#inspect-a-flight) reports the slowest tick
+and checks work limits without making test success depend on host speed.
 
 ## Web build
 
