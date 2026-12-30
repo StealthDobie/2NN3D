@@ -31,11 +31,11 @@ enum {
      * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * Daylight adds zenith, horizon, ground, enable, falloff and three ray columns.
-     * Effects add the probe sampler, blend, gain and packed occlusion strength.
+     * Effects add probe and response samplers, blend, gain, diffuse mip and occlusion.
      * Appearance adds response, light weights, water, phase and coverage.
      * Planar adds a mat4, two scalars and a clip plane.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4 + 5 + MAT_ORDER + 3,
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 6 + 5 + MAT_ORDER + 3,
     RENDER_SPARE_VECTORS = 3,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS +
                               RENDER_INDIRECT_VECTORS,
@@ -763,6 +763,8 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
     mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
     mesh->reflection_intensity = shader_uniform(mesh->shader, "u_reflection_intensity");
+    mesh->ibl_level = shader_uniform(mesh->shader, "u_ibl_level");
+    mesh->ibl_response = shader_uniform(mesh->shader, "u_ibl_response");
     mesh->indirect = shader_uniform(mesh->shader, "u_indirect");
     mesh->indirect_grid = shader_uniform(mesh->shader, "u_indirect_grid");
     mesh->indirect_field = shader_uniform(mesh->shader, "u_indirect_field[0]");
@@ -1065,6 +1067,15 @@ static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch
     GLuint texture = strength > 0 ? probe->texture.id : renderer->reflection_fallback.id;
     if (strength > 0)
         render_scalar(mesh->reflection_intensity, pass->env.sky_intensity);
+    bool prepared = strength > 0 && texture_is_live(probe->radiance) &&
+                    texture_is_live(probe->response);
+    render_scalar(mesh->ibl_level, prepared ? SKYBOX_DIFFUSE_LEVEL : 0);
+    render_sampler(mesh->ibl_response, prepared ? RENDER_UNIT_IBL : RENDER_UNIT_ALBEDO);
+    if (prepared) {
+        texture = probe->radiance.id;
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_IBL);
+        render_bind_texture(renderer, GL_TEXTURE_2D, probe->response.id);
+    }
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_REFLECTION);
     render_bind_texture(renderer, GL_TEXTURE_CUBE_MAP, texture);
     glActiveTexture(GL_TEXTURE0);

@@ -50,6 +50,7 @@ static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WET_FLAG[] = "--wet-track";
+static const char GAME_IBL_FLAG[] = "--ibl";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
@@ -104,6 +105,7 @@ typedef struct {
     bool planar;
     planar_preset_t planar_preset;
     bool wet_track;
+    bool ibl;
     bool grayscale;
     rover_indirect_t indirect;
     bool multiplayer;
@@ -344,6 +346,8 @@ static void game_parse_run(game_args_t *args, const char *arg)
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
     if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
+    } else if (strcmp(arg, GAME_IBL_FLAG) == 0) {
+        args->ibl = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0 ||
                strcmp(arg, GAME_STREAM_FLAG) == 0) {
 #ifndef __EMSCRIPTEN__
@@ -456,6 +460,10 @@ static game_status_t game_validate_args(game_args_t args)
 static game_status_t game_finish_startup(game_t *game)
 {
     assert(game);
+    if (game->args.ibl && skybox_prepare_lighting(&game->rover.demo.sky) != SKYBOX_OK) {
+        fprintf(stderr, "rover: cannot prepare sky lighting\n");
+        return GAME_ERR;
+    }
     game_status_t status = game_setup_quality(&game->rover, game->args.quality);
     if (status == GAME_OK)
         status = game_start(game);
