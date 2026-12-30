@@ -4,6 +4,9 @@
 #include "cgltf.h"
 #include "gltf_internal.h"
 
+#define GLTF_CLEARCOAT "KHR_materials_clearcoat"
+#define GLTF_TRANSMISSION "KHR_materials_transmission"
+
 /* Protects both 32-bit and 64-bit builds from unbounded expansion at load time. */
 enum {
     GLTF_MAX_BYTES = 64 * 1024 * 1024,

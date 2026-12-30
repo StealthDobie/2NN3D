@@ -15,6 +15,7 @@ typedef struct {
     windsock_t wind;
     size_t ship;
     size_t bands[WINDSOCK_BANDS];
+    bool lacquer;
 } spaceship_course_t;
 
 /* Load the route and upload shared geometry. Deinit the zeroed course even on failure. */

@@ -9,6 +9,10 @@
 /* Check the cumulative rotation and eye motion limits of an 800 by 600 view. */
 static void test_planar_motion(planar_view_t saved);
 
+/* Change the optical layers of a borrowed, visible mirror subject. */
+static void test_planar_finish(const renderer_t *renderer, const render_pass_t *pass,
+                               scene_material_t *material);
+
 /* Change one input at a time without moving the eye. */
 static void test_planar_invalidations(planar_view_t saved);
 
@@ -160,6 +164,7 @@ static void test_planar_content(void)
     scene.nodes[0].material.surface.albedo = 0.25f;
     test_check(render_planar_content(&renderer, &pass) != original, "new material in mirror");
     test_planar_appearance(&renderer, pass, &scene.nodes[0].material);
+    test_planar_finish(&renderer, &pass, &scene.nodes[0].material);
     test_planar_shadow(&renderer, pass);
 }
 
@@ -210,6 +215,22 @@ static void test_planar_appearance(const renderer_t *renderer, render_pass_t pas
     key = render_planar_content(renderer, &pass);
     batch.material.water = true;
     test_check(render_planar_content(renderer, &pass) != key, "mirror batch material");
+}
+
+static void test_planar_finish(const renderer_t *renderer, const render_pass_t *pass,
+                               scene_material_t *material)
+{
+    uint64_t key = render_planar_content(renderer, pass);
+    material->clearcoat = 1;
+    uint64_t coated = render_planar_content(renderer, pass);
+    test_check(coated != key, "mirror coat strength");
+    material->clearcoat_roughness = 1;
+    test_check(render_planar_content(renderer, pass) != coated, "mirror coat roughness");
+    material->clearcoat_roughness = 0;
+    material->clearcoat = 0;
+    material->transmission = 1;
+    test_check(render_planar_content(renderer, pass) != key, "mirror transmission");
+    material->transmission = 0;
 }
 
 static void test_planar_motion(planar_view_t saved)

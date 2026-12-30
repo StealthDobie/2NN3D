@@ -770,7 +770,7 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->occlusion_strength = shader_uniform(mesh->shader, "u_occlusion_strength");
     mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
     mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
-    mesh->roughness = shader_uniform(mesh->shader, "u_roughness");
+    mesh->finish = shader_uniform(mesh->shader, "u_finish");
     mesh->emissive = shader_uniform(mesh->shader, "u_emissive");
     mesh->emissive_map = shader_uniform(mesh->shader, "u_emissive_map");
     mesh->has_emissive = shader_uniform(mesh->shader, "u_has_emissive");
@@ -1321,7 +1321,8 @@ void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batc
     if (!material->ggx)
         return;
     render_scalar(mesh->metallic, material->metallic);
-    render_scalar(mesh->roughness, material->roughness);
+    glUniform4f(mesh->finish, material->roughness, material->clearcoat,
+                material->clearcoat_roughness, material->transmission);
     render_scalar(mesh->occlusion_strength, material->occlusion_strength);
     render_scalar(mesh->normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);

@@ -149,7 +149,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --lacquer] [--self-test]\n",
               stderr);
         return GAME_ERR;
     }
@@ -244,6 +244,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
+    }
+    if (strcmp(argv[1], "--lacquer") == 0) {
+        game->course.lacquer = true;
+        return true;
     }
     if (strcmp(argv[1], "--grayscale") == 0) {
         game->monochrome = true;

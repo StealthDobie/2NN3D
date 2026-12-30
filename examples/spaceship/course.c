@@ -18,6 +18,9 @@ typedef struct {
     scene_material_t material;
 } course_mesh_t;
 
+/* Configure the same base colour under either hull finish. */
+static scene_material_t course_hull_material(bool lacquer);
+
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
@@ -64,11 +67,8 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
         return false;
     course_mesh_t hull = {
         .mesh = course->hull, .texture = course->white,
-        .scale = unit_scale, .material = scene_material_default()
+        .scale = unit_scale, .material = course_hull_material(course->lacquer)
     };
-    hull.material.tint = vec_make(0.02f, 0.42f, 0.72f);
-    hull.material.emissive = vec_make(0.01f, 0.12f, 0.26f);
-    hull.material.emissive_strength = 1;
     if (!course_add_mesh(scene, &course->ship, &hull))
         return false;
     course_mesh_t band = {
@@ -97,6 +97,22 @@ void spaceship_course_deinit(spaceship_course_t *course)
     mesh_deinit(&course->rail);
     mesh_deinit(&course->hull);
     texture_deinit(&course->white);
+}
+
+static scene_material_t course_hull_material(bool lacquer)
+{
+    static const float lacquer_roughness = 0.28f;
+    static const float lacquer_transmission = 0.2f;
+    scene_material_t material = scene_material_default();
+    material.tint = vec_make(0.02f, 0.42f, 0.72f);
+    material.emissive = vec_make(0.01f, 0.12f, 0.26f);
+    material.emissive_strength = 1;
+    if (lacquer) {
+        material.clearcoat = 1;
+        material.clearcoat_roughness = lacquer_roughness;
+        material.transmission = lacquer_transmission;
+    }
+    return material;
 }
 
 static bool course_load_route(spaceship_route_t *route)

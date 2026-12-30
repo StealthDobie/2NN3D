@@ -278,7 +278,7 @@ typedef struct {
     int32_t phase;
     int32_t ggx;
     int32_t metallic;
-    int32_t roughness;
+    int32_t finish;
     int32_t emissive;
     int32_t emissive_map;
     int32_t has_emissive;

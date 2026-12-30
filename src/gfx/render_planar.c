@@ -200,6 +200,9 @@ static uint64_t render_hash_material(uint64_t hash, const scene_material_t *mate
     if (material->ggx) {
         RENDER_HASH(material->metallic);
         RENDER_HASH(material->roughness);
+        RENDER_HASH(material->clearcoat);
+        RENDER_HASH(material->clearcoat_roughness);
+        RENDER_HASH(material->transmission);
         RENDER_HASH(material->metallic_roughness.id);
         RENDER_HASH(material->occlusion_strength);
         RENDER_HASH(material->normal_map.id);
