@@ -157,6 +157,15 @@ result. Without it the last array entry must have divisor one. The renderer reus
 intermediate targets by size and format. It owns their GL names until replacement
 or render_deinit.
 
+Set `pass.reuse_stage_targets` when each effect overwrites every pixel in its output.
+The renderer can then write to a matching RGBA8 target after its last read in the
+same frame. A later `RENDER_DISPLAY` read keeps the display image live. FXAA and
+four full-size game stages followed by `pass.post` need two RGBA8 images in place
+of six when each stage reads its predecessor. Bloom retains its own float targets.
+`renderer.pool_used` counts active physical slots, excluding the output mapper's
+`post_target`. A successful setup releases idle pool entries, so leave reuse off
+if the chain changes frequently and keeping spare attachments is preferable.
+
 Set pass.measure_stages to query elapsed GPU time for bloom, output and the game effects
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results

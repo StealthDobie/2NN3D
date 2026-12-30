@@ -59,6 +59,10 @@ to darken the corners with a vignette. This still works on an 8-bit target. The 
 reports the most recent GPU times for bloom, display output and game effects in milliseconds.
 N/A means no measurement is available for that group.
 
+Run `rover --grayscale`, select FXAA with F9 and the vignette with F8 to use
+`reuse_stage_targets`. The vignette writes to the colour texture that FXAA
+finished reading. Grayscale reads that result before the HUD is drawn.
+
 F7 begins at neutral output. Press it to double exposure, then compare ACES and AgX
 at the same exposure. The next two views return to neutral exposure with ACES and
 four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4X

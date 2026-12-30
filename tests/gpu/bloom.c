@@ -104,6 +104,12 @@ static gpu_status_t gpu_bloom_check_invalid(renderer_t *renderer, render_pass_t 
 /* A new early scale must not evict a target needed later in the same chain. */
 static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, render_pass_t pass);
 
+/* Stress the maximum stage count, a late display read and a change of output sizes. */
+static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, render_pass_t pass);
+
+/* Compare every pixel with dedicated storage and check retired GL names. */
+static gpu_status_t gpu_bloom_compare_reuse(game_t *game, renderer_t *renderer, render_pass_t pass);
+
 /* Exercise both resolve formats and the full chain with FXAA. */
 static gpu_status_t gpu_bloom_check_coverage(gpu_bloom_t *fixture, game_t *game,
                                              render_pass_t pass);
@@ -223,6 +229,9 @@ static gpu_status_t gpu_bloom_run(gpu_bloom_t *fixture, game_t *game)
     if (status != GPU_OK)
         return status;
     status = gpu_bloom_check_pool(game, renderer, pass);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_bloom_check_reuse(fixture, game, pass);
     if (status != GPU_OK)
         return status;
     return gpu_bloom_check_coverage(fixture, game, pass);
@@ -490,6 +499,71 @@ static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, ren
     if (status != GPU_OK || renderer->stats.texture_binds != steady ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
         return GPU_ERR_RENDER;
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, render_pass_t pass)
+{
+    assert(fixture && game);
+    renderer_t *renderer = &fixture->renderer;
+    render_stage_t stages[RENDER_GAME_STAGES] = {0};
+    for (size_t i = 0; i < RENDER_GAME_STAGES; i++) {
+        stages[i].program = &fixture->vignette;
+        stages[i].divisor = 1;
+    }
+    pass.stages = stages;
+    pass.stage_count = RENDER_GAME_STAGES;
+    pass.post = &game->post;
+    pass.fxaa = true;
+    pass.time_s = GPU_BLOOM_HALF_PERIOD;
+    gpu_status_t status = gpu_bloom_compare_reuse(game, renderer, pass);
+    if (status != GPU_OK)
+        return status;
+    size_t bloom = renderer->scene_target.floating ? RENDER_BLOOM_STAGES : 0;
+    if (renderer->pool_used != bloom + 1)
+        return GPU_ERR_RENDER;
+    stages[RENDER_GAME_STAGES - 1].input = RENDER_DISPLAY;
+    status = gpu_bloom_compare_reuse(game, renderer, pass);
+    if (status != GPU_OK)
+        return status;
+    stages[RENDER_GAME_STAGES - 1].input = RENDER_PREVIOUS;
+    stages[0].divisor = GPU_BLOOM_HALF;
+    stages[2].divisor = GPU_BLOOM_HALF;
+    stages[3].divisor = 3;
+    pass.width_px--;
+    pass.height_px--;
+    pass.fxaa = false;
+    pass.force_rgba8 = true;
+    status = gpu_bloom_compare_reuse(game, renderer, pass);
+    if (status != GPU_OK)
+        return status;
+    return renderer->pool_used == 2 ? GPU_OK : GPU_ERR_RENDER;
+}
+
+static gpu_status_t gpu_bloom_compare_reuse(game_t *game, renderer_t *renderer, render_pass_t pass)
+{
+    assert(game && renderer && !pass.reuse_stage_targets);
+    gpu_status_t status = gpu_read_pass(renderer, &game->baseline, &pass);
+    if (status != GPU_OK)
+        return status;
+    gpu_bloom_targets_t previous = gpu_bloom_capture_targets(renderer);
+    size_t before = renderer->pool_used;
+    uint64_t draws = renderer->stats.draw_calls;
+    pass.reuse_stage_targets = true;
+    status = gpu_read_pass(renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    if (draws != renderer->stats.draw_calls || !gpu_bloom_has_expected_objects(renderer, &previous))
+        return GPU_ERR_RENDER;
+    size_t targets = renderer->pool_used + 1;
+    size_t expected = GPU_BLOOM_EXPECTED_SCENE_OBJECTS + GPU_BLOOM_ATTACHMENT_OBJECTS * targets;
+    if (renderer->target_objects != expected)
+        return GPU_ERR_RENDER;
+    size_t bytes = (size_t)pass.width_px * (size_t)pass.height_px * GPU_RGBA;
+    if (memcmp(&game->baseline, &game->candidate, bytes) != 0)
+        return GPU_ERR_PICTURE;
+    printf("PASS identical stage output, %zu -> %zu active pool slots\n",
+           before, renderer->pool_used);
     return GPU_OK;
 }
 

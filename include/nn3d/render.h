@@ -199,6 +199,8 @@ typedef struct {
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;
+    /* Reuse expired stage colours. Every effect must write every output pixel. */
+    bool reuse_stage_targets;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -357,7 +359,8 @@ typedef struct {
     render_timer_t timer;
     render_timer_t stage_timers[PERF_POST_GROUPS];
     render_target_t pool[RENDER_POOL_TARGETS];
-    size_t pool_used;
+    size_t pool_used; /* Physical slots in this draw, excluding post_target. */
+    size_t stage_slots[RENDER_GAME_STAGES]; /* Zero names post_target, then slots after bloom. */
     size_t target_objects; /* Live framebuffer, texture and depth names for scene and stages. */
     render_post_t downsample;
     render_post_t upsample;
