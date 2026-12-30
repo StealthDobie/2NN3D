@@ -265,6 +265,9 @@ static bool flight_grayscale(render_post_t *post)
 static bool flight_setup(game_t *game)
 {
     assert(game);
+    render_pass_t features = {.env = FLIGHT_LIGHT};
+    if (render_prepare(&game->renderer, &features) != RENDER_OK)
+        return false;
     spaceship_pilot_reset(&game->pilot);
     return input_init(&game->input, SHIP_MAP) == INPUT_OK &&
            flight_init(&game->controller, &SHIP_FLIGHT) == FLIGHT_OK &&

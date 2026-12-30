@@ -174,6 +174,12 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+`render_init` links the basic mesh, line and output programs. The first draw that needs
+local lights, shadows, a sky, daylight or instancing links the corresponding programs.
+To move that work into loading, call `render_prepare(&renderer, &pass)` with just the
+desired feature settings. It reuses linked programs, including FXAA and supported bloom,
+without reading scene data or allocating render targets.
+
 ## Moving sounds
 
 Load a WAV with `audio_sound_create` and build a request with
