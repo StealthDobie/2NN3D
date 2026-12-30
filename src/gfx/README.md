@@ -36,6 +36,28 @@ ambient occlusion. Green remains roughness and blue remains metallic. The red ch
 only changes indirect diffuse and specular light. glTF uses this path when the occlusion
 and metallic-roughness properties name the same texture and base UV set.
 
+## Depth pyramid
+
+For views with large foreground walls, keep one zero-initialized
+[`depth_pyramid_t`](../../include/nn3d/depth.h) in game storage. For each of up to four
+opaque nodes, call `depth_capture(&pyramid.sources[i], mesh, &cpu)` after uploading the
+mesh. Bind `pyramid.sources[i].node` using `scene_capture_ref` after placing the node.
+The capture copies the first 32 triangles in draw order. Release the CPU mesh as usual.
+Recapture whenever replacing an upload, including after graphics context loss. Use the
+original immutable triangle list. Large flat faces work best.
+
+Set `pass.depth_pyramid = &pyramid` for the main colour view. Each draw projects current
+faces into a 64 × 64 grid on the CPU, with a pixel inset on the outer edges. Adjacent
+ABC and ACD triangles can fill their shared diagonal when they form a convex quad.
+Only fully covered cells contribute. Each parent stores the farthest depth of four
+children. A draw is skipped only when every cell covering its entire projected bound
+is closer. Read `pyramid.hidden` for the number of colour draws saved.
+
+Cutouts, blended surfaces, meshes with detail levels, animated skins and clipped faces
+cannot supply coverage. Reflections and shadows keep their independent submissions.
+The filter uses no previous-frame depth or device readback. Leave the pointer NULL for
+open views where the CPU cost outweighs the saved draws.
+
 ## Planar reflections
 
 To reflect the scene on one flat mesh, give the renderer a live node reference, a

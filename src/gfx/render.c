@@ -560,6 +560,13 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     else if (pass->sky != NULL)
         render_sky(renderer, pass, view, projection);
     mat4_t view_proj = mat_mul(projection, view);
+    if (!batch->capturing && pass->depth_pyramid) {
+        depth_view_t raster = {
+            .clip = view_proj, .width_px = renderer->scene_target.width_px,
+            .height_px = renderer->scene_target.height_px
+        };
+        depth_filter(pass->depth_pyramid, &renderer->queue, pass->scene, raster);
+    }
     /* Reflection reverses winding for world geometry, including instanced draws. */
     if (batch->capturing)
         glFrontFace(GL_CW);

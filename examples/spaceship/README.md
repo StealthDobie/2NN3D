@@ -39,6 +39,10 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+Run `spaceship --depth-pyramid` to use the ship's opaque hull faces for
+[current-view occlusion](../../src/gfx/README.md#depth-pyramid). The hull follows
+the interpolated flight pose. Small or partially covered gates stay in the draw list.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.

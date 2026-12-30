@@ -117,6 +117,8 @@ gpu_status_t gpu_check_queue(game_t *game)
     gpu_status_t status = scene ? GPU_ERR_RENDER : GPU_ERR_ALLOC;
     if (scene && gpu_queue_quad(&quad))
         status = gpu_queue_run(game, scene, quad, other);
+    if (status == GPU_OK)
+        status = gpu_check_depth(game);
     free(scene);
     mesh_deinit(&quad);
     texture_deinit(&other);

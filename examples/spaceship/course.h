@@ -1,12 +1,14 @@
 #ifndef SPACESHIP_COURSE_H
 #define SPACESHIP_COURSE_H
 
+#include "nn3d/depth.h"
 #include "nn3d/scene.h"
 #include "route.h"
 #include "wind.h"
 
 typedef struct {
     mesh_t hull;
+    depth_pyramid_t *depth; /* Optional, borrowed from the game. */
     mesh_t rail;
     mesh_t gate;
     scene_material_t gate_material;

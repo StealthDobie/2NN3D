@@ -101,6 +101,7 @@ int main(int argc, char **argv)
     test_interpolation_run();
     test_scene_run();
     test_queue_run();
+    test_depth_run();
     test_scatter_run();
     test_timestep_run();
     test_input_run();

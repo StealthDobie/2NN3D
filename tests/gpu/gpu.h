@@ -204,6 +204,9 @@ gpu_status_t gpu_check_switches(game_t *game);
 /* Verifies albedo binding counts, compositing, depth rejection and shared caster LOD. */
 gpu_status_t gpu_check_queue(game_t *game);
 
+/* Compare a full draw against the same frame with the optional depth pyramid. */
+gpu_status_t gpu_check_depth(game_t *game);
+
 #ifndef __EMSCRIPTEN__
 /* Check worker ownership, cancellation and admission on the current GL context. */
 gpu_status_t gpu_check_stream(void);

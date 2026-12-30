@@ -7,6 +7,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/daylight.h"
+#include "nn3d/depth.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/indirect.h"
@@ -199,6 +200,8 @@ typedef struct {
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;
+    /* Optional borrowed scratch for opaque occlusion. Only the main colour pass uses it. */
+    depth_pyramid_t *depth_pyramid;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */

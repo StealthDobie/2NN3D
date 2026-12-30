@@ -49,6 +49,10 @@ bool spaceship_course_init(spaceship_course_t *course)
                     course_load_mesh(&rail, "assets/meshes/rail.obj") &&
                     mesh_upload(&course->rail, &rail) == MESH_OK &&
                     course_build_gate(course, &rail);
+    if (uploaded && course->depth) {
+        depth_pyramid_t *depth = course->depth;
+        uploaded = depth_capture(depth->sources, course->hull, &hull) == DRAW_OK;
+    }
     mesh_cpu_deinit(&rail);
     mesh_cpu_deinit(&hull);
     return uploaded;
@@ -70,6 +74,9 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
     hull.material.emissive = vec_make(0.01f, 0.12f, 0.26f);
     hull.material.emissive_strength = 1;
     if (!course_add_mesh(scene, &course->ship, &hull))
+        return false;
+    depth_pyramid_t *depth = course->depth;
+    if (depth && scene_capture_ref(scene, &depth->sources[0].node, course->ship) != SCENE_OK)
         return false;
     course_mesh_t band = {
         .mesh = course->rail, .texture = course->white,
