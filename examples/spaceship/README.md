@@ -39,6 +39,10 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
+around each checkpoint. Add `--self-test` to check the flight and report how many
+candidate lights reached the exact sphere test on the last frame.
+
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
@@ -67,7 +71,7 @@ for memory costs and limitations.
 
 ## Test Spaceship
 
-Run all eleven application checks from a native build with tests enabled. The six
+Run all application checks from a native build with tests enabled. The
 windowed checks use the same game entry point as interactive flight.
 
 ```sh

@@ -136,11 +136,23 @@ typedef struct {
     bool visible;
 } scene_node_t;
 
+/* Private traversal data. Live slots form a dense parent-first sequence. The other
+ * arrays use stable slot indices so checking an unchanged branch touches no mesh data. */
+typedef struct {
+    uint32_t slots[SCENE_MAX_NODES];
+    uint32_t parent[SCENE_MAX_NODES];
+    bool changed[SCENE_MAX_NODES];
+    size_t count;
+    bool pending;
+    bool reorder;
+} scene_transforms_t;
+
 /* Only slots below count participate in the graph. For a vacant slot in this range,
  * only occupied is defined. scene_add initializes every field before a slot becomes live. */
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
     size_t count; /* Slot iteration limit, including holes. */
+    scene_transforms_t transforms;
 } scene_t;
 
 /* Clears the graph. */
@@ -222,8 +234,12 @@ scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_
 /* Shows or hides a node. A hidden node is not drawn. */
 scene_status_t scene_set_visible(scene_t *scene, size_t node, bool visible);
 
-/* Rebuilds every world matrix. Parent links stay below their children. */
+/* Rebuilds all transforms, including after direct edits to public node fields. */
 void scene_update(scene_t *scene);
+
+/* Update setter-driven changes and descendants, returning the number of world matrices
+ * rebuilt. Use scene_update after raw node writes before using either changed path. */
+size_t scene_update_changed(scene_t *scene);
 
 /* Saves live local transforms immediately before a fixed step. */
 scene_status_t scene_snapshot(scene_t *scene);
@@ -233,6 +249,10 @@ scene_status_t scene_snapshot(scene_t *scene);
  * space. Manual matrices use their current local transform. Fails on aliasing or alpha
  * outside [0,1]. */
 scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha);
+
+/* Same contract as scene_interpolate, reusing source transforms where interpolation
+ * and setters left them unchanged. Call scene_update after direct node edits first. */
+scene_status_t scene_interpolate_changed(const scene_t *scene, scene_t *out, float alpha);
 
 /* Append a root to the display graph after scene_interpolate, leaving simulation slots
  * untouched. Its world transform is ready for drawing. Supply a separate zero-initialized
