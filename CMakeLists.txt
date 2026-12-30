@@ -78,6 +78,7 @@ add_library(nn3d_core STATIC
     src/core/perf_overlay.c
     src/core/path.c
     src/core/world.c
+    src/core/compiled.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c

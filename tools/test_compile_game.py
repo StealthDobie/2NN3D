@@ -5,10 +5,12 @@ from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
 
+from compile_asset import compile_asset, encode
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def verify(reader, folder):
+def verify(reader, test, folder):
     # Uncompressed 32-bit TGA. Four colours have distinct alpha and row positions.
     image = folder / "pattern.tga"
     header = struct.pack("<BBB9xHHBB", 0, 0, 2, 32, 32, 32, 40)
@@ -16,22 +18,27 @@ def verify(reader, folder):
                    for c in (x % 2 * 255, y % 2 * 255, 32, (x % 2 + y % 2 * 2) * 85))
     image.write_bytes(header + pixels)
     mesh = ROOT / "examples" / "spaceship" / "assets" / "meshes" / "hull.obj"
+    output = folder / "compiled"
     for kind, source in (("mesh", mesh), ("texture", image)):
+        data = compile_asset(reader, kind, source)
+        assert data == compile_asset(reader, kind, source)
+        output.write_bytes(data)
+        run([test, kind, source, output], check=True)
         raw = folder / (kind + ".raw")
         run([reader, kind, source, raw], check=True)
-        data = raw.read_bytes()
-        first, second = struct.unpack_from("<II", data)
+        assert len(data) < raw.stat().st_size
+        print(kind, raw.stat().st_size - 8, "raw bytes to", len(data), "bytes")
+        invalid = [data[:15], data[:-1], data + b"x", data[:-1] + bytes([data[-1] ^ 1]),
+                   data[:8] + b"\xff" * 4 + data[12:]]
         if kind == "mesh":
-            assert first > 0 and second == 30
-            assert len(data) == 8 + first * 48 + second * 4
-            assert max(struct.unpack_from("<30I", data, 8 + first * 48)) < first
-        else:
-            assert (first, second) == (32, 32)
-            assert data[8:12] == bytes([32, 255, 0, 170])
-        assert run([reader, kind, source, raw]).returncode != 0
-        assert raw.read_bytes() == data
+            # Valid checksums over a bad index and a non-finite position.
+            invalid += [encode(kind, raw.read_bytes()[:-4] + b"\xff" * 4),
+                        encode(kind, raw.read_bytes()[:8] + b"\xff" * 4 + raw.read_bytes()[12:])]
+        for sample in invalid:
+            output.write_bytes(sample)
+            run([test, "reject", output], check=True)
 
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        verify(sys.argv[1], Path(tmp))
+        verify(sys.argv[1], sys.argv[2], Path(tmp))
