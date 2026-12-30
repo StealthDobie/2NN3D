@@ -174,6 +174,17 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+### Updating a scene
+
+Use the [scene setters](include/nn3d/scene.h) with `scene_update_changed` to rebuild
+only affected world matrices. It returns the number rebuilt. A parent change propagates
+to descendants, and a clean frame returns zero immediately.
+After direct writes to node fields, call `scene_update` for a complete refresh.
+
+`scene_interpolate_changed` builds a separate display graph, borrowing clean transforms
+from the simulation and rebuilding interpolated poses and their descendants. The
+[Spaceship view](examples/spaceship/view.c) updates its chase camera on this graph.
+
 ## Moving sounds
 
 Load a WAV with `audio_sound_create` and build a request with
