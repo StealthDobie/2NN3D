@@ -393,7 +393,8 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
     spaceship_view_t *view = &game->view;
-    if (!spaceship_view_present(view, &game->course, &game->pilot, &game->clock))
+    spaceship_frame_t frame = {&game->controller, timestep_alpha(&game->clock)};
+    if (!spaceship_view_present(view, &game->course, &game->pilot, frame))
         return false;
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,

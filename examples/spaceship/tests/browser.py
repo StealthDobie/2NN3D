@@ -27,6 +27,31 @@ def frames(page, count=3):
     }""", count)
 
 
+def check_preview(page):
+    # Keep the simulation clock stationary while the browser continues to draw.
+    canvas = page.locator("#canvas")
+    page.evaluate("() => { const now = performance.now(); performance.now = () => now; }")
+    try:
+        canvas.hover()
+        frames(page)
+        before = canvas.screenshot()
+        page.mouse.down()
+        try:
+            frames(page)
+            require(canvas.screenshot() == before, "Stationary press moved the ship")
+            box = canvas.bounding_box()
+            page.mouse.move(box["x"] + 0.6 * box["width"], box["y"] + 0.5 * box["height"])
+            frames(page)
+            require(canvas.screenshot() != before, "Mouse look waited for a fixed tick")
+        finally:
+            page.mouse.up()
+    finally:
+        page.evaluate("delete performance.now")
+    page.keyboard.press("r")
+    frames(page)
+    require(page.title().endswith("Gates 0/6"), "Preview advanced the gates")
+
+
 def check_focus(page):
     page.keyboard.down("Shift")
     try:
@@ -99,6 +124,7 @@ def check_thrust(page):
     canvas = page.locator("#canvas")
     page.wait_for_function(LAUNCH)
     canvas.click()
+    check_preview(page)
     check_focus(page)
     page.keyboard.down("w")
     try:
@@ -132,7 +158,7 @@ def run(page, directory):
     page.wait_for_function(LAUNCH)
     require(not missing, f"Missing flight requests: {sorted(missing)}")
     require(not errors, f"Uncaught browser errors: {errors}")
-    print("Passed tab suspension, first gate, two WebGL restores, reset and reload.")
+    print("Passed tickless look, tab suspension, first gate, two WebGL restores, reset and reload.")
 
 
 if __name__ == "__main__":
