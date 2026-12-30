@@ -198,6 +198,12 @@ if(NN3D_BUILD_FUZZERS)
     add_subdirectory(tests/fuzz)
 endif()
 
+if(NOT EMSCRIPTEN)
+    add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
+    target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
+    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS})
+endif()
+
 if(NN3D_BUILD_TESTS)
     enable_testing()
     if(NOT EMSCRIPTEN)

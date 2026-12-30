@@ -14,6 +14,13 @@ else()
     message(STATUS "Skipping nn3d_web_build_test because Node.js was not found")
 endif()
 
+if(NOT EMSCRIPTEN)
+    add_custom_target(nn3d_source_check ALL DEPENDS nn3d_asset_source)
+    add_test(NAME nn3d_source_test COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_compile_game.py"
+        "$<TARGET_FILE:nn3d_asset_source>")
+endif()
+
 if(TARGET nn3d_dogeos_desktop)
     add_executable(nn3d_dogeos_desktop_test test_dogeos_desktop.c)
     target_link_libraries(nn3d_dogeos_desktop_test PRIVATE nn3d_dogeos_desktop)
