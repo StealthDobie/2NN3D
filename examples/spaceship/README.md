@@ -48,18 +48,6 @@ on a nearby grid point. The ship, tail, gates and chase camera then draw in the
 same local coordinate frame. During ordinary flight the camera update alone can
 reuse every static gate transform.
 
-## Compare launch trajectories
-
-The headless planner uses the same flight controller and route. Each of nine steering
-choices gets up to two seconds at 120 Hz to cross the first gate. The planner compares
-their split times in input order. It requests two [background workers](../../src/platform/README.md#independent-jobs)
-and also runs with serial dispatch. The playable game does not link the planner.
-
-```sh
-cmake --build build --target spaceship_trajectories
-./build/examples/spaceship/spaceship_trajectories examples/spaceship/assets/route.txt
-```
-
 ## Test Spaceship
 
 Run the application checks from a native build with tests enabled. The five

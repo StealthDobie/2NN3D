@@ -1,16 +1,5 @@
 set(route "${CMAKE_CURRENT_SOURCE_DIR}/assets/route.txt")
 
-# The planner reuses flight simulation without adding jobs to the playable package.
-add_executable(spaceship_trajectories trajectories.c pilot.c route.c)
-target_link_libraries(spaceship_trajectories PRIVATE nn3d_jobs)
-target_compile_options(spaceship_trajectories PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
-if(EMSCRIPTEN)
-    target_link_options(spaceship_trajectories PRIVATE -sNODERAWFS=1 -sSTACK_OVERFLOW_CHECK=2)
-endif()
-if(NOT NN3D_BUILD_TESTS)
-    set_target_properties(spaceship_trajectories PROPERTIES EXCLUDE_FROM_ALL TRUE)
-endif()
-
 # Use the same pilot, route loader and wind response in native and Node checks.
 if(NN3D_BUILD_TESTS)
     add_executable(spaceship_pilot_test tests/test_pilot.c pilot.c view.c wind.c)
@@ -31,9 +20,6 @@ if(NN3D_BUILD_TESTS)
         target_link_options(spaceship_course_test PRIVATE -sNODERAWFS=1)
         target_link_options(spaceship_session_test PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
     endif()
-    add_test(NAME spaceship_trajectories_test COMMAND spaceship_trajectories "${route}")
-    set_tests_properties(spaceship_trajectories_test PROPERTIES
-        PASS_REGULAR_EXPRESSION "Best launch turn 0[.]00, first gate 1[.]")
     add_test(NAME spaceship_session_test COMMAND spaceship_session_test "${route}")
     add_test(NAME spaceship_pilot_test COMMAND spaceship_pilot_test)
     add_test(NAME spaceship_course_test COMMAND spaceship_course_test

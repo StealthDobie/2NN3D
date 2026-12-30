@@ -242,6 +242,11 @@ the checked-in world corpus, run
 
 ## Fixed-step replay
 
+`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times,
+then compares physics worlds against serial replay hashes and event order at every tick.
+It also checks shared scene rejection, bounded batches, failure order, reentrancy and
+worker shutdown. Run with `-DNN3D_JOB_THREADS=OFF` to check the serial fallback.
+
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
 records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
 before opening a window. The GPU test `rover_compare_test` records the actual pair.
@@ -312,10 +317,6 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The pilot, course, windsock and network session checks run headless, including under Node in a WebAssembly
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
-- The launch planner evaluates nine steering choices and checks the fastest first split
-  on the shipped route. The engine's `nn3d_jobs_test` compares independent physics worlds
-  with serial replay hashes and event order on every tick. It also checks rejection
-  of shared scenes, bounded batches, failed callbacks, reentrancy and worker shutdown.
 - The native audio check plays the camera cue through SDL's dummy driver.
 - Five native window checks cover the visible hull and HUD, scripted flight and reset,
   grayscale rendering, two pilots switching seats on a loopback link, and delayed
