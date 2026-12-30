@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "nn3d/mesh.h"
+#include "nn3d/mesh_batch.h"
 #include "nn3d/mesh_cache.h"
 #include "nn3d/path.h"
 #include "test.h"
@@ -104,6 +105,15 @@ static void test_mesh_cache(void);
 /* Invalid payloads leave an empty cache uncharged. */
 static void test_mesh_payloads(mesh_cache_t *cache, mesh_t mesh);
 
+/* Group static parts without crossing a surface change or merging UV seams. */
+static void test_mesh_batch(void);
+
+/* Preserve the normal matrix, tangent orientation and triangle winding under a reflection. */
+static void test_mesh_batch_transform(void);
+
+/* A bad part midway through the run cannot publish a partial batch. */
+static void test_mesh_batch_errors(void);
+
 void test_mesh_run(const char *dir)
 {
     mesh_vertex_t vertices[] = {{.px = 1}, {.py = -3, .pz = 4}};
@@ -121,6 +131,9 @@ void test_mesh_run(const char *dir)
     test_mesh_tangents();
     test_mesh_tangent_errors();
     test_mesh_cache();
+    test_mesh_batch();
+    test_mesh_batch_transform();
+    test_mesh_batch_errors();
 }
 
 static void test_mesh_cache(void)
@@ -422,4 +435,98 @@ static void test_mesh_tangent_errors(void)
     vertices[2].nz = 0;
     test_check(mesh_cpu_tangents(&cpu) == MESH_ERR_ARG, "zero normal");
     test_check(vertices[0].tangent.w == 7, "tangent output unchanged on failure");
+}
+
+static void test_mesh_batch(void)
+{
+    scene_material_t material = scene_material_default();
+    scene_material_t other = material;
+    mesh_vertex_t points[] = {
+        {.nz = 1}, {.px = 1, .nz = 1}, {.py = 1, .nz = 1}, {.nz = 1, .u = 1}
+    };
+    uint32_t a[] = {0, 1, 2};
+    uint32_t b[] = {3, 2, 1};
+    mesh_cpu_t first = {points, a, 4, 3};
+    mesh_cpu_t second = {points, b, 4, 3};
+    mesh_part_t base = {
+        .mesh = &first, .material = &material, .texture = {.id = 1}, .local = mat_identity()
+    };
+    mesh_part_t parts[] = {base, base, base, base, base};
+    parts[1].mesh = &second;
+    parts[2].texture.id = 2;
+    parts[3].texture.id = 2;
+    parts[3].material = &other;
+    mesh_cpu_t result = {0};
+    size_t used = 0;
+    if (!test_check(mesh_batch_next(&result, &used, parts, 5) == MESH_OK, "batch same surface"))
+        return;
+    uint32_t expected[] = {0, 1, 2, 3, 2, 1};
+    test_check(used == 2 && result.index_count == 6 && result.vertex_count == 4 &&
+               !memcmp(result.indices, expected, sizeof(expected)) &&
+               result.vertices[3].u == 1, "texture boundary, stable indices and distinct UV seam");
+    mesh_cpu_deinit(&result);
+    test_check(mesh_batch_next(&result, &used, parts + 2, 3) == MESH_OK && used == 1,
+               "different material identity splits a batch even with identical parameters");
+    mesh_cpu_deinit(&result);
+}
+
+static void test_mesh_batch_transform(void)
+{
+    scene_material_t material = scene_material_default();
+    mesh_vertex_t points[] = {
+        {.px = 1, .ny = 1, .tangent = {1, 0, 0, 1}}, {.py = 1, .ny = 1}, {.pz = 1, .ny = 1}
+    };
+    uint32_t indices[] = {0, 1, 2};
+    mesh_cpu_t mesh = {points, indices, 3, 3};
+    mesh_part_t part = {
+        .mesh = &mesh, .material = &material, .texture = {.id = 1},
+        .local = mat_from_trs(vec_make(10, 2, 0), vec_make(0, 0, MAT_PI / 2), vec_make(-2, 4, 1))
+    };
+    mesh_cpu_t out = {0};
+    size_t used = 0;
+    if (!test_check(mesh_batch_next(&out, &used, &part, 1) == MESH_OK, "batch mirrored part"))
+        return;
+    mesh_vertex_t v = out.vertices[0];
+    test_check(used == 1 && out.index_count == 3 && out.vertex_count == 3 &&
+               !memcmp(out.indices, indices, sizeof(indices)) && points[0].px == 1 &&
+               test_near(v.px, 10) && test_near(v.py, 0) && test_near(v.nx, -0.25f) &&
+               test_near(v.ny, 0) && test_near(v.tangent.y, -2) && v.tangent.w == -1,
+               "affine positions, inverse transpose normals, mirrored tangent and source order");
+    mesh_cpu_deinit(&out);
+}
+
+static void test_mesh_batch_errors(void)
+{
+    scene_material_t material = scene_material_default();
+    mesh_vertex_t points[] = {{.nz = 1}, {.px = 1, .nz = 1}, {.py = 1, .nz = 1}};
+    uint32_t indices[] = {0, 1, 2};
+    mesh_cpu_t mesh = {points, indices, 3, 3};
+    mesh_part_t base = {
+        .mesh = &mesh, .material = &material, .texture = {.id = 1}, .local = mat_identity()
+    };
+    mesh_part_t parts[] = {base, base};
+    mesh_cpu_t out = {0};
+    size_t used = 42;
+    parts[1].local = mat_scale(vec_make(1, 0, 1));
+    test_check(mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_ARG, "reject singular part");
+    parts[1].local = mat_identity();
+    parts[1].local.m[3] = 0.5f;
+    test_check(mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_ARG, "reject projection");
+    parts[1].local = mat_scale(vec_make(FLT_MAX, FLT_MAX, FLT_MAX));
+    float normal[MAT_NORMAL_FLOATS];
+    test_check(mat_normal(normal, MAT_NORMAL_FLOATS, parts[1].local) == MAT_ERR_DEGENERATE &&
+               mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_ARG, "reject overflow");
+    parts[1].local = mat_identity();
+    indices[2] = 3;
+    test_check(mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_ARG, "reject bad index");
+    indices[2] = 2;
+    material.blend = SCENE_BLENDED;
+    test_check(mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_ARG, "keep blend sorting");
+    material.blend = SCENE_OPAQUE;
+    test_check(mesh_batch_next(&out, &used, parts, SIZE_MAX) == MESH_ERR_LIMIT,
+               "reject an unaddressable part array");
+    mesh.index_count = SIZE_MAX;
+    test_check(mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_LIMIT, "reject huge counts");
+    test_check(!out.vertices && !out.indices && !out.index_count && !out.vertex_count &&
+               used == 42, "failed batch never publishes a partial result");
 }
