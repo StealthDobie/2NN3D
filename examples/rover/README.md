@@ -537,6 +537,21 @@ Use either preset in local play or with `--multiplayer`. For example,
 rows below the mesh counts. Tab still switches seats. The scripted camera tour
 is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
 
+### Prepare optional uploads in spare frames
+
+Start with `rover --vehicle=cybertruck --warm-detail` or
+`?vehicle=cybertruck&warm-detail=1`. This trades a little startup time and CPU memory
+for earlier uploads. It decodes the packaged preview meshes before play, then uses
+[GPU timing](../../include/nn3d/gpu_schedule.h) to upload at most one mesh per frame.
+The first upload includes the cutout texture. Each job needs an estimated 1 ms of
+headroom within the 120 Hz budget. Timings are delayed, so this is a scheduling hint,
+not a deadline guarantee.
+
+**Y** immediately uploads any remaining detail, even without timer support. Opening in
+preview, streaming pages and the scripted tour bypass this option. Render settings,
+shadows and the mesh thresholds stay unchanged. Run `rover --vehicle=cybertruck
+--warm-detail --self-test` to exercise a partial upload followed by immediate demand.
+
 ### Compare the two presets
 
 ```sh

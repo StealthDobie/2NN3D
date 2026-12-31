@@ -91,6 +91,7 @@ add_library(nn3d_core STATIC
     src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
+    src/core/gpu_schedule.c
     src/core/quality.c
     src/core/perf_overlay.c
     src/core/path.c
