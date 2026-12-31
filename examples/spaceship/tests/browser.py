@@ -21,13 +21,89 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def frames(page, count=3):
+    page.evaluate("""async n => {
+        while (n-- > 0) await new Promise(requestAnimationFrame);
+    }""", count)
+
+
+def check_focus(page):
+    page.keyboard.down("Shift")
+    try:
+        page.wait_for_function(r"() => /[1-9]\d+ m\/s/.test(document.title)")
+        page.evaluate("window.dispatchEvent(new Event('blur'))")
+        frames(page)
+        paused = page.title()
+        # Simulate tab events separately so focus can return before visibility.
+        page.evaluate("""() => {
+            Object.defineProperty(document, 'hidden', {value:true, configurable:true});
+            Object.defineProperty(document, 'visibilityState', {value:'hidden', configurable:true});
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('focus'));
+        }""")
+        page.keyboard.press("r")
+        frames(page, 5)
+        require(page.title() == paused, "Input or flight advanced in a hidden tab")
+        page.evaluate("""() => {
+            delete document.hidden;
+            delete document.visibilityState;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+        speed = int(paused.split()[2])
+        page.wait_for_function(r"n => +document.title.match(/(\d+) m\/s/)[1] < n", arg=speed)
+    finally:
+        page.keyboard.up("Shift")
+    page.keyboard.press("r")
+    page.wait_for_function(LAUNCH)
+
+
+def interrupt_graphics(page):
+    page.evaluate("""() => {
+        const gl = document.querySelector('#canvas').getContext('webgl2');
+        window.loss = gl.getExtension('WEBGL_lose_context');
+        window.loss.loseContext();
+    }""")
+    notice = page.get_by_role("button", name="Reload game")
+    notice.wait_for(state="visible")
+    return notice
+
+
+def check_restore(page):
+    # Two losses must resume the same flight, without a page reload or held thrust.
+    for _ in range(2):
+        notice = interrupt_graphics(page)
+        paused = page.title()
+        speed = int(paused.split()[2])
+        page.keyboard.press("r")
+        frames(page)
+        require(page.title() == paused, "The flight changed during graphics loss")
+        page.evaluate("window.loss.restoreContext()")
+        notice.wait_for(state="detached")
+        frames(page)
+        page.wait_for_function(r"n => +document.title.match(/(\d+) m\/s/)[1] < n", arg=speed)
+        require(page.title().endswith("Gates 1/6"), "Restoration discarded gate progress")
+        # Scan the central column for the blue hull. A blank canvas cannot pass.
+        page.wait_for_function("""() => {
+            const c = document.querySelector('#canvas'), gl = c.getContext('webgl2');
+            const column = new Uint8Array(c.height * 4);
+            gl.readPixels(c.width >> 1, 0, 1, c.height, gl.RGBA, gl.UNSIGNED_BYTE, column);
+            if (gl.getError() || gl.isContextLost()) throw Error('Bad restored context');
+            let hull = 0;
+            for (let i = 0; i < column.length; i += 4)
+                if (column[i+2] > 100 && column[i+2] > column[i]+50) hull++;
+            return hull > 5;
+        }""")
+
+
 def check_thrust(page):
     canvas = page.locator("#canvas")
     page.wait_for_function(LAUNCH)
     canvas.click()
+    check_focus(page)
     page.keyboard.down("w")
     try:
         page.wait_for_function(FIRST_GATE)
+        check_restore(page)
     finally:
         page.keyboard.up("w")
     page.keyboard.press("r")
@@ -51,9 +127,12 @@ def run(page, directory):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(ORIGIN + "spaceship.html", wait_until="domcontentloaded")
     check_thrust(page)
+    interrupt_graphics(page).click()
+    page.wait_for_function("() => !window.loss")
+    page.wait_for_function(LAUNCH)
     require(not missing, f"Missing flight requests: {sorted(missing)}")
     require(not errors, f"Uncaught browser errors: {errors}")
-    print("Local Spaceship loaded, flew through the first gate and reset.")
+    print("Passed tab suspension, first gate, two WebGL restores, reset and reload.")
 
 
 if __name__ == "__main__":

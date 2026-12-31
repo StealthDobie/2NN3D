@@ -39,6 +39,11 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+Flight pauses while the window is unfocused or the tab is hidden. Press the controls
+again after returning. If WebGL stops working, Spaceship waits for the browser to restore
+graphics and resumes with the same speed and gate progress. Choose **Reload game** to
+restart from the beginning if graphics do not return.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
