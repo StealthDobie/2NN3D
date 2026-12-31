@@ -57,6 +57,16 @@ static bool gpu_queue_states(game_t *game, render_pass_t pass, scene_t *scene,
 static bool gpu_queue_bounds(game_t *game, render_pass_t pass, scene_t *scene,
                              gpu_queue_pair_t pair);
 
+/* The back quad is entirely behind one triangle. A single colour submission suffices. */
+static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene,
+                                gpu_queue_pair_t pair);
+
+/* At half resolution, compare both pixels and draw counts with occlusion disabled. */
+static bool gpu_queue_half_scale(game_t *game, render_pass_t pass, uint64_t draws);
+
+/* Scaled and jittered views must retain both quads even with an occluder. */
+static bool gpu_queue_retains_pair(renderer_t *renderer, const render_pass_t *pass);
+
 /* Runs the checks with borrowed GPU handles. The caller releases them even on failure. */
 static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, texture_t other);
 
@@ -94,6 +104,14 @@ static bool gpu_queue_toggle(game_t *game, render_pass_t pass, scene_t *scene, s
 /* Sample a lit gap beside the board's cast shadow on a second quad in the live scene. */
 static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *scene,
                                      size_t receiver);
+
+/* Verify fixed culling and shadow removal, then preserve a cached near tile. */
+static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *scene,
+                                    gpu_queue_pair_t pair);
+
+/* Check both the savings and the exact pixels after updating just the far tile. */
+static gpu_status_t gpu_queue_tile(game_t *game, render_pass_t pass, scene_t *scene,
+                                   gpu_queue_pair_t pair);
 
 /* Captures the test view without involving the golden fixture. */
 static bool gpu_queue_frame(renderer_t *renderer, render_pass_t pass, gpu_frame_t *out);
@@ -199,6 +217,7 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
     }
     gpu_queue_pair_t pair = {.a = nodes[0], .b = nodes[1]};
     if (!gpu_queue_parts(game, pass, scene, nodes) ||
+        !gpu_queue_occlusion(game, pass, scene, pair) ||
         !gpu_queue_foliage(game, pass, scene, pair) ||
         !gpu_queue_mirror(game, pass, scene, pair))
         return GPU_ERR_PICTURE;
@@ -534,9 +553,25 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
         return GPU_ERR_PICTURE;
     /* At z = -4 this light shifts the mask three metres to the right. */
     pass.env.light_dir = vec_make(1.5f, 0, -1);
+    pass.env.shadow.cache_revision = 1;
+    pass.env.ambient = 0;
+    pass.env.sun_color = vec_make(1, 1, 1);
+    pass.env.sun_intensity = 1;
+    return gpu_queue_cache(game, pass, scene, pair);
+}
+
+static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *scene,
+                                    gpu_queue_pair_t pair)
+{
+    renderer_t *renderer = &game->renderer;
     gpu_status_t fixed = gpu_queue_shadow(game, pass, scene, pair.a);
     if (fixed != GPU_OK)
         return fixed;
+    game->baseline = game->candidate;
+    if (!gpu_queue_frame(renderer, pass, &game->candidate) ||
+        renderer->stats.draw_calls != 2 + GPU_OUTPUT_DRAWS ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return GPU_ERR_PICTURE;
     /* Push the mask behind the camera and beyond both fitted near planes.
      * Moving along the light ray must preserve both the gap and its shadow. */
     vec3_t mask = mat_translation(scene->nodes[pair.b].world);
@@ -544,6 +579,12 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
     scene_status_t moved = scene_set_position(scene, pair.b, vec_sub(mask, shift));
     if (moved != SCENE_OK)
         return GPU_ERR_SCENE;
+    scene_update(scene);
+    size_t board = (GPU_HEIGHT / 3) * GPU_WIDTH + GPU_QUEUE_RECEIVER_BOARD_X;
+    if (!gpu_queue_frame(renderer, pass, &game->candidate) ||
+        renderer->stats.draw_calls != 1 + GPU_OUTPUT_DRAWS ||
+        game->candidate.pixels[board][0] <= 100)
+        return GPU_ERR_PICTURE;
     pass.env.shadow.cascades = SHADOW_MIN_CASCADES;
     pass.env.shadow.distance_m = pass.env.shadow.radius_m;
     pass.env.shadow.size_px = SHADOW_DEFAULT_SIZE / 2;
@@ -551,7 +592,40 @@ static gpu_status_t gpu_queue_mask(game_t *game, render_pass_t pass, scene_t *sc
     if (fitted != GPU_OK)
         return fitted;
     uint64_t expected = 1 + SHADOW_MIN_CASCADES + GPU_OUTPUT_DRAWS;
-    return renderer->stats.draw_calls == expected ? GPU_OK : GPU_ERR_PICTURE;
+    if (renderer->stats.draw_calls != expected)
+        return GPU_ERR_PICTURE;
+    return gpu_queue_tile(game, pass, scene, pair);
+}
+
+static gpu_status_t gpu_queue_tile(game_t *game, render_pass_t pass, scene_t *scene,
+                                   gpu_queue_pair_t pair)
+{
+    renderer_t *renderer = &game->renderer;
+    game->baseline = game->candidate;
+    if (!gpu_queue_frame(renderer, pass, &game->candidate) ||
+        renderer->stats.draw_calls != 1 + GPU_OUTPUT_DRAWS ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return GPU_ERR_PICTURE;
+    /* Off camera, above the near tile but inside the far one. Updating the far
+     * tile alone must leave the near tile's cutout shadow intact. */
+    size_t extra = NN_NONE;
+    const scene_node_t *mask = &scene->nodes[pair.b];
+    if (scene_add(scene, &extra, NN_NONE) != SCENE_OK ||
+        scene_set_drawable(scene, extra, mask->mesh, mask->texture) != SCENE_OK ||
+        scene_set_position(scene, extra, vec_make(0, 10, -6)) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    if (!gpu_queue_frame(renderer, pass, &game->candidate) ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return GPU_ERR_PICTURE;
+    uint64_t partial = renderer->stats.draw_calls;
+    pass.env.shadow.cache_revision = 0;
+    if (!gpu_queue_frame(renderer, pass, &game->candidate) ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return GPU_ERR_PICTURE;
+    uint64_t full = renderer->stats.draw_calls;
+    printf("Shadow tile refresh: %" PRIu64 " draws versus %" PRIu64 " full\n", partial, full);
+    return partial == 3 + GPU_OUTPUT_DRAWS && full == partial + 1 ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool gpu_queue_toggle(game_t *game, render_pass_t pass, scene_t *scene, size_t node)
@@ -578,9 +652,6 @@ static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *
     assert(game && scene);
     assert(receiver < scene->count);
     /* Both sample points are outside the source triangle's camera silhouette. */
-    pass.env.ambient = 0;
-    pass.env.sun_color = vec_make(1, 1, 1);
-    pass.env.sun_intensity = 1;
     scene_material_t white = {.tint = {1, 1, 1}, .no_shadow = true};
     scene_status_t status = scene_set_material(scene, receiver, white);
     if (status == SCENE_OK)
@@ -720,4 +791,68 @@ static bool gpu_queue_blend(game_t *game, scene_t *scene, render_pass_t pass,
         return false;
     bool hidden = gpu_queue_is_occluded(game, scene, pass, pair.a);
     return hidden && pixel[0] == 255 && pixel[2] == 0;
+}
+
+static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene,
+                                gpu_queue_pair_t pair)
+{
+    assert(game && scene);
+    draw_occluder_t face = {
+        .vao = scene->nodes[pair.a].mesh.vao, .triangle = {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}}
+    };
+    if (scene_capture_ref(scene, &face.node, pair.a) != SCENE_OK ||
+        scene_set_position(scene, pair.b, vec_make(1, -1, -10)) != SCENE_OK ||
+        scene_set_scale(scene, pair.b, vec_make(0.25f, 0.25f, 0.25f)) != SCENE_OK ||
+        scene_set_material(scene, pair.b, GPU_QUEUE_RED) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    if (!gpu_queue_frame(&game->renderer, pass, &game->baseline))
+        return false;
+    uint64_t draws = game->renderer.stats.draw_calls;
+    pass.occluder = &face;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
+        game->renderer.stats.draw_calls + 1 != draws ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
+        return false;
+    if (!gpu_queue_half_scale(game, pass, draws))
+        return false;
+    /* Collection uses the unjittered display view. Its one-pixel guard only
+     * applies at native resolution and without temporal offsets. */
+    pass.scene_percent = 75;
+    if (!gpu_queue_retains_pair(&game->renderer, &pass))
+        return false;
+    pass.scene_percent = 100;
+    pass.temporal = true;
+    if (!gpu_queue_retains_pair(&game->renderer, &pass))
+        return false;
+    if (scene_set_position(scene, pair.b, vec_make(0, 0, -4)) != SCENE_OK ||
+        scene_set_scale(scene, pair.b, vec_make(1, 1, 1)) != SCENE_OK ||
+        scene_set_material(scene, pair.b, scene_material_default()) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    printf("PASS hidden opaque quad saves one draw with identical pixels\n");
+    return true;
+}
+
+static bool gpu_queue_retains_pair(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && pass && pass->occluder);
+    const draw_queue_t *queue = &renderer->queue;
+    return render_draw(renderer, pass) == RENDER_OK && queue->count == 2 &&
+           queue->entries[0].visible && queue->entries[1].visible;
+}
+
+static bool gpu_queue_half_scale(game_t *game, render_pass_t pass, uint64_t draws)
+{
+    assert(game && pass.occluder);
+    /* Downsampling changes the coverage guard. Draw both objects at the reduced scale. */
+    pass.scene_percent = 50;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
+        game->renderer.stats.draw_calls != draws)
+        return false;
+    pass.occluder = NULL;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->baseline) ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
+        return false;
+    return true;
 }

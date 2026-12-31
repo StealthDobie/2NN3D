@@ -5,7 +5,9 @@
 #include <stdio.h>
 
 #include "course.h"
+#include "nn3d/compiled.h"
 #include "nn3d/host.h"
+#include "nn3d/mesh_batch.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/path.h"
 
@@ -22,18 +24,18 @@ typedef struct {
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
-/* Load owned CPU meshes for the shared hull. Leave partial GPU ownership with course. */
-static bool course_upload_hull(spaceship_course_t *course);
+/* Upload both hull parts and optionally capture the first body triangle for occlusion. */
+static bool course_upload_hull(spaceship_course_t *course, draw_occluder_t *face);
 
 /* Upload a borrowed pair in asset order. Fail if the assembly cannot be completed. */
 static bool course_join_hull(spaceship_course_t *course, const mesh_cpu_t *body,
                              const mesh_cpu_t *wings);
 
-/* Load the shared rail into a required empty output. Fail on asset or upload errors. */
-static bool course_upload_rail(mesh_t *mesh);
+/* Load source or compiled geometry for upload and gate batching. */
+static bool course_load_mesh(mesh_cpu_t *mesh, const char *relative);
 
-/* Read an asset into required empty CPU storage. Fail on invalid paths or malformed OBJ. */
-static bool course_read_obj(mesh_cpu_t *cpu, const char *relative);
+/* Bake the rails into one reusable gate in its local XY plane. */
+static bool course_build_gate(spaceship_course_t *course, const mesh_cpu_t *rail);
 
 /* Place an illuminated octagon around one checkpoint. */
 static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, gate_t gate);
@@ -41,7 +43,7 @@ static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, ga
 /* Create one visible root node with the supplied local transform and material. */
 static bool course_add_mesh(scene_t *scene, size_t *node, const course_mesh_t *part);
 
-bool spaceship_course_init(spaceship_course_t *course)
+bool spaceship_course_init(spaceship_course_t *course, draw_occluder_t *face)
 {
     static const uint8_t rgba[TEXTURE_CHANNELS] = {UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX};
     assert(course);
@@ -50,7 +52,13 @@ bool spaceship_course_init(spaceship_course_t *course)
     texture_rgba8_t white = {.pixels = rgba, .bytes = sizeof(rgba), .width_px = 1, .height_px = 1};
     if (texture_upload_rgba(&course->white, white, TEXTURE_SRGB) != TEXTURE_OK)
         return false;
-    return course_upload_hull(course) && course_upload_rail(&course->rail);
+    mesh_cpu_t rail = {0};
+    bool uploaded = course_upload_hull(course, face) &&
+                    course_load_mesh(&rail, "assets/meshes/rail.obj") &&
+                    mesh_upload(&course->rail, &rail) == MESH_OK &&
+                    course_build_gate(course, &rail);
+    mesh_cpu_deinit(&rail);
+    return uploaded;
 }
 
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
@@ -92,6 +100,7 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
 void spaceship_course_deinit(spaceship_course_t *course)
 {
     assert(course);
+    mesh_deinit(&course->gate);
     mesh_deinit(&course->rail);
     course->hull = mesh_empty();
     render_parts_deinit(&course->airframe);
@@ -111,14 +120,15 @@ static bool course_load_route(spaceship_route_t *route)
     return status == GATE_OK;
 }
 
-static bool course_upload_hull(spaceship_course_t *course)
+static bool course_upload_hull(spaceship_course_t *course, draw_occluder_t *face)
 {
     assert(course && !mesh_is_live(course->hull));
     mesh_cpu_t body = {0};
     mesh_cpu_t wings = {0};
-    bool ready = course_read_obj(&body, "assets/meshes/body.obj") &&
-                 course_read_obj(&wings, "assets/meshes/wings.obj") &&
-                 course_join_hull(course, &body, &wings);
+    bool ready = course_load_mesh(&body, "assets/meshes/body.obj") &&
+                 course_load_mesh(&wings, "assets/meshes/wings.obj") &&
+                 course_join_hull(course, &body, &wings) &&
+                 (!face || draw_capture_occluder(face, course->hull, &body, 0) == DRAW_OK);
     mesh_cpu_deinit(&wings);
     mesh_cpu_deinit(&body);
     return ready;
@@ -137,59 +147,67 @@ static bool course_join_hull(spaceship_course_t *course, const mesh_cpu_t *body,
            render_parts_drawable(owner, &course->hull) == RENDER_OK;
 }
 
-static bool course_upload_rail(mesh_t *mesh)
+static bool course_load_mesh(mesh_cpu_t *mesh, const char *relative)
 {
-    assert(mesh);
-    mesh_cpu_t cpu = {0};
-    if (!course_read_obj(&cpu, "assets/meshes/rail.obj"))
-        return false;
-    mesh_status_t status = mesh_upload(mesh, &cpu);
-    mesh_cpu_deinit(&cpu);
-    return status == MESH_OK;
-}
-
-static bool course_read_obj(mesh_cpu_t *cpu, const char *relative)
-{
-    assert(cpu && relative);
+    assert(mesh && relative);
     char path[PATH_BYTES];
     if (path_join(path, sizeof(path), host_base_path(), relative) != PATH_OK)
         return false;
-    return mesh_cpu_parse_obj(cpu, path) == MESH_OK;
+#ifdef NN3D_COMPILED_ASSETS
+    return compiled_mesh_load(mesh, path) == COMPILED_OK;
+#else
+    return mesh_cpu_parse_obj(mesh, path) == MESH_OK;
+#endif
 }
 
-static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, gate_t gate)
+static bool course_build_gate(spaceship_course_t *course, const mesh_cpu_t *rail)
 {
     enum { COURSE_GATE_SIDES = 8 };
     static const float rail_width_m = 0.24f;
     static const float side_rad = 0.78539816f;
     static const float tangent_rad = 1.57079633f;
-    assert(scene && course);
+    assert(course && rail);
     scene_material_t material = scene_material_default();
     material.tint = vec_make(0.80f, 0.35f, 0.06f);
     material.emissive = vec_make(0.50f, 0.17f, 0.03f);
     material.emissive_strength = 1;
+    course->gate_material = material;
+    float apothem_m = SPACESHIP_GATE_RADIUS_M * cosf(side_rad / 2);
+    float half_side_m = SPACESHIP_GATE_RADIUS_M * sinf(side_rad / 2);
+    vec3_t scale = vec_make(half_side_m, rail_width_m, rail_width_m);
+    mesh_part_t parts[COURSE_GATE_SIDES];
+    for (size_t side = 0; side < COURSE_GATE_SIDES; ++side) {
+        float angle = (float)side * side_rad;
+        vec3_t offset = vec_make(apothem_m * cosf(angle), apothem_m * sinf(angle), 0);
+        quat_t tangent = quat_from_euler(vec_make(0, 0, angle + tangent_rad));
+        parts[side] = (mesh_part_t){
+            .mesh = rail, .texture = course->white, .material = &course->gate_material,
+            .local = quat_matrix_trs(offset, tangent, scale)
+        };
+    }
+    mesh_cpu_t ring = {0};
+    size_t used = 0;
+    if (mesh_batch_next(&ring, &used, parts, COURSE_GATE_SIDES) != MESH_OK)
+        return false;
+    bool uploaded = used == COURSE_GATE_SIDES && mesh_upload(&course->gate, &ring) == MESH_OK;
+    mesh_cpu_deinit(&ring);
+    return uploaded;
+}
+
+static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, gate_t gate)
+{
+    assert(scene && course);
     vec3_t facing = gate.facing;
     float yaw = atan2f(-facing.x, -facing.z);
     float pitch = asinf(vec_clampf(facing.y, -1, 1));
     quat_t rotation = quat_from_euler(vec_make(pitch, yaw, 0));
-    mat4_t basis = quat_matrix(rotation);
-    float apothem_m = SPACESHIP_GATE_RADIUS_M * cosf(side_rad / 2);
-    float half_side_m = SPACESHIP_GATE_RADIUS_M * sinf(side_rad / 2);
-    course_mesh_t rail = {
-        .mesh = course->rail, .texture = course->white,
-        .scale = vec_make(half_side_m, rail_width_m, rail_width_m), .material = material
+    course_mesh_t ring = {
+        .mesh = course->gate, .texture = course->white, .position = gate.center,
+        .scale = {1, 1, 1}, .material = course->gate_material
     };
-    for (size_t side = 0; side < COURSE_GATE_SIDES; ++side) {
-        size_t node = NN_NONE;
-        float angle = (float)side * side_rad;
-        vec3_t offset = vec_make(apothem_m * cosf(angle), apothem_m * sinf(angle), 0);
-        rail.position = vec_add(gate.center, mat_mul_dir(basis, offset));
-        quat_t tangent = quat_from_euler(vec_make(0, 0, angle + tangent_rad));
-        if (!course_add_mesh(scene, &node, &rail) ||
-            scene_set_rotation(scene, node, quat_mul(rotation, tangent)) != SCENE_OK)
-            return false;
-    }
-    return true;
+    size_t node = NN_NONE;
+    return course_add_mesh(scene, &node, &ring) &&
+           scene_set_rotation(scene, node, rotation) == SCENE_OK;
 }
 
 static bool course_add_mesh(scene_t *scene, size_t *node, const course_mesh_t *part)

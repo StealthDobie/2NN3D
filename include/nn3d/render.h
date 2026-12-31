@@ -14,6 +14,7 @@
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/planar.h"
+#include "nn3d/quality.h"
 #include "nn3d/render_samples.h"
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
@@ -154,10 +155,33 @@ typedef struct {
     uint32_t framebuffer;
     uint32_t color;
     uint32_t depth;
+    bool depth_texture; /* Otherwise a renderbuffer. */
     bool floating;
     int32_t width_px;
     int32_t height_px;
 } render_target_t;
+
+/* A single temporal view per renderer. The alternating HDR or RGBA8 targets never
+ * alias each other. Alpha stores logarithmic depth for history rejection. */
+enum { RENDER_HISTORY_TARGETS = 2 };
+typedef struct {
+    render_post_t resolve;
+    render_target_t history[RENDER_HISTORY_TARGETS];
+    mat4_t previous;
+    mat4_t projection;
+    mat4_t reproject;
+    nn_ref_t camera;
+    int32_t depth;
+    int32_t past;
+    int32_t transform;
+    int32_t clip;
+    int32_t reuse;
+    int32_t width_px;
+    int32_t height_px;
+    unsigned phase;
+    bool valid;
+    bool used;
+} render_temporal_t;
 
 /* Mesh and shadow submissions share one palette across all detail levels. */
 typedef draw_skin_t render_skin_t;
@@ -175,6 +199,9 @@ typedef struct {
     int32_t requested;
     int32_t actual;
 } render_msaa_t;
+
+/* Created on demand with crowd_create in nn3d/crowd.h. */
+typedef struct crowd crowd_t;
 
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
@@ -222,6 +249,18 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Borrowed front face for native-size, non-temporal main views only. */
+    const draw_occluder_t *occluder;
+    /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
+    crowd_t *const *crowds;
+    size_t crowd_count;
+    /* 0 or 100 draws at full size. 50..99 scales the scene, preserving the output
+     * dimensions, camera aspect, HUD and post stages. Never changes by itself. */
+    uint8_t scene_percent;
+    /* Reproject the prior view before tone mapping. Use with single-sample depth.
+     * Request a fresh unjittered frame on teleports, cuts or unrelated scene changes. */
+    bool temporal;
+    bool reset_history;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -375,6 +414,28 @@ typedef struct {
     bool discard_pending; /* This interval crossed a gap in scene timing. */
 } render_timer_t;
 
+/* Private depth inputs from the last shadow pass. Keep exact values, never borrowed
+ * pointers. A skinned caster forces a refresh in each tile its posed bound touches. */
+typedef struct {
+    mat4_t model;
+    uint64_t generation;
+    uint32_t vao;
+    int32_t index_count;
+    uint32_t cutout;
+    float cutoff;
+    float radius_m;
+    bool skinned;
+} render_shadow_caster_t;
+
+typedef struct {
+    render_shadow_caster_t casters[SCENE_MAX_NODES];
+    mat4_t clips[SHADOW_MAX_CASCADES];
+    size_t count;
+    uint64_t revision;
+    uint32_t cascades;
+    uint32_t tile_px;
+} render_shadow_history_t;
+
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.
  * PHYSICS_MAX_BODIES determines its capacity. line_count counts queued collider vertices. */
 typedef struct {
@@ -400,6 +461,7 @@ typedef struct {
     render_planar_t planar;
     render_instances_t instances;
     render_target_t scene_target;
+    render_temporal_t temporal;
     render_target_t post_target;
     render_post_t output;
     int32_t output_exposure;
@@ -410,6 +472,7 @@ typedef struct {
     render_mesh_program_t mesh;
     render_mesh_program_t opaque_mesh; /* Optional variant for unclipped opaque views. */
     render_mesh_program_t lit_mesh;
+    light_clusters_t light_clusters;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
@@ -431,6 +494,7 @@ typedef struct {
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
     shadow_fit_t shadow_fit;
+    render_shadow_history_t shadow_history;
     int32_t shadow_atlas_px;
     int32_t shadow_tile_px;
     int32_t sky_intensity;
@@ -476,11 +540,13 @@ render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mes
  * on device failure. The output remains unchanged on error. */
 render_status_t render_parts_drawable(render_parts_t *parts, mesh_t *out);
 
+#ifndef NN3D_NO_INSTANCES
 /* Transfer a complete assembly to a zeroed resident. Use resident->mesh, one instance,
  * unit scale and white root tint. Move and rotate with render_resident_update. Release
  * with render_resident_deinit. Failed finishes leave the builder owned by the caller. */
 render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *resident,
                                     const instance_t *root);
+#endif
 
 /* Release a scene assembly or an unfinished upload. Safe after a resident transfer. */
 void render_parts_deinit(render_parts_t *parts);
@@ -497,13 +563,22 @@ render_status_t render_resident_update(render_resident_t *resident, size_t first
 /* Release the GPU copy in its original context. Safe on NULL or a zeroed owner. */
 void render_resident_deinit(render_resident_t *resident);
 
-/* Builds the mesh, sky, line and output programs. Needs a current GL
+/* Builds the mesh, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
  * Fails with RENDER_ERR_LIMIT if the local lights exceed the fragment uniform budget.
  * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when required GPU resources cannot be created. */
 render_status_t render_init(renderer_t *renderer);
+
+/* Optionally compile a view's remaining programs before entering gameplay. Supply an
+ * initialized renderer and a pass with just the desired sky, daylight, local light count,
+ * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene,
+ * targets, lights or batches are read. A non-null daylight supersedes a sky. Temporal
+ * with MSAA returns RENDER_ERR_ARG. Repeated calls reuse linked programs. Failures
+ * leave prior links available. Uses the current GL context.
+ * Builds without instances reject nonzero batch or crowd counts with RENDER_ERR_ARG. */
+render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
  * Sample display-space uniform sampler2D u_scene at in vec2 v_uv and write an out vec4.
@@ -524,18 +599,26 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, simultaneous temporal and MSAA, invalid appearance, lighting or exposure,
+ * an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
- * RENDER_ERR_SHADER means the optional prop program failed to link on first use.
+ * RENDER_ERR_SHADER means an optional program failed to link on first use.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
+
+/* Draw at the current tier's scene percentage, then update the initialized policy for
+ * the next frame. A zeroed policy draws unchanged. A budget enables CPU and GPU timing. Pauses,
+ * stage profiling, cuts, scene target replacements and failures interrupt sampling.
+ * Pass one policy per view. Returns render_draw errors or RENDER_ERR_ARG on NULL. */
+render_status_t render_draw_adaptive(renderer_t *renderer, const render_pass_t *pass,
+                                     quality_t *quality, bool paused);
 
 /* Finest (lowest) level requested for this reference across the views collected by the
  * last render_draw, before residency fallback. SCENE_MAX_LODS means no request, including

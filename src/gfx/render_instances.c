@@ -113,18 +113,6 @@ render_status_t render_resident_init(render_resident_t *resident, const render_b
     return render_resident_upload(resident, batch->mesh, batch->instances, batch->count);
 }
 
-bool render_positions_valid(const mesh_cpu_t *source)
-{
-    assert(source && source->vertices);
-    for (size_t i = 0; i < source->vertex_count; i++) {
-        const mesh_vertex_t *v = &source->vertices[i];
-        float squared = v->px * v->px + v->py * v->py + v->pz * v->pz;
-        if (!isfinite(squared))
-            return false;
-    }
-    return true;
-}
-
 bool render_is_part_pose(instance_t pose)
 {
     return pose.scale == 1 && pose.tint.x == 1 && pose.tint.y == 1 && pose.tint.z == 1 &&
@@ -611,7 +599,7 @@ static void render_lit_cells(renderer_t *renderer, render_field_t *field,
             continue;
         renderer->stats.cells_visible++;
         float radius = cell.radius_m + cell.max_scale * batch->mesh.radius_m;
-        render_upload_lights(&field->props, mat_translate(cell.centre), radius);
+        render_upload_lights(renderer, &field->props, mat_translate(cell.centre), radius);
         render_run(renderer, batch, cell.first, cell.count);
     }
 }
@@ -647,6 +635,7 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
     if (!resident) {
         GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(instance_t));
         glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances + first, GL_STREAM_DRAW);
+        renderer->stats.stream_bytes += (uint64_t)bytes;
     } else if (resident->first != first) {
         glBindBuffer(GL_ARRAY_BUFFER, resident->vbo);
         render_set_base(first);
