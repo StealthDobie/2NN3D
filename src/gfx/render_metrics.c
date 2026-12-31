@@ -1,6 +1,7 @@
 /* Tracks submitted work and asynchronous elapsed-time queries without nesting them. */
 
 #include <assert.h>
+#include <math.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5_webgl.h>
@@ -10,7 +11,7 @@
 #include "render_metrics.h"
 #include "render_units.h"
 
-enum { RENDER_TRIANGLE_INDICES = 3 };
+enum { RENDER_TRIANGLE_INDICES = 3, RENDER_ROW_STEP = 14, RENDER_ROW_SWING = 15 };
 
 /* Select the WebGL extension tokens only after enabling the extension on the current context. */
 #ifdef __EMSCRIPTEN__
@@ -19,6 +20,12 @@ enum { RENDER_TRIANGLE_INDICES = 3 };
 #else
 #define RENDER_TIME_ELAPSED GL_TIME_ELAPSED
 #define RENDER_COUNTER_BITS GL_QUERY_COUNTER_BITS
+#endif
+
+#ifndef NN3D_NO_INSTANCES
+/* Submit a validated row. The bound mesh VAO leaves both row attributes disabled. */
+static void render_submit_row(renderer_t *renderer, mesh_t mesh, const scene_repeat_t *repeat,
+                              float time_s);
 #endif
 
 /* Record one draw of the supplied mesh, repeated count times in that draw. */
@@ -53,9 +60,34 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
         glBindVertexArray(mesh.vao);
         bindings->vao = mesh.vao;
     }
+#ifndef NN3D_NO_INSTANCES
+    if (bindings->repeat && bindings->repeat->count) {
+        render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
+        return;
+    }
+#endif
     glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
     render_count_mesh(renderer, mesh);
 }
+
+#ifndef NN3D_NO_INSTANCES
+static void render_submit_row(renderer_t *renderer, mesh_t mesh, const scene_repeat_t *repeat,
+                              float time_s)
+{
+    static const double tau = 6.283185307179586;
+    assert(renderer && repeat && repeat->count > 1 && repeat->count <= SCENE_MAX_REPEATS);
+    vec3_t step = repeat->step_m;
+    vec3_t swing = repeat->excursion_m;
+    /* Reduce before uploading so even large finite time and speed cannot overflow. */
+    float phase = (float)fmod((double)time_s * (double)repeat->speed_rad_s, tau);
+    float stride = (float)fmod((double)repeat->stride_rad, tau);
+    glVertexAttrib4f(RENDER_ROW_STEP, step.x, step.y, step.z, phase);
+    glVertexAttrib4f(RENDER_ROW_SWING, swing.x, swing.y, swing.z, stride);
+    glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, NULL,
+                            (GLsizei)repeat->count);
+    render_count_instances(renderer, mesh, repeat->count);
+}
+#endif
 
 void render_bind_program(renderer_t *renderer, shader_t shader)
 {

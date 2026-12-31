@@ -13,7 +13,8 @@ set(morph "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/morph.gltf")
 set(mapped "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/mapped.gltf")
 set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
 list(APPEND fixtures assets/noon.ppm assets/midnight.ppm
-    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png)
+    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png
+    assets/rows.ktx2 assets/plain.ktx2)
 set(triangle "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/triangle.gltf")
 set(toy "${CMAKE_CURRENT_SOURCE_DIR}/../assets/ToyCar")
 if(EMSCRIPTEN)

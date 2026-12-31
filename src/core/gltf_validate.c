@@ -4,6 +4,9 @@
 
 #include "gltf_import.h"
 
+/* Only two extension names are supported, and glTF requires distinct entries. */
+enum { GLTF_MAX_REQUIRED_EXTENSIONS = 2 };
+
 /* Checks the document version, supported features and table limits. */
 static gltf_status_t gltf_check_header(const cgltf_data *data);
 
@@ -41,7 +44,14 @@ static gltf_status_t gltf_check_header(const cgltf_data *data)
 {
     if (!data || !data->asset.version || strcmp(data->asset.version, "2.0") != 0)
         return GLTF_ERR_FORMAT;
-    if (data->extensions_required_count || data->skins_count > 1 ||
+    if (data->extensions_required_count > GLTF_MAX_REQUIRED_EXTENSIONS)
+        return GLTF_ERR_UNSUPPORTED;
+    for (size_t i = 0; i < data->extensions_required_count; i++) {
+        const char *name = data->extensions_required[i];
+        if (!name || (strcmp(name, GLTF_CLEARCOAT) && strcmp(name, GLTF_TRANSMISSION)))
+            return GLTF_ERR_UNSUPPORTED;
+    }
+    if (data->skins_count > 1 ||
         (data->skins_count && data->meshes_count != 1))
         return GLTF_ERR_UNSUPPORTED;
     if (data->nodes_count > GLTF_MAX_ITEMS || data->meshes_count > GLTF_MAX_ITEMS ||

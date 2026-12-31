@@ -37,6 +37,8 @@ void test_settings_run(void);
 void test_utf8_run(void);
 void test_mixer_run(void);
 void test_perf_run(void);
+/* Check optional GPU work against fresh, pending and interrupted measurements. */
+void test_gpu_schedule_run(void);
 void test_quality_run(void);
 void test_hud_run(void);
 void test_menu_run(void);
@@ -81,5 +83,7 @@ void test_world_run(const char *dir);
 void test_gltf_run(const char *dir);
 void test_morph_run(void);
 void test_asset_pack_run(const char *dir);
+/* Check compressed mip layouts without a graphics context. */
+void test_ktx_run(void);
 
 #endif /* NN_TEST_H */
