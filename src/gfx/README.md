@@ -344,6 +344,23 @@ specular contribution. With `pass.daylight` set, both use the ground and zenith 
 blended according to the mapped normal. Adjust `env.sky_intensity` to scale both together
 with the sky. Emission stays independent of light and shadow.
 
+For clear-air scattering, sample `daylight_atmosphere(&day, air)` each time the eye
+altitude or sunlight changes. On success, set `pass.daylight = &day` for that view.
+Supply a unit direction **toward** the sun, unattenuated linear intensity, eye altitude
+above sea level in metres (0 to 80,000) and vertical aerosol optical depth at sea level
+(0 to 1). 0.055 gives light haze. Keep `env.sky_intensity` at 1 for the
+default scattering gain. Zero optics, including a sample from `daylight_sample`, keeps
+the authored sky and material fog.
+
+This mode replaces material fog with single scattering on surfaces that receive fog.
+The sky and finite sight lines share Rayleigh and aerosol optical depths, with scale
+heights of 8 km and 1.2 km. The phase functions use the angle to the sun. The shader
+uses the observer's solar transmission along each ray and limits downward paths to
+the tangent air mass. This approximates a locally level landscape. It omits clouds,
+multiple scattering and twilight. The existing sunrise fade still applies. The ambient
+hemispheres approximate diffuse skylight. No scattering textures or extra passes are
+required.
+
 Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128, 255).
 `normal_scale` scales the X and Y components, with zero restoring the mesh normal.
 For emission, set a linear `emissive` colour and a positive `emissive_strength`. An

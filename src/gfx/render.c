@@ -31,6 +31,7 @@ enum {
     RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
     RENDER_PROXY_VECTORS = INDIRECT_MAX_SPHERES * GLSL_VECTORS_PER_SPHERE,
     RENDER_INDIRECT_VECTORS = INDIRECT_ROWS + RENDER_PROXY_VECTORS + 2,
+    RENDER_AIR_UNIFORMS = 2,
     /* The 24 material, sun, fog and fixed shadow uniforms each reserve a vec4.
      * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
@@ -41,8 +42,8 @@ enum {
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
     RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4 + 5 + MAT_ORDER + 3,
     RENDER_SPARE_VECTORS = 3,
-    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS +
-                              RENDER_INDIRECT_VECTORS,
+    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS + 1 +
+                              RENDER_SPARE_VECTORS + RENDER_INDIRECT_VECTORS,
     RENDER_ES_FRAGMENT_VECTORS = 224,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
@@ -86,6 +87,8 @@ typedef enum {
 } render_axis_t;
 
 static const float RENDER_TAU = 6.28318530718f;
+/* Henyey-Greenstein at g = 0.76 peaks just below eight in Lambert units. */
+static const double RENDER_AIR_PEAK = 8;
 
 /* Sign of each box corner along X, Y, Z, indexed by the RENDER_Cxyz names. */
 static const vec3_t RENDER_CORNER_SIGNS[RENDER_BOX_CORNERS] = {
@@ -808,7 +811,9 @@ static render_day_uniforms_t render_day_cache(shader_t shader)
     return (render_day_uniforms_t){
         .rays = shader_uniform(shader, "u_rays"),
         .zenith = shader_uniform(shader, "u_zenith"),
-        .horizon = shader_uniform(shader, "u_horizon")
+        .horizon = shader_uniform(shader, "u_horizon"),
+        .optical_depth = shader_uniform(shader, "u_optical_depth"),
+        .sky_gain = shader_uniform(shader, "u_sky_gain")
     };
 }
 
@@ -1133,6 +1138,10 @@ static render_status_t render_day_environment(render_pass_t *pass)
     pass->env.sun_color = day->colors.sun;
     pass->env.sun_intensity = day->colors.intensity * visible;
     pass->env.shadow.strength *= visible;
+    /* Account for the disc as well as the peak sky radiance. */
+    double gain = pass->env.sun_intensity * (1 + sky * RENDER_AIR_PEAK);
+    if (day->optics.rayleigh.x > 0 && !render_is_scalable(pass->env.sun_color, gain))
+        return RENDER_ERR_ARG;
     return render_is_sun_valid(&pass->env) ? RENDER_OK : RENDER_ERR_ARG;
 }
 
@@ -1164,6 +1173,9 @@ static void render_day_bind(render_day_uniforms_t uniforms, const render_pass_t 
     render_mat3(uniforms.rays, view->rays);
     render_vec3(uniforms.zenith, vec_scale(colors->zenith, pass->env.sky_intensity));
     render_vec3(uniforms.horizon, vec_scale(colors->horizon, pass->env.sky_intensity));
+    vec3_t depth = day->optics.rayleigh;
+    glUniform4f(uniforms.optical_depth, depth.x, depth.y, depth.z, day->optics.mie);
+    render_scalar(uniforms.sky_gain, pass->env.sky_intensity);
 }
 
 static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,

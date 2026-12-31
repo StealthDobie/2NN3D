@@ -55,6 +55,10 @@ Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.
 
+Run `spaceship --atmosphere` to fly toward a low sun. The camera height and the sun
+direction determine the sky, direct sunlight and haze over distant gates. Add
+`--self-test` to run the scripted flight and check the rendered frame.
+
 Dragging turns the displayed hull and chase camera on the next frame, even between
 simulation steps. The 120 Hz pilot applies the drag once on its next step.
 
