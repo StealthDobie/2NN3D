@@ -78,6 +78,9 @@ static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *
 static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *scene,
                                     gpu_queue_pair_t pair);
 
+/* Compare the textured cutout and its shadow to the general program's saved frame. */
+static bool gpu_queue_variant(game_t *game, render_pass_t pass);
+
 /* Check both the savings and the exact pixels after updating just the far tile. */
 static gpu_status_t gpu_queue_tile(game_t *game, render_pass_t pass, scene_t *scene,
                                    gpu_queue_pair_t pair);
@@ -394,6 +397,8 @@ static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *s
         renderer->stats.draw_calls != 2 + GPU_OUTPUT_DRAWS ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
         return GPU_ERR_PICTURE;
+    if (!gpu_queue_variant(game, pass))
+        return GPU_ERR_PICTURE;
     /* Push the mask behind the camera and beyond both fitted near planes.
      * Moving along the light ray must preserve both the gap and its shadow. */
     vec3_t mask = mat_translation(scene->nodes[pair.b].world);
@@ -417,6 +422,15 @@ static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *s
     if (renderer->stats.draw_calls != expected)
         return GPU_ERR_PICTURE;
     return gpu_queue_tile(game, pass, scene, pair);
+}
+
+static bool gpu_queue_variant(game_t *game, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    pass.specialize_materials = true;
+    return gpu_queue_frame(renderer, pass, &game->candidate) && renderer->mesh_program &&
+           renderer->mesh_program == renderer->lambert.mesh.shader.program &&
+           memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) == 0;
 }
 
 static gpu_status_t gpu_queue_tile(game_t *game, render_pass_t pass, scene_t *scene,
@@ -616,6 +630,15 @@ static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene
     pass.occluder = &face;
     if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
         game->renderer.stats.draw_calls + 1 != draws ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
+        return false;
+    /* Downsampling changes the coverage guard. Draw both objects at the reduced scale. */
+    pass.scene_percent = 50;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
+        game->renderer.stats.draw_calls != draws)
+        return false;
+    pass.occluder = NULL;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->baseline) ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
         return false;
     if (scene_set_position(scene, pair.b, vec_make(0, 0, -4)) != SCENE_OK ||
