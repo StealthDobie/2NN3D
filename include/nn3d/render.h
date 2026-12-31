@@ -229,6 +229,8 @@ typedef struct {
     int32_t rays;
     int32_t zenith;
     int32_t horizon;
+    int32_t optical_depth;
+    int32_t sky_gain;
 } render_day_uniforms_t;
 
 /* Private surface lighting locations shared by mesh and instance receivers. */

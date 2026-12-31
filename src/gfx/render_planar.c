@@ -18,6 +18,9 @@ static uint64_t render_hash_material(uint64_t hash, const scene_material_t *mate
 /* Fold in the sky, daylight sample and local lights before shadow attenuation. */
 static uint64_t render_hash_lighting(const render_pass_t *pass);
 
+/* Account for sky parameters that can change independently of direct sunlight. */
+static uint64_t render_hash_sky(uint64_t hash, const render_pass_t *pass);
+
 /* Capture-space controls only. Tone mapping runs once in the final pass. */
 static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass);
 
@@ -125,14 +128,7 @@ static uint64_t render_hash_lighting(const render_pass_t *pass)
     /* The same cube can move from the sky to a material probe between frames. */
     uint32_t probe = pass->reflection_probe ? pass->reflection_probe->texture.id : 0;
     RENDER_HASH(probe);
-    if (pass->daylight) {
-        RENDER_HASH(pass->daylight->colors.zenith);
-        RENDER_HASH(pass->daylight->colors.horizon);
-        RENDER_HASH(pass->daylight->colors.ground);
-        RENDER_HASH(pass->daylight->colors.falloff_per_m);
-    } else if (pass->sky) {
-        RENDER_HASH(pass->sky->texture.id);
-    }
+    hash = render_hash_sky(hash, pass);
     RENDER_HASH(pass->local_lights.count);
     for (size_t i = 0; i < pass->local_lights.count; i++) {
         const light_t *light = &pass->local_lights.lights[i];
@@ -179,6 +175,23 @@ static uint64_t render_hash_bytes(uint64_t hash, const void *data, size_t bytes)
     const unsigned char *p = data;
     for (size_t i = 0; i < bytes; i++)
         hash = (hash ^ p[i]) * RENDER_HASH_PRIME;
+    return hash;
+}
+
+static uint64_t render_hash_sky(uint64_t hash, const render_pass_t *pass)
+{
+    assert(pass);
+    const daylight_t *day = pass->daylight;
+    if (day) {
+        RENDER_HASH(day->colors.zenith);
+        RENDER_HASH(day->colors.horizon);
+        RENDER_HASH(day->colors.ground);
+        RENDER_HASH(day->colors.falloff_per_m);
+        RENDER_HASH(day->optics.rayleigh);
+        RENDER_HASH(day->optics.mie);
+    } else if (pass->sky) {
+        RENDER_HASH(pass->sky->texture.id);
+    }
     return hash;
 }
 

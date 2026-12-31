@@ -39,6 +39,10 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+Run `spaceship --atmosphere` to fly toward a low sun. The camera height and the sun
+direction determine the sky, direct sunlight and haze over distant gates. Add
+`--self-test` to run the scripted flight and check the rendered frame.
+
 Dragging turns the displayed hull and chase camera on the next frame, even between
 simulation steps. The 120 Hz pilot applies the drag once on its next step.
 
