@@ -23,7 +23,13 @@ shared random state and graph lifetime changes on the owner thread. A failed ite
 not cancel the rest. On `JOBS_ERR_TASK`, the returned index is the earliest failure
 in input order. A second submission to a busy pool returns `JOBS_ERR_BUSY`.
 
-Call `jobs_destroy(pool)` once from the owner when no submissions remain.
+For fixed-step simulation, fill an array of `jobs_world_t` and call
+`jobs_step(pool, worlds, count, step_s)`. Each entry owns a separate physics world and
+scene, with optional read-only terrain. Step interacting bodies together in the same
+world so contact and trigger order stay unchanged. Check each status after a task
+error. Successful worlds have already advanced. Run `scene_update` before querying
+the resulting transforms. Call `jobs_destroy(pool)` once from the owner when no
+submissions remain.
 
 ## Shipped asset packs
 

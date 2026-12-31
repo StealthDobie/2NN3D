@@ -134,7 +134,7 @@ target_compile_definitions(nn3d_core PUBLIC
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m PRIVATE nn3d_cgltf)
 
 # Jobs are optional, including for headless servers. Browser builds need no shared memory.
-add_library(nn3d_jobs STATIC EXCLUDE_FROM_ALL src/platform/jobs.c)
+add_library(nn3d_jobs STATIC EXCLUDE_FROM_ALL src/platform/jobs.c src/platform/jobs_world.c)
 target_link_libraries(nn3d_jobs PUBLIC nn3d_core)
 target_compile_options(nn3d_jobs PRIVATE ${NN3D_WARNINGS})
 set(nn3d_jobs_native OFF)
