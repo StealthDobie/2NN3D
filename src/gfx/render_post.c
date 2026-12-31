@@ -101,9 +101,6 @@ static render_stage_t render_choose_stage(const render_pass_t *pass, size_t inde
 /* Count the optional legacy final effect with the ordered display stages. */
 static size_t render_count_stages(const render_pass_t *pass);
 
-/* Build bloom programs lazily on the first requested float-capable draw. */
-static render_status_t render_prepare_bloom(renderer_t *renderer);
-
 /* Prepare all intermediate targets before drawing into the scene. */
 static render_status_t render_prepare_targets(renderer_t *renderer, const render_pass_t *pass);
 
@@ -342,7 +339,7 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     return RENDER_OK;
 }
 
-static render_status_t render_prepare_bloom(renderer_t *renderer)
+render_status_t render_prepare_bloom(renderer_t *renderer)
 {
     assert(renderer != NULL);
     if (render_post_is_live(&renderer->upsample))

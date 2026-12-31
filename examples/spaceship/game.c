@@ -390,7 +390,13 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     if (render_init(&game->renderer) != RENDER_OK)
         return false;
     game->renderer_ready = true;
-    return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
+    render_pass_t features = {
+        .env = FLIGHT_LIGHT,
+        .batch_count = game->signals ? 1 : 0,
+        .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
+    };
+    return render_prepare(&game->renderer, &features) == RENDER_OK &&
+           (!game->monochrome || flight_grayscale(&game->grayscale)) &&
            spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
            flight_scene(game, saved);
 }
