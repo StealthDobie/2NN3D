@@ -17,6 +17,7 @@ endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
+option(NN3D_WASM_SIMD "Allow SIMD128 for WebAssembly matrix transforms" OFF)
 option(NN3D_JOB_THREADS "Allow persistent POSIX workers in the optional job pool" ON)
 option(NN3D_DOGEOS_DESKTOP "Enable the native DogeOS sign-in adapter" OFF)
 option(NN3D_WSS "Enable native TLS WebSocket clients" OFF)
@@ -50,7 +51,9 @@ if(NN3D_WERROR)
     list(APPEND NN3D_WARNINGS -Werror)
 endif()
 
+include(cmake/image_formats.cmake)
 add_library(nn3d_stb STATIC third_party/stb_image.c)
+nn3d_select_image_formats(nn3d_stb "${NN3D_IMAGE_FORMATS}")
 target_include_directories(nn3d_stb PUBLIC third_party)
 target_compile_options(nn3d_stb PRIVATE -w)
 
@@ -103,6 +106,7 @@ add_library(nn3d_core STATIC
     src/core/input.c
     src/core/scene.c
     src/core/scene_origin.c
+    src/core/reload.c
     src/core/draw_queue.c
     src/core/draw_occlusion.c
     src/core/scatter.c
@@ -128,6 +132,10 @@ add_library(nn3d_core STATIC
 )
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+if(EMSCRIPTEN AND NN3D_WASM_SIMD)
+    # Vectorize independent rows of mat_mul while preserving the order of each dot product.
+    set_property(SOURCE src/core/mat.c APPEND PROPERTY COMPILE_OPTIONS -msimd128)
+endif()
 target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
@@ -321,8 +329,10 @@ add_library(nn3d STATIC
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
     src/gfx/mesh_stream.c
+    src/gfx/render_parts.c
     src/gfx/texture.c
     src/gfx/shader.c
+    src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render_metrics.c
@@ -331,6 +341,7 @@ add_library(nn3d STATIC
     src/gfx/render_post.c
     src/gfx/render_aa.c
     src/gfx/render_temporal.c
+    src/gfx/render_motion.c
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
@@ -340,7 +351,8 @@ if(NN3D_WITH_GLTF)
 endif()
 if(NN3D_WITH_INSTANCES)
     target_sources(nn3d PRIVATE src/gfx/grass.c src/gfx/crowd.c
-        src/gfx/glsl_instances.c src/gfx/render_instances.c)
+        src/gfx/glsl_instances.c src/gfx/render_instances.c
+        src/gfx/render_faces.c)
 else()
     target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
 endif()
