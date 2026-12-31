@@ -10,6 +10,7 @@ if (typeof window !== 'undefined') {
     const vehicle = query.get('vehicle');
     if (vehicle === 'classic' || vehicle === 'cybertruck') args.push('--vehicle=' + vehicle);
     if (query.get('grayscale') === '1') args.push('--grayscale');
+    if (query.get('probe-bounce') === '1') args.push('--probe-bounce');
     if (query.get('baked-bounce') === '1') args.push('--baked-bounce');
     if (query.get('live-bounce') === '1') args.push('--live-bounce');
     if (query.get('local-reflections') === '1') args.push('--local-reflections');
@@ -19,7 +20,7 @@ if (typeof window !== 'undefined') {
     if (query.get('wet-track') === '1') args.push('--wet-track');
     if (query.get('grain') === '1') args.push('--grain');
     const preset = query.get('lod');
-    if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);
+    if (['lean', 'full', 'predict'].includes(preset)) args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');
     if (query.has('lod-frame')) args.push('--lod-frame=' + query.get('lod-frame').slice(0, 4));
     const quality = query.get('quality');

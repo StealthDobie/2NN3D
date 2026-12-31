@@ -53,11 +53,14 @@ static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_GRAIN_FLAG[] = "--grain";
 static const scene_grain_t GAME_TRACK_GRAIN = {.cell_m = 0.0625f, .strength = 0.6f};
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_PROBE_FLAG[] = "--probe-bounce";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
 static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
+static const char GAME_LOOKAHEAD_FLAG[] = "--lookahead";
 static const char GAME_STREAM_FLAG[] = "--lod=stream";
+static const char GAME_PREDICT_FLAG[] = "--lod=predict";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
 static const char GAME_RUN_FLAG[] = "--lod-run";
@@ -115,6 +118,8 @@ typedef struct {
     bool preview;
     bool lean;
     bool stream;
+    bool predict;
+    bool lookahead;
     bool run;
     size_t hold;
     bool rewind;
@@ -163,6 +168,9 @@ static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode);
 
 /* Enable requested presentation options on a fresh game. Reports failed setup. */
 static game_status_t game_start(game_t *game);
+
+/* Select the detail preset and a single prefetch mode for the borrowed rover. */
+static void game_configure_lod(rover_t *rover, const game_args_t *args);
 
 /* Present one frame of a live camera tour. Translate completion or failure for the host. */
 static game_status_t game_tour(lod_t *tour);
@@ -346,17 +354,22 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (strcmp(arg, GAME_GRAIN_FLAG) == 0) {
+    if (strcmp(arg, GAME_PROBE_FLAG) == 0) {
+        args->indirect.probes = true;
+    } else if (strcmp(arg, GAME_GRAIN_FLAG) == 0) {
         args->grain = GAME_TRACK_GRAIN;
     } else if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0 ||
-               strcmp(arg, GAME_STREAM_FLAG) == 0) {
+               strcmp(arg, GAME_STREAM_FLAG) == 0 || strcmp(arg, GAME_PREDICT_FLAG) == 0) {
+        args->predict = strcmp(arg, GAME_PREDICT_FLAG) == 0;
 #ifndef __EMSCRIPTEN__
-        args->stream = strcmp(arg, GAME_STREAM_FLAG) == 0;
+        args->stream = args->predict || strcmp(arg, GAME_STREAM_FLAG) == 0;
 #endif
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
+    } else if (strcmp(arg, GAME_LOOKAHEAD_FLAG) == 0) {
+        args->lookahead = true;
     } else if (strcmp(arg, GAME_RUN_FLAG) == 0) {
         args->run = true;
     } else if (strncmp(arg, GAME_HOLD_FLAG, prefix) == 0) {
@@ -520,7 +533,8 @@ static game_status_t game_start(game_t *game)
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
     rover_indirect_t indirect = game->args.indirect;
-    if (status == ROVER_OK && (indirect.baked || indirect.live || indirect.reflection))
+    bool bounce = indirect.baked || indirect.live || indirect.probes;
+    if (status == ROVER_OK && (bounce || indirect.reflection))
         status = rover_enable_indirect(&game->rover, indirect);
     if (status != ROVER_OK)
         return GAME_ERR;
@@ -529,9 +543,7 @@ static game_status_t game_start(game_t *game)
         game->rover.demo.lights = true;
         game->rover.demo.show_grass = true;
     }
-    game->rover.lean_lod = game->args.lean;
-    game->rover.stream_lod = game->args.stream;
-    game->rover.demo.show_queue = game->args.preview;
+    game_configure_lod(&game->rover, &game->args);
     if (game->args.run) {
         lod_status_t started = lod_create(&game->tour, &game->rover, game->args.hold);
         if (started != LOD_OK) {
@@ -540,6 +552,16 @@ static game_status_t game_start(game_t *game)
         }
     }
     return GAME_OK;
+}
+
+static void game_configure_lod(rover_t *rover, const game_args_t *args)
+{
+    assert(rover && args);
+    rover->lean_lod = args->lean;
+    rover->stream_lod = args->stream;
+    rover->predict_lod = args->predict;
+    rover->lookahead = args->lookahead && !args->predict;
+    rover->demo.show_queue = args->preview;
 }
 
 static game_status_t game_tour(lod_t *tour)
