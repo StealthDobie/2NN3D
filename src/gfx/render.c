@@ -17,6 +17,7 @@
 #include "render_instances.h"
 #include "render_material.h"
 #include "render_metrics.h"
+#include "render_motion.h"
 #include "render_planar.h"
 #include "render_post.h"
 #include "render_shadow.h"
@@ -127,6 +128,10 @@ static render_status_t render_timed_view(renderer_t *renderer, const render_pass
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
 
+/* Borrow a linked program for a validated pass. Planar captures require clipping. */
+static const render_mesh_program_t *render_select_mesh(const renderer_t *renderer,
+                                                        const render_pass_t *pass, bool planar);
+
 /* Bind the transformed receiver only while visible from the reflective side. */
 static render_status_t render_select_plane(render_mesh_batch_t *batch, planar_surface_t *surface,
                                            const draw_queue_t *queue, vec3_t eye);
@@ -205,6 +210,9 @@ static void render_bind_indirect(const render_mesh_program_t *mesh, const indire
 /* Prepare only the scene programs used by this view, before starting the GPU timer. */
 static render_status_t render_prepare_view(renderer_t *renderer, const render_pass_t *pass);
 
+/* Try an optional program once. Leave the slot empty on failure for the usual fallback. */
+static void render_prepare_variant(renderer_t *renderer, render_variant_t *slot);
+
 /* Cache the mandatory programs' uniform locations. */
 static void render_cache(renderer_t *renderer);
 
@@ -259,6 +267,10 @@ static void render_identity_normal(float *out_normal);
 /* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
 
+/* Bind optional GGX maps and count texture changes unless the program omits all three. */
+static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *mesh,
+                             const scene_material_t *material);
+
 /* Pack one emitter into three vec4 uniforms in position, radiance and axis order. */
 static void render_pack_light(float *out_data, const light_t *light);
 
@@ -289,6 +301,14 @@ static void render_day_bind(render_day_uniforms_t uniforms, const render_pass_t 
 /* Fills the far plane without a sky mesh or texture. */
 static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
                            const render_day_view_t *view);
+
+/* Classify borrowed visible surfaces. Return NULL if they cannot share a fixed program. */
+static render_variant_t *render_classify_queue(renderer_t *renderer, const scene_t *scene,
+                                               const draw_queue_t *queue);
+
+/* Select a cached program for this queue. Keep the existing program on any build failure. */
+static void render_select_variant(renderer_t *renderer, render_mesh_batch_t *batch,
+                                  const draw_queue_t *queue);
 
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
@@ -363,15 +383,19 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     if (!renderer || !renderer->output.shader.program || !pass)
         return RENDER_ERR_ARG;
-    if (pass->temporal && pass->samples)
+    if ((pass->temporal && pass->samples) || (pass->motion_vectors && !pass->temporal))
         return RENDER_ERR_ARG;
 #ifdef NN3D_NO_INSTANCES
     if (pass->batch_count || pass->crowd_count)
         return RENDER_ERR_ARG;
 #endif
     RENDER_TRY(render_prepare_view(renderer, pass));
+    if (pass->specialize_materials) {
+        render_prepare_variant(renderer, &renderer->lambert);
+        render_prepare_variant(renderer, &renderer->scalar_ggx);
+    }
     if (pass->temporal)
-        RENDER_TRY(render_temporal_init(&renderer->temporal));
+        RENDER_TRY(render_temporal_init(&renderer->temporal, pass->motion_vectors));
     if (pass->fxaa)
         RENDER_TRY(render_fxaa_prepare(renderer));
     if (pass->env.bloom_strength > 0 && renderer->float_supported && !pass->force_rgba8)
@@ -510,8 +534,8 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
             return RENDER_ERR_CAMERA;
         day = render_day_view(pass, camera, projection);
     }
-    render_mesh_batch_t batch = {.pass = pass, .projection = projection, .uploaded = SIZE_MAX};
-    batch.mesh = pass->local_lights.count ? &renderer->lit_mesh : &renderer->mesh;
+    render_mesh_batch_t batch = {.pass = pass, .projection = projection};
+    batch.mesh = render_select_mesh(renderer, pass, planar);
     RENDER_TRY(render_collect(renderer, &batch, view, projection));
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
@@ -535,6 +559,23 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     }
     render_post_present(renderer, pass, destination);
     return RENDER_OK;
+}
+
+static const render_mesh_program_t *render_select_mesh(const renderer_t *renderer,
+                                                        const render_pass_t *pass, bool planar)
+{
+    assert(renderer && pass && pass->scene);
+    if (pass->local_lights.count)
+        return &renderer->lit_mesh;
+    const scene_t *scene = pass->scene;
+    if (planar || !renderer->opaque_mesh.shader.program || scene->count > SCENE_MAX_NODES)
+        return &renderer->mesh;
+    for (size_t i = 0; i < scene->count; ++i) {
+        const scene_node_t *node = &scene->nodes[i];
+        if (node->occupied && node->visible && node->material.blend != SCENE_OPAQUE)
+            return &renderer->mesh;
+    }
+    return &renderer->opaque_mesh;
 }
 
 static render_status_t render_select_plane(render_mesh_batch_t *batch, planar_surface_t *surface,
@@ -621,6 +662,8 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     }
 #endif
     render_scene(renderer, batch, view_proj, day);
+    if (!batch->capturing && pass->motion_vectors)
+        render_motion_draw(renderer, pass, view_proj);
     if (batch->capturing)
         glFrontFace(GL_CCW);
 }
@@ -697,9 +740,16 @@ static render_status_t render_load(renderer_t *renderer)
                                                 GLSL_MESH_FRAG, count);
     if (status == RENDER_OK)
         status = render_build_skin(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG, count);
-    if (status != RENDER_OK)
+    if (status != RENDER_OK) {
         render_release_programs(renderer);
-    return status;
+        return status;
+    }
+    /* A driver may refuse the extra program. The general program covers every opaque view. */
+    status = render_build_skin(&renderer->opaque_mesh.shader, GLSL_MESH_VERT,
+                               GLSL_OPAQUE_FRAG, count);
+    if (status != RENDER_OK)
+        renderer->opaque_mesh.shader = shader_empty();
+    return RENDER_OK;
 }
 
 static render_status_t render_build_skin(shader_t *out, const char *vertex, const char *fragment,
@@ -720,6 +770,10 @@ static void render_release_programs(renderer_t *renderer)
     shader_deinit(&renderer->cutout_shadow);
     shader_deinit(&renderer->mesh.shader);
     shader_deinit(&renderer->lit_mesh.shader);
+    shader_deinit(&renderer->opaque_mesh.shader);
+    shader_deinit(&renderer->lambert.mesh.shader);
+    shader_deinit(&renderer->scalar_ggx.mesh.shader);
+    renderer->mesh_program = 0;
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->day);
     shader_deinit(&renderer->line);
@@ -812,10 +866,24 @@ static render_status_t render_prepare_view(renderer_t *renderer, const render_pa
     return RENDER_OK;
 }
 
+static void render_prepare_variant(renderer_t *renderer, render_variant_t *slot)
+{
+    assert(renderer && slot);
+    if (slot->attempted)
+        return;
+    slot->attempted = true;
+    const char *source = slot == &renderer->scalar_ggx ? GLSL_SCALAR_FRAG : GLSL_LAMBERT_FRAG;
+    size_t count = renderer->max_skin_joints;
+    if (render_build_skin(&slot->mesh.shader, GLSL_MESH_VERT, source, count) == RENDER_OK)
+        render_cache_mesh(&slot->mesh);
+}
+
 static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->mesh.shader.program && renderer->line.program);
     render_cache_mesh(&renderer->mesh);
+    if (renderer->opaque_mesh.shader.program)
+        render_cache_mesh(&renderer->opaque_mesh);
     renderer->line_skinned = shader_uniform(renderer->line, "u_skinned");
     renderer->line_skin = shader_uniform(renderer->line, "u_skin[0]");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
@@ -907,7 +975,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if ((pass->samples && pass->temporal) ||
+    if ((pass->samples && pass->temporal) || (pass->motion_vectors && !pass->temporal) ||
         !quality_scene_pixels(pass->width_px, pass->scene_percent))
         return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
@@ -1188,7 +1256,8 @@ void render_bind_lighting(const render_lighting_t *light, const render_pass_t *p
 {
     assert(light && pass && day);
     glUniform1i(light->day, pass->daylight != NULL);
-    glUniform4fv(light->clip_plane, 1, day->clip_plane);
+    if (light->clip_plane >= 0)
+        glUniform4fv(light->clip_plane, 1, day->clip_plane);
     render_vec3(light->eye, day->eye);
     if (pass->daylight != NULL) {
         const daylight_t *sample = pass->daylight;
@@ -1243,13 +1312,56 @@ void render_bind_surfaces(renderer_t *renderer, const render_mesh_batch_t *batch
     render_sampler(mesh->emissive_map, RENDER_UNIT_ALBEDO);
 }
 
+static render_variant_t *render_classify_queue(renderer_t *renderer, const scene_t *scene,
+                                               const draw_queue_t *queue)
+{
+    assert(renderer && scene && queue);
+    assert(queue->count <= (size_t)SCENE_MAX_NODES);
+    render_variant_t *choice = NULL;
+    for (size_t i = 0; i < queue->count; ++i) {
+        const draw_entry_t *entry = &queue->entries[i];
+        if (!entry->visible)
+            continue;
+        const scene_material_t *material = &scene->nodes[entry->node].material;
+        if (texture_is_live(material->normal_map) ||
+            texture_is_live(material->metallic_roughness) ||
+            texture_is_live(material->emissive_map))
+            return NULL;
+        render_variant_t *slot = material->ggx ? &renderer->scalar_ggx : &renderer->lambert;
+        if (choice && choice != slot)
+            return NULL;
+        choice = slot;
+    }
+    return choice;
+}
+
+static void render_select_variant(renderer_t *renderer, render_mesh_batch_t *batch,
+                                  const draw_queue_t *queue)
+{
+    assert(renderer && batch && batch->pass && queue);
+    const render_pass_t *pass = batch->pass;
+    if (!pass->specialize_materials || pass->local_lights.count)
+        return;
+    render_variant_t *slot = render_classify_queue(renderer, pass->scene, queue);
+    if (!slot)
+        return;
+    render_prepare_variant(renderer, slot);
+    if (slot->mesh.shader.program)
+        batch->mesh = &slot->mesh;
+}
+
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                          const render_day_view_t *day)
 {
     assert(renderer && batch && batch->mesh);
-    const render_mesh_program_t *mesh = batch->mesh;
+    batch->previous = NULL;
+    batch->uploaded = SIZE_MAX;
     const draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
     assert(queue->count <= (size_t)SCENE_MAX_NODES);
+    render_select_variant(renderer, batch, queue);
+    const render_mesh_program_t *mesh = batch->mesh;
+    renderer->mesh_program = mesh->shader.program;
+    bool white = false;
     render_bind_surfaces(renderer, batch, day);
     for (size_t i = 0; i < queue->count; i++) {
         const draw_entry_t *entry = &queue->entries[i];
@@ -1258,6 +1370,11 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
         bool mirror = batch->surface && entry->node == batch->surface->node.slot;
         if (mirror && batch->capturing)
             continue;
+        /* Generic attribute values belong to the context. A draw with the array enabled
+         * can leave its value unspecified. Restore white on the next ordinary mesh. */
+        if (!entry->mesh.part_tints && !white)
+            glVertexAttrib4f(INSTANCE_SCALE, 1, 1, 1, 1);
+        white = !entry->mesh.part_tints;
         if (mirror)
             render_scalar(mesh->planar_strength, batch->surface->strength);
         render_node(renderer, batch, view_proj, entry);
@@ -1398,7 +1515,8 @@ void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batc
     float opacity = material->blend == SCENE_BLENDED ? material->opacity : -1;
     render_scalar(mesh->cutoff, cutoff);
     render_scalar(mesh->opacity, opacity);
-    glUniform1i(mesh->ggx, material->ggx);
+    if (mesh->ggx >= 0)
+        glUniform1i(mesh->ggx, material->ggx);
     if (!material->ggx)
         return;
     render_scalar(mesh->metallic, material->metallic);
@@ -1407,6 +1525,15 @@ void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batc
     render_scalar(mesh->normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
     render_vec3(mesh->emissive, emission);
+    render_bind_maps(renderer, mesh, material);
+}
+
+static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *mesh,
+                             const scene_material_t *material)
+{
+    assert(renderer && mesh && material);
+    if (mesh->has_emissive < 0 && mesh->has_normal < 0 && mesh->has_packed < 0)
+        return;
     renderer->stats.texture_binds += render_bind_map(
         material->emissive_map, RENDER_UNIT_EMISSIVE,
         mesh->emissive_map, mesh->has_emissive);
@@ -1481,21 +1608,28 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         batch->blending = true;
         render_begin_blend();
     }
-    mat4_t mvp = mat_mul(view_proj, entry->model);
-    float normal[MAT_NORMAL_FLOATS] = {0};
-    render_fill_normal(normal, entry->model);
     const render_mesh_program_t *mesh = batch->mesh;
-    const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
-    render_bind_skin(mesh->skinned, mesh->skin, skin);
-    render_mat4(mesh->model, entry->model);
-    render_mat4(mesh->mvp, mvp);
+    const draw_entry_t *previous = batch->previous;
+    if (!previous || pass->skin_count) {
+        const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
+        render_bind_skin(mesh->skinned, mesh->skin, skin);
+    }
+    /* The model determines all four matrices. Coincident parts can still have
+     * different palettes, materials or radii for local light selection. */
+    if (!previous || memcmp(previous->model.m, entry->model.m, sizeof(entry->model.m))) {
+        float normal[MAT_NORMAL_FLOATS] = {0};
+        render_fill_normal(normal, entry->model);
+        render_mat4(mesh->model, entry->model);
+        render_mat4(mesh->mvp, mat_mul(view_proj, entry->model));
+        if (pass->env.shadow.strength > 0)
+            render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
+        render_mat3(mesh->normal, normal);
+    }
     if (pass->local_lights.count != 0)
         render_upload_lights(renderer, batch, entry->model, entry->radius_m);
-    if (pass->env.shadow.strength > 0)
-        render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
-    render_mat3(mesh->normal, normal);
     render_apply_material(renderer, batch, &node->material);
     render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
+    batch->previous = entry;
 }
 
 static void render_body(renderer_t *renderer, const scene_t *scene, const physics_body_t *body)

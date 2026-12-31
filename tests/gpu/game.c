@@ -26,6 +26,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         status = gpu_fixture_init(game);
     if (status == GPU_OK)
         status = gpu_check_prepare();
+    if (status == GPU_OK)
+        status = gpu_check_reload(game);
     if (status != GPU_OK) {
         fprintf(stderr, "FAIL fixture (status %d) %s\n", status, window_last_error());
         return GAME_ERR;
