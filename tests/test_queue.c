@@ -26,6 +26,21 @@ static const scene_detail_t TEST_QUEUE_LEVELS = {
 /* Check anchored rows at the frustum boundary and reject malformed offsets. */
 static void test_queue_repeat(test_queue_fixture_t *fixture);
 
+/* Verify the selected triangle survives a mesh release without retaining a stale owner. */
+static void test_queue_face(void);
+
+/* Distinguish depth separation from containment, including the one-pixel safety margin. */
+static void test_queue_separation(test_queue_fixture_t *fixture, draw_view_t view);
+
+/* A triangle may remove only completely hidden colour draws from this view. */
+static void test_queue_occlusion(test_queue_fixture_t *fixture);
+
+/* Move only the eye, then hide and restore the face with both meshes stationary. */
+static void test_queue_occlusion_view(test_queue_fixture_t *fixture, draw_view_t view);
+
+/* Recollect after an edit and inspect the second mesh without losing its shadow. */
+static bool test_queue_mask(test_queue_fixture_t *fixture, draw_view_t view, bool expected);
+
 /* Reset reusable caller storage before one queue scenario. */
 static bool test_queue_reset(test_queue_fixture_t *fixture);
 
@@ -139,6 +154,8 @@ void test_queue_run(void)
     test_queue_wind(fixture);
     test_queue_wind_limits(fixture);
     test_queue_shadows(fixture);
+    test_queue_face();
+    test_queue_occlusion(fixture);
     test_queue_pose(fixture);
     free(fixture);
 }
@@ -978,4 +995,127 @@ static void test_queue_presets(test_queue_fixture_t *fixture)
     test_check(draw_level(&capped, 1, 15) == 0, "invalid cap selects the base mesh");
     test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "return to a single mesh");
     test_check(test_queue_mesh(fixture, view, 20) == UINT32_MAX, "single mesh stays available");
+}
+
+static void test_queue_face(void)
+{
+    mesh_vertex_t vertices[] = {{.px = 1}, {.py = 1}, {.pz = 1}, {.px = -1}};
+    uint32_t indices[] = {0, 1, 2, 2, 1, 3};
+    mesh_cpu_t cpu = {vertices, indices, 4, 6};
+    mesh_t mesh = {.vao = 7, .index_count = 6};
+    draw_occluder_t face = {.node = {.slot = 1, .generation = 1}};
+    test_check(draw_capture_occluder(&face, mesh, &cpu, 1) == DRAW_OK &&
+               face.vao == mesh.vao && nn_ref_is_none(face.node) &&
+               vec_near(face.triangle[0], vec_make(0, 0, 1), 0) &&
+               vec_near(face.triangle[1], vec_make(0, 1, 0), 0) &&
+               vec_near(face.triangle[2], vec_make(-1, 0, 0), 0), "capture second face in order");
+    vertices[2].pz = 2;
+    test_check(face.triangle[0].z == 1, "occluder owns its positions");
+    test_check(draw_capture_occluder(NULL, mesh, &cpu, 0) == DRAW_ERR_ARG &&
+               draw_capture_occluder(&face, mesh, NULL, 0) == DRAW_ERR_ARG &&
+               draw_capture_occluder(&face, mesh_empty(), &cpu, 0) == DRAW_ERR_ARG &&
+               draw_capture_occluder(&face, mesh, &cpu, SIZE_MAX) == DRAW_ERR_ARG,
+               "occluder needs storage, a live mesh and a valid face number");
+    mesh.index_count = 3;
+    test_check(draw_capture_occluder(&face, mesh, &cpu, 1) == DRAW_ERR_ARG,
+               "occluder face must belong to the upload");
+    mesh.index_count = 6;
+    indices[5] = 4;
+    test_check(draw_capture_occluder(&face, mesh, &cpu, 1) == DRAW_ERR_ARG &&
+               face.triangle[0].z == 1, "bad final index leaves previous face intact");
+    indices[5] = 3;
+    vertices[3].py = NAN;
+    test_check(draw_capture_occluder(&face, mesh, &cpu, 1) == DRAW_ERR_ARG,
+               "reject a non-finite corner");
+}
+
+static void test_queue_separation(test_queue_fixture_t *fixture, draw_view_t view)
+{
+    scene_t *scene = &fixture->scene;
+    vec3_t small = vec_make(0.125f, 0.125f, 0.125f);
+    test_check(scene_set_scale(scene, 1, small) == SCENE_OK &&
+               scene_set_position(scene, 1, vec_make(0, 0, -3)) == SCENE_OK &&
+               test_queue_mask(fixture, view, false), "small target behind the face is hidden");
+    test_check(scene_set_position(scene, 1, vec_make(0, 0, -1.5f)) == SCENE_OK &&
+               test_queue_mask(fixture, view, true), "fully contained target in front is visible");
+    /* The bottom edge projects 30 px below centre. The cube's nearest depth is 10 m,
+     * so its lower edge projects 29.5 px below centre, then 28.5 px below centre. */
+    test_check(scene_set_position(scene, 1, vec_make(0, -2.825f, -10.125f)) == SCENE_OK &&
+               test_queue_mask(fixture, view, true), "half a pixel inside keeps the draw");
+    test_check(scene_set_position(scene, 1, vec_make(0, -2.725f, -10.125f)) == SCENE_OK &&
+               test_queue_mask(fixture, view, false), "1.5 pixels inside hides the draw");
+    test_check(scene_set_scale(scene, 1, vec_make(1, 1, 1)) == SCENE_OK &&
+               scene_set_position(scene, 1, vec_make(0, 0, -15)) == SCENE_OK,
+               "restore full-size target");
+}
+
+static bool test_queue_mask(test_queue_fixture_t *fixture, draw_view_t view, bool expected)
+{
+    scene_update(&fixture->scene);
+    if (draw_collect(&fixture->queue, &fixture->scene, view) != DRAW_OK)
+        return false;
+    for (size_t i = 0; i < fixture->queue.count; ++i) {
+        const draw_entry_t *entry = fixture->queue.entries + i;
+        if (entry->node == 1)
+            return entry->caster && entry->visible == expected;
+    }
+    return false;
+}
+
+static void test_queue_occlusion_view(test_queue_fixture_t *fixture, draw_view_t view)
+{
+    scene_t *scene = &fixture->scene;
+    test_check(test_queue_mask(fixture, view, false), "hidden colour still casts a shadow");
+    test_queue_separation(fixture, view);
+    /* Parallax exposes the distant mesh while the whole face stays inside the frustum. */
+    view.view = mat_translate(vec_make(-1, 0, 0));
+    test_check(test_queue_mask(fixture, view, true), "camera motion reveals the target");
+    view.view = mat_identity();
+    test_check(test_queue_mask(fixture, view, false), "returning camera restores occlusion");
+    test_check(scene_set_visible(scene, 0, false) == SCENE_OK &&
+               test_queue_mask(fixture, view, true) && fixture->queue.count == 1,
+               "a hidden occluder neither masks nor casts");
+    test_check(scene_set_visible(scene, 0, true) == SCENE_OK &&
+               test_queue_mask(fixture, view, false), "showing the face restores occlusion");
+}
+
+static void test_queue_occlusion(test_queue_fixture_t *fixture)
+{
+    scene_t *scene = &fixture->scene;
+    draw_occluder_t face = {.vao = UINT32_MAX, .triangle = {
+        {-0.6f, -0.6f, 0}, {0.6f, -0.6f, 0}, {0, 0.8f, 0}}};
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_queue_item(scene, 2, 1, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 15, 2, SCENE_OPAQUE) &&
+                    scene_capture_ref(scene, &face.node, 0) == SCENE_OK, "occlusion fixture"))
+        return;
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    view.width_px = view.height_px;
+    view.occluder = &face;
+    test_queue_occlusion_view(fixture, view);
+    test_check(scene_set_position(scene, 1, vec_make(2, 0, -15)) == SCENE_OK &&
+               test_queue_mask(fixture, view, true), "partly exposed bound remains visible");
+    test_check(scene_set_position(scene, 1, vec_make(0, 0, -1)) == SCENE_OK &&
+               test_queue_mask(fixture, view, true), "target straddles near plane");
+    test_check(scene_set_position(scene, 1, vec_make(0, 0, -15)) == SCENE_OK &&
+               scene_set_position(scene, 0, vec_make(1, 0, -2)) == SCENE_OK &&
+               test_queue_mask(fixture, view, true), "moving occluder releases target");
+    test_check(scene_set_position(scene, 0, vec_make(0, 0, -2)) == SCENE_OK &&
+               test_queue_mask(fixture, view, false), "occlusion recomputed on return");
+    face.vao--;
+    test_check(test_queue_mask(fixture, view, true), "replacement mesh invalidates face");
+    face.vao++;
+    face.triangle[2].y = -0.8f;
+    test_check(test_queue_mask(fixture, view, true), "back-facing triangle ignored");
+    face.triangle[2].y = 0.8f;
+    face.node.generation++;
+    test_check(test_queue_mask(fixture, view, true), "stale occluder ignored");
+    face.node.generation--;
+    face.triangle[0].z = 1.95f;
+    test_check(test_queue_mask(fixture, view, true), "occluder straddles near plane");
+    face.triangle[0].z = 0;
+    scene_material_t cutout = {.blend = SCENE_CUTOUT, .cutoff = 0.5f};
+    test_check(scene_set_material(scene, 0, cutout) == SCENE_OK &&
+               test_queue_mask(fixture, view, true), "cutout cannot hide a colour draw");
 }
