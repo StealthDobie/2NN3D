@@ -28,8 +28,10 @@ bool spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *cours
                          const spaceship_pilot_t *pilot)
 {
     view->previous_speed_mps = pilot->state.motion.speed_mps;
-    return view_pose(&view->scene, course, &pilot->state) &&
-           scene_snapshot(&view->scene) == SCENE_OK;
+    if (!view_pose(&view->scene, course, &pilot->state))
+        return false;
+    scene_update_changed(&view->scene);
+    return scene_snapshot(&view->scene) == SCENE_OK;
 }
 
 bool spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
@@ -52,12 +54,12 @@ bool spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *co
         .toggle = pilot->wide != view->camera.flight_wide
     };
     scene_t *display = &view->display;
-    if (scene_interpolate(&view->scene, display, alpha) != SCENE_OK ||
+    if (scene_interpolate_changed(&view->scene, display, alpha) != SCENE_OK ||
         scene_world_position(display, &target.position_m, course->ship) != SCENE_OK ||
         scene_euler(display, &target.euler_rad, course->ship) != SCENE_OK ||
         camera_step_flight(&view->camera, display, FLIGHT_CAMERA, target) != CAMERA_OK)
         return false;
-    scene_update(display);
+    scene_update_changed(display);
     return true;
 }
 
@@ -66,7 +68,12 @@ static bool view_pose(scene_t *scene, const spaceship_course_t *course,
 {
     static const vec3_t anchor = {0, 0.1f, 1.25f};
     static const float cube_half = 0.5f;
-    if (scene_set_position(scene, course->ship, state->motion.position) != SCENE_OK ||
+    static const double cell_m = 1024;
+    vec3_t position = state->motion.position;
+    scene_point_t ship = {position.x, position.y, position.z};
+    vec3_t local;
+    if (scene_center_xz(scene, &local, ship, cell_m) != SCENE_OK ||
+        scene_set_position(scene, course->ship, local) != SCENE_OK ||
         scene_set_rotation(scene, course->ship, flight_rotation(state)) != SCENE_OK)
         return false;
     windsock_pose_t pose = windsock_pose(&course->wind, anchor);

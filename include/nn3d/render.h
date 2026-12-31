@@ -147,6 +147,9 @@ typedef struct {
     int32_t actual;
 } render_msaa_t;
 
+/* Created on demand with crowd_create in nn3d/crowd.h. */
+typedef struct crowd crowd_t;
+
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
  * there is none. draw_colliders adds the body wireframe after the meshes. */
@@ -193,6 +196,9 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
+    crowd_t *const *crowds;
+    size_t crowd_count;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -320,6 +326,28 @@ typedef struct {
     bool discard_pending; /* This interval crossed a gap in scene timing. */
 } render_timer_t;
 
+/* Private depth inputs from the last shadow pass. Keep exact values, never borrowed
+ * pointers. A skinned caster forces a refresh in each tile its posed bound touches. */
+typedef struct {
+    mat4_t model;
+    uint64_t generation;
+    uint32_t vao;
+    int32_t index_count;
+    uint32_t cutout;
+    float cutoff;
+    float radius_m;
+    bool skinned;
+} render_shadow_caster_t;
+
+typedef struct {
+    render_shadow_caster_t casters[SCENE_MAX_NODES];
+    mat4_t clips[SHADOW_MAX_CASCADES];
+    size_t count;
+    uint64_t revision;
+    uint32_t cascades;
+    uint32_t tile_px;
+} render_shadow_history_t;
+
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.
  * PHYSICS_MAX_BODIES determines its capacity. line_count counts queued collider vertices. */
 typedef struct {
@@ -354,6 +382,7 @@ typedef struct {
     bool fallback_logged;
     render_mesh_program_t mesh;
     render_mesh_program_t lit_mesh;
+    light_clusters_t light_clusters;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
@@ -375,6 +404,7 @@ typedef struct {
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
     shadow_fit_t shadow_fit;
+    render_shadow_history_t shadow_history;
     int32_t shadow_atlas_px;
     int32_t shadow_tile_px;
     int32_t sky_intensity;
