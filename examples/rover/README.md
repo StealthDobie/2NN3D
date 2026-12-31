@@ -178,6 +178,8 @@ display to exercise a turn, wheel rotation, braking and crate contact and save a
 The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
 `rover_truck_test` without the picture file.
 The [asset generator](assets/README.md) rebuilds the GLB with the course.
+To check the wheel pivots after importing Meshopt or Draco geometry, run the
+[headless truck replay](../../tools/gltf/README.md#checking-a-truck-and-its-wheel-pivots).
 
 The classic rover remains the default. Select it explicitly with `--classic`,
 `--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
