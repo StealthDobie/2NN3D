@@ -177,8 +177,8 @@ gpu_status_t gpu_check_appearance(game_t *game);
 /* Compare world-locked procedural grain during camera movement and origin shifts. */
 gpu_status_t gpu_check_grain(game_t *game);
 
-/* Check adaptive timing, reduced daylight and scene scaling. */
-gpu_status_t gpu_check_scale(game_t *game);
+/* Validate history, disocclusion, scene resizing and full-size output. */
+gpu_status_t gpu_check_temporal(game_t *game);
 
 /* Check reflected pixels, reprojection, clip rejection and attachment lifetimes. */
 gpu_status_t gpu_check_planar(game_t *game);
