@@ -58,6 +58,7 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
         ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     add_test(NAME spaceship_render_test COMMAND spaceship --self-test)
     add_test(NAME spaceship_self_test COMMAND spaceship --flight --self-test)
+    add_test(NAME spaceship_preview_test COMMAND spaceship --preview --self-test)
     add_test(NAME spaceship_grayscale_test COMMAND spaceship --grayscale --self-test)
     add_test(NAME spaceship_temporal_test COMMAND spaceship --adaptive-temporal --self-test)
     add_test(NAME spaceship_occlusion_test COMMAND spaceship --occlusion --self-test)
@@ -66,7 +67,7 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME spaceship_rewind_test COMMAND spaceship --rewind --self-test)
     set_tests_properties(spaceship_render_test spaceship_self_test spaceship_grayscale_test
         spaceship_lights_test spaceship_occlusion_test spaceship_multiplayer_test
-        spaceship_temporal_test spaceship_rewind_test PROPERTIES LABELS gpu TIMEOUT 30)
+        spaceship_preview_test spaceship_temporal_test spaceship_rewind_test PROPERTIES LABELS gpu TIMEOUT 30)
 
     add_executable(spaceship_audio_test tests/test_audio.c)
     target_link_libraries(spaceship_audio_test PRIVATE nn3d)

@@ -120,6 +120,9 @@ struct game {
 /* Check selective preparation before the timed frames. */
 gpu_status_t gpu_check_prepare(void);
 
+/* Check staged updates and rollback before the timed frames. */
+gpu_status_t gpu_check_reload(game_t *game);
+
 /* Builds a fixed view in zeroed caller-owned storage. On failure release partial resources
  * through gpu_fixture_deinit while the window context is still current. */
 gpu_status_t gpu_fixture_init(game_t *game);

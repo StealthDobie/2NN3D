@@ -15,6 +15,10 @@ The renderer check starts a second renderer with three programs and prepares sha
 local lighting, FXAA and temporal antialiasing. It checks for reused links and no target
 allocation.
 
+Bad material, mesh and shader edits must leave the original red ridge
+byte-identical. A valid post effect turns the ridge blue. Swapping the geometry and material
+then replaces it with a smaller green block.
+
 The local light test views the front face of the block as a white plane. It samples the
 point light's range, the inner and outer spot cone and the overlap of two colours before
 checking that a zero count restores the sunlit bytes even with a retained light list.
@@ -367,9 +371,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, clustered gate lights, hull occlusion, adaptive resolution with
-  temporal antialiasing, two pilots switching seats on a loopback link and delayed
-  reconciliation with historical queries.
+  desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion,
+  adaptive resolution with temporal antialiasing, two pilots switching seats on a
+  loopback link and delayed reconciliation with historical queries.
   Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the

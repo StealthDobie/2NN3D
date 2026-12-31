@@ -103,6 +103,7 @@ add_library(nn3d_core STATIC
     src/core/input.c
     src/core/scene.c
     src/core/scene_origin.c
+    src/core/reload.c
     src/core/draw_queue.c
     src/core/draw_occlusion.c
     src/core/scatter.c
@@ -323,6 +324,7 @@ add_library(nn3d STATIC
     src/gfx/mesh_stream.c
     src/gfx/texture.c
     src/gfx/shader.c
+    src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/render_metrics.c
