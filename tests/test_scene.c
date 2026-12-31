@@ -25,6 +25,15 @@ static bool test_scene_view_matches(const scene_t *scene, scene_t *view, size_t 
 /* Reuse matrices only when neither interpolation nor an ancestor changes them. */
 static void test_scene_changed_view(void);
 
+/* Stay put on the cell boundary and shift both horizontal axes only on a crossing. */
+static void test_scene_center(void);
+
+/* Keep fixed-step endpoints, affine manual roots, descendants and identities aligned. */
+static void test_scene_rebase(void);
+
+/* An invalid late root must not move earlier roots, the origin or pending edits. */
+static void test_scene_rebase_errors(void);
+
 /* A child's world position is its parent's plus its own offset. */
 static void test_scene_parenting(void);
 
@@ -66,6 +75,9 @@ void test_scene_run(void)
     test_scene_changed();
     test_scene_changed_links();
     test_scene_changed_view();
+    test_scene_center();
+    test_scene_rebase();
+    test_scene_rebase_errors();
     test_scene_normal();
     test_scene_reference();
     test_scene_parenting();
@@ -514,4 +526,99 @@ static void test_scene_changed_view(void)
         return;
     test_check(scene_update_changed(&view) == 1 &&
                mat_translation(view.nodes[decoration.slot].world).y == 1, "move decoration");
+}
+
+static void test_scene_center(void)
+{
+    static scene_t scene;
+    const scene_point_t start = {8, 17, 0};
+    vec3_t local = {0};
+    size_t root = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK && scene_rebase(&scene, start) == SCENE_OK &&
+                    test_add_root(&scene, &root, vec_up()), "horizontal grid"))
+        return;
+    scene_point_t point = {16, 20, -8};
+    test_check(scene_center_xz(&scene, &local, point, 8) == SCENE_OK &&
+               vec_near(local, vec_make(8, 3, -8), 0) && scene_update_changed(&scene) == 1,
+               "boundary leaves the origin and pending transforms alone");
+    point = (scene_point_t){14, 20, -12.25};
+    test_check(scene_center_xz(&scene, &local, point, 8) == SCENE_OK &&
+               vec_near(local, vec_make(-2, 3, 3.75f), 0) && scene.origin.y == 17 &&
+               vec_near(mat_translation(scene.nodes[root].world), vec_make(-8, 1, 16), 0),
+               "crossing Z snaps both horizontal axes and preserves altitude");
+    point.x = 1e12 + 0.125;
+    test_check(scene_center_xz(&scene, &local, point, 8) == SCENE_OK &&
+               scene.origin.x == 1e12 && local.x == 0.125f,
+               "crossing X computes a sub-metre offset before narrowing");
+}
+
+static void test_scene_rebase(void)
+{
+    static scene_t scene;
+    static scene_t view;
+    const scene_point_t far = {1e12, -1e12, 1e12};
+    const scene_point_t point = {far.x + 0.125, far.y + 2, far.z - 1};
+    vec3_t pos = {0};
+    size_t root = NN_NONE;
+    size_t child = NN_NONE;
+    size_t manual = NN_NONE;
+    nn_ref_t ref = NN_REF_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK && scene_rebase(&scene, far) == SCENE_OK &&
+                    scene_to_local(&scene, &pos, point) == SCENE_OK && pos.x == 0.125f &&
+                    test_add_root(&scene, &root, pos) &&
+                    scene_add(&scene, &child, root) == SCENE_OK &&
+                    scene_capture_ref(&scene, &ref, child) == SCENE_OK &&
+                    test_add_root(&scene, &manual, vec_zero()), "large-world roots"))
+        return;
+    mat4_t basis = mat_replace_translation(mat_rotate_y(SCENE_QUARTER_TURN_RAD), pos);
+    scene_set_local(&scene, manual, basis);
+    scene_set_position(&scene, child, vec_up());
+    scene_snapshot(&scene);
+    scene_set_position(&scene, root, vec_make(2.125f, 2, -1));
+    scene_point_t next = {far.x + 1, far.y + 2, far.z - 1};
+    if (!test_check(scene_rebase(&scene, next) == SCENE_OK &&
+                    scene_interpolate_changed(&scene, &view, 0.5f) == SCENE_OK &&
+                    scene_resolve_ref(&view, &child, ref) == SCENE_OK, "rebased presentation"))
+        return;
+    scene_point_t actual = {0};
+    pos = mat_translation(view.nodes[child].world);
+    test_check(scene_to_absolute(&view, &actual, pos) == SCENE_OK &&
+               actual.x == point.x + 1 && actual.y == point.y + 1 && actual.z == point.z,
+               "absolute midpoint preserves child offset and both endpoints");
+    mat4_t expected = mat_replace_translation(basis, vec_make(-0.875f, 0, 0));
+    test_check(!memcmp(&scene.nodes[manual].world, &expected, sizeof(expected)) &&
+               scene_update_changed(&scene) == 0, "manual root preserves basis");
+}
+
+static void test_scene_rebase_errors(void)
+{
+    static scene_t scene;
+    static scene_t before;
+    size_t root = NN_NONE;
+    size_t last = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &root, vec_up()) &&
+                    test_add_root(&scene, &last, vec_make(FLT_MAX, 0, 0)), "overflow fixture"))
+        return;
+    before = scene;
+    vec3_t out = vec_up();
+    test_check(scene_rebase(&scene, (scene_point_t){.y = NAN}) == SCENE_ERR_ARG &&
+               scene_rebase(&scene, (scene_point_t){.x = -FLT_MAX}) == SCENE_ERR_ARG &&
+               !memcmp(&scene, &before, sizeof(scene)), "invalid origin and late overflow atomic");
+    test_check(scene_to_local(&scene, &out, (scene_point_t){.y = DBL_MAX}) == SCENE_ERR_ARG &&
+               scene_to_local(&scene, &out, (scene_point_t){.z = NAN}) == SCENE_ERR_ARG &&
+               out.y == 1 && out.z == 0, "invalid absolute input preserves output");
+    scene_point_t here = {0};
+    scene_point_t target = {.x = -FLT_MAX};
+    scene_point_t above = {8, DBL_MAX, 0};
+    test_check(scene_center_xz(&scene, &out, here, 0) == SCENE_ERR_ARG &&
+               scene_center_xz(&scene, &out, here, INFINITY) == SCENE_ERR_ARG &&
+               scene_center_xz(&scene, &out, target, 1) == SCENE_ERR_ARG &&
+               scene_center_xz(&scene, &out, above, 1) == SCENE_ERR_ARG &&
+               vec_near(out, vec_up(), 0) && !memcmp(&scene, &before, sizeof(scene)),
+               "invalid cell, rebase overflow and invalid height preserve output and scene");
+    scene_set_local(&scene, last, (mat4_t){0});
+    before = scene;
+    test_check(scene_rebase(&scene, (scene_point_t){.y = 1}) == SCENE_ERR_ARG &&
+               !memcmp(&scene, &before, sizeof(scene)), "projective manual root rejected");
 }

@@ -193,6 +193,19 @@ After direct writes to node fields, call `scene_update` for a complete refresh.
 from the simulation and rebuilding interpolated poses and their descendants. The
 [Spaceship view](examples/spaceship/view.c) updates its chase camera on this graph.
 
+To place distant objects, keep absolute metres in double-precision `scene_point_t`
+values. `scene_to_local` subtracts the origin before converting to a float vector.
+`scene_to_absolute` converts back. Call `scene_rebase` between steps to move the origin,
+shift all roots and previous positions together, and rebuild world matrices.
+For a moving target, `scene_center_xz` returns its local coordinates and snaps the
+horizontal origin to the nearest grid point when the target is more than a cell away
+on either axis. It preserves the vertical origin.
+
+Preserve absolute positions for distant objects that may lose precision in local floats. Keep
+other systems such as lights and collision geometry in the same local frame. A fixed
+heightfield expects its terrain node at the origin, so use a separate display graph
+if simulation terrain cannot move.
+
 ## Moving sounds
 
 Load a WAV with `audio_sound_create` and build a request with
