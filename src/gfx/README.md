@@ -134,6 +134,8 @@ Keep the source and cache separate. Each sweep freezes its inputs and publishes
 all 27 probes together, so a change during a sweep can take almost two sweeps
 to appear. Unchanged inputs skip further tracing. A zero budget pauses work.
 Moving or resizing the grid invalidates both fields on the next nonzero budget.
+Keep the grid fixed or move it in coarse steps. With a partial budget, following a
+moving object every frame restarts each sweep before it can publish.
 Clear the cache for camera cuts. Disable the baked contribution while spacing is
 zero. The same interpolation, fade and receiver restrictions apply as for a bake.
 
