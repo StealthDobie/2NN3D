@@ -6,6 +6,15 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
+With a nonzero `cache_revision`, set `env.shadow.cache_regions` to restrict each stable
+tile's depth work to one rectangle. It covers both the old and new projected caster
+bounds. The renderer clears depth there and resubmits every overlapping caster,
+including stationary geometry revealed by motion. Removed casters still contribute
+their last bounds. Large changes can cover the whole tile. A moved projection or
+a changed revision requires a complete tile redraw. Increment the revision after
+editing mesh buffers or cutout texture contents, changing their sampling state or
+recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.

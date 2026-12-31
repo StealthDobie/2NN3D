@@ -601,6 +601,13 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     assert(rover && pass);
     bool measure = rover->quality.budget_ns != 0 && !pass->measure_stages && !rover->pause.open;
     rover_limit_quality(pass, rover->quality.level);
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    /* Streamed detail may replace mesh contents under a reused GPU name. */
+    if (!rover->stream_lod) {
+        pass->env.shadow.cache_revision = 1;
+        pass->env.shadow.cache_regions = true;
+    }
+#endif
     pass->measure_gpu = measure;
     uint64_t start = measure ? host_ticks_ns() : 0;
     render_status_t status = render_draw(&rover->renderer, pass);

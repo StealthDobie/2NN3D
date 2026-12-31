@@ -171,7 +171,20 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     SELFTEST_TRY(selftest_push(rover));
     if (rover->demo.host.truck)
         SELFTEST_TRY(selftest_truck(rover));
-    if (rover_draw(rover, true) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
+    if (rover_draw(rover, true) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    const render_shadow_history_t *history = &rover->renderer.shadow_history;
+    if (rover->demo.host.truck && history->revision && !history->cascades &&
+        !rover->demo.daylight_active) {
+        if (history->region_mask != 1)
+            return SELFTEST_ERR_RUN;
+        render_shadow_region_t r = history->regions[0];
+        fprintf(stderr, "truck shadow: %" PRId32 " x %" PRId32 " of %" PRIu32 " square\n",
+                r.right - r.left, r.top - r.bottom, history->tile_px);
+    }
+#endif
+    if (rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
@@ -314,6 +327,11 @@ static selftest_status_t selftest_truck(rover_t *rover)
         input_end_frame(input);
     }
     SELFTEST_TRY(selftest_axles(rover));
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    /* Prime the cache in motion so the saved frame exercises a partial refresh. */
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+#endif
     input_feed_key(input, INPUT_KEY_W, false);
     input_feed_key(input, INPUT_KEY_D, false);
     input_feed_key(input, INPUT_KEY_LSHIFT, true);
