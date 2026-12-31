@@ -46,6 +46,10 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
+The renderer skips a colour draw only if that face hides the entire mesh bound.
+The hull is small, so most views still submit every visible object.
+
 Dragging turns the displayed hull and chase camera on the next frame, even between
 simulation steps. The 120 Hz pilot applies the drag once on its next step.
 
