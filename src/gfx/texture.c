@@ -13,6 +13,7 @@
 #include "gl.h"
 #include "nn3d/texture.h"
 #include "stb_image.h"
+#include "texture_alloc.h"
 
 enum {
     /* Shared EXT and ARB tokens, absent from some core headers. */
@@ -57,17 +58,11 @@ static texture_status_t texture_validate_dimensions(int32_t width_px, int32_t he
 static texture_status_t texture_upload_2d(texture_t *out_texture, texture_rgba8_t image,
                                           texture_space_t space);
 
-/* Creates one texture object. Fails with TEXTURE_ERR_GL when the name is 0. */
-static texture_status_t texture_alloc(texture_t *out_texture, int32_t width_px, int32_t height_px);
-
 /* View a decoded image for upload. The decoder retains ownership. */
 static texture_rgba8_t texture_borrow_image(const texture_image_t *image);
 
 /* Upload pixels to a bound 2D texture or one face of a bound cubemap. */
 static void texture_upload_image(GLenum target, texture_rgba8_t image, texture_space_t space);
-
-/* Sets repeat sampling with mipmaps on the bound texture target. */
-static void texture_set_repeat(uint32_t target);
 
 /* Sets clamp sampling with mipmaps on the bound texture target. */
 static void texture_set_clamp(uint32_t target);
@@ -325,10 +320,13 @@ static texture_status_t texture_upload_2d(texture_t *out_texture, texture_rgba8_
     texture_upload_image(GL_TEXTURE_2D, image, space);
     glGenerateMipmap(GL_TEXTURE_2D);
     texture_set_repeat(GL_TEXTURE_2D);
+    static const uint8_t white[TEXTURE_CHANNELS] = {255, 255, 255, 255};
+    out_texture->solid_white = image.width_px == 1 && image.height_px == 1 &&
+                                memcmp(image.pixels, white, sizeof(white)) == 0;
     return TEXTURE_OK;
 }
 
-static texture_status_t texture_alloc(texture_t *out_texture, int32_t width_px, int32_t height_px)
+texture_status_t texture_alloc(texture_t *out_texture, int32_t width_px, int32_t height_px)
 {
     assert(out_texture != NULL && width_px >= 0 && height_px >= 0);
     GLuint name = 0;
@@ -362,7 +360,7 @@ static void texture_upload_image(GLenum target, texture_rgba8_t image, texture_s
                  GL_RGBA, GL_UNSIGNED_BYTE, image.pixels);
 }
 
-static void texture_set_repeat(uint32_t target)
+void texture_set_repeat(uint32_t target)
 {
     glTexParameteri((GLenum)target, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri((GLenum)target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);

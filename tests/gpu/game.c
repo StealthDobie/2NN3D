@@ -26,6 +26,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         status = gpu_fixture_init(game);
     if (status == GPU_OK)
         status = gpu_check_prepare();
+    if (status == GPU_OK)
+        status = gpu_check_reload(game);
     if (status != GPU_OK) {
         fprintf(stderr, "FAIL fixture (status %d) %s\n", status, window_last_error());
         return GAME_ERR;
@@ -51,6 +53,14 @@ game_status_t game_frame(game_t *game)
         if (timer != GPU_OK) {
             fprintf(stderr, "FAIL GPU timer flags (phase %d, status %d)\n",
                     game->timer_check, timer);
+            return GAME_ERR;
+        }
+        return GAME_OK;
+    }
+    if (!game->shader_checked) {
+        gpu_status_t status = gpu_check_post_job(game);
+        if (status != GPU_OK) {
+            fprintf(stderr, "FAIL submitted effect (status %d)\n", status);
             return GAME_ERR;
         }
         return GAME_OK;

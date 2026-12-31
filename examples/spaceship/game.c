@@ -12,6 +12,7 @@
 #include "nn3d/path.h"
 #include "nn3d/quality.h"
 #include "nn3d/render.h"
+#include "nn3d/reload.h"
 #include "nn3d/runner.h"
 #include "nn3d/window.h"
 
@@ -95,8 +96,14 @@ struct game {
     light_t *lamps;
     nn_ref_t lamp_origin;
     render_post_t grayscale;
+#ifndef __EMSCRIPTEN__
+    bool preview;
+    float preview_s;
+    reload_t edits;
+#endif
     quality_t resolution;
     bool temporal;
+    bool motion_vectors;
     bool reset_history;
     draw_occluder_t face;
     bool occlusion;
@@ -104,6 +111,7 @@ struct game {
     bool monochrome;
     bool atmosphere;
     bool expect_peer;
+    bool specialize_materials;
     size_t test_frames;
 #ifdef SPACESHIP_TESTS
     scenario_t scenario;
@@ -116,6 +124,11 @@ struct game {
     bool self_test;
     bool renderer_ready;
 };
+
+#ifdef SPACESHIP_TESTS
+/* Configure the borrowed test game for a required scenario name. Reject unknown names. */
+static bool flight_scenario(game_t *game, const char *option);
+#endif
 
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
@@ -131,8 +144,16 @@ static bool flight_replay_step(game_t *game, float elapsed_s, replay_look_t look
 static bool flight_replay_hash(game_t *game, uint64_t *out);
 #endif
 
-/* Load and compile the optional grayscale effect from the game assets. */
+/* Submit the optional grayscale effect before loading the course. */
 static bool flight_grayscale(render_post_t *post);
+
+#ifndef __EMSCRIPTEN__
+/* Replace development assets between frames. Failed edits leave the prior set live. */
+static bool flight_reload(game_t *game);
+
+/* Draw the last complete set of edits without changing the simulated hull. */
+static bool flight_preview(game_t *game, render_pass_t *pass);
+#endif
 
 /* Release or recreate graphics without resetting the simulation or loading audio. */
 static bool flight_context(void *user, bool restored);
@@ -164,8 +185,12 @@ static void flight_update_title(game_t *game);
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
-/* Sample the sky at the camera's height and borrow the result for this draw. */
-static bool flight_atmosphere(render_pass_t *pass, daylight_t *day);
+/* Apply the borrowed game's lighting to the pass, which may borrow day for this draw.
+ * All inputs are required. Fail on an invalid scene node or sky sample. */
+static bool flight_lighting(const game_t *game, render_pass_t *pass, daylight_t *day);
+
+/* Present a drawable frame for the borrowed game. Report render or self-test failure. */
+static game_status_t flight_present(game_t *game, int32_t width_px, int32_t height_px);
 
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
@@ -193,7 +218,9 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive "
-              "| --temporal | --adaptive-temporal | --atmosphere] [--self-test]\n", stderr);
+              "| --temporal | --motion-vectors | --adaptive-temporal "
+              "| --specialize-materials | --preview (desktop)] [--self-test]\n", stderr);
+        fputs("       spaceship --atmosphere [--self-test]\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -245,22 +272,20 @@ game_status_t game_frame(game_t *game)
         flight_cancel_input(&game->controller);
         return GAME_OK;
     }
+    if (game->monochrome && !render_post_is_live(&game->grayscale)) {
+        render_status_t status = render_post_poll(&game->grayscale);
+        if (status == RENDER_PENDING)
+            return GAME_OK;
+        if (status != RENDER_OK) {
+            fputs("Spaceship grayscale shader failed.\n", stderr);
+            return GAME_ERR;
+        }
+    }
     if ((game->self_test || !game->input.suspended) && !ship_frame(game, elapsed)) {
         fputs("Spaceship simulation failed.\n", stderr);
         return GAME_ERR;
     }
-    flight_update_title(game);
-    if (!flight_draw(game, width_px, height_px)) {
-        fputs("Spaceship frame failed to render.\n", stderr);
-        return GAME_ERR;
-    }
-    if (game->self_test)
-        ++game->frames;
-    bool done = game->self_test && game->frames == game->test_frames;
-    if (done && !flight_check(game, width_px, height_px))
-        return GAME_ERR;
-    window_swap(game->window);
-    return done ? GAME_DONE : GAME_OK;
+    return flight_present(game, width_px, height_px);
 }
 
 void game_destroy(game_t *game)
@@ -268,11 +293,28 @@ void game_destroy(game_t *game)
     if (!game)
         return;
     audio_sound_destroy(game->camera_cue);
+#ifndef __EMSCRIPTEN__
+    if (game->renderer_ready)
+        reload_deinit(&game->edits);
+#endif
     flight_context(game, false);
     window_destroy(game->window);
     free(game->lamps);
     free(game);
 }
+
+#ifdef SPACESHIP_TESTS
+static bool flight_scenario(game_t *game, const char *option)
+{
+    assert(game && option && game->self_test);
+    if (!scenario_select(&game->scenario, option))
+        return false;
+    game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
+    game->test_frames = game->scenario == SCENARIO_FLIGHT ?
+                        SCENARIO_RESET_FRAME + 1 + FLIGHT_TEST_FRAMES : 1;
+    return true;
+}
+#endif
 
 static bool flight_options(game_t *game, int argc, char **argv)
 {
@@ -283,32 +325,33 @@ static bool flight_options(game_t *game, int argc, char **argv)
     game->self_test = argc > 1 && strcmp(argv[argc - 1], "--self-test") == 0;
     game->test_frames = FLIGHT_TEST_FRAMES;
     int32_t options = argc - 1 - (int32_t)game->self_test;
-    if (options <= 0)
-        return true;
     if (options != 1)
-        return false;
+        return options <= 0;
     bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
-    game->temporal = both || strcmp(argv[1], "--temporal") == 0;
+    game->motion_vectors = strcmp(argv[1], "--motion-vectors") == 0;
+    game->temporal = both || game->motion_vectors || strcmp(argv[1], "--temporal") == 0;
     if (both || strcmp(argv[1], "--adaptive") == 0)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
-    if (game->temporal)
+    game->atmosphere = strcmp(argv[1], "--atmosphere") == 0;
+    if (game->atmosphere)
         return true;
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
     }
+#ifndef __EMSCRIPTEN__
+    game->preview = strcmp(argv[1], "--preview") == 0;
+    if (game->preview)
+        return true;
+#endif
     game->occlusion = strcmp(argv[1], "--occlusion") == 0;
+    game->specialize_materials = strcmp(argv[1], "--specialize-materials") == 0;
     game->monochrome = strcmp(argv[1], "--grayscale") == 0;
-    game->atmosphere = strcmp(argv[1], "--atmosphere") == 0;
-    if (game->occlusion || game->monochrome || game->atmosphere)
+    if (game->occlusion || game->specialize_materials || game->monochrome || game->temporal)
         return true;
 #ifdef SPACESHIP_TESTS
-    if (game->self_test && scenario_select(&game->scenario, argv[1])) {
-        game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
-        game->test_frames = game->scenario == SCENARIO_FLIGHT ?
-                            SCENARIO_RESET_FRAME + 1 + FLIGHT_TEST_FRAMES : 1;
-        return true;
-    }
+    if (game->self_test)
+        return flight_scenario(game, argv[1]);
 #endif
     return false;
 }
@@ -378,8 +421,44 @@ static bool flight_grayscale(render_post_t *post)
         return false;
     }
     source[bytes] = 0;
-    return render_post_init(post, source) == RENDER_OK;
+    return render_post_submit(post, source) == RENDER_OK;
 }
+
+#ifndef __EMSCRIPTEN__
+static bool flight_reload(game_t *game)
+{
+    assert(game && game->preview);
+    char material[PATH_BYTES], obj[PATH_BYTES], fragment[PATH_BYTES];
+    const char *base = host_base_path();
+    if (path_join(material, sizeof(material), base, "assets/hull.material") != PATH_OK ||
+        path_join(obj, sizeof(obj), base, "assets/meshes/hull.obj") != PATH_OK ||
+        path_join(fragment, sizeof(fragment), base, "assets/preview.frag") != PATH_OK)
+        return false;
+    reload_paths_t paths = {.material = material, .obj = obj, .fragment = fragment};
+    reload_status_t status = reload_files(&game->edits, paths);
+    if (status == RELOAD_OK) {
+        puts("Loaded hull, material and post effect.");
+        return true;
+    }
+    fprintf(stderr, "Preview unchanged. Reload status %d. Retry with F5.\n", status);
+    return false;
+}
+
+static bool flight_preview(game_t *game, render_pass_t *pass)
+{
+    assert(game && pass);
+    if (!render_post_is_live(&game->edits.post))
+        return true;
+    scene_t *display = &game->view.display;
+    size_t ship = game->course.ship;
+    if (scene_set_drawable(display, ship, game->edits.mesh, game->course.white) != SCENE_OK ||
+        scene_set_material(display, ship, game->edits.material) != SCENE_OK)
+        return false;
+    pass->post = &game->edits.post;
+    pass->time_s = game->preview_s;
+    return true;
+}
+#endif
 
 static bool flight_context(void *user, bool restored)
 {
@@ -406,7 +485,8 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     game->renderer_ready = true;
     game->reset_history = true;
     render_pass_t features = {
-        .env = FLIGHT_LIGHT, .temporal = game->temporal,
+        .env = FLIGHT_LIGHT, .temporal = game->temporal, .motion_vectors = game->motion_vectors,
+        .specialize_materials = game->specialize_materials,
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
     };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
@@ -414,6 +494,10 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     if (game->self_test &&
         render_post_is_live(&game->renderer.temporal.resolve) != game->temporal)
         return false;
+#ifndef __EMSCRIPTEN__
+    if (game->preview && !flight_reload(game) && game->self_test)
+        return false;
+#endif
     return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
            spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
            flight_scene(game, saved);
@@ -490,6 +574,8 @@ static bool ship_frame(game_t *game, float elapsed)
                    spaceship_view_snap(&game->view, &game->course, &game->pilot);
         }
         scenario_input(game->scenario, game->frames, &scripted);
+        if (game->preview && game->frames == 1)
+            input_feed_key(&scripted, INPUT_KEY_F5, true);
 #endif
         input_feed_key(&scripted, INPUT_KEY_W, true);
         elapsed = 1.0f / (float)FLIGHT_TEST_HZ;
@@ -501,6 +587,13 @@ static bool ship_frame(game_t *game, float elapsed)
 static bool flight_controls(game_t *game, const input_t *input, float elapsed)
 {
     assert(game && input);
+#ifndef __EMSCRIPTEN__
+    if (game->preview) {
+        game->preview_s += elapsed;
+        if (input_is_pressed(input, SHIP_RELOAD) && !flight_reload(game) && game->self_test)
+            return false;
+    }
+#endif
     bool wide = game->pilot.wide;
     if (input_is_pressed(input, SHIP_FILTER))
         game->filtered = !game->filtered;
@@ -560,6 +653,24 @@ static void flight_update_title(game_t *game)
     game->title_ready = true;
 }
 
+static game_status_t flight_present(game_t *game, int32_t width_px, int32_t height_px)
+{
+    assert(game);
+    assert(width_px > 0 && height_px > 0);
+    flight_update_title(game);
+    if (!flight_draw(game, width_px, height_px)) {
+        fputs("Spaceship frame failed to render.\n", stderr);
+        return GAME_ERR;
+    }
+    if (game->self_test)
+        ++game->frames;
+    bool done = game->self_test && game->frames == game->test_frames;
+    if (done && !flight_check(game, width_px, height_px))
+        return GAME_ERR;
+    window_swap(game->window);
+    return done ? GAME_DONE : GAME_OK;
+}
+
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
@@ -572,17 +683,17 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
-        .post = game->monochrome ? &game->grayscale : NULL, .temporal = game->temporal,
-        .occluder = game->occlusion ? &game->face : NULL,
-        .width_px = width_px, .height_px = height_px, .reset_history = game->reset_history
+        .post = game->monochrome ? &game->grayscale : NULL,
+        .specialize_materials = game->specialize_materials, .temporal = game->temporal,
+        .occluder = game->occlusion ? &game->face : NULL, .reset_history = game->reset_history,
+        .motion_vectors = game->motion_vectors, .width_px = width_px, .height_px = height_px
     };
-    if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
-        return false;
-    pass.env.shadow.filtered = game->filtered;
     daylight_t day = {0};
-    if (game->atmosphere && !flight_atmosphere(&pass, &day))
+    if (!flight_lighting(game, &pass, &day))
         return false;
 #ifndef __EMSCRIPTEN__
+    if (game->preview && !flight_preview(game, &pass))
+        return false;
     pass.measure_gpu = runner_requested();
 #endif
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
@@ -601,9 +712,14 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     return true;
 }
 
-static bool flight_atmosphere(render_pass_t *pass, daylight_t *day)
+static bool flight_lighting(const game_t *game, render_pass_t *pass, daylight_t *day)
 {
-    assert(pass && pass->scene && pass->camera && day);
+    assert(game && pass && pass->scene && pass->camera && day);
+    if (scene_world_position(pass->scene, &pass->env.shadow.center, game->course.ship) != SCENE_OK)
+        return false;
+    pass->env.shadow.filtered = game->filtered;
+    if (!game->atmosphere)
+        return true;
     size_t node = NN_NONE;
     vec3_t eye = {0};
     if (scene_resolve_ref(pass->scene, &node, pass->camera->node) != SCENE_OK ||
@@ -659,6 +775,11 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
     free(pixels);
     bool device_ok = render_device_is_ok();
     uint64_t draws = game->renderer.stats.draw_calls;
+    if (game->specialize_materials && (!game->renderer.mesh_program ||
+        game->renderer.mesh_program != game->renderer.scalar_ggx.mesh.shader.program)) {
+        fputs("Spaceship did not select its scalar GGX program.\n", stderr);
+        return false;
+    }
     if (!drawn || !device_ok || draws == 0 ||
         game->pilot.state.motion.speed_mps <= FLIGHT_TEST_MIN_SPEED_MPS ||
         game->pilot.state.motion.position.z >= -FLIGHT_TEST_MIN_TRAVEL_M) {

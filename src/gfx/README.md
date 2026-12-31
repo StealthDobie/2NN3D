@@ -6,6 +6,15 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
+With a nonzero `cache_revision`, set `env.shadow.cache_regions` to restrict each stable
+tile's depth work to one rectangle. It covers both the old and new projected caster
+bounds. The renderer clears depth there and resubmits every overlapping caster,
+including stationary geometry revealed by motion. Removed casters still contribute
+their last bounds. Large changes can cover the whole tile. A moved projection or
+a changed revision requires a complete tile redraw. Increment the revision after
+editing mesh buffers or cutout texture contents, changing their sampling state or
+recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.
@@ -49,8 +58,18 @@ Enable `temporal` independently for four-phase subpixel sampling. Keep `samples`
 because the resolve needs single-sample depth. FXAA can still follow it. The resolve
 reprojects the previous view in linear light before tone mapping. It rejects depth
 mismatches and out-of-view history, clamps colour against the current neighbourhood
-and borrows one pixel of neighbouring depth along silhouettes. It has no per-object
-motion vectors. Rapid motion at similar depths and translucent surfaces can leave trails.
+and borrows one pixel of neighbouring depth along silhouettes. By default it accounts
+only for camera movement.
+
+Set `pass.motion_vectors` together with `pass.temporal` to follow opaque rigid meshes
+through the history. A second pass uses the main scene depth to write screen-space
+displacement and prior depth for changed meshes. It uses the actual presentation poses,
+including interpolation and wind. Stationary meshes incur no additional draw. New slots,
+changed meshes and nodes returning after a gap reject old samples for the first frame.
+The pass uses one RGBA16UI texture (8 bytes per scene pixel), released on disable.
+Switching the mode restarts history. Skinned, cutout, blended and instanced draws retain
+camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
+still leave trails.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
@@ -141,6 +160,40 @@ For a moving sphere set `attached = true` and capture its `node` once with
 The radius stays in metres. Missing or stale nodes contribute nothing. For a static bake,
 use world-space spheres or call `indirect_resolve` first.
 
+For changing diffuse light, keep a zero-initialized `indirect_probes_t probes` across
+frames. Supply a world-space `indirect_source_t` with the grid and proxies above
+plus up to four point or spot lights. Each ray picks the nearest surface and adds
+its emission and diffuse response to the sun and unshadowed lamps. A white lamp
+near a red surface adds red light to nearby meshes. Use the existing field slot
+after the first sweep. Update the `light_t work_lamp` position before each draw.
+With three probes per draw a sweep takes nine draws.
+
+```c
+indirect_source_t source = {
+    .grid = grid, .scene = {.count = 1, .spheres = {
+        {.center = {1, 1, 0}, .radius_m = 0.5f, .albedo.x = 1}
+    }},
+    .light_count = 1, .lights = {work_lamp}
+};
+indirect_t light = {0};
+if (indirect_refresh(&probes, &source, 3) == INDIRECT_OK && probes.field.spacing_m > 0) {
+    light.baked = 1;
+    light.field = &probes.field;
+}
+pass.indirect = &light;
+status = render_draw(&renderer, &pass);
+pass.indirect = NULL;
+```
+
+Keep the source and cache separate. Each sweep freezes its inputs and publishes
+all 27 probes together, so a change during a sweep can take almost two sweeps
+to appear. Unchanged inputs skip further tracing. A zero budget pauses work.
+Moving or resizing the grid invalidates both fields on the next nonzero budget.
+Keep the grid fixed or move it in coarse steps. With a partial budget, following a
+moving object every frame restarts each sweep before it can publish.
+Clear the cache for camera cuts. Disable the baked contribution while spacing is
+zero. The same interpolation, fade and receiver restrictions apply as for a bake.
+
 Live diffuse uses each sphere's projected
 area, emission and sunlit surface facing the receiver. It ignores occlusion between proxies.
 For GGX, a single reflected ray picks the nearest sphere and blends its radiance with the
@@ -184,6 +237,23 @@ from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. 
 textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
 program with render_post_deinit before destroying the context.
 
+To overlap compilation with loading, start with a zeroed `render_post_t`. Call
+`render_post_submit` with the effect source, then release the source. On success, call
+`render_post_poll` once per frame. While it returns `RENDER_PENDING`, keep the previous
+effect active or continue loading. Use the new effect only after `RENDER_OK`. Compiler
+errors release the pending resources. Cancel an unfinished effect with `render_post_deinit`.
+
+Custom programs use `shader_job_submit` on a zeroed `shader_job_t`, then
+`shader_job_poll` with an empty `shader_t`. Success transfers the linked program to
+that handle. `SHADER_PENDING` leaves both handles intact. Submit, poll and cancel
+(`shader_job_deinit`) on the same current GL context. Resubmit after context restoration.
+
+WebGL uses `KHR_parallel_shader_compile`. Desktop GL accepts the KHR or ARB variant.
+These let the driver report completion before the renderer asks for link status or
+uniform locations. The driver chooses how much work runs in parallel. Without either
+extension the first poll may block until the link finishes. The original synchronous
+functions remain available.
+
 Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
 pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
 RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the display image
@@ -198,12 +268,39 @@ together as three independent groups. This takes precedence over measure_gpu bec
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
 
+## Schedule optional GPU work
+
+Set `pass.measure_gpu` on a single-view frame. After its required draws, call
+[`gpu_schedule_begin`](../../include/nn3d/gpu_schedule.h) once with the renderer's
+current stats, elapsed CPU work and your budget minus a safety margin, in nanoseconds.
+Start with a zeroed schedule. Reserve each optional task in priority order with
+`gpu_schedule_claim`. Submit it only on `GPU_SCHEDULE_OK`. A deferred task spends
+nothing, so a smaller one can still run. Required work bypasses this budget.
+
+A fresh whole-draw timer result can arrive several frames late. The scheduler charges
+the sum of CPU work and GPU time, even if they overlapped. It takes the smaller of
+two successive headroom estimates. Cached results grant nothing. CPU pressure can
+reduce the next grant while a query is pending. Unsupported, disjoint or stage-only
+measurements clear the history. Pass a zero limit on interruptions. No call waits
+for a timer, changes render quality or measures the optional tasks themselves.
+
 ## GGX materials
 
 Start with `scene_material_default()` and assign the result with `scene_set_material`.
 The default is a rough white non-metal. A tint-only initializer keeps Lambert shading.
 For a custom indexed mesh, split mirrored UV seams and call `mesh_cpu_tangents` before
 upload. The OBJ, glTF and terrain builders already supply tangent frames.
+
+Set `pass.specialize_materials = true` to select a fragment program for visible scene
+meshes that all use Lambert or all use GGX with scalar parameters. Base colour textures
+and scalar emission still work. Mixed queues, local lights, and normal, emissive or
+metallic-roughness maps keep the usual program. Instance and crowd shaders are unchanged.
+
+The renderer checks each view separately and keeps draw order intact. Call `render_prepare`
+with the flag set to link both extra programs before gameplay. Otherwise each links on
+first use. A failed link falls back to the usual program until renderer reinitialization.
+The extra scan and first-use cost vary by scene and device. Compare with the flag off
+and check `renderer.mesh_program` after a draw to see which program the main view used.
 
 Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic` and
 `roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by
@@ -238,3 +335,23 @@ Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128
 For emission, set a linear `emissive` colour and a positive `emissive_strength`. An
 optional `TEXTURE_SRGB` emissive map multiplies the result, including in shadow.
 The scene borrows all texture handles. Keep them live until the material is removed.
+
+## Rigid parts with different colours
+
+When adjacent opaque parts differ only in their linear tint, use the multipart
+uploader to draw them as one scene node. This also combines their shadow casters.
+All positions must already be in the same local space. Each group shares one pose,
+material, texture, visibility bound, detail selection and set of local lights. Keep
+moving parts, independently hidden objects and differing finishes separate.
+
+Reserve the exact vertex and index totals with
+`render_parts_init`. Append each source mesh in triangle order with
+`render_parts_append`, releasing its CPU storage after the call. Pass a zeroed
+`mesh_t` to `render_parts_drawable` and use the borrowed mesh in
+`scene_set_drawable`. Set the shared material tint to white to preserve the
+original colours. Other tints multiply the per-part colours. The GPU retains an
+extra four floats per vertex. Texture coordinates, tangents and normals are unchanged.
+
+Keep the `render_parts_t` owner alive through the last draw and release it with
+`render_parts_deinit`, including on error. Never release the borrowed mesh
+separately. For a resident instance batch use `render_parts_finish` instead.
