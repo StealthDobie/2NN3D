@@ -27,8 +27,10 @@ The engine adds deterministic interleaved gradient noise below half of an 8-bit 
 
 Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
 scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
-Projection aspect and detail selection still use the display size. Tone mapping,
-post-processing and HUD output retain their requested dimensions. Reducing scene
+Projection aspect and detail selection still use the display size. At reduced scales
+the renderer skips the optional occlusion test because a display pixel no longer
+covers a full scene pixel. Tone mapping, post-processing and HUD output retain
+their requested dimensions. Reducing scene
 resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
 
 For adaptive rendering, initialize a `quality_t` with `quality_init` and call
