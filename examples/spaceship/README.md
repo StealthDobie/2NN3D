@@ -71,6 +71,28 @@ on a nearby grid point. The ship, tail, gates and chase camera then draw in the
 same local coordinate frame. During ordinary flight the camera update alone can
 reuse every static gate transform.
 
+## Optional rendering modes
+
+The default uses a full-resolution scene with no temporal history. Select one mode
+at launch. The HUD then shows the active mode and the scene's pixel dimensions.
+
+| Native flag | Browser query | Behaviour |
+| --- | --- | --- |
+| `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
+| `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
+| `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
+
+Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
+Press C or R to start a fresh view without blending the previous image.
+
+The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
+does not guarantee 144 Hz gameplay. At least 24 over-budget samples in a 32-sample
+window lower the scale one step from 100% to 88% to 75%. After 24 settling samples,
+120 consecutive samples under 70% of the budget raise it one step. The controller uses
+CPU draw time and fresh GPU results where available. Reducing resolution can soften
+detail. Keep these modes off for fixed-quality benchmarks. See the [renderer guide](../../src/gfx/README.md#scene-resolution-and-temporal-antialiasing)
+for memory costs and limitations.
+
 ## Compact web release
 
 From the project root, activate Emscripten and keep a native C compiler, CMake and
@@ -91,19 +113,6 @@ files or running the full test suite. Re-run the compiler after editing inputs.
 each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
-
-## Adaptive resolution
-
-Use `--adaptive` or `?render=adaptive` to adjust scene resolution. The HUD
-shows the current scene dimensions. Full resolution remains the default.
-
-The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
-does not guarantee 144 Hz gameplay. At least 24 over-budget samples in a 32-sample
-window lower the scale one step from 100% to 88% to 75%. After 24 settling samples,
-120 consecutive samples under 70% of the budget raise it one step. The controller uses
-CPU draw time and fresh GPU results where available. Reducing resolution can soften
-detail. Keep this mode off for fixed-quality benchmarks. See the [renderer guide](../../src/gfx/README.md#scene-resolution)
-for details.
 
 ## Test Spaceship
 
