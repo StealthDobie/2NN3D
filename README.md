@@ -183,6 +183,12 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+`render_init` links the basic mesh, line and output programs. The first draw that needs
+local lights, shadows, a sky, daylight or instancing links the corresponding programs.
+To move that work into loading, call `render_prepare(&renderer, &pass)` with just the
+desired feature settings. It reuses linked programs, including temporal antialiasing,
+FXAA and supported bloom, without reading scene data or allocating render targets.
+
 ### Updating a scene
 
 Use the [scene setters](include/nn3d/scene.h) with `scene_update_changed` to rebuild
@@ -379,6 +385,19 @@ script. Pass a `pathlib.Path` and a mapping from keys to encoded bytes. Add nn3d
 `tools/` directory to the script's Python module search path. See
 [Rover's generator](examples/rover/tools/gen_assets.py) for a caller and the
 [platform guide](src/platform/README.md#shipped-asset-packs) for packaging.
+
+## Occlusion
+
+For a large opaque surface, call [draw_capture_occluder](include/nn3d/draw_queue.h)
+after uploading its mesh. Pass the same CPU mesh and a zero-based triangle index.
+The function copies that face so you can release the CPU arrays. Set its `node`
+with `scene_capture_ref` after placement and pass the face to `render_pass_t.occluder`.
+Capture it again if you replace the mesh. The main view skips a rigid colour
+draw only when its entire bound projects inside and behind that face. A clipped
+face disables the test. Shadow casters and main-view detail requests stay intact.
+Reflected views skip the occlusion test. A fully hidden mirror can skip capture
+and its own detail requests. Leave the pointer null to avoid the extra CPU work. See
+[Spaceship](examples/spaceship/README.md) for the opt-in hull example.
 
 ## Spatial queries
 
