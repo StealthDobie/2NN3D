@@ -54,6 +54,12 @@ static void test_queue_changes(test_queue_fixture_t *fixture);
 /* A recycled slot, dynamic draw, failure or intervening uncached pass ends the recording. */
 static void test_queue_retire(test_queue_fixture_t *fixture);
 
+/* Shrink the scene, then move the recording to another queue with a different view. */
+static void test_queue_ownership(test_queue_fixture_t *fixture);
+
+/* A valid animated draw must not leave its palette or posed bound in a rigid replay. */
+static void test_queue_skin_commands(test_queue_fixture_t *fixture);
+
 /* Check independent histories, caps, thresholds, viewport changes and single meshes. */
 static void test_queue_presets(test_queue_fixture_t *fixture);
 
@@ -152,6 +158,8 @@ void test_queue_run(void)
     test_queue_commands(fixture);
     test_queue_changes(fixture);
     test_queue_retire(fixture);
+    test_queue_ownership(fixture);
+    test_queue_skin_commands(fixture);
     test_queue_sort(fixture);
     test_queue_ties(fixture);
     test_queue_lens(fixture);
@@ -310,6 +318,64 @@ static void test_queue_retire(test_queue_fixture_t *fixture)
                draw_collect(queue, scene, view) == DRAW_OK &&
                draw_collect(queue, scene, view) == DRAW_OK && !view.commands->replays,
                "detail selection stays live on every pass");
+}
+
+static void test_queue_ownership(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    view.commands = &fixture->commands;
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_queue_item(scene, 5, 1, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 6, 1, SCENE_OPAQUE), "two visible drawables"))
+        return;
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 2,
+               "record both slots before removing the last");
+    test_check(scene_remove(scene, 1) == SCENE_OK, "remove the last drawable");
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].node == 0, "a shorter scene drops the removed command");
+    draw_queue_t *other = calloc(1, sizeof(*other));
+    if (!test_check(other != NULL, "allocate second draw queue"))
+        return;
+    view.view.m[12] = 20;
+    test_check(draw_collect(other, scene, view) == DRAW_OK && !other->count,
+               "record the empty view on a second queue");
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && !queue->count,
+               "the first queue cannot replay commands owned by the second");
+    free(other);
+}
+
+static void test_queue_skin_commands(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    size_t slot = NN_NONE;
+    mesh_t mesh = {.vao = 1, .index_count = 6, .radius_m = 1, .skin_vbo = 2, .joint_count = 1};
+    mat4_t scale = mat_scale(vec_make(7, 7, 7));
+    draw_skin_t skin = {.matrices = &scale, .count = 1};
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_add_root(scene, &slot, vec_make(0, 0, -10)) &&
+                    scene_set_drawable(scene, slot, mesh, (texture_t){.id = 1}) == SCENE_OK &&
+                    scene_capture_ref(scene, &skin.node, slot) == SCENE_OK, "skin command setup"))
+        return;
+    scene_update(scene);
+    draw_view_t view = test_queue_view();
+    view.commands = &fixture->commands;
+    view.skins = &skin;
+    view.skin_count = 1;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 7 && queue->skin_by_slot[slot] == 1,
+               "the palette scales the animated bound");
+    view.skins = NULL;
+    view.skin_count = 0;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 1 && queue->skin_by_slot[slot] == 0,
+               "dropping the palette restores the rigid bound and clears the skin slot");
 }
 
 static void test_queue_sort(test_queue_fixture_t *fixture)
