@@ -11,6 +11,7 @@
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
 #include "render_aa.h"
+#include "render_crowd.h"
 #include "render_day.h"
 #include "render_instances.h"
 #include "render_material.h"
@@ -141,6 +142,9 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 
 /* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
+
+/* Check instance batches and animated crowds against the enabled modules. */
+static render_status_t render_validate_groups(const render_pass_t *pass);
 
 /* Check the display chain before touching any GL state. */
 static bool render_is_chain_valid(const render_pass_t *pass);
@@ -353,6 +357,10 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     if (!renderer || !renderer->output.shader.program || !pass)
         return RENDER_ERR_ARG;
+#ifdef NN3D_NO_INSTANCES
+    if (pass->batch_count || pass->crowd_count)
+        return RENDER_ERR_ARG;
+#endif
     RENDER_TRY(render_prepare_view(renderer, pass));
     if (pass->fxaa)
         RENDER_TRY(render_fxaa_prepare(renderer));
@@ -387,7 +395,10 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
     bool timing = measure && render_timer_begin(renderer);
+    light_clusters_build(&renderer->light_clusters, pass->local_lights);
     render_status_t status = render_view(renderer, pass);
+    renderer->light_clusters.list = (light_list_t){0};
+    renderer->light_clusters.indexed = false;
     if (status != RENDER_OK)
         renderer->request_slots = 0;
     if (timing)
@@ -432,7 +443,9 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
+#ifndef NN3D_NO_INSTANCES
     render_instances_deinit(&renderer->instances);
+#endif
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
     texture_deinit(&renderer->reflection_fallback);
@@ -572,8 +585,18 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     /* Reflection reverses winding for world geometry, including instanced draws. */
     if (batch->capturing)
         glFrontFace(GL_CW);
+#ifndef NN3D_NO_INSTANCES
     if (pass->batch_count)
         render_instances_draw(renderer, pass, view_proj, day);
+    if (pass->crowd_count) {
+        render_crowd_view_t crowd_view = {.pass = pass, .day = day, .view_proj = view_proj};
+        for (size_t i = 0; i < pass->crowd_count; ++i) {
+            const crowd_t *group = pass->crowds[i];
+            if (group->count)
+                group->draw(group, renderer, &crowd_view);
+        }
+    }
+#endif
     render_scene(renderer, batch, view_proj, day);
     if (batch->capturing)
         glFrontFace(GL_CCW);
@@ -753,10 +776,12 @@ static render_status_t render_prepare_view(renderer_t *renderer, const render_pa
         renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
         renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     }
+#ifndef NN3D_NO_INSTANCES
     if (pass->batch_count && !renderer->instances.vao)
         RENDER_TRY(render_instances_init(&renderer->instances));
     if (pass->batch_count && pass->appearance && pass->appearance->lighting.light_props)
         RENDER_TRY(render_props_init(&renderer->instances));
+#endif
     return RENDER_OK;
 }
 
@@ -869,7 +894,21 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
+    return render_validate_groups(pass);
+}
+
+static render_status_t render_validate_groups(const render_pass_t *pass)
+{
+#ifdef NN3D_NO_INSTANCES
+    return (pass->batch_count || pass->crowd_count) ? RENDER_ERR_ARG : RENDER_OK;
+#else
+    if (pass->crowd_count > SIZE_MAX / sizeof(*pass->crowds))
+        return RENDER_ERR_LIMIT;
+    for (size_t i = 0; i < pass->crowd_count; ++i)
+        if (!pass->crowds || !pass->crowds[i])
+            return RENDER_ERR_ARG;
     return render_instances_validate(pass);
+#endif
 }
 
 static bool render_is_chain_valid(const render_pass_t *pass)
@@ -1233,6 +1272,7 @@ static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t co
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)renderer->line_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(renderer->line_count * sizeof(render_vert_t)),
                  renderer->line_verts, GL_DYNAMIC_DRAW);
+    renderer->stats.stream_bytes += renderer->line_count * sizeof(render_vert_t);
     glDrawArrays(GL_LINES, 0, (GLsizei)renderer->line_count);
     renderer->stats.draw_calls++;
     glEnable(GL_DEPTH_TEST);
@@ -1370,14 +1410,15 @@ static vec3_t render_spot_axis(vec3_t direction)
     return vec_make((float)(x / length), (float)(y / length), (float)(z / length));
 }
 
-void render_upload_lights(render_mesh_batch_t *batch, mat4_t world, float radius_m)
+void render_upload_lights(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t world,
+                          float radius_m)
 {
     assert(batch && batch->mesh && batch->pass);
     const render_pass_t *pass = batch->pass;
     light_list_t list = pass->local_lights;
     assert(list.count != 0 && list.lights != NULL);
     size_t indices[LIGHTS_PER_DRAW] = {0};
-    size_t count = light_select(indices, list, world, radius_m);
+    size_t count = light_clusters_select(indices, &renderer->light_clusters, world, radius_m);
     size_t bytes = count * sizeof(indices[0]);
     const render_mesh_program_t *mesh = batch->mesh;
     if (count == batch->uploaded && memcmp(indices, batch->indices, bytes) == 0)
@@ -1417,7 +1458,7 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     render_mat4(mesh->model, entry->model);
     render_mat4(mesh->mvp, mvp);
     if (pass->local_lights.count != 0)
-        render_upload_lights(batch, entry->model, entry->radius_m);
+        render_upload_lights(renderer, batch, entry->model, entry->radius_m);
     if (pass->env.shadow.strength > 0)
         render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
     render_mat3(mesh->normal, normal);

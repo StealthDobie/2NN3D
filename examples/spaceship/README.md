@@ -39,12 +39,51 @@ The HUD and window title show speed and checkpoint progress. Fly through the six
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
 
+Dragging turns the displayed hull and chase camera on the next frame, even between
+simulation steps. The 120 Hz pilot applies the drag once on its next step.
+
+Flight pauses while the window is unfocused or the tab is hidden. Press the controls
+again after returning. If WebGL stops working, Spaceship waits for the browser to restore
+graphics and resumes with the same speed and gate progress. Choose **Reload game** to
+restart from the beginning if graphics do not return.
+
+Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
+around each checkpoint. Add `--self-test` to check the flight and report how many
+candidate lights reached the exact sphere test on the last frame.
+
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
+The [flight view](view.c) keeps the pilot and route in absolute metres. Crossing
+1,024 metres from the current horizontal origin on either axis recentres the view
+on a nearby grid point. The ship, tail, gates and chase camera then draw in the
+same local coordinate frame. During ordinary flight the camera update alone can
+reuse every static gate transform.
+
+## Compact web release
+
+From the project root, activate Emscripten and keep a native C compiler, CMake and
+Python 3.9 or newer on the path. Give each profile its own build directory.
+
+```sh
+python3 -B tools/compile_game.py spaceship --build build-web/compact
+python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/compact/web/examples/spaceship
+```
+
+The [release profile](release.json) keeps both meshes, the flight route, grayscale
+shader, camera cue and shadows. It omits the unused glTF loader and instance
+programs. The host compiler converts the hull and rail into compressed upload
+buffers at the same virtual paths. Use the standard build above for editing OBJ
+files or running the full test suite. Re-run the compiler after editing inputs.
+
+`build-web/compact/sizes.json` lists each shipped file and the combined size when
+each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
+files together. The [compiler guide](../../tools/compilation.md) describes how to
+set up another game and how to compile individual assets.
+
 ## Test Spaceship
 
-Run all ten application checks from a native build with tests enabled. The five
+Run all application checks from a native build with tests enabled. The
 windowed checks use the same game entry point as interactive flight.
 
 ```sh
@@ -54,3 +93,23 @@ ctest --test-dir build --output-on-failure -R '^spaceship_'
 
 The [test guide](../../tests/README.md#spaceship-application-checks) covers these checks
 and the browser test of the local WebAssembly build.
+
+## Inspect a flight
+
+Run the native release build twice from the repository root. Choose a fresh directory
+for the two raw JSON records and final RGB captures. The comparison prints JSON to stdout.
+
+```sh
+python3 -B tools/compare_runs.py run --spec examples/spaceship/inspect.json \
+  --binary build/examples/spaceship/spaceship --output-dir build/flight-report
+```
+
+The [fixture generator](tests/make_flight.py) records 180 ticks at 120 Hz. The pilot
+boosts through the first gate, switches the chase camera, triggers a gust, then turns
+and climbs. Each tick uses the game's flight controls, scene and instrument display.
+The runner draws once per fixed step. This measures that playback workload, so use
+an interactive run to judge input latency and display interpolation.
+
+The [spec](inspect.json) sets per-tick limits on scene draws, triangles, binds,
+streamed bytes and HUD work. See the [report guide](../../docs/run-comparison.md#inspect-a-replay)
+for the timing breakdown and what the image check covers.
