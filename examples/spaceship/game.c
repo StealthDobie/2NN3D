@@ -576,7 +576,8 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     pass.temporal = game->temporal;
     pass.reset_history = game->reset_history;
     game->reset_history = false;
-    if (render_draw_adaptive(&game->renderer, &pass, &game->resolution, false) != RENDER_OK ||
+    bool paused = !game->self_test && game->input.suspended;
+    if (render_draw_adaptive(&game->renderer, &pass, &game->resolution, paused) != RENDER_OK ||
         !flight_hud(game, hud))
         return false;
 #ifdef SPACESHIP_TESTS

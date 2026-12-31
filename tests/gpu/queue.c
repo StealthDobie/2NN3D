@@ -36,6 +36,9 @@ typedef struct {
 static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene,
                                 gpu_queue_pair_t pair);
 
+/* At half resolution, compare both pixels and draw counts with occlusion disabled. */
+static bool gpu_queue_half_scale(game_t *game, render_pass_t pass, uint64_t draws);
+
 /* Scaled and jittered views must retain both quads even with an occluder. */
 static bool gpu_queue_retains_pair(renderer_t *renderer, const render_pass_t *pass);
 
@@ -621,6 +624,8 @@ static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene
         game->renderer.stats.draw_calls + 1 != draws ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
         return false;
+    if (!gpu_queue_half_scale(game, pass, draws))
+        return false;
     /* Collection uses the unjittered display view. Its one-pixel guard only
      * applies at native resolution and without temporal offsets. */
     pass.scene_percent = 75;
@@ -645,4 +650,19 @@ static bool gpu_queue_retains_pair(renderer_t *renderer, const render_pass_t *pa
     const draw_queue_t *queue = &renderer->queue;
     return render_draw(renderer, pass) == RENDER_OK && queue->count == 2 &&
            queue->entries[0].visible && queue->entries[1].visible;
+}
+
+static bool gpu_queue_half_scale(game_t *game, render_pass_t pass, uint64_t draws)
+{
+    assert(game && pass.occluder);
+    /* Downsampling changes the coverage guard. Draw both objects at the reduced scale. */
+    pass.scene_percent = 50;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
+        game->renderer.stats.draw_calls != draws)
+        return false;
+    pass.occluder = NULL;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->baseline) ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
+        return false;
+    return true;
 }
