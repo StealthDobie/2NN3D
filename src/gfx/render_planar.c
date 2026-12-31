@@ -167,6 +167,9 @@ static uint64_t render_hash_batches(uint64_t hash, const render_pass_t *pass)
             continue;
         RENDER_HASH(batch->mesh.vao);
         RENDER_HASH(batch->texture.id);
+        const render_resident_t *resident = batch->resident;
+        if (resident)
+            RENDER_HASH(resident->vbo);
         hash = render_hash_material(hash, &batch->material);
         RENDER_HASH(batch->max_distance_m);
         RENDER_HASH(batch->grass);
