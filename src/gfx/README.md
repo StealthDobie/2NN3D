@@ -151,6 +151,40 @@ For a moving sphere set `attached = true` and capture its `node` once with
 The radius stays in metres. Missing or stale nodes contribute nothing. For a static bake,
 use world-space spheres or call `indirect_resolve` first.
 
+For changing diffuse light, keep a zero-initialized `indirect_probes_t probes` across
+frames. Supply a world-space `indirect_source_t` with the grid and proxies above
+plus up to four point or spot lights. Each ray picks the nearest surface and adds
+its emission and diffuse response to the sun and unshadowed lamps. A white lamp
+near a red surface adds red light to nearby meshes. Use the existing field slot
+after the first sweep. Update the `light_t work_lamp` position before each draw.
+With three probes per draw a sweep takes nine draws.
+
+```c
+indirect_source_t source = {
+    .grid = grid, .scene = {.count = 1, .spheres = {
+        {.center = {1, 1, 0}, .radius_m = 0.5f, .albedo.x = 1}
+    }},
+    .light_count = 1, .lights = {work_lamp}
+};
+indirect_t light = {0};
+if (indirect_refresh(&probes, &source, 3) == INDIRECT_OK && probes.field.spacing_m > 0) {
+    light.baked = 1;
+    light.field = &probes.field;
+}
+pass.indirect = &light;
+status = render_draw(&renderer, &pass);
+pass.indirect = NULL;
+```
+
+Keep the source and cache separate. Each sweep freezes its inputs and publishes
+all 27 probes together, so a change during a sweep can take almost two sweeps
+to appear. Unchanged inputs skip further tracing. A zero budget pauses work.
+Moving or resizing the grid invalidates both fields on the next nonzero budget.
+Keep the grid fixed or move it in coarse steps. With a partial budget, following a
+moving object every frame restarts each sweep before it can publish.
+Clear the cache for camera cuts. Disable the baked contribution while spacing is
+zero. The same interpolation, fade and receiver restrictions apply as for a bake.
+
 Live diffuse uses each sphere's projected
 area, emission and sunlit surface facing the receiver. It ignores occlusion between proxies.
 For GGX, a single reflected ray picks the nearest sphere and blends its radiance with the

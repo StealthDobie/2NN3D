@@ -4,6 +4,7 @@
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "convoy.h"
@@ -38,7 +39,8 @@ enum {
     ROVER_COUNTER_BYTES = 64,
     ROVER_PAGE_BYTES = 32 * 1024,
     ROVER_RESIDENT_BYTES = 44 * 1024,
-    ROVER_CLOCK_BYTES = 16
+    ROVER_CLOCK_BYTES = 16,
+    ROVER_PROBES_PER_DRAW = 3
 };
 
 /* Linear colours for a clear day, with warmer light near the horizon. */
@@ -112,6 +114,13 @@ static const light_t ROVER_LIGHTS[] = {
      .intensity = 28, .range_m = 7}
 };
 
+/* Put the lamp just ahead of the vehicle, over the starting lane. */
+static const vec3_t ROVER_WORK_OFFSET = {.y = 1.75f, .z = -1};
+static const light_t ROVER_WORK_LIGHT = {
+    .type = LIGHT_POINT, .color = {1, 1, 1}, .range_m = 9, .intensity = 12
+};
+static const indirect_bake_t ROVER_PUSH_GRID = {.center = {0, 1, 11}, .spacing_m = 2};
+
 /* A fixed amber wash near the left edge of the lane. The cool lamp and the
  * moving push crate belong to the live scene, so they never enter this bake. */
 static const indirect_bake_t ROVER_GRID = {.center = {0, 1, 15}, .spacing_m = 3};
@@ -163,6 +172,13 @@ static const char ROVER_GRAYSCALE[] =
     "    f_color = vec4(vec3(luminance), scene.a);\n"
     "}\n";
 
+/* Keep the optional lane lamps alongside the moving light for the entire draw. */
+struct rover_bounce {
+    indirect_probes_t probes;
+    light_t lights[1 + sizeof(ROVER_LIGHTS) / sizeof(ROVER_LIGHTS[0])];
+    bool amber;
+};
+
 typedef struct {
     physics_segment_hit_t hit;
     size_t nearby;
@@ -176,6 +192,9 @@ typedef struct {
 
 /* Interpolate the presentation scene before checking chase camera clearance. */
 static rover_status_t rover_prepare_view(rover_t *rover);
+
+/* Advance the diffuse field from the displayed vehicle lamp near the push crate. */
+static rover_status_t rover_apply_bounce(rover_t *rover, render_pass_t *pass);
 
 /* Create the field on first use and borrow it until this frame is drawn. */
 static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass);
@@ -385,7 +404,9 @@ rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options)
     if (!rover || !rover->renderer_ready)
         return ROVER_ERR_ARG;
     indirect_t light = {0};
-    if (options.baked) {
+    if (rover->bounce)
+        return ROVER_ERR_ARG;
+    if (options.baked && !options.probes) {
         if (indirect_bake(&rover->field, &ROVER_STATIC_LIGHT, ROVER_GRID) != INDIRECT_OK)
             return ROVER_ERR_BOOT;
         light.baked = 1;
@@ -399,6 +420,14 @@ rover_status_t rover_enable_indirect(rover_t *rover, rover_indirect_t options)
     }
     if (options.reflection)
         ROVER_TRY(rover_from_demo(demo_set_metal(&rover->demo, true)));
+    if (options.probes) {
+        rover->bounce = calloc(1, sizeof(*rover->bounce));
+        if (!rover->bounce)
+            return ROVER_ERR_BOOT;
+        struct rover_bounce *bounce = rover->bounce;
+        bounce->amber = options.baked;
+        memcpy(bounce->lights + 1, ROVER_LIGHTS, sizeof(ROVER_LIGHTS));
+    }
     rover->indirect = light;
     return ROVER_OK;
 }
@@ -407,6 +436,8 @@ void rover_deinit(rover_t *rover)
 {
     if (rover == NULL || rover->window == NULL)
         return;
+    free(rover->bounce);
+    rover->bounce = NULL;
     rover_login_deinit(&rover->login);
     turf_destroy(rover->turf);
     rover->turf = NULL;
@@ -470,6 +501,8 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
 
     ROVER_TRY(rover_prepare_view(rover));
     render_pass_t pass = rover_prepare_pass(rover, colliders);
+    if (rover->bounce)
+        ROVER_TRY(rover_apply_bounce(rover, &pass));
     const indirect_t *light = &rover->indirect;
     if (light->field || light->scene.count)
         pass.indirect = light;
@@ -576,6 +609,42 @@ static rover_status_t rover_prepare_view(rover_t *rover)
     camera_status_t camera = camera_clamp_chase(&rover->camera, &rover->presentation, obstacles);
     if (camera != CAMERA_OK)
         return rover_report(ROVER_ERR_DRAW, "camera clearance", (int)camera);
+    return ROVER_OK;
+}
+
+static rover_status_t rover_apply_bounce(rover_t *rover, render_pass_t *pass)
+{
+    assert(rover && rover->bounce && pass);
+    struct rover_bounce *bounce = rover->bounce;
+    const demo_t *demo = &rover->demo;
+    const scene_t *display = pass->scene;
+    size_t player = demo->player.node;
+    if (player >= display->count || !display->nodes[player].occupied)
+        return ROVER_ERR_DRAW;
+    light_t lamp = ROVER_WORK_LIGHT;
+    lamp.position = mat_mul_point(display->nodes[player].world, ROVER_WORK_OFFSET);
+    bounce->lights[0] = lamp;
+    pass->local_lights.lights = bounce->lights;
+    pass->local_lights.count++;
+    indirect_source_t source = {.grid = ROVER_PUSH_GRID, .light_count = 1, .lights = {lamp}};
+    if (bounce->amber)
+        source.scene = ROVER_STATIC_LIGHT;
+    size_t push = demo->course.push_prop;
+    if (push < demo->course.prop_count) {
+        indirect_sphere_t surface = ROVER_LIVE_LIGHT.spheres[ROVER_PUSH_PROXY];
+        surface.attached = false;
+        surface.emission = vec_zero();
+        if (scene_world_position(display, &surface.center, demo->props[push].node) != SCENE_OK)
+            return ROVER_ERR_DRAW;
+        source.scene.spheres[source.scene.count++] = surface;
+    }
+    indirect_probes_t *probes = &bounce->probes;
+    if (indirect_refresh(probes, &source, ROVER_PROBES_PER_DRAW) != INDIRECT_OK)
+        return ROVER_ERR_DRAW;
+    if (probes->field.spacing_m > 0) {
+        rover->indirect.field = &probes->field;
+        rover->indirect.baked = 1;
+    }
     return ROVER_OK;
 }
 

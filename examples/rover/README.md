@@ -76,11 +76,12 @@ Press **M** again to restore the original finish.
 
 ## Proxy lighting
 
-Start with one flag at a time or combine all three. In a browser use the matching query
+Start with one flag at a time or combine them. In a browser use the matching query
 parameters, for example `?baked-bounce=1&live-bounce=1&local-reflections=1`.
 
 ```sh
 ./build/examples/rover/rover --baked-bounce
+./build/examples/rover/rover --vehicle=cybertruck --probe-bounce
 ./build/examples/rover/rover --live-bounce
 ./build/examples/rover/rover --local-reflections
 ./build/examples/rover/rover --baked-bounce --live-bounce --local-reflections
@@ -91,6 +92,12 @@ ahead and a warm patch around the push crate that moves with it. Use **H** to va
 sun on the crate. Local reflections start with the metal finish enabled. Orbit the camera
 to follow the cool highlight across the roof or use **M** to compare the matte finish.
 The lamp and crate approximations only affect lighting.
+
+With `--probe-bounce` or `?vehicle=cybertruck&probe-bounce=1`, drive towards the
+push crate. A white work light moves with the vehicle. The orange proxy for the crate
+bounces that light onto nearby meshes in the starting lane. Move the crate or drive
+away to see the reflected light change. Three of the 27 probes update per draw.
+Adding `--baked-bounce` includes the amber emitter in the same starting-lane grid.
 
 For a wet course, run `./build/examples/rover/rover --wet-track`. The terrain receives
 a blue water tint and moving ripples. The rover keeps its paint response. Lane lamps

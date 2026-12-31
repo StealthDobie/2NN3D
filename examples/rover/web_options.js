@@ -10,6 +10,7 @@ if (typeof window !== 'undefined') {
     const vehicle = query.get('vehicle');
     if (vehicle === 'classic' || vehicle === 'cybertruck') args.push('--vehicle=' + vehicle);
     if (query.get('grayscale') === '1') args.push('--grayscale');
+    if (query.get('probe-bounce') === '1') args.push('--probe-bounce');
     if (query.get('baked-bounce') === '1') args.push('--baked-bounce');
     if (query.get('live-bounce') === '1') args.push('--live-bounce');
     if (query.get('local-reflections') === '1') args.push('--local-reflections');
