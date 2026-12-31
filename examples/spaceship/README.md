@@ -60,6 +60,27 @@ on a nearby grid point. The ship, tail, gates and chase camera then draw in the
 same local coordinate frame. During ordinary flight the camera update alone can
 reuse every static gate transform.
 
+## Compact web release
+
+From the project root, activate Emscripten and keep a native C compiler, CMake and
+Python 3.9 or newer on the path. Give each profile its own build directory.
+
+```sh
+python3 -B tools/compile_game.py spaceship --build build-web/compact
+python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/compact/web/examples/spaceship
+```
+
+The [release profile](release.json) keeps both meshes, the flight route, grayscale
+shader, camera cue and shadows. It omits the unused glTF loader and instance
+programs. The host compiler converts the hull and rail into compressed upload
+buffers at the same virtual paths. Use the standard build above for editing OBJ
+files or running the full test suite. Re-run the compiler after editing inputs.
+
+`build-web/compact/sizes.json` lists each shipped file and the combined size when
+each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
+files together. The [compiler guide](../../tools/compilation.md) describes how to
+set up another game and how to compile individual assets.
+
 ## Test Spaceship
 
 Run all application checks from a native build with tests enabled. The

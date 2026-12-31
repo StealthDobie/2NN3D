@@ -26,11 +26,15 @@ option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UB
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
 option(NN3D_WITH_GLTF "Build glTF and world loading" ON)
 option(NN3D_WITH_INSTANCES "Build instanced drawing and its shader variants" ON)
+set(NN3D_WEB_TARGET "" CACHE STRING "Game directory or example name for tools/compile_game.py")
+if(NN3D_WEB_TARGET AND (NOT EMSCRIPTEN OR NN3D_HEADLESS))
+    message(FATAL_ERROR "A web game requires a windowed Emscripten build")
+endif()
 if(NOT NN3D_WITH_GLTF AND NN3D_BUILD_FUZZERS)
     message(FATAL_ERROR "The glTF and world fuzzers require NN3D_WITH_GLTF")
 endif()
 if((NOT NN3D_WITH_GLTF OR NOT NN3D_WITH_INSTANCES) AND
-   (NN3D_BUILD_TESTS OR NN3D_BUILD_EXAMPLES))
+   (NN3D_BUILD_TESTS OR (NN3D_BUILD_EXAMPLES AND NOT NN3D_WEB_TARGET)))
     message(FATAL_ERROR "The full test suite and example set require glTF and instances")
 endif()
 set(NN3D_SCENE_MAX_NODES 64 CACHE STRING "Scene node capacity")
@@ -266,8 +270,27 @@ include([[${nn3d_root}/cmake/stage_assets.cmake]])\n")
     add_dependencies(${target} ${copy_target})
 endfunction()
 
+# The shipped names stay identical across source and compiled web packages. Link only
+# explicit inputs so stale output from a previous profile can never enter the package.
+function(nn3d_web_assets target)
+    set_target_properties(${target} PROPERTIES SUFFIX ".html")
+    set(root "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+    if(NN3D_WEB_TARGET)
+        set(root "${NN3D_GAME_STAGE}")
+        target_compile_definitions(${target} PRIVATE NN3D_COMPILED_ASSETS)
+    endif()
+    foreach(name IN LISTS ARGN)
+        if(NN3D_WEB_TARGET AND NOT name IN_LIST NN3D_GAME_ASSETS)
+            message(FATAL_ERROR "Web profile missing required asset ${name}")
+        endif()
+        set(input "${root}/${name}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${input}")
+        target_link_options(${target} PRIVATE "--preload-file=${input}@/assets/${name}")
+    endforeach()
+endfunction()
+
 # Examples own their headless checks even when the windowed targets are disabled.
-if(NN3D_BUILD_EXAMPLES)
+if(NN3D_BUILD_EXAMPLES AND NOT NN3D_WEB_TARGET)
     add_subdirectory(examples/spaceship)
     add_subdirectory(examples/rover)
 endif()
@@ -349,6 +372,16 @@ if(NOT EMSCRIPTEN)
     target_compile_definitions(nn3d_main PRIVATE
         NN3D_TARGET="${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}"
         NN3D_BUILD="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>")
+endif()
+
+# A standalone game can check for nn3d_main before fetching its own copy of the engine.
+if(NN3D_WEB_TARGET)
+    if(NN3D_WEB_TARGET MATCHES "^[a-zA-Z0-9_-]+$" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/${NN3D_WEB_TARGET}/CMakeLists.txt")
+        add_subdirectory("examples/${NN3D_WEB_TARGET}")
+    else()
+        add_subdirectory("${NN3D_WEB_TARGET}" game)
+    endif()
 endif()
 
 if(NN3D_BUILD_TESTS)
