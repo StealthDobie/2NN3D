@@ -75,6 +75,7 @@ add_library(nn3d_core STATIC
     src/core/quat.c
     src/core/vec.c
     src/core/color.c
+    src/core/calibration.c
     src/core/render_samples.c
     src/core/appearance.c
     src/core/daylight.c
@@ -331,6 +332,7 @@ add_library(nn3d STATIC
     src/gfx/render_aa.c
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
+    src/gfx/render_calibration.c
     src/gfx/render_hud.c
 )
 if(NN3D_WITH_GLTF)

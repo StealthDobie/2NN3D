@@ -96,7 +96,14 @@ struct game {
     bool title_ready;
     bool self_test;
     bool renderer_ready;
+    bool calibrate;
 };
+
+typedef struct {
+    game_t *game;
+    const render_pass_t *pass;
+    hud_view_t hud;
+} flight_picture_t;
 
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
@@ -142,6 +149,12 @@ static void flight_update_title(game_t *game);
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
+/* Replay one frozen view and its instruments without advancing the pilot. */
+static bool flight_render(void *context);
+
+/* Run the opt-in device trial once. Exclude loading time from the flight clock. */
+static void flight_calibrate(flight_picture_t *picture);
+
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
 
@@ -167,7 +180,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --calibrate] [--self-test]\n",
               stderr);
         return GAME_ERR;
     }
@@ -260,6 +273,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+    if (strcmp(argv[1], "--calibrate") == 0) {
+        game->calibrate = true;
+        return true;
+    }
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
@@ -525,7 +542,10 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     pass.measure_gpu = runner_requested();
 #endif
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
-    if (render_draw(&game->renderer, &pass) != RENDER_OK || !flight_hud(game, hud))
+    flight_picture_t picture = {game, &pass, hud};
+    if (game->calibrate)
+        flight_calibrate(&picture);
+    if (!flight_render(&picture))
         return false;
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
@@ -535,6 +555,39 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     }
 #endif
     return true;
+}
+
+static bool flight_render(void *context)
+{
+    const flight_picture_t *picture = context;
+    assert(picture && picture->game && picture->pass);
+    return render_draw(&picture->game->renderer, picture->pass) == RENDER_OK &&
+           flight_hud(picture->game, picture->hud);
+}
+
+static void flight_calibrate(flight_picture_t *picture)
+{
+    static const char *const paths[] = {"default", "single instance", "reuse lines"};
+    assert(picture && picture->game && picture->pass);
+    game_t *game = picture->game;
+    render_calibration_t frame = {
+        .width_px = picture->pass->width_px, .height_px = picture->pass->height_px,
+        .draw = flight_render, .context = picture
+    };
+    game->calibrate = false;
+    calibration_report_t report;
+    calibration_path_t path = render_calibrate(&game->renderer, &frame, &report);
+    printf("Calibration selected %s. Matched %u/%d frames in %" PRIu64 " ns.\n",
+           paths[path], report.matched_frames, CALIBRATION_FRAMES, report.duration_ns);
+    if (game->self_test && report.matched_frames == CALIBRATION_FRAMES) {
+        for (size_t i = 0; i < CALIBRATION_PATHS; i++) {
+            printf("%s (ns)", paths[i]);
+            for (size_t j = 0; j < CALIBRATION_ROUNDS; j++)
+                printf(" %" PRIu64, report.elapsed_ns[i][j]);
+            putchar('\n');
+        }
+    }
+    game->last_ns = host_ticks_ns();
 }
 
 static bool flight_hud(game_t *game, hud_view_t view)

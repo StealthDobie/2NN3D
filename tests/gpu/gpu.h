@@ -145,6 +145,9 @@ size_t gpu_count_msaa_objects(render_msaa_t target);
 /* Draws the same fixed view as gpu_capture, without a synchronous readback. */
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
 
+/* Check exact image parity and reject an intentionally changed calibration frame. */
+gpu_status_t gpu_check_calibration(game_t *game);
+
 /* Advances timer assertions by one callback on the borrowed game fixture.
  * Returns GPU_ERR_RUN if results do not arrive within the callback limit. */
 gpu_status_t gpu_check_timer(game_t *game);

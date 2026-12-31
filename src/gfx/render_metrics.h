@@ -15,6 +15,9 @@ typedef struct {
 void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                    texture_t texture);
 
+/* Update the shared HUD and collider buffer while it is bound to GL_ARRAY_BUFFER. */
+void render_upload_lines(renderer_t *renderer, const void *vertices, size_t bytes, GLenum usage);
+
 /* Submits one program bind to the current context. Records the call in the active draw. */
 void render_bind_program(renderer_t *renderer, shader_t shader);
 

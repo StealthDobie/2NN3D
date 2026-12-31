@@ -91,6 +91,10 @@ static game_status_t gpu_regression_checks(game_t *game)
         checks = false;
     }
 #endif
+    if (gpu_check_calibration(game) != GPU_OK) {
+        fputs("FAIL submission calibration\n", stderr);
+        checks = false;
+    }
     if (game->write_golden && !checks) {
         fprintf(stderr, "FAIL refusing to record a scene with failed renderer checks\n");
         return GAME_ERR;

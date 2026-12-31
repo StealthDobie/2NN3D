@@ -1241,9 +1241,9 @@ static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t co
     render_vec3(renderer->line_color, color);
     glBindVertexArray((GLuint)renderer->line_vao);
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)renderer->line_vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(renderer->line_count * sizeof(render_vert_t)),
-                 renderer->line_verts, GL_DYNAMIC_DRAW);
-    renderer->stats.stream_bytes += renderer->line_count * sizeof(render_vert_t);
+    size_t bytes = renderer->line_count * sizeof(render_vert_t);
+    render_upload_lines(renderer, renderer->line_verts, bytes, GL_DYNAMIC_DRAW);
+    renderer->stats.stream_bytes += bytes;
     glDrawArrays(GL_LINES, 0, (GLsizei)renderer->line_count);
     renderer->stats.draw_calls++;
     glEnable(GL_DEPTH_TEST);

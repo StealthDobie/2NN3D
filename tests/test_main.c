@@ -133,6 +133,7 @@ static void test_rendering(void)
 {
     test_shadow_run();
     test_render_samples_run();
+    test_calibration_run();
     test_planar_run();
     test_color_run();
     test_appearance_run();

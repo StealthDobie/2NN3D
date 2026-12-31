@@ -52,8 +52,25 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
         glBindVertexArray(mesh.vao);
         bindings->vao = mesh.vao;
     }
-    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
+    if (renderer->submission == CALIBRATION_SINGLE_INSTANCE) {
+        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0, 1);
+        renderer->submission_used = true;
+    } else {
+        glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
+    }
     render_count_mesh(renderer, mesh);
+}
+
+void render_upload_lines(renderer_t *renderer, const void *vertices, size_t bytes, GLenum usage)
+{
+    assert(renderer && vertices && bytes && bytes <= PTRDIFF_MAX);
+    if (renderer->submission == CALIBRATION_REUSE_LINES && bytes <= renderer->line_capacity_bytes) {
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, vertices);
+        renderer->submission_used = true;
+    } else {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, vertices, usage);
+        renderer->line_capacity_bytes = bytes;
+    }
 }
 
 void render_bind_program(renderer_t *renderer, shader_t shader)

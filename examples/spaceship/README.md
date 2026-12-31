@@ -51,6 +51,13 @@ Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
 
+Run `spaceship --calibrate` or open [the calibration view](http://127.0.0.1:8000/spaceship.html?calibrate=1)
+to try [submission calibration](../../src/gfx/README.md#optional-startup-calibration).
+It replays the first flight view and instruments before presenting them. The console
+reports the selected path, matching frames and time spent. Add `--self-test` on desktop
+to print all six paired samples per path when the run completes. This option leaves
+the flight clock and graphics quality unchanged.
+
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 

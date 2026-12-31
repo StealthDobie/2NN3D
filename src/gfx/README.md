@@ -117,6 +117,35 @@ When caching a view, include `indirect_revision` of the resolved lighting alongs
 environment and camera inputs. It tracks changes to active controls, proxy values and
 baked coefficients, including a rebake into the same storage.
 
+## Optional startup calibration
+
+Call `render_calibrate` during loading with the drawable size, a callback for a frozen
+game frame, and a `calibration_report_t`. The callback draws the complete scene and any
+overlays to the default framebuffer. Keep the camera, assets, clock and simulation fixed.
+Leave timer queries off and do not swap. Draw a fresh frame before presenting because
+the trials replace the back buffer and renderer statistics.
+
+The default uses indexed draws and replaces the HUD and collider buffer on each upload.
+One alternative submits ordinary indexed meshes through a one-instance draw. Another
+reuses the HUD and collider storage with subdata updates when the new vertices fit.
+These use core GL 3.3 and WebGL 2 calls. Both alternatives preserve geometry, order,
+shaders, resolution, samples and effects. Only one can be selected.
+
+Each of the three paths gets one warmup and six measured frames. All six submission
+orders run once, balancing each path across early, middle and late slots. Measurements use host wall time
+through synchronous RGBA readback, including the transfer cost. They do not require a
+GPU timer extension or measure GPU time in isolation. Every byte must match the first
+image. A candidate must actually use its alternative in each measured frame and save
+more than 5% and 100 microseconds in every pair. The lowest qualifying total wins.
+Check `elapsed_ns[path][round]` for the samples. Zero marks a missing or unused sample.
+
+The trial stops between frames after 250 ms. It cannot interrupt a driver call or the
+game callback. Two temporary RGBA images require at most 28.125 MiB. Drawables over
+3,686,400 pixels or 4,096 pixels on either axis skip the trial. An invalid clock, failed
+draw, device error, mismatched image, incomplete run or lack of a clear win keeps the
+default. A choice lasts for the current renderer until recalibration or teardown. Pick
+a representative frame since a single pose cannot predict every scene.
+
 ## Edge and texture filtering
 
 Set `render_pass_t.samples` to 0 (default), `RENDER_MSAA_2X` or `RENDER_MSAA_4X`.

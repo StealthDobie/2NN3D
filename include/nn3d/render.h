@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "nn3d/calibration.h"
 #include "nn3d/camera.h"
 #include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
@@ -415,6 +416,9 @@ typedef struct {
     int32_t line_color;
     uint32_t line_vao;
     uint32_t line_vbo;
+    size_t line_capacity_bytes;
+    calibration_path_t submission;
+    bool submission_used;
     render_vert_t line_verts[RENDER_MAX_LINE_VERTS];
     size_t line_count;
 } renderer_t;
@@ -426,6 +430,24 @@ typedef struct {
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when required GPU resources cannot be created. */
 render_status_t render_init(renderer_t *renderer);
+
+/* A frozen frame at the current drawable size. Draw the same scene and overlays
+ * into the default framebuffer on each call, without swapping or stepping the game.
+ * Return false to abort. All data is borrowed only for render_calibrate. */
+typedef struct {
+    int32_t width_px;
+    int32_t height_px;
+    bool (*draw)(void *context);
+    void *context;
+} render_calibration_t;
+
+/* Optional loading-time test, before presentation or starting timer queries.
+ * Replays up to CALIBRATION_FRAMES, replacing the back buffer and draw statistics.
+ * Installs and returns the winning submission path until deinit or recalibration.
+ * Invalid inputs, errors, over-budget runs or mismatched pixels restore the default.
+ * Supply an initialized renderer, a frozen frame and writable report. Redraw before swap. */
+calibration_path_t render_calibrate(renderer_t *renderer, const render_calibration_t *frame,
+                                    calibration_report_t *report);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
  * Sample display-space uniform sampler2D u_scene at in vec2 v_uv and write an out vec4.
