@@ -52,11 +52,13 @@ static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_IBL_FLAG[] = "--ibl";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_PROBE_FLAG[] = "--probe-bounce";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
 static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 static const char GAME_STREAM_FLAG[] = "--lod=stream";
+static const char GAME_PREDICT_FLAG[] = "--lod=predict";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
 static const char GAME_RUN_FLAG[] = "--lod-run";
@@ -114,6 +116,7 @@ typedef struct {
     bool preview;
     bool lean;
     bool stream;
+    bool predict;
     bool run;
     size_t hold;
     bool rewind;
@@ -344,14 +347,17 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (game_parse_planar(&args->planar_preset, arg)) {
+    if (strcmp(arg, GAME_PROBE_FLAG) == 0) {
+        args->indirect.probes = true;
+    } else if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
     } else if (strcmp(arg, GAME_IBL_FLAG) == 0) {
         args->ibl = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0 ||
-               strcmp(arg, GAME_STREAM_FLAG) == 0) {
+               strcmp(arg, GAME_STREAM_FLAG) == 0 || strcmp(arg, GAME_PREDICT_FLAG) == 0) {
+        args->predict = strcmp(arg, GAME_PREDICT_FLAG) == 0;
 #ifndef __EMSCRIPTEN__
-        args->stream = strcmp(arg, GAME_STREAM_FLAG) == 0;
+        args->stream = args->predict || strcmp(arg, GAME_STREAM_FLAG) == 0;
 #endif
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
@@ -522,7 +528,8 @@ static game_status_t game_start(game_t *game)
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
     rover_indirect_t indirect = game->args.indirect;
-    if (status == ROVER_OK && (indirect.baked || indirect.live || indirect.reflection))
+    bool bounce = indirect.baked || indirect.live || indirect.probes;
+    if (status == ROVER_OK && (bounce || indirect.reflection))
         status = rover_enable_indirect(&game->rover, indirect);
     if (status != ROVER_OK)
         return GAME_ERR;
@@ -533,6 +540,7 @@ static game_status_t game_start(game_t *game)
     }
     game->rover.lean_lod = game->args.lean;
     game->rover.stream_lod = game->args.stream;
+    game->rover.predict_lod = game->args.predict;
     game->rover.demo.show_queue = game->args.preview;
     if (game->args.run) {
         lod_status_t started = lod_create(&game->tour, &game->rover, game->args.hold);

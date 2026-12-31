@@ -101,6 +101,12 @@ typedef struct {
     bool pending;             /* A frame has arrived since the last step. */
 } flight_t;
 
+/* Display history for a fixed step. Zero on launch or after a snap. */
+typedef struct {
+    quat_t start;
+    bool active;
+} flight_look_t;
+
 /* Copy the configuration and take the starting pose. NULL, an action id out of range,
  * invalid tuning, or a start that is nonfinite, over the pitch limit or outside the volume
  * returns ERR_ARG without changing the controller. */
@@ -108,6 +114,23 @@ flight_status_t flight_init(flight_t *flight, const flight_cfg_t *cfg);
 
 /* Return to the starting pose and drop any waiting input. NULL is harmless. */
 void flight_reset(flight_t *flight);
+
+/* Drop waiting and held controls without disturbing the simulated pose or speeds.
+ * Use after a lost input stream. NULL is harmless. */
+void flight_cancel_input(flight_t *flight);
+
+/* Add only unconsumed mouse or stick look to a displayed pitch/yaw/roll. Does not
+ * advance simulation. Returns false and leaves the angles alone on NULL or no look. */
+bool flight_preview_look(const flight_t *flight, vec3_t *angles);
+
+/* Capture the orientation with waiting look applied just before a positive flight_step.
+ * Replace the snapshot on every step. NULL or no look gives an inactive snapshot. */
+flight_look_t flight_snapshot_look(const flight_t *flight);
+
+/* Adjust interpolated pitch/yaw/roll for the last step's snapshot and any new look.
+ * Use the same alpha as the scene. Returns false and leaves the angles alone on NULL,
+ * alpha outside [0, 1] or no adjustment. Does not change the controller. */
+bool flight_present_look(const flight_t *flight, vec3_t *angles, flight_look_t look, float alpha);
 
 /* Read this frame's mapped actions. frame_s scales analog look and may be zero. A game can
  * change the result before latching it, for example to look only with a button held. NULL or

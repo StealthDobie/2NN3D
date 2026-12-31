@@ -2,14 +2,18 @@ add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output
     queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c indirect.c timer.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
-target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c crowd.c)
+target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c crowd.c prepare.c temporal.c)
+target_sources(nn3d_gpu_test PRIVATE reload.c tints.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
+list(APPEND fixtures assets/red.material assets/swap.frag assets/wrong.frag assets/copy.frag)
+list(APPEND fixtures assets/green.material assets/block.obj)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
 set(mapped "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/mapped.gltf")
 set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
 list(APPEND fixtures assets/noon.ppm assets/midnight.ppm
-    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png)
+    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png
+    assets/probe-stripes.png assets/probe-stripes-green.png)
 set(triangle "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/triangle.gltf")
 set(toy "${CMAKE_CURRENT_SOURCE_DIR}/../assets/ToyCar")
 if(EMSCRIPTEN)

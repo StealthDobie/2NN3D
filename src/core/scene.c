@@ -93,6 +93,7 @@ scene_status_t scene_init(scene_t *scene)
     if (scene == NULL)
         return SCENE_ERR_ARG;
     scene->count = 0;
+    scene->origin = (scene_point_t){0};
     scene->transforms.count = 0;
     scene->transforms.pending = false;
     scene->transforms.reorder = false;
@@ -545,6 +546,7 @@ static scene_status_t scene_present(const scene_t *scene, scene_t *out, float al
     if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
         return SCENE_ERR_ARG;
     out->count = scene->count;
+    out->origin = scene->origin;
     scene_transforms_t *cache = &out->transforms;
     cache->count = 0;
     cache->pending = false;
