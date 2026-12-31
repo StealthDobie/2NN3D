@@ -121,6 +121,32 @@ static float draw_threshold(const scene_detail_t *detail, size_t transition)
     return detail->cache ? detail->max_error_px / lod->error_m : lod->below_px;
 }
 
+size_t draw_preview_level(const scene_node_t *node, const draw_view_t *view)
+{
+    if (!node || !node->occupied || !node->visible || !mesh_is_live(node->mesh) ||
+        !node->texture.id || !view || view->height_px <= 0 ||
+        !scene_has_valid_lod_range(node->detail) || !node->detail->cache ||
+        (node->material.blend == SCENE_BLENDED && node->material.opacity == 0))
+        return SCENE_MAX_LODS;
+    float focal = view->projection.m[DRAW_FOCAL_Y] * (float)view->height_px * DRAW_HALF;
+    if (!isfinite(focal) || focal <= 0)
+        return SCENE_MAX_LODS;
+    mat4_t model = node->world;
+    if (node->detail->wind_response > 0 && !draw_wind(&model, node->detail, view))
+        return SCENE_MAX_LODS;
+    float radius = draw_radius(node, NULL);
+    mat4_t clip = mat_mul(view->projection, view->view);
+    if (!mat_is_sphere_visible(mat_mul(clip, model), radius))
+        return SCENE_MAX_LODS;
+    draw_bounds_t bounds = {
+        .centre = mat_mul_point(view->view, mat_translation(node->world)),
+        .radius_m = radius, .focal_px = focal, .model = node->world
+    };
+    draw_history_t preview = {0};
+    mesh_t mesh = node->mesh;
+    return draw_select_mesh(&preview, &mesh, node, bounds) ? preview.requested : SCENE_MAX_LODS;
+}
+
 draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view)
 {
     if (!queue)

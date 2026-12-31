@@ -55,6 +55,7 @@ static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
 static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
+static const char GAME_LOOKAHEAD_FLAG[] = "--lookahead";
 static const char GAME_STREAM_FLAG[] = "--lod=stream";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
@@ -112,6 +113,7 @@ typedef struct {
     bool preview;
     bool lean;
     bool stream;
+    bool lookahead;
     bool run;
     size_t hold;
     bool rewind;
@@ -351,6 +353,8 @@ static void game_parse_run(game_args_t *args, const char *arg)
 #endif
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
+    } else if (strcmp(arg, GAME_LOOKAHEAD_FLAG) == 0) {
+        args->lookahead = true;
     } else if (strcmp(arg, GAME_RUN_FLAG) == 0) {
         args->run = true;
     } else if (strncmp(arg, GAME_HOLD_FLAG, prefix) == 0) {
@@ -525,6 +529,7 @@ static game_status_t game_start(game_t *game)
     }
     game->rover.lean_lod = game->args.lean;
     game->rover.stream_lod = game->args.stream;
+    game->rover.lookahead = game->args.lookahead;
     game->rover.demo.show_queue = game->args.preview;
     if (game->args.run) {
         lod_status_t started = lod_create(&game->tour, &game->rover, game->args.hold);

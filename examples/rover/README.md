@@ -555,6 +555,13 @@ a trim or fine mesh using a three-pixel screen error threshold. The preview allo
 32 KiB of uploads per frame and 44 KiB of resident optional geometry. The counters
 show what was drawn, including a coarser version while a page loads.
 
+On desktop add `--lookahead` to `--lod=stream` to prepare detail as you turn or
+move. The preview samples the next 125 and 250 milliseconds. A second worker can
+hold up to two decoded crate pages in 44 KiB of CPU payload, excluding temporary
+decode memory. It drops stale predictions on a camera cut. Only the main view
+and reflection can request uploads. The same upload and GPU limits apply. The
+extra visibility tests and file reads are optional and disabled by default.
+
 For a dedicated browser package, activate Emscripten and run
 
 ```sh

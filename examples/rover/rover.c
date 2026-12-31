@@ -89,6 +89,7 @@ static const float ROVER_SLAT_CUTOFF = 0.5f;
 static const float ROVER_CRATE_OPACITY = 0.42f;
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
 static const float ROVER_FRAME_MAX_S = 0.25f;
+static const float ROVER_LEAD_S = 0.25f;
 static const float ROVER_NS_PER_S = 1000000000.0f;
 static const float ROVER_NOTICE_WIDTH = 232.0f;
 static const vec3_t ROVER_HUD_BACKGROUND = {.x = 0.06f, .y = 0.12f, .z = 0.16f};
@@ -609,6 +610,12 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     if (ROVER_STREAM_ENABLED && rover->pages) {
         mesh_stream_frame_t frame = mesh_stream_step(rover->pages, &rover->renderer,
                                                       &rover->presentation, ROVER_PAGE_BYTES);
+        if (rover->lookahead && !rover->pause.open && frame.status == MESH_OK) {
+            mesh_forecast_frame_t hint = mesh_stream_lookahead(rover->pages, pass,
+                                                               host_ticks_ns(), ROVER_LEAD_S);
+            if (hint.status != MESH_OK)
+                rover->lookahead = false;
+        }
         if (frame.status != MESH_OK)
             fprintf(stderr, "rover: using fallback for missing detail (%d)\n", (int)frame.status);
     }
