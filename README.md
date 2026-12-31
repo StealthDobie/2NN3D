@@ -719,3 +719,14 @@ Start with the [open issues](https://github.com/StealthDobie/2NN3D/issues). The 
 ## Licence
 
 nn3d is licensed under the [MIT License](LICENSE). Vendored third-party code retains its own licence notices.
+
+## Optional engine modules
+
+| Name | CMake option | When disabled |
+| --- | --- | --- |
+| `gltf` | `NN3D_WITH_GLTF` | Omits cgltf, glTF import and GPU upload, and the world loader. |
+| `instances` | `NN3D_WITH_INSTANCES` | Omits grass, crowds, instance draws and their shader sources. A nonempty instance or crowd pass returns `RENDER_ERR_ARG`. |
+
+Both CMake options default to on. To disable either when embedding the engine,
+turn off `NN3D_BUILD_TESTS` and `NN3D_BUILD_EXAMPLES` for the library build.
+The full tests and examples require both modules.
