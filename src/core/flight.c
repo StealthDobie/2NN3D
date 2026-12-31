@@ -61,6 +61,12 @@ void flight_reset(flight_t *flight)
         *flight = (flight_t){.cfg = flight->cfg, .state = flight->cfg.start};
 }
 
+void flight_cancel_input(flight_t *flight)
+{
+    if (flight)
+        *flight = (flight_t){.cfg = flight->cfg, .state = flight->state};
+}
+
 flight_command_t flight_read(const flight_t *flight, const input_t *input, float frame_s)
 {
     flight_command_t command = {0};

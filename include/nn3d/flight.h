@@ -109,6 +109,10 @@ flight_status_t flight_init(flight_t *flight, const flight_cfg_t *cfg);
 /* Return to the starting pose and drop any waiting input. NULL is harmless. */
 void flight_reset(flight_t *flight);
 
+/* Drop waiting and held controls without disturbing the simulated pose or speeds.
+ * Use after a lost input stream. NULL is harmless. */
+void flight_cancel_input(flight_t *flight);
+
 /* Read this frame's mapped actions. frame_s scales analog look and may be zero. A game can
  * change the result before latching it, for example to look only with a button held. NULL or
  * an invalid duration gives an idle command. */
