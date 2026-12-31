@@ -249,6 +249,10 @@ static void render_identity_normal(float *out_normal);
 /* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
 
+/* Bind optional GGX maps and count texture changes unless the program omits all three. */
+static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *mesh,
+                             const scene_material_t *material);
+
 /* Pack one emitter into three vec4 uniforms in position, radiance and axis order. */
 static void render_pack_light(float *out_data, const light_t *light);
 
@@ -279,6 +283,14 @@ static void render_day_bind(render_day_uniforms_t uniforms, const render_pass_t 
 /* Fills the far plane without a sky mesh or texture. */
 static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
                            const render_day_view_t *view);
+
+/* Classify borrowed visible surfaces. Return NULL if they cannot share a fixed program. */
+static render_variant_t *render_classify_queue(renderer_t *renderer, const scene_t *scene,
+                                               const draw_queue_t *queue);
+
+/* Select a cached program for this queue. Keep the existing program on any build failure. */
+static void render_select_variant(renderer_t *renderer, render_mesh_batch_t *batch,
+                                  const draw_queue_t *queue);
 
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
@@ -692,6 +704,9 @@ static void render_release_programs(renderer_t *renderer)
     shader_deinit(&renderer->cutout_shadow);
     shader_deinit(&renderer->mesh.shader);
     shader_deinit(&renderer->lit_mesh.shader);
+    shader_deinit(&renderer->lambert.mesh.shader);
+    shader_deinit(&renderer->scalar_ggx.mesh.shader);
+    renderer->mesh_program = 0;
     shader_deinit(&renderer->sky);
     shader_deinit(&renderer->day);
     shader_deinit(&renderer->line);
@@ -1182,13 +1197,61 @@ void render_bind_surfaces(renderer_t *renderer, const render_mesh_batch_t *batch
     render_sampler(mesh->emissive_map, RENDER_UNIT_ALBEDO);
 }
 
+static render_variant_t *render_classify_queue(renderer_t *renderer, const scene_t *scene,
+                                               const draw_queue_t *queue)
+{
+    assert(renderer && scene && queue);
+    assert(queue->count <= (size_t)SCENE_MAX_NODES);
+    render_variant_t *choice = NULL;
+    for (size_t i = 0; i < queue->count; ++i) {
+        const draw_entry_t *entry = &queue->entries[i];
+        if (!entry->visible)
+            continue;
+        const scene_material_t *material = &scene->nodes[entry->node].material;
+        if (texture_is_live(material->normal_map) ||
+            texture_is_live(material->metallic_roughness) ||
+            texture_is_live(material->emissive_map))
+            return NULL;
+        render_variant_t *slot = material->ggx ? &renderer->scalar_ggx : &renderer->lambert;
+        if (choice && choice != slot)
+            return NULL;
+        choice = slot;
+    }
+    return choice;
+}
+
+static void render_select_variant(renderer_t *renderer, render_mesh_batch_t *batch,
+                                  const draw_queue_t *queue)
+{
+    assert(renderer && batch && batch->pass && queue);
+    const render_pass_t *pass = batch->pass;
+    if (!pass->specialize_materials || pass->local_lights.count)
+        return;
+    render_variant_t *slot = render_classify_queue(renderer, pass->scene, queue);
+    if (!slot)
+        return;
+    render_mesh_program_t *mesh = &slot->mesh;
+    if (!slot->attempted) {
+        slot->attempted = true;
+        const char *source = slot == &renderer->scalar_ggx ? GLSL_SCALAR_FRAG : GLSL_LAMBERT_FRAG;
+        size_t count = renderer->max_skin_joints;
+        if (render_build_skin(&mesh->shader, GLSL_MESH_VERT, source, count) != RENDER_OK)
+            return;
+        render_cache_mesh(mesh);
+    }
+    if (mesh->shader.program)
+        batch->mesh = mesh;
+}
+
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                          const render_day_view_t *day)
 {
     assert(renderer && batch && batch->mesh);
-    const render_mesh_program_t *mesh = batch->mesh;
     const draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
     assert(queue->count <= (size_t)SCENE_MAX_NODES);
+    render_select_variant(renderer, batch, queue);
+    const render_mesh_program_t *mesh = batch->mesh;
+    renderer->mesh_program = mesh->shader.program;
     render_bind_surfaces(renderer, batch, day);
     for (size_t i = 0; i < queue->count; i++) {
         const draw_entry_t *entry = &queue->entries[i];
@@ -1337,7 +1400,8 @@ void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batc
     float opacity = material->blend == SCENE_BLENDED ? material->opacity : -1;
     render_scalar(mesh->cutoff, cutoff);
     render_scalar(mesh->opacity, opacity);
-    glUniform1i(mesh->ggx, material->ggx);
+    if (mesh->ggx >= 0)
+        glUniform1i(mesh->ggx, material->ggx);
     if (!material->ggx)
         return;
     render_scalar(mesh->metallic, material->metallic);
@@ -1346,6 +1410,15 @@ void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batc
     render_scalar(mesh->normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
     render_vec3(mesh->emissive, emission);
+    render_bind_maps(renderer, mesh, material);
+}
+
+static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *mesh,
+                             const scene_material_t *material)
+{
+    assert(renderer && mesh && material);
+    if (mesh->has_emissive < 0 && mesh->has_normal < 0 && mesh->has_packed < 0)
+        return;
     renderer->stats.texture_binds += render_bind_map(
         material->emissive_map, RENDER_UNIT_EMISSIVE,
         mesh->emissive_map, mesh->has_emissive);

@@ -169,6 +169,17 @@ The default is a rough white non-metal. A tint-only initializer keeps Lambert sh
 For a custom indexed mesh, split mirrored UV seams and call `mesh_cpu_tangents` before
 upload. The OBJ, glTF and terrain builders already supply tangent frames.
 
+Set `pass.specialize_materials = true` to select a fragment program for visible scene
+meshes that all use Lambert or all use GGX with scalar parameters. Base colour textures
+and scalar emission still work. Mixed queues, local lights, and normal, emissive or
+metallic-roughness maps keep the usual program. Instance and crowd shaders are unchanged.
+
+The renderer checks each view separately and keeps draw order intact. It links at most
+two extra programs, once each on first use. A failed link falls back to the usual program
+until renderer reinitialization. The extra scan and first-use cost vary by scene and
+device. Compare with the flag off and check `renderer.mesh_program` after a draw to see
+which program the main view used. Spaceship demonstrates the opt-in switch.
+
 Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic` and
 `roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by
 blue and green respectively. Set both factors to one to use the packed values directly.

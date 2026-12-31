@@ -51,6 +51,10 @@ Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
 
+Run `spaceship --specialize-materials` to let the renderer specialize the hull and
+gates for GGX with scalar material properties. Add `--self-test` to check that the
+course actually selects the specialized program and the ship remains visible.
+
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 

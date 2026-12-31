@@ -199,6 +199,8 @@ typedef struct {
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;
+    /* Select one fixed material program when the visible queue is homogeneous. */
+    bool specialize_materials;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -245,7 +247,7 @@ typedef struct {
     int32_t clip_plane;
 } render_lighting_t;
 
-/* The two mesh variants have separate uniform locations. */
+/* Each mesh program has its own uniform locations. */
 typedef struct {
     shader_t shader;
     int32_t mvp;
@@ -290,6 +292,12 @@ typedef struct {
     int32_t skinned;
     int32_t skin;
 } render_mesh_program_t;
+
+/* Renderer-owned. A failed first link leaves the slot empty until the next render_init. */
+typedef struct {
+    render_mesh_program_t mesh;
+    bool attempted;
+} render_variant_t;
 
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
@@ -382,6 +390,9 @@ typedef struct {
     bool fallback_logged;
     render_mesh_program_t mesh;
     render_mesh_program_t lit_mesh;
+    render_variant_t lambert;
+    render_variant_t scalar_ggx;
+    uint32_t mesh_program; /* Program selected for the main scene queue on the last draw. */
     light_clusters_t light_clusters;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
