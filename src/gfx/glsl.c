@@ -12,6 +12,7 @@
 #define GLSL_FIXED_PREFIX GLSL_LAMBERT_PREFIX GLSL_SCALAR_PREFIX
 #define GLSL_LOCAL_PREFIX "#ifndef FIXED_MATERIAL\n" \
                           "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n#endif\n"
+#define GLSL_MASK_PREFIX "#define MESH_DISCARD\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
  * Attribute locations are shared with the separate stream in mesh_gpu.c. */
@@ -28,6 +29,7 @@
 
 const char GLSL_MESH_VERT[] =
     GLSL_SKIN
+    "invariant gl_Position;\n"
     "in vec3 a_position;\n"
     /* Singular blended transforms have no inverse. Keep the original normal. */
     "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
@@ -36,6 +38,8 @@ const char GLSL_MESH_VERT[] =
     "in vec4 a_tangent;\n"
     "uniform mat4 u_model;\n"
     "out vec3 v_world;\n"
+    /* INSTANCE_SCALE carries (unit scale, RGB) on an assembled scene mesh. */
+    "layout(location=7) in vec4 a_part;\n"
     "flat out vec3 v_tint;\n"
     "out vec4 v_tangent;\n"
     "uniform mat4 u_mvp;\n"
@@ -61,7 +65,7 @@ const char GLSL_MESH_VERT[] =
     "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
     "    v_normal = u_normal * normal;\n"
     "    v_world = (u_model * position).xyz;\n"
-    "    v_tint = vec3(1.0);\n"
+    "    v_tint = a_part.yzw;\n"
     "    mat3 model = mat3(u_model) * tangent_basis;\n"
     "    float handedness = a_tangent.w * sign(determinant(model));\n"
     "    v_tangent = vec4(model * a_tangent.xyz, handedness);\n"
@@ -88,6 +92,7 @@ const char GLSL_DAY_FRAG[] =
 const char GLSL_LAMBERT_FRAG[] =
     GLSL_FIXED_PREFIX
     GLSL_LOCAL_PREFIX
+    GLSL_MASK_PREFIX
     "#ifdef LOCAL_LIGHTS\n"
     "const int rows = " GLSL_TEXT(GLSL_VECTORS_PER_LIGHT) ";\n"
     "const float minDistance = " GLSL_TEXT(LIGHT_MIN_DISTANCE_M) ";\n"
@@ -364,8 +369,10 @@ const char GLSL_LAMBERT_FRAG[] =
     "        lit = base * (diffuse_light * u_weights.y + sun * ndotl);\n"
     "    }\n"
     /* Sample all maps before a cutout discards neighbours needed for mip derivatives. */
+    "#ifdef MESH_DISCARD\n"
     "    if (dot(vec4(v_world, 1.0), u_clip_plane) < 0.0) discard;\n"
     "    if (texel.a < u_cutoff) discard;\n"
+    "#endif\n"
     "#ifdef LOCAL_LIGHTS\n"
     "    lit += local_lights(surface, normal) * u_weights.z;\n"
     "#endif\n"
@@ -419,6 +426,11 @@ const char *const GLSL_SCALAR_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_LAMBERT_PR
 const char *const GLSL_LOCAL_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREFIX) - 1);
 const char *const GLSL_MESH_FRAG =
     GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREFIX GLSL_LOCAL_PREFIX) - 1);
+
+/* Share all lighting math. An opaque, unclipped view can also omit both discards,
+ * allowing the GPU to reject hidden samples before shading them. */
+const char *const GLSL_OPAQUE_FRAG =
+    GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREFIX GLSL_LOCAL_PREFIX GLSL_MASK_PREFIX) - 1);
 
 const char GLSL_SKY_VERT[] =
     "in vec3 a_position;\n"
