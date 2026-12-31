@@ -12,7 +12,7 @@ verify the software limit.
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
 The renderer check starts a second renderer with three programs and prepares shadows,
-local lighting and FXAA separately. It checks for reused links and no render target
+local lighting, FXAA and temporal antialiasing. It checks for reused links and no target
 allocation.
 
 The local light test views the front face of the block as a white plane. It samples the
@@ -60,8 +60,14 @@ The texture stays white at all filter settings, so the check reads the parameter
 including a request beyond the reported limit and a reset. Both accessors must preserve
 another texture's binding and reject cubemaps.
 
-The scene scaling test checks a reduced scene with full-size postprocessing, MSAA,
-daylight at two scales and adaptive timing after pauses, resizes and view cuts.
+The temporal test moves the camera six pixels across a lit edge and checks reuse
+at its new position. It doubles the geometry depth at fixed projected size to check
+history rejection, samples partial coverage on a subpixel edge, and verifies fresh
+frames after a cut, camera replacement, failed draw and resize. A 75% scene passes
+through FXAA and post-processing at full output size. A 50% scene returns to MSAA.
+Two sky probes check daylight ray directions at full and half resolution. Adaptive
+draws verify that target replacement, pauses, stage profiling and cuts clear timing
+evidence, including a pending GPU query from the resize.
 
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
@@ -361,8 +367,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, clustered gate lights, hull occlusion, two pilots switching
-  seats on a loopback link and delayed reconciliation with historical queries.
+  grayscale rendering, clustered gate lights, hull occlusion, adaptive resolution with
+  temporal antialiasing, two pilots switching seats on a loopback link and delayed
+  reconciliation with historical queries.
   Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
