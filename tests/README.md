@@ -363,8 +363,8 @@ python3 examples/spaceship/tests/browser.py build-web/examples/spaceship
 ```
 
 Pass `--chromium /path/to/chromium` to select a browser executable. The check serves only
-the four local build files through Playwright. It simulates overlapping focus and tab changes
-during boost, then holds W through the first gate.
+the four local build files through Playwright. It checks mouse look with a stationary clock,
+simulates overlapping focus and tab changes during boost, then holds W through the first gate.
 It uses `WEBGL_lose_context` twice to verify that the ship reappears, progress survives and
 thrust releases. It also tests R to reset and the reload button during a third interruption.
 
