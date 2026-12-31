@@ -5,6 +5,19 @@ tests and tools can keep their own `main`. `audio.c` queues sounds for the SDL p
 For [native replay comparisons](../../docs/run-comparison.md), `runner.c` validates the command
 line, runs the game's fixed-step callbacks and writes the JSON record.
 
+## Interruptions
+
+The platform clears physical input on focus loss or hide and ignores device events while
+`input_t.suspended` is set. Both focus and visibility must return before input resumes.
+Check `input_t.interrupted` before stepping to discard elapsed time and clear pending
+controller commands, even if focus returned between frames. The platform resets this flag
+at frame end. Games choose whether to pause simulation.
+
+Opt into WebGL recovery with [`window_watch_context`](../../include/nn3d/window.h).
+On loss, release GPU handles and keep game state. While suspended the drawable size is zero.
+On restoration, rebuild GPU resources and return true to resume drawing. If the rebuild
+fails, the window keeps the reload option visible. Native registration is a no-op.
+
 ## Independent jobs
 
 Link `nn3d_jobs` and include [jobs.h](../../include/nn3d/jobs.h) to run a bounded batch
@@ -23,7 +36,13 @@ shared random state and graph lifetime changes on the owner thread. A failed ite
 not cancel the rest. On `JOBS_ERR_TASK`, the returned index is the earliest failure
 in input order. A second submission to a busy pool returns `JOBS_ERR_BUSY`.
 
-Call `jobs_destroy(pool)` once from the owner when no submissions remain.
+For fixed-step simulation, fill an array of `jobs_world_t` and call
+`jobs_step(pool, worlds, count, step_s)`. Each entry owns a separate physics world and
+scene, with optional read-only terrain. Step interacting bodies together in the same
+world so contact and trigger order stay unchanged. Check each status after a task
+error. Successful worlds have already advanced. Run `scene_update` before querying
+the resulting transforms. Call `jobs_destroy(pool)` once from the owner when no
+submissions remain.
 
 ## Shipped asset packs
 

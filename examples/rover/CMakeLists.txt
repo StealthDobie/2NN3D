@@ -44,6 +44,7 @@ if(NN3D_HEADLESS)
     return()
 endif()
 
+nn3d_require_image_formats(Rover BMP PNG)
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
                preferences.c selftest.c turf.c pennant.c login.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
@@ -192,6 +193,8 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_live_bounce_test COMMAND rover --self-test --live-bounce)
     set_tests_properties(rover_live_bounce_test PROPERTIES LABELS gpu)
+    add_test(NAME rover_probe_bounce_test COMMAND rover --vehicle=cybertruck --self-test --probe-bounce)
+    set_tests_properties(rover_probe_bounce_test PROPERTIES LABELS gpu)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
     set_tests_properties(rover_self_test rover_truck_test rover_low_quality_test
