@@ -24,6 +24,7 @@
 
 const char GLSL_MESH_VERT[] =
     GLSL_SKIN
+    "invariant gl_Position;\n"
     "in vec3 a_position;\n"
     /* Singular blended transforms have no inverse. Keep the original normal. */
     "const float SKIN_MIN_DETERMINANT = 1e-8;\n"

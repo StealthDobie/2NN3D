@@ -8,7 +8,9 @@
 
 enum { MOTION_NAMES = 2, MOTION_COMPONENTS = 4 };
 
+/* Match GLSL_MESH_VERT exactly for the shared depth comparison. */
 static const char MOTION_VERTEX[] =
+    "invariant gl_Position;\n"
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp, u_before;\n"
     "out vec4 v_before;\n"

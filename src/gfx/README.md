@@ -60,7 +60,7 @@ changed meshes and nodes returning after a gap reject old samples for the first 
 The pass uses one RGBA16UI texture (8 bytes per scene pixel), released on disable.
 Switching the mode restarts history. Skinned, cutout, blended and instanced draws retain
 camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
-still leave trails. Use `--motion-vectors` in Spaceship to try it.
+still leave trails.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
