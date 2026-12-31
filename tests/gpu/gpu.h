@@ -119,6 +119,9 @@ struct game {
     bool write_golden;
 };
 
+/* Check selective preparation before the timed frames. */
+gpu_status_t gpu_check_prepare(void);
+
 /* Builds a fixed view in zeroed caller-owned storage. On failure release partial resources
  * through gpu_fixture_deinit while the window context is still current. */
 gpu_status_t gpu_fixture_init(game_t *game);
@@ -172,6 +175,9 @@ gpu_status_t gpu_check_material(game_t *game);
 
 /* Check appearance controls on a regular quad and on the same geometry as a prop. */
 gpu_status_t gpu_check_appearance(game_t *game);
+
+/* Validate history, disocclusion, scene resizing and full-size output. */
+gpu_status_t gpu_check_temporal(game_t *game);
 
 /* Check reflected pixels, reprojection, clip rejection and attachment lifetimes. */
 gpu_status_t gpu_check_planar(game_t *game);
