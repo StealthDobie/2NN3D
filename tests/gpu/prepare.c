@@ -7,6 +7,9 @@
 /* Check the initial set, individual feature selection and cache reuse. */
 static bool gpu_preparation(renderer_t *renderer);
 
+/* Reject incompatible samples before linking, then reuse the resolve without history. */
+static bool gpu_prepare_temporal(renderer_t *renderer);
+
 gpu_status_t gpu_check_prepare(void)
 {
     renderer_t *renderer = calloc(1, sizeof(*renderer));
@@ -52,5 +55,20 @@ static bool gpu_preparation(renderer_t *r)
     features.batch_count = 1;
     return render_prepare(r, &features) == RENDER_OK && r->sky.program && r->instances.vao &&
            render_post_is_live(&r->upsample) == r->float_supported &&
-           render_post_is_live(&r->downsample) == r->float_supported && !r->target_objects;
+           render_post_is_live(&r->downsample) == r->float_supported && !r->target_objects &&
+           gpu_prepare_temporal(r);
+}
+
+static bool gpu_prepare_temporal(renderer_t *renderer)
+{
+    render_pass_t pass = {.temporal = true, .samples = RENDER_MSAA_2X};
+    const render_post_t *resolve = &renderer->temporal.resolve;
+    if (render_prepare(renderer, &pass) != RENDER_ERR_ARG || render_post_is_live(resolve))
+        return false;
+    pass.samples = 0;
+    if (render_prepare(renderer, &pass) != RENDER_OK || !render_post_is_live(resolve))
+        return false;
+    uint32_t program = resolve->shader.program;
+    return render_prepare(renderer, &pass) == RENDER_OK && resolve->shader.program == program &&
+           !renderer->target_objects && !renderer->temporal.valid;
 }
