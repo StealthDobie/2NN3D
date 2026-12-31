@@ -34,7 +34,7 @@ static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, ga
 /* Create one visible root node with the supplied local transform and material. */
 static bool course_add_mesh(scene_t *scene, size_t *node, const course_mesh_t *part);
 
-bool spaceship_course_init(spaceship_course_t *course)
+bool spaceship_course_init(spaceship_course_t *course, draw_occluder_t *face)
 {
     static const uint8_t rgba[TEXTURE_CHANNELS] = {UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX};
     assert(course);
@@ -47,6 +47,7 @@ bool spaceship_course_init(spaceship_course_t *course)
     mesh_cpu_t rail = {0};
     bool uploaded = course_load_mesh(&hull, "assets/meshes/hull.obj") &&
                     mesh_upload(&course->hull, &hull) == MESH_OK &&
+                    (!face || draw_capture_occluder(face, course->hull, &hull, 0) == DRAW_OK) &&
                     course_load_mesh(&rail, "assets/meshes/rail.obj") &&
                     mesh_upload(&course->rail, &rail) == MESH_OK &&
                     course_build_gate(course, &rail);

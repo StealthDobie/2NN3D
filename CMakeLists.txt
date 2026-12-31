@@ -104,6 +104,7 @@ add_library(nn3d_core STATIC
     src/core/scene.c
     src/core/scene_origin.c
     src/core/draw_queue.c
+    src/core/draw_occlusion.c
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c

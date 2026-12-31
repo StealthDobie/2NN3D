@@ -9,9 +9,9 @@ drawing, material uniforms and framebuffer output still run every frame.
 
 Camera, projection, target height, shader, shadow enablement and all visible slots
 (including offscreen objects) must match. A slot's generation, transform, mesh,
-texture or material change forces a rebuild. Skins, detail levels and uncached
-passes replace the recording. Reflections use a separate queue. Leave the pointer
-null for moving views to avoid the extra per-slot storage and input comparisons.
+texture or material change forces a rebuild. Skins, detail levels, an occluder or an
+uncached pass invalidate the recording. Reflections use a separate queue. Leave the
+pointer null for moving views to avoid the extra per-slot storage and input comparisons.
 The same option is available to core callers through `draw_view_t.commands`.
 
 Games enable directional shadows through `render_env_t.shadow`. Set `center` in world coordinates.

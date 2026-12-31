@@ -6,6 +6,7 @@
 
 #include "nn3d/animation.h"
 #include "nn3d/draw_queue.h"
+#include "draw_occlusion.h"
 #include "scene_internal.h"
 
 enum { DRAW_LAYER_BIT = 63, DRAW_NAME_BITS = 32, DRAW_FOCAL_Y = MAT_ORDER + 1 };
@@ -144,6 +145,8 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
 {
     if (!queue)
         return DRAW_ERR_ARG;
+    if (view.occluder)
+        view.commands = NULL;
     if (view.commands && scene && draw_has_recording(queue, scene, &view)) {
         view.commands->replays++;
         return DRAW_OK;
@@ -185,6 +188,8 @@ static draw_status_t draw_build(draw_queue_t *queue, const scene_t *scene, draw_
             queue->history[i].generation = 0;
     }
     assert(queue->count <= scene->count);
+    if (view.occluder)
+        draw_occlude(queue, scene, &view, frame.clip);
     return DRAW_OK;
 }
 
