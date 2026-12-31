@@ -1,11 +1,9 @@
 #ifndef NN_JOBS_H
 #define NN_JOBS_H
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
+#include "nn3d/physics.h"
 
-enum { JOBS_MAX_WORKERS = 8, JOBS_MAX_ITEMS = 4096 };
+enum { JOBS_MAX_WORKERS = 8, JOBS_MAX_ITEMS = 4096, JOBS_MAX_WORLDS = 64 };
 
 typedef enum {
     JOBS_OK = 0,
@@ -42,6 +40,19 @@ size_t jobs_workers(const jobs_t *pool);
  * NULL to omit it. Invalid arguments and nested or concurrent submissions leave it alone.
  * Borrow inputs and outputs only through this call. Combine outputs in index order. */
 jobs_status_t jobs_run(jobs_t *pool, jobs_batch_t batch, size_t *first_failed);
+
+typedef struct {
+    physics_world_t *world;
+    const terrain_t *terrain;
+    physics_status_t status;
+} jobs_world_t;
+
+/* Advance up to JOBS_MAX_WORLDS independent physics worlds by one fixed step each.
+ * Every world needs its own scene. Terrain can be shared read-only. Invalid batch shapes
+ * fail before any step. Each simulation writes its own status and contact report. On
+ * JOBS_ERR_TASK, inspect all statuses. Successful steps stand. As with physics_step, call
+ * scene_update before queries. Keep graph edits and lifetime allocation outside the batch. */
+jobs_status_t jobs_step(jobs_t *pool, jobs_world_t *worlds, size_t count, float dt_s);
 
 /* Stop and join idle workers before releasing the pool. NULL is harmless. Only the
  * owner may destroy the pool, with no concurrent users. A callback receives JOBS_ERR_BUSY. */
