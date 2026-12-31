@@ -54,6 +54,15 @@ typedef struct {
     size_t count;
 } draw_skin_t;
 
+/* One actual opaque triangle in mesh-local coordinates and original index order.
+ * Keep the mesh immutable. Recapture the face when replacing the mesh or its VAO.
+ * Hidden, clipped, stale, animated and back-facing occluders are ignored. */
+typedef struct {
+    nn_ref_t node;
+    uint32_t vao;
+    vec3_t triangle[MESH_TRIANGLE_CORNERS];
+} draw_occluder_t;
+
 typedef struct {
     mat4_t view;
     mat4_t projection;
@@ -65,7 +74,15 @@ typedef struct {
     vec3_t wind_dir;
     float wind_strength_m;
     float wind_time_s;
+    int32_t width_px; /* Required only for occlusion. */
+    const draw_occluder_t *occluder; /* Optional. Never provide one for a clipped view. */
 } draw_view_t;
+
+/* Copy a zero-based triangle from the CPU mesh used for this upload. Supply the original
+ * index order. The CPU arrays may be released on return. Bind out->node with scene_capture_ref
+ * after placing the mesh. Bad storage, ranges or selected positions leave out unchanged. */
+draw_status_t draw_capture_occluder(draw_occluder_t *out, mesh_t mesh, const mesh_cpu_t *cpu,
+                                    size_t triangle);
 
 /* Exact major radius of a projected sphere in a perspective view with square pixels.
  * centre is in view space, looking down -Z. Returns infinity across the eye plane. */
@@ -76,6 +93,11 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px);
  * mesh, as does a malformed level range. A cap also applies to an earlier, finer level.
  * Supply projected radius in pixels, or pixels per local metre in screen-error mode. */
 size_t draw_level(const scene_detail_t *detail, size_t previous, float projected);
+
+/* Nominal streamed detail for a borrowed node in a predicted view. Ignore wind and
+ * shadow casters outside the frustum. No history changes. Returns SCENE_MAX_LODS
+ * for missing inputs, a hidden or uncached node, or an invalid level range. */
+size_t draw_preview_level(const scene_node_t *node, const draw_view_t *view);
 
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
  * unchanged through submission. Off-camera casters stay in the list when shadows are on.
