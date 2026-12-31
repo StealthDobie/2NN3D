@@ -196,6 +196,8 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Optional borrowed front face for conservative main-camera occlusion only. */
+    const draw_occluder_t *occluder;
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;

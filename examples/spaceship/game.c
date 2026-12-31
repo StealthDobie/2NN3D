@@ -82,6 +82,8 @@ struct game {
     light_t *lamps;
     nn_ref_t lamp_origin;
     render_post_t grayscale;
+    draw_occluder_t face;
+    bool occlusion;
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -168,8 +170,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights | --specialize-materials]"
-              " [--self-test]\n",
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion"
+              " | --specialize-materials] [--self-test]\n",
               stderr);
         return GAME_ERR;
     }
@@ -262,6 +264,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+    if (strcmp(argv[1], "--occlusion") == 0) {
+        game->occlusion = true;
+        return true;
+    }
     if (strcmp(argv[1], "--specialize-materials") == 0) {
         game->specialize_materials = true;
         return true;
@@ -377,7 +383,8 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
         return false;
     game->renderer_ready = true;
     return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
-           spaceship_course_init(&game->course) && flight_scene(game, saved);
+           spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
+           flight_scene(game, saved);
 }
 
 static bool flight_lamps(game_t *game)
@@ -430,6 +437,8 @@ static bool flight_scene(game_t *game, const windsock_t *saved)
     size_t origin = NN_NONE;
     return (!game->lamps || (scene_add(scene, &origin, NN_NONE) == SCENE_OK &&
                              scene_capture_ref(scene, &game->lamp_origin, origin) == SCENE_OK)) &&
+           (!game->occlusion ||
+            scene_capture_ref(scene, &game->face.node, game->course.ship) == SCENE_OK) &&
            spaceship_view_snap(&game->view, &game->course, &game->pilot);
 }
 
@@ -523,6 +532,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,
         .specialize_materials = game->specialize_materials,
+        .occluder = game->occlusion ? &game->face : NULL,
         .width_px = width_px, .height_px = height_px
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
