@@ -119,6 +119,11 @@ struct game {
     bool renderer_ready;
 };
 
+#ifdef SPACESHIP_TESTS
+/* Configure the borrowed test game for a required scenario name. Reject unknown names. */
+static bool flight_scenario(game_t *game, const char *option);
+#endif
+
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
 
@@ -202,7 +207,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive "
+        fputs("Usage: spaceship [--grayscale "
+              "| --gate-lights | --lacquer | --occlusion | --adaptive "
               "| --temporal | --motion-vectors | --adaptive-temporal "
               "| --specialize-materials | --preview (desktop)] [--self-test]\n", stderr);
         return GAME_ERR;
@@ -287,6 +293,19 @@ void game_destroy(game_t *game)
     free(game);
 }
 
+#ifdef SPACESHIP_TESTS
+static bool flight_scenario(game_t *game, const char *option)
+{
+    assert(game && option && game->self_test);
+    if (!scenario_select(&game->scenario, option))
+        return false;
+    game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
+    game->test_frames = game->scenario == SCENARIO_FLIGHT ?
+                        SCENARIO_RESET_FRAME + 1 + FLIGHT_TEST_FRAMES : 1;
+    return true;
+}
+#endif
+
 static bool flight_options(game_t *game, int argc, char **argv)
 {
     assert(game);
@@ -298,6 +317,9 @@ static bool flight_options(game_t *game, int argc, char **argv)
     int32_t options = argc - 1 - (int32_t)game->self_test;
     if (options != 1)
         return options <= 0;
+    game->course.lacquer = strcmp(argv[1], "--lacquer") == 0;
+    if (game->course.lacquer)
+        return true;
     bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
     game->motion_vectors = strcmp(argv[1], "--motion-vectors") == 0;
     game->temporal = both || game->motion_vectors || strcmp(argv[1], "--temporal") == 0;
@@ -318,12 +340,8 @@ static bool flight_options(game_t *game, int argc, char **argv)
     if (game->occlusion || game->specialize_materials || game->monochrome || game->temporal)
         return true;
 #ifdef SPACESHIP_TESTS
-    if (game->self_test && scenario_select(&game->scenario, argv[1])) {
-        game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
-        game->test_frames = game->scenario == SCENARIO_FLIGHT ?
-                            SCENARIO_RESET_FRAME + 1 + FLIGHT_TEST_FRAMES : 1;
-        return true;
-    }
+    if (game->self_test)
+        return flight_scenario(game, argv[1]);
 #endif
     return false;
 }

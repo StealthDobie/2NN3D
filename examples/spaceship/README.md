@@ -13,6 +13,10 @@ cmake --build build --target spaceship
 ./build/examples/spaceship/spaceship
 ```
 
+Run `spaceship --lacquer` for a clearcoat highlight over the blue hull. The hull
+transmits a fifth of its dielectric base lighting from the flat sky colour.
+The ordinary flight keeps its original opaque material.
+
 For a local browser build, activate the Emscripten SDK first.
 
 ```sh

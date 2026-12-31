@@ -308,6 +308,24 @@ blue and green respectively. Set both factors to one to use the packed values di
 The shader clamps perceptual roughness to 0.089 to reduce specular aliasing. Direct light
 uses GGX with height-correlated Smith visibility and Schlick Fresnel.
 
+For a varnished or glazed surface, set a GGX material's `clearcoat` weight and
+`clearcoat_roughness` independently of its base roughness. Both take values in [0, 1].
+The second GGX lobe uses the same normal with 4% reflectance at normal incidence.
+Its Fresnel weight attenuates the base layer, including emission, so the two finishes
+share the incoming light. The coat reflects the sky or reflection probe. Local sphere
+proxies contribute to the base layer only.
+
+Set `transmission` in [0, 1] to replace some or all of the dielectric diffuse component
+with light from the refracted view ray. This uses an air-to-glass index ratio of 1/1.5,
+the base tint and roughness, and the same environment and optional local sphere proxies
+as reflections. A missing probe uses the sky colour or the daylight gradient. Metals
+retain their original reflections. Transmission leaves coverage, depth writes and shadow
+casting unchanged. It does not trace other scene triangles or simulate thickness.
+
+The glTF importer reads the scalar factors in `KHR_materials_clearcoat` and
+`KHR_materials_transmission` on opaque primitives. A texture on either extension
+disables that layer if optional or returns `GLTF_ERR_UNSUPPORTED` if required.
+
 Without daylight, set `env.ambient` for diffuse light and `env.sky_ambient` for the flat
 specular contribution. With `pass.daylight` set, both use the ground and zenith colours
 blended according to the mapped normal. Adjust `env.sky_intensity` to scale both together

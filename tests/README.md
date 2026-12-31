@@ -48,6 +48,11 @@ brighten at the mirror direction and darken away from it. A flat normal map must
 every byte, as must a zero normal scale. Separate X and Y tilts test which side of
 the quad brightens with ordinary UVs, mirrored U and a reflected model. An unclipped
 sample under a grazing light must agree with the CPU evaluation within two sRGB codes.
+A black metal isolates the clearcoat highlight under both sun and local light.
+With direct light off, the same black metal isolates the coat's reflection of a split
+cubemap. Its bright red half contributes 4% at near-normal incidence.
+Through glass, both sides of a split reflection sample the same opposite cube face.
+On pure metal, changing transmission must preserve the entire framebuffer.
 Single-texel linear maps exercise
 green roughness and blue metallic independently in HDR and forced RGBA8. An additional
 check loads the authored [Toy Car maps](assets/ToyCar/README.md). Only base colour uses sRGB.

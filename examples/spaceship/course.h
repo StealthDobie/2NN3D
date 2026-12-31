@@ -18,6 +18,7 @@ typedef struct {
     windsock_t wind;
     size_t ship;
     size_t bands[WINDSOCK_BANDS];
+    bool lacquer;
 } spaceship_course_t;
 
 /* Load the course. Optionally copy the first hull face before releasing the CPU mesh.
