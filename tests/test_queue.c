@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/mesh_stream_internal.h"
 #include "nn3d/draw_queue.h"
 #include "test.h"
 
@@ -52,6 +53,19 @@ static void test_queue_presets(test_queue_fixture_t *fixture);
 
 /* Load, miss and evict screen-error levels across two independent view histories. */
 static void test_queue_cache(test_queue_fixture_t *fixture);
+
+/* Preview the borrowed empty-cache fixture without changing its actual draw history. */
+static void test_queue_cache_preview(const test_queue_fixture_t *fixture, draw_view_t view);
+
+/* Compare a predicted view with the real draw without contaminating history. */
+static void test_queue_preview(test_queue_fixture_t *fixture);
+
+/* Check which requests block a hint for the borrowed fine-level preview. */
+static void test_queue_hint_state(const test_queue_fixture_t *fixture,
+                                  const scene_detail_t *detail, draw_view_t view);
+
+/* Add competing hints to a borrowed two-slot cache with a capped node in slot one. */
+static void test_queue_hint_priority(scene_t *scene, mesh_cache_t *cache, draw_view_t view);
 
 /* Complete the resident ladder, compare both view histories and evict its two levels. */
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
@@ -149,6 +163,7 @@ void test_queue_run(void)
     test_queue_detail(fixture);
     test_queue_presets(fixture);
     test_queue_cache(fixture);
+    test_queue_preview(fixture);
     test_queue_cache_bounds(fixture);
     /* At 4 m near depth and 3 m radial extent the perspective multiplier is 5/4. */
     test_queue_density(fixture, vec_make(1.2f, 1.6f, -5), 1, 31.25f);
@@ -712,7 +727,6 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
     if (!test_queue_reset(fixture))
         return;
     scene_t *scene = &fixture->scene;
-    draw_queue_t *queue = &fixture->queue;
     draw_view_t view = test_queue_view();
     view.shadows = true;
     mesh_cache_t cache = {0};
@@ -732,10 +746,11 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
     bad = detail;
     bad.levels[1].slot = cache.count;
     test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject unbound level");
-    draw_history_t *history = queue->history;
+    const draw_history_t *history = fixture->queue.history;
     test_check(test_queue_mesh(fixture, view, 4) == UINT32_MAX &&
-               history->requested == 0 && history->level == 2 && queue->entries[0].caster,
+               history->requested == 0 && history->level == 2 && fixture->queue.entries[0].caster,
                "empty cache keeps colour and caster on the permanent mesh");
+    test_queue_cache_preview(fixture, view);
     mesh_t fine = TEST_QUEUE_LEVELS.levels[0].mesh;
     mesh_t middle = TEST_QUEUE_LEVELS.levels[1].mesh;
     test_check(mesh_cache_admit(&cache, 1, middle, 40) == MESH_OK &&
@@ -745,6 +760,149 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
                history->requested == 0 && history->level == 1,
                "budget and overflow rejection preserve the nearest coarser resident");
     test_queue_residents(fixture, &cache, view);
+}
+
+static void test_queue_cache_preview(const test_queue_fixture_t *fixture, draw_view_t view)
+{
+    assert(fixture && fixture->scene.count == 1);
+    const scene_node_t *node = &fixture->scene.nodes[0];
+    assert(node->detail && node->detail->cache);
+    const draw_history_t *history = &fixture->queue.history[0];
+    uint8_t saved[sizeof(*history)];
+    memcpy(saved, history, sizeof(saved));
+    test_check(draw_preview_level(node, &view) == 0, "preview requests the missing fine mesh");
+    scene_node_t copy = *node;
+    copy.visible = false;
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS, "hidden node needs no hint");
+    copy.visible = true;
+    copy.world = mat_translate(vec_make(0, 0, 50));
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS,
+               "caster behind the eye needs no hint");
+    copy.world = node->world;
+    scene_detail_t foliage = *node->detail;
+    foliage.wind_root_m = -100;
+    foliage.wind_response = 1;
+    copy.detail = &foliage;
+    test_check(draw_preview_level(&copy, &view) == 0, "still foliage requests the fine mesh");
+    view.wind_dir.x = 1;
+    view.wind_strength_m = 1;
+    view.wind_time_s = 1;
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS,
+               "wind carries the preview outside the frustum");
+    test_check(memcmp(saved, history, sizeof(saved)) == 0, "preview preserves draw history");
+}
+
+static void test_queue_preview(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    mesh_cache_t cache = {0};
+    mesh_slot_t slots[2] = {0};
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 1, .max_error_px = 1, .max_distance_m = 12,
+        .levels = {{.slot = 0, .error_m = 0.05f}, {.slot = 1, .error_m = 0.1f}}
+    };
+    scene_t *scene = &fixture->scene;
+    draw_view_t view = test_queue_view();
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 100) == MESH_OK &&
+                    test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 0, &detail) == SCENE_OK, "preview setup"))
+        return;
+    scene_update(scene);
+    const scene_node_t *node = &scene->nodes[0];
+    test_check(draw_preview_level(node, &view) == SCENE_MAX_LODS, "too far for a hint");
+    view.view = mat_translate(vec_make(0, 0, 8));
+    test_check(draw_collect(&fixture->queue, scene, view) == DRAW_OK &&
+               fixture->queue.history[0].requested == 1, "actual view wants trim");
+    view.view = mat_translate(vec_make(0, 0, 12));
+    test_queue_hint_state(fixture, &detail, view);
+    scene_detail_t capped = detail;
+    capped.finest = 1;
+    capped.max_distance_m = 0;
+    if (!test_check(scene_set_detail(scene, 0, &capped) == SCENE_OK, "cap preview at trim"))
+        return;
+    test_check(draw_preview_level(node, &view) == 1, "future view respects cap");
+    draw_view_t outside = view;
+    outside.view = mat_translate(vec_make(100, 0, 12));
+    test_check(draw_preview_level(node, &outside) == SCENE_MAX_LODS, "no hint outside frustum");
+    test_queue_hint_priority(scene, &cache, view);
+}
+
+static void test_queue_hint_state(const test_queue_fixture_t *fixture,
+                                  const scene_detail_t *detail, draw_view_t view)
+{
+    assert(fixture && detail && detail->cache);
+    const scene_t *scene = &fixture->scene;
+    const mesh_cache_t *cache = detail->cache;
+    assert(cache->count == 2);
+    mesh_cache_t other = {0};
+    mesh_slot_t slots[2] = {0};
+    if (!test_check(mesh_cache_init(&other, slots, 2, 100) == MESH_OK, "second preview cache"))
+        return;
+    mesh_page_t pages[2] = {0};
+    mesh_page_predict(pages, &other, scene, &view);
+    if (!test_check(!pages[0].wanted && !pages[1].wanted, "ignore hints for another cache"))
+        return;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && !pages[1].wanted &&
+               fixture->queue.history[0].requested == 1, "approach predicts fine in isolation");
+    pages[0].wanted = false;
+    pages[0].failed = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && pages[0].failed,
+               "repeated hint does not retry a failed hint");
+    pages[0].wanted = false;
+    test_check(mesh_page_request(pages, detail, 0) == MESH_OK && pages[0].wanted &&
+               !pages[0].failed && !pages[0].predicted && !pages[1].wanted,
+               "speculative failure cannot suppress the first real request");
+    pages[0].wanted = false;
+    pages[0].failed = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && !pages[0].failed,
+               "hint retries a former demand failure");
+    pages[0] = (mesh_page_t){0};
+    pages[1].wanted = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(!pages[0].wanted && !pages[0].predicted, "missing visible page blocks a hint");
+    pages[1].failed = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted, "failed visible page allows a hint");
+}
+
+static void test_queue_hint_priority(scene_t *scene, mesh_cache_t *cache, draw_view_t view)
+{
+    assert(scene && scene->count == 1 && scene->nodes[0].detail);
+    assert(cache && cache->count == 2);
+    const scene_detail_t *capped = scene->nodes[0].detail;
+    scene_detail_t fine = *capped;
+    fine.finest = 0;
+    scene_detail_t wide = fine;
+    wide.radius_m = 2;
+    mesh_t mesh = TEST_QUEUE_LEVELS.levels[0].mesh;
+    if (!test_check(test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 1, &wide) == SCENE_OK &&
+                    test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 2, &fine) == SCENE_OK &&
+                    mesh_cache_admit(cache, 0, mesh, 60) == MESH_OK, "competing preview slots"))
+        return;
+    scene_update(scene);
+    mesh_page_t pages[2] = {0};
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && !pages[1].wanted && !pages[1].predicted,
+               "only the lower slot is hinted even when encountered second");
+    test_check(pages[0].radius_m == 1, "shared hint takes the smaller radius");
+    test_check(pages[0].keep, "retain a resident hinted page");
+    if (!test_check(scene_set_detail(scene, 0, &fine) == SCENE_OK &&
+                    scene_set_detail(scene, 2, capped) == SCENE_OK, "reverse hint order"))
+        return;
+    pages[0] = (mesh_page_t){0};
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].radius_m == 1 && !pages[1].wanted, "hint is independent of scene order");
+    pages[0] = (mesh_page_t){.wanted = true, .keep = true, .radius_m = 2};
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].keep && !pages[0].predicted && pages[0].radius_m == 2 &&
+               pages[1].wanted && pages[1].predicted, "preserve a visible resident and hint next");
 }
 
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,

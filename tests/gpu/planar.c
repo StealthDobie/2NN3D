@@ -267,7 +267,14 @@ static bool planar_resize(planar_test_t *test)
         return false;
     test->surface.strength = 1;
     test->surface.preset = PLANAR_QUALITY;
-    return planar_sample(test, 1, 8) &&
+    /* The rear card is green. A red reflection after an opaque view proves that
+     * clipping is active again, even though all three materials are opaque. */
+    scene_t *scene = &test->quad.scene;
+    if (scene_set_material(scene, test->card, PLANAR_RED) != SCENE_OK ||
+        !planar_sample(test, 0, 8) ||
+        scene_set_material(scene, test->card, PLANAR_GREEN) != SCENE_OK)
+        return false;
+    return planar_sample(test, 1, 9) &&
            planar_live(test->renderer.planar.target) == PLANAR_OBJECTS && planar_sky(test) &&
            planar_motion(test) && planar_fitted(test);
 }

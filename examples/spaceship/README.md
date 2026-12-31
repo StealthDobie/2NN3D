@@ -21,6 +21,12 @@ cmake --build build-web --target spaceship
 python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/examples/spaceship
 ```
 
+For a SIMD128 flight build, add `-DNN3D_WASM_SIMD=ON` to the Release configure command.
+This lets Emscripten multiply four rows together when composing the ship, gates and
+camera transforms. The resulting module requires a browser with WebAssembly SIMD.
+Keep the default build for older browsers. See the [matrix test](../../tests/README.md#wasm-transforms)
+to compare the two builds before choosing one.
+
 Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 
 | Flight control | Keyboard or mouse | Xbox layout |
@@ -59,6 +65,10 @@ Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
 
+Run `spaceship --specialize-materials` to let the renderer specialize the hull and
+gates for GGX with scalar material properties. Add `--self-test` to check that the
+course actually selects the specialized program and the ship remains visible.
+
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
@@ -77,8 +87,10 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | --- | --- | --- |
 | `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
 | `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
+| `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
 | `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
 
+Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
 Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
 Press C or R to start a fresh view without blending the previous image.
 
@@ -110,6 +122,28 @@ files or running the full test suite. Re-run the compiler after editing inputs.
 each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
+
+To move gate assembly from game startup to the host compiler, run
+`python3 -B tools/compile_game.py spaceship --render-plan --build build-web/baked`.
+The compiler uses the [same eight-rail recipe](gate_mesh.c) and packages the
+finished mesh once for all six checkpoints. The rail still ships for the tail.
+This removes runtime gate assembly at startup and after graphics recovery.
+It leaves the in-flight draw count unchanged. The extra mesh can outweigh the
+smaller Wasm file after gzip. Compare the two `sizes.json` reports before
+choosing the profile for your download budget.
+
+## Preview local edits
+
+Run `./build/examples/spaceship/spaceship --preview` on desktop. While flying, edit the
+copies of `hull.material`, `meshes/hull.obj` or `preview.frag` in
+`build/examples/spaceship/assets/`. For example, replace the material's first row with
+`1 0 0` to tint the hull red. Press F5 to reload all three for the next draw without
+resetting the route or moving the camera. A bad edit keeps the previous set active.
+Check the console, correct the file and press F5 again.
+
+Copy any changes you want to keep back to the [source assets](assets/README.md#desktop-preview)
+before rebuilding. The build refreshes the staged copies. The browser package omits the
+developer material and effect.
 
 ## Test Spaceship
 

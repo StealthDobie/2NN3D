@@ -2,12 +2,14 @@
 #define SPACESHIP_COURSE_H
 
 #include "nn3d/draw_queue.h"
+#include "nn3d/render.h"
 #include "nn3d/scene.h"
 #include "route.h"
 #include "wind.h"
 
 typedef struct {
-    mesh_t hull;
+    render_parts_t airframe;
+    mesh_t hull; /* Borrowed from airframe across flight resets. */
     mesh_t rail;
     mesh_t gate;
     scene_material_t gate_material;
