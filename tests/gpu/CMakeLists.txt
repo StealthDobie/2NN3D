@@ -5,7 +5,7 @@ if(NN3D_DRAW_TRACE)
     target_sources(nn3d_gpu_test PRIVATE trace.c)
 endif()
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
-target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c crowd.c prepare.c)
+target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c crowd.c prepare.c temporal.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")

@@ -23,6 +23,42 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Scene resolution and temporal antialiasing
+
+Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
+scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
+Projection aspect and detail selection still use the display size. At reduced scales
+the renderer skips the optional occlusion test because a display pixel no longer
+covers a full scene pixel. Tone mapping, post-processing and HUD output retain
+their requested dimensions. Reducing scene
+resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+
+For adaptive rendering, initialize a `quality_t` with `quality_init` and call
+`render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
+in nanoseconds and choose the scene percentage for each tier in `quality_cfg_t.scene_percent`.
+A zero entry retains the pass percentage, so a game can instead select effects by
+`quality.level` before each draw. Each view owns its policy.
+
+A nonzero budget enables whole-draw timing. Leave the GPU timer free. The renderer
+measures CPU submission, tracks the interval between draws and uses fresh GPU results
+when available. The policy applies its decision to the next frame. Pauses, stage
+profiling, cuts, failures and scene target replacements interrupt sampling, including
+outstanding queries. If drawing stops entirely, call `quality_interrupt` before resuming.
+
+Enable `temporal` independently for four-phase subpixel sampling. Keep `samples` at zero
+because the resolve needs single-sample depth. FXAA can still follow it. The resolve
+reprojects the previous view in linear light before tone mapping. It rejects depth
+mismatches and out-of-view history, clamps colour against the current neighbourhood
+and borrows one pixel of neighbouring depth along silhouettes. It has no per-object
+motion vectors. Rapid motion at similar depths and translucent surfaces can leave trails.
+
+Each renderer tracks one view and allocates two display-sized colour histories on first
+use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
+depth texture replaces the scene depth renderbuffer. Disabling temporal rendering frees
+both histories. Changing the camera node, clipping planes, scene size, display size
+or target format starts fresh, as does a failed draw. Set `reset_history` for one frame
+on teleports, camera cuts, scene replacement and long pauses. That frame is unjittered.
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`
@@ -168,6 +204,8 @@ Configure with `-DNN3D_DRAW_TRACE=ON` and set `renderer.trace.enabled = true` af
 `render_init`. The default build omits the storage and hooks. In a diagnostic build the
 renderer owns a fixed trace and at most one extra elapsed-time query. Read the trace after
 a successful `render_draw`. It covers that call's submissions, excluding the separate HUD.
+Call `render_trace_print(&renderer.trace)` to print the CPU, upload and sampled GPU
+peaks to stdout without clearing them.
 
 - `draws[0..count)` holds the first 64 submissions of the latest view. A frame is one view.
   Draw and frame IDs start at one. Each record identifies its pass and GL program name.
@@ -183,7 +221,9 @@ a successful `render_draw`. It covers that call's submissions, excluding the sep
   `stream_bytes` covers instance and collider uploads counted by the renderer. Initial
   asset uploads, texture transfers, uniforms and driver-internal copies are outside it.
 - With both pass timing flags off the renderer rotates a nonblocking GPU query through
-  the draw list, sampling at most one submission per view. `completed.draw` is zero
+  the draw list, sampling at most one submission per view. The next draw stays eligible
+  across shorter views, even beyond the 64 stored draws. The rotation restarts at draw
+  one after four consecutive sampling views fall short of the target. `completed.draw` is zero
   until a fresh result arrives. Use its original IDs and `gpu_ns`, or inspect `worst_gpu`
   for the peak sample. Program GPU totals include only `gpu_samples` completed draws.
   Unsampled draws can still contain spikes. Diagnostic timing itself can perturb costs.

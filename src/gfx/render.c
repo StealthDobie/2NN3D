@@ -9,6 +9,7 @@
 #include "gl.h"
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
+#include "nn3d/quality.h"
 #include "nn3d/render.h"
 #include "render_aa.h"
 #include "render_crowd.h"
@@ -20,6 +21,7 @@
 #include "render_post.h"
 #include "render_shadow.h"
 #include "render_skin.h"
+#include "render_temporal.h"
 #include "render_units.h"
 
 enum {
@@ -53,6 +55,7 @@ enum {
     RENDER_NORMAL_STRIDE = 3,
     RENDER_RGBA_BYTES = 4,
     RENDER_READ_MAX_PX = 8192,
+    RENDER_FULL_PERCENT = 100,
     RENDER_ROW_X = 0,
     RENDER_ROW_Y = 1,
     RENDER_ROW_Z = 2,
@@ -117,6 +120,9 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
         if (render_try_s_ != RENDER_OK)         \
             return render_try_s_;               \
     } while (0)
+
+/* Draw a prepared view, keeping borrowed light clusters within the timing scope. */
+static render_status_t render_timed_view(renderer_t *renderer, const render_pass_t *pass);
 
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
@@ -360,11 +366,15 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     if (!renderer || !renderer->output.shader.program || !pass)
         return RENDER_ERR_ARG;
+    if (pass->temporal && pass->samples)
+        return RENDER_ERR_ARG;
 #ifdef NN3D_NO_INSTANCES
     if (pass->batch_count || pass->crowd_count)
         return RENDER_ERR_ARG;
 #endif
     RENDER_TRY(render_prepare_view(renderer, pass));
+    if (pass->temporal)
+        RENDER_TRY(render_temporal_init(&renderer->temporal));
     if (pass->fxaa)
         RENDER_TRY(render_fxaa_prepare(renderer));
     if (pass->env.bloom_strength > 0 && renderer->float_supported && !pass->force_rgba8)
@@ -376,6 +386,9 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
 {
     if (renderer == NULL)
         return RENDER_ERR_ARG;
+    bool history = renderer->temporal.valid;
+    renderer->temporal.valid = false;
+    renderer->temporal.used = false;
     renderer->stats = (perf_render_t){0};
     renderer->request_slots = 0;
     RENDER_TRY(render_validate(pass));
@@ -394,13 +407,22 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         RENDER_TRY(render_day_environment(&sampled));
     pass = &sampled;
     RENDER_TRY(render_prepare_view(renderer, pass));
+    renderer->temporal.valid = pass->temporal && history && !pass->reset_history;
+    return render_timed_view(renderer, pass);
+}
+
+static render_status_t render_timed_view(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && pass);
     bool timing = render_begin_timing(renderer, pass);
     light_clusters_build(&renderer->light_clusters, pass->local_lights);
     render_status_t status = render_view(renderer, pass);
     renderer->light_clusters.list = (light_list_t){0};
     renderer->light_clusters.indexed = false;
-    if (status != RENDER_OK)
+    if (status != RENDER_OK) {
+        renderer->temporal.valid = false;
         renderer->request_slots = 0;
+    }
     if (timing)
         render_timer_end(&renderer->timer);
     return status;
@@ -492,9 +514,8 @@ static bool render_begin_timing(renderer_t *renderer, const render_pass_t *pass)
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
 {
     float aspect = (float)pass->width_px / (float)pass->height_px;
-    mat4_t view = mat_identity();
+    mat4_t view, projection;
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
-    mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     bool planar = pass->planar && pass->planar->strength > 0;
     render_day_view_t day = {.eye = render_eye(view)};
@@ -514,16 +535,18 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
         RENDER_TRY(render_select_plane(&batch, &surface, &renderer->queue, day.eye));
     int32_t destination = 0;
     RENDER_TRY(render_target_begin(renderer, &destination, pass, planar));
-    render_viewport(pass->width_px, pass->height_px);
+    render_viewport(renderer->scene_target.width_px, renderer->scene_target.height_px);
     render_status_t status = render_capture(renderer, batch, view, camera);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)destination);
         return status;
     }
+    if (pass->temporal)
+        batch.projection = render_temporal_project(renderer, pass, view, projection);
     render_color(renderer, &batch, view, &day);
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
-        render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
+        render_flush_lines(renderer, mat_mul(batch.projection, view), pass->env.line_color);
     }
     render_post_present(renderer, pass, destination);
     return RENDER_OK;
@@ -622,13 +645,16 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 {
     assert(renderer && batch && batch->pass && batch->mesh);
     const render_pass_t *pass = batch->pass;
+    /* The one-pixel guard assumes the final raster matches the collection projection. */
+    bool scaled = pass->scene_percent && pass->scene_percent < RENDER_FULL_PERCENT;
+    bool occlude = !batch->capturing && !pass->temporal && !scaled;
     draw_view_t gather = {
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count,
         .wind_dir = pass->env.wind_dir, .wind_strength_m = pass->env.wind_strength_m,
         .wind_time_s = pass->env.wind_time_s, .width_px = pass->width_px,
-        .occluder = batch->capturing ? NULL : pass->occluder
+        .occluder = occlude ? pass->occluder : NULL
     };
     return render_collect_view(renderer, pass->scene, gather, batch->capturing);
 }
@@ -896,6 +922,9 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
+    if ((pass->samples && pass->temporal) ||
+        !quality_scene_pixels(pass->width_px, pass->scene_percent))
+        return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
@@ -1069,8 +1098,10 @@ static render_day_view_t render_day_view(const render_pass_t *pass, mat4_t camer
     vec3_t x = vec_scale(mat_right(camera), 1 / projection.m[0]);
     vec3_t y = vec_scale(mat_up_axis(camera), 1 / projection.m[MAT_ORDER + 1]);
     vec3_t origin = vec_sub(mat_forward(camera), vec_add(x, y));
-    vec3_t dx = vec_scale(x, (float)RENDER_CLIP_SPAN / (float)pass->width_px);
-    vec3_t dy = vec_scale(y, (float)RENDER_CLIP_SPAN / (float)pass->height_px);
+    int32_t width = quality_scene_pixels(pass->width_px, pass->scene_percent);
+    int32_t height = quality_scene_pixels(pass->height_px, pass->scene_percent);
+    vec3_t dx = vec_scale(x, (float)RENDER_CLIP_SPAN / (float)width);
+    vec3_t dy = vec_scale(y, (float)RENDER_CLIP_SPAN / (float)height);
     return (render_day_view_t){
         .rays = {dx.x, dx.y, dx.z, dy.x, dy.y, dy.z, origin.x, origin.y, origin.z},
         .eye = mat_translation(camera)
