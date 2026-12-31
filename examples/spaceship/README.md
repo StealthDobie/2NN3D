@@ -44,6 +44,8 @@ Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 The HUD and window title show speed and checkpoint progress. Fly through the six gates in
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
+It submits the effect before loading the course and polls once per frame until the
+program is ready. Simulation starts with the first monochrome frame.
 
 Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
 The renderer skips a colour draw only if that face hides the entire mesh bound.

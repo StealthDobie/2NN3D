@@ -109,6 +109,17 @@ if(TARGET nn3d_dogeos_match AND (NN3D_DOGEOS_DESKTOP OR NN3D_ROVER_DOGEOS_WEB))
     endif()
 endif()
 
+set(NN3D_ROVER_KTX2 "" CACHE FILEPATH "Optional GPU-ready KTX2 rock texture")
+if(NN3D_ROVER_KTX2)
+    set(rock_texture "${CMAKE_CURRENT_BINARY_DIR}/rock.ktx2")
+    configure_file("${NN3D_ROVER_KTX2}" "${rock_texture}" COPYONLY)
+    target_compile_definitions(rover PRIVATE NN3D_ROVER_KTX2)
+    if(EMSCRIPTEN)
+        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${rock_texture}")
+        target_link_options(rover PRIVATE "--preload-file=${rock_texture}@/assets/rock.ktx2")
+    endif()
+endif()
+
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
     # Emscripten packages the asset directory at link time. Track membership as well as bytes.
@@ -173,7 +184,7 @@ if(EMSCRIPTEN)
 else()
     # Update the replay inventory on asset-only builds without relinking the executable.
     set_property(TARGET rover PROPERTY NN3D_REPLAY_INVENTORY "rover-replay-assets.txt")
-    nn3d_stage_assets(rover rover_assets)
+    nn3d_stage_assets(rover rover_assets "${rock_texture}")
 endif()
 
 # Window tests require a display. The audio check uses SDL's dummy driver.
@@ -189,6 +200,8 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     set_tests_properties(rover_compare_test PROPERTIES LABELS gpu TIMEOUT 360)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_truck_test COMMAND rover --vehicle=cybertruck --self-test)
+    add_test(NAME rover_warm_detail_test COMMAND rover --vehicle=cybertruck --warm-detail --self-test)
+    set_tests_properties(rover_warm_detail_test PROPERTIES LABELS gpu)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test
         COMMAND rover --quality=auto60 --quality-check --self-test)

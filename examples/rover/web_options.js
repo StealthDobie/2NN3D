@@ -18,6 +18,7 @@ if (typeof window !== 'undefined') {
     if (planar === '1') args.push('--planar');
     else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
     if (query.get('wet-track') === '1') args.push('--wet-track');
+    if (query.get('warm-detail') === '1') args.push('--warm-detail');
     const preset = query.get('lod');
     if (['lean', 'full', 'predict'].includes(preset)) args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');

@@ -137,7 +137,7 @@ static bool flight_replay_step(game_t *game, float elapsed_s, replay_look_t look
 static bool flight_replay_hash(game_t *game, uint64_t *out);
 #endif
 
-/* Load and compile the optional grayscale effect from the game assets. */
+/* Submit the optional grayscale effect before loading the course. */
 static bool flight_grayscale(render_post_t *post);
 
 #ifndef __EMSCRIPTEN__
@@ -181,6 +181,9 @@ static float flight_row_time(const game_t *game, float alpha);
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
+/* Present a drawable frame for the borrowed game. Report render or self-test failure. */
+static game_status_t flight_present(game_t *game, int32_t width_px, int32_t height_px);
+
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
 
@@ -210,7 +213,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive "
-              "| --temporal | --motion-vectors | --adaptive-temporal | --beacons "
+              "| --temporal | --motion-vectors | --adaptive-temporal "
+              "| --beacons "
               "| --specialize-materials | --preview (desktop)] [--self-test]\n", stderr);
         return GAME_ERR;
     }
@@ -263,22 +267,20 @@ game_status_t game_frame(game_t *game)
         flight_cancel_input(&game->controller);
         return GAME_OK;
     }
+    if (game->monochrome && !render_post_is_live(&game->grayscale)) {
+        render_status_t status = render_post_poll(&game->grayscale);
+        if (status == RENDER_PENDING)
+            return GAME_OK;
+        if (status != RENDER_OK) {
+            fputs("Spaceship grayscale shader failed.\n", stderr);
+            return GAME_ERR;
+        }
+    }
     if ((game->self_test || !game->input.suspended) && !ship_frame(game, elapsed)) {
         fputs("Spaceship simulation failed.\n", stderr);
         return GAME_ERR;
     }
-    flight_update_title(game);
-    if (!flight_draw(game, width_px, height_px)) {
-        fputs("Spaceship frame failed to render.\n", stderr);
-        return GAME_ERR;
-    }
-    if (game->self_test)
-        ++game->frames;
-    bool done = game->self_test && game->frames == game->test_frames;
-    if (done && !flight_check(game, width_px, height_px))
-        return GAME_ERR;
-    window_swap(game->window);
-    return done ? GAME_DONE : GAME_OK;
+    return flight_present(game, width_px, height_px);
 }
 
 void game_destroy(game_t *game)
@@ -409,7 +411,7 @@ static bool flight_grayscale(render_post_t *post)
         return false;
     }
     source[bytes] = 0;
-    return render_post_init(post, source) == RENDER_OK;
+    return render_post_submit(post, source) == RENDER_OK;
 }
 
 #ifndef __EMSCRIPTEN__
@@ -652,6 +654,24 @@ static float flight_row_time(const game_t *game, float alpha)
     if (time_s > 0 && game->pilot.run.next < SPACESHIP_GATE_COUNT)
         time_s -= (1 - alpha) * SHIP_CLOCK.step_s;
     return time_s;
+}
+
+static game_status_t flight_present(game_t *game, int32_t width_px, int32_t height_px)
+{
+    assert(game);
+    assert(width_px > 0 && height_px > 0);
+    flight_update_title(game);
+    if (!flight_draw(game, width_px, height_px)) {
+        fputs("Spaceship frame failed to render.\n", stderr);
+        return GAME_ERR;
+    }
+    if (game->self_test)
+        ++game->frames;
+    bool done = game->self_test && game->frames == game->test_frames;
+    if (done && !flight_check(game, width_px, height_px))
+        return GAME_ERR;
+    window_swap(game->window);
+    return done ? GAME_DONE : GAME_OK;
 }
 
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)

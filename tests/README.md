@@ -252,6 +252,9 @@ Its [tracked seed](fuzz/corpus/asset_pack/two-entries.pack) contains `first.bin`
 Recreate it with `write_pack` from [the pack writer](../tools/asset_pack.py). The
 loader's index and read checks also run in the ordinary core suite.
 
+The KTX2 target reads the BC3 and zlib fixtures from the GPU tests. It checks the
+container without a graphics context and decodes small RGBA levels into a fixed buffer.
+
 ## glTF scene checks
 
 The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
