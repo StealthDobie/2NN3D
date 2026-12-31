@@ -26,6 +26,9 @@ static const scene_detail_t TEST_QUEUE_LEVELS = {
 /* Check anchored rows at the frustum boundary and reject malformed offsets. */
 static void test_queue_repeat(test_queue_fixture_t *fixture);
 
+/* Apply the same row to a cache fallback and a single-joint pose. */
+static void test_queue_repeat_bounds(test_queue_fixture_t *fixture, scene_repeat_t repeat);
+
 /* Verify the selected triangle survives a mesh release without retaining a stale owner. */
 static void test_queue_face(void);
 
@@ -203,18 +206,23 @@ static void test_queue_repeat(test_queue_fixture_t *fixture)
     test_check(scene_set_detail(scene, 0, &row) == SCENE_OK &&
                draw_collect(queue, scene, view) == DRAW_OK && !queue->count,
                "disabled repeats leave the anchor outside");
+    row.repeat.count = 1;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "reject a single-copy row");
     row.repeat.count = 3;
     test_check(scene_set_detail(scene, 0, &row) == SCENE_OK &&
                draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
                queue->entries[0].visible && queue->entries[0].radius_m == 9,
                "include the last copy and its full excursion in one bound");
+    row.repeat.stride_rad = INFINITY;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "reject infinite row stride");
+    row.repeat.stride_rad = 0;
     row.repeat.speed_rad_s = NAN;
     test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG &&
                draw_collect(queue, scene, view) == DRAW_ERR_ARG, "reject invalid row motion");
     row.repeat.speed_rad_s = 1;
     row.repeat.count = SCENE_MAX_REPEATS + 1;
     test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "bound instance count");
-    row.repeat.count = 2;
+    row.repeat.count = 3;
     row.repeat.step_m.y = FLT_MAX;
     test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "reject overflowed extent");
     row.repeat.step_m.y = 0;
@@ -222,6 +230,47 @@ static void test_queue_repeat(test_queue_fixture_t *fixture)
     test_check(scene_set_material(scene, 0, blend) == SCENE_OK &&
                draw_collect(queue, scene, view) == DRAW_ERR_ARG, "no unsorted alpha rows");
     test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "release row");
+    test_queue_repeat_bounds(fixture, row.repeat);
+}
+
+static void test_queue_repeat_bounds(test_queue_fixture_t *fixture, scene_repeat_t repeat)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    mesh_slot_t slot;
+    mesh_cache_t cache;
+    scene_detail_t cached = {
+        .repeat = repeat, .cache = &cache, .radius_m = 1.5f, .max_error_px = 1,
+        .count = 1, .levels = {{.slot = 0, .error_m = 1}}
+    };
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_queue_item(scene, 4, 1, SCENE_OPAQUE) &&
+                    mesh_cache_init(&cache, &slot, 1, 0) == MESH_OK, "set up row bounds"))
+        return;
+    scene_update(scene);
+    test_check(scene_set_detail(scene, 0, &cached) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 9.5f, "add row extent to the empty cache bound");
+    mat4_t joint = mat_translate(vec_make(4, 0, 0));
+    draw_skin_t skin = {.matrices = &joint, .count = 1};
+    view.skins = &skin;
+    view.skin_count = 1;
+    mesh_t mesh = scene->nodes[0].mesh;
+    mesh.skin_vbo = 2;
+    mesh.joint_count = 1;
+    scene_detail_t row = {.repeat = repeat};
+    test_check(scene_set_drawable(scene, 0, mesh, (texture_t){.id = 1}) == SCENE_OK &&
+               scene_set_detail(scene, 0, &row) == SCENE_OK &&
+               scene_capture_ref(scene, &skin.node, 0) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 13, "add row extent to the posed mesh bound");
+    mesh.radius_m = FLT_MAX;
+    joint = mat_scale(vec_make(2, 1, 1));
+    test_check(scene_set_drawable(scene, 0, mesh, (texture_t){.id = 1}) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_ERR_ARG, "reject overflowed row bound");
+    test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "release repeated bounds");
 }
 
 static void test_queue_sort(test_queue_fixture_t *fixture)

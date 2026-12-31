@@ -23,6 +23,28 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Scene resolution
+
+Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
+scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
+Projection aspect and detail selection still use the display size. At reduced scales
+the renderer skips the optional occlusion test because a display pixel no longer
+covers a full scene pixel. Tone mapping, post-processing and HUD output retain
+their requested dimensions. Reducing scene
+resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+
+For adaptive rendering, initialize a `quality_t` with `quality_init` and call
+`render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
+in nanoseconds and choose the scene percentage for each tier in `quality_cfg_t.scene_percent`.
+A zero entry retains the pass percentage, so a game can instead select effects by
+`quality.level` before each draw. Each view owns its policy.
+
+A nonzero budget enables whole-draw timing. Leave the GPU timer free. The renderer
+measures CPU submission, tracks the interval between draws and uses fresh GPU results
+when available. The policy applies its decision to the next frame. Pauses, stage
+profiling, cuts, failures and scene target replacements interrupt sampling, including
+outstanding queries. If drawing stops entirely, call `quality_interrupt` before resuming.
+
 ## Procedural rows
 
 Set `scene_detail_t.repeat` on an opaque or cutout drawable and supply simulation seconds
@@ -38,7 +60,6 @@ from the instance index. There is no transform buffer to stream. The row shares
 one conservative sphere, light selection and LOD. Distance limits still apply at
 the anchor. Split long runs if culling is too coarse. A row refreshes shadow tiles
 it touches, even when paused. Active rows require `NN3D_WITH_INSTANCES`.
-See the [Spaceship approach markers](../../examples/spaceship/course.c).
 
 ## Specular probes and baked occlusion
 
