@@ -23,6 +23,28 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Scene resolution
+
+Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
+scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
+Projection aspect and detail selection still use the display size. At reduced scales
+the renderer skips the optional occlusion test because a display pixel no longer
+covers a full scene pixel. Tone mapping, post-processing and HUD output retain
+their requested dimensions. Reducing scene
+resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+
+For adaptive rendering, initialize a `quality_t` with `quality_init` and call
+`render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
+in nanoseconds and choose the scene percentage for each tier in `quality_cfg_t.scene_percent`.
+A zero entry retains the pass percentage, so a game can instead select effects by
+`quality.level` before each draw. Each view owns its policy.
+
+A nonzero budget enables whole-draw timing. Leave the GPU timer free. The renderer
+measures CPU submission, tracks the interval between draws and uses fresh GPU results
+when available. The policy applies its decision to the next frame. Pauses, stage
+profiling, cuts, failures and scene target replacements interrupt sampling, including
+outstanding queries. If drawing stops entirely, call `quality_interrupt` before resuming.
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`
@@ -184,7 +206,7 @@ For clear-air scattering, sample `daylight_atmosphere(&day, air)` each time the 
 altitude or sunlight changes. On success, set `pass.daylight = &day` for that view.
 Supply a unit direction **toward** the sun, unattenuated linear intensity, eye altitude
 above sea level in metres (0 to 80,000) and vertical aerosol optical depth at sea level
-(0 to 1). Spaceship uses 0.055 for light haze. Keep `env.sky_intensity` at 1 for the
+(0 to 1). 0.055 gives light haze. Keep `env.sky_intensity` at 1 for the
 default scattering gain. Zero optics, including a sample from `daylight_sample`, keeps
 the authored sky and material fog.
 
