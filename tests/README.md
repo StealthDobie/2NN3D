@@ -77,7 +77,10 @@ For supersampling, a sloped edge crosses one column in sixteen rows. Its exact
 pixel coverage equals its width at each row's midpoint. The harness decodes the
 displayed sRGB values and compares both temporal modes against that area over
 sixteen frames after warmup. It also checks rigid motion, target reuse and a
-fresh frame when switching back to the shorter pattern.
+fresh frame when switching back to the shorter pattern. A 3/8-pixel rail must stay
+visible for two cycles, clear its old pixels after a move, then disappear when hidden.
+A translated edge with changed lighting must match the ordinary filter within two
+colour codes.
 
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two

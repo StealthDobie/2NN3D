@@ -83,8 +83,10 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | `--supersample` | `?render=supersample` | Use 16 subpixel phases with rigid motion vectors. |
 | `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
 
-With `--supersample`, hold the camera still to see fine gate edges settle. The
-HUD displays `TAA16` and stays outside the temporal filter.
+With `--supersample`, hold the camera still at the start line. Even the distant
+gate rails contribute across phases that sample only sky. Moving the camera or
+the ship ends this extra accumulation. The HUD displays `TAA16` and stays outside
+the temporal filter.
 
 Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
 Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).

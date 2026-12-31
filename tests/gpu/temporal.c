@@ -12,14 +12,33 @@
 enum {
     CENTRE = GPU_HEIGHT / 2 * GPU_WIDTH + GPU_WIDTH / 2,
     /* At 90 degrees vertically a unit half-width at depth 3 spans exactly 30 pixels. */
-    EDGE = CENTRE + GPU_HEIGHT / 6 - 1,
+    PIXELS_PER_UNIT = GPU_HEIGHT / 6,
+    EDGE = CENTRE + PIXELS_PER_UNIT - 1,
     EDGE_ROWS = 16,
     SETTLE_FRAMES = 16,
+    RAIL_FRAMES = 2 * SETTLE_FRAMES,
+    RAIL_MAX_RANGE = 20,
     TOLERANCE = 2
 };
 
-/* Compare both temporal modes in the borrowed fixture against analytic edge coverage. */
+/* Check supersampling on still or moving edges in the borrowed fixture. */
 static bool temporal_supersample(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Fail if the borrowed quad keeps the long stationary filter in motion. */
+static bool temporal_filter(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Read the borrowed quad's translated edge into out_edge. Fail on setup or draw errors. */
+static bool temporal_moved_edge(game_t *game, uint8_t *out_edge, gpu_quad_t *quad,
+                                render_pass_t pass);
+
+/* Fail if the borrowed quad flickers or disappears at subpixel width. */
+static bool temporal_rail(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Check the borrowed rail's vacated pixels, restoring its visibility on success. */
+static bool temporal_vacate(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Warm up from a fresh baseline in the borrowed game. Fail on draw or history errors. */
+static bool temporal_settle(game_t *game, render_pass_t pass, bool cut);
 
 /* Measure one cycle after warmup in the borrowed game. Return false on draw or reuse errors. */
 static bool temporal_cycle(game_t *game, float *out_error, render_pass_t pass);
@@ -130,7 +149,8 @@ static bool temporal_supersample(game_t *game, gpu_quad_t *quad, render_pass_t p
         render_draw(&game->renderer, &pass) != RENDER_ERR_ARG)
         return false;
     pass.temporal = true;
-    if (!temporal_motion(game, quad, pass))
+    if (!temporal_motion(game, quad, pass) || !temporal_filter(game, quad, pass) ||
+        !temporal_rail(game, quad, pass))
         return false;
     /* Scale by cos(angle) to place the right edge at x = 30 - y / EDGE_ROWS. */
     float angle = atanf(1.0f / (float)EDGE_ROWS);
@@ -156,16 +176,129 @@ static bool temporal_supersample(game_t *game, gpu_quad_t *quad, render_pass_t p
     return improved < 0.065f && improved < 0.8f * original;
 }
 
-static bool temporal_cycle(game_t *game, float *out_error, render_pass_t pass)
+static bool temporal_filter(game_t *game, gpu_quad_t *quad, render_pass_t pass)
 {
-    assert(game && out_error && pass.temporal);
+    assert(game && quad && pass.supersample);
+    pass.motion_vectors = true;
+    uint8_t supersampled = 0;
+    if (!temporal_moved_edge(game, &supersampled, quad, pass))
+        return false;
+    pass.supersample = false;
+    uint8_t ordinary = 0;
+    if (!temporal_moved_edge(game, &ordinary, quad, pass))
+        return false;
+    printf("Moving edge: four %d, sixteen %d\n", ordinary, supersampled);
+    int32_t old = game->baseline.pixels[EDGE][0];
+    int32_t current = game->candidate.pixels[CENTRE][0];
+    return old + TOLERANCE < ordinary && ordinary + TOLERANCE < current &&
+           abs(supersampled - ordinary) <= TOLERANCE;
+}
+
+static bool temporal_moved_edge(game_t *game, uint8_t *out_edge, gpu_quad_t *quad,
+                                render_pass_t pass)
+{
+    assert(game && out_edge && quad && pass.motion_vectors);
+    scene_t *scene = &quad->scene;
+    if (!temporal_settle(game, pass, true) ||
+        scene_set_position(scene, quad->surface, vec_make(0.2f, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    pass.env.ambient = 0.3f;
+    if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK ||
+        !game->renderer.temporal.used)
+        return false;
+    if (scene_set_position(scene, quad->surface, vec_zero()) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    *out_edge = game->candidate.pixels[EDGE + 6][0];
+    return true;
+}
+
+static bool temporal_rail(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad && pass.supersample);
+    /* Cover [1/16, 7/16] of one column. The centred sample misses, as do ten
+     * phases in which all four neighbours also see only sky. */
+    float pixel = 1.0f / (float)PIXELS_PER_UNIT;
+    scene_t *scene = &quad->scene;
+    if (scene_set_position(scene, quad->surface, vec_make(0.25f * pixel, 0, 0)) != SCENE_OK ||
+        scene_set_scale(scene, quad->surface, vec_make(0.1875f * pixel, 1, 1)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    pass.motion_vectors = true;
+    if (!temporal_settle(game, pass, true) || game->baseline.pixels[CENTRE][0] > TOLERANCE)
+        return false;
+    int32_t dim = UINT8_MAX;
+    int32_t bright = 0;
+    for (size_t i = 0; i < RAIL_FRAMES; ++i) {
+        if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK ||
+            !game->renderer.temporal.used || game->candidate.pixels[CENTRE - 1][0] > TOLERANCE ||
+            game->candidate.pixels[CENTRE + 1][0] > TOLERANCE)
+            return false;
+        int32_t red = game->candidate.pixels[CENTRE][0];
+        dim = red < dim ? red : dim;
+        bright = red > bright ? red : bright;
+    }
+    printf("Still rail: red %d to %d over %d frames\n", dim, bright, RAIL_FRAMES);
+    if (!temporal_vacate(game, quad, pass))
+        return false;
+    if (scene_set_position(scene, quad->surface, vec_zero()) != SCENE_OK ||
+        scene_set_scale(scene, quad->surface, vec_make(1, 1, 1)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    return bright - dim <= RAIL_MAX_RANGE &&
+           color_srgb_to_linear((float)dim / UINT8_MAX) > 0.2f * pass.env.ambient &&
+           color_srgb_to_linear((float)bright / UINT8_MAX) < 0.55f * pass.env.ambient;
+}
+
+static bool temporal_vacate(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad && pass.motion_vectors && pass.supersample);
+    scene_t *scene = &quad->scene;
+    const size_t shift = 4;
+    float x = ((float)shift + 0.25f) / (float)PIXELS_PER_UNIT;
+    if (scene_set_position(scene, quad->surface, vec_make(x, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK ||
+        game->candidate.pixels[CENTRE][0] > TOLERANCE)
+        return false;
+    /* Let the shifted rail settle without a cut. Hiding it produces no velocity draw. */
+    for (size_t i = 0; i < SETTLE_FRAMES; ++i) {
+        if (render_draw(&game->renderer, &pass) != RENDER_OK)
+            return false;
+    }
+    if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK ||
+        game->candidate.pixels[CENTRE + shift][0] <= TOLERANCE ||
+        scene_set_visible(scene, quad->surface, false) != SCENE_OK)
+        return false;
+    if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK ||
+        game->candidate.pixels[CENTRE + shift][0] > TOLERANCE)
+        return false;
+    return scene_set_visible(scene, quad->surface, true) == SCENE_OK;
+}
+
+static bool temporal_settle(game_t *game, render_pass_t pass, bool cut)
+{
+    assert(game && pass.temporal && !pass.reset_history);
     renderer_t *renderer = &game->renderer;
-    if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK || renderer->temporal.used)
+    render_pass_t first = pass;
+    first.reset_history = cut;
+    if (gpu_read_pass(renderer, &game->baseline, &first) != GPU_OK || renderer->temporal.used)
         return false;
     for (size_t i = 0; i < SETTLE_FRAMES; ++i) {
         if (render_draw(renderer, &pass) != RENDER_OK || !renderer->temporal.used)
             return false;
     }
+    return true;
+}
+
+static bool temporal_cycle(game_t *game, float *out_error, render_pass_t pass)
+{
+    assert(game && out_error && pass.temporal);
+    renderer_t *renderer = &game->renderer;
+    if (!temporal_settle(game, pass, false))
+        return false;
     float error = 0;
     for (size_t i = 0; i < SETTLE_FRAMES; ++i) {
         if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK)

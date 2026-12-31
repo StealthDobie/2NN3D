@@ -1,5 +1,7 @@
 /* Per-pixel rigid motion from consecutive presentation poses of the main view. */
 #include <assert.h>
+#include <float.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -47,6 +49,9 @@ static void render_motion_begin(renderer_t *renderer);
 /* Remember a submitted pose, drawing only when camera reprojection is insufficient. */
 static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_t view_proj,
                                 const draw_entry_t *entry);
+
+/* True when the borrowed poses differ by at most interpolation roundoff. */
+static bool render_motion_is_still(const mat4_t *former, const mat4_t *current);
 
 render_status_t render_motion_init(render_temporal_t *state)
 {
@@ -105,11 +110,27 @@ void render_motion_draw(renderer_t *renderer, const render_pass_t *pass, mat4_t 
     ++motion->frame;
     motion->active = false;
     const draw_queue_t *queue = &renderer->queue;
+    const scene_t *scene = pass->scene;
+    size_t visible = 0;
+    bool tracked = !pass->batch_count && !pass->crowd_count && !pass->draw_colliders;
     for (size_t i = 0; i < queue->count; ++i) {
         const draw_entry_t *entry = &queue->entries[i];
-        if (entry->visible && !queue->skin_by_slot[entry->node])
-            render_motion_node(renderer, pass->scene, view_proj, entry);
+        if (!entry->visible)
+            continue;
+        if (queue->skin_by_slot[entry->node] ||
+            scene->nodes[entry->node].material.blend != SCENE_OPAQUE) {
+            tracked = false;
+            continue;
+        }
+        ++visible;
+        render_motion_node(renderer, scene, view_proj, entry);
     }
+    /* A disappearing node has no velocity draw, so count the set as well
+     * as checking each currently visible pose against the previous frame. */
+    motion->still = motion->still && tracked && motion->visible == visible;
+    motion->visible = tracked ? visible : SIZE_MAX;
+    if (!motion->still)
+        motion->still_frames = 0;
     if (!motion->active)
         return;
     glDepthFunc(GL_LEQUAL);
@@ -126,6 +147,7 @@ void render_motion_release(renderer_t *renderer)
         return;
     assert(renderer->target_objects >= MOTION_NAMES);
     motion->active = false;
+    motion->still = false;
     renderer->target_objects -= MOTION_NAMES;
     glDeleteFramebuffers(1, &target->framebuffer);
     glDeleteTextures(1, &target->color);
@@ -186,8 +208,6 @@ static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_
 {
     assert(renderer && scene && entry && entry->node < scene->count);
     const scene_node_t *node = &scene->nodes[entry->node];
-    if (node->material.blend != SCENE_OPAQUE)
-        return;
     const render_temporal_t *state = &renderer->temporal;
     render_motion_t *motion = state->motion;
     render_motion_pose_t *pose = &motion->poses[entry->node];
@@ -196,6 +216,7 @@ static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_
     pose->frame = motion->frame;
     if (valid && !memcmp(pose->model.m, entry->model.m, sizeof(pose->model.m)))
         return;
+    motion->still = motion->still && valid && render_motion_is_still(&pose->model, &entry->model);
     mat4_t before = valid ? mat_mul(motion->previous, pose->model) : (mat4_t){0};
     pose->generation = node->generation;
     pose->vao = entry->mesh.vao;
@@ -209,4 +230,15 @@ static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_
     glUniformMatrix4fv(motion->before, 1, GL_FALSE, before.m);
     render_bindings_t bindings = {0};
     render_submit(renderer, &bindings, entry->mesh, (texture_t){0});
+}
+
+static bool render_motion_is_still(const mat4_t *former, const mat4_t *current)
+{
+    assert(former && current);
+    /* Identical poses can differ by a rounding step after interpolation. */
+    for (size_t i = 0; i < MAT_FLOATS; ++i) {
+        if (fabsf(former->m[i] - current->m[i]) > FLT_EPSILON)
+            return false;
+    }
+    return true;
 }

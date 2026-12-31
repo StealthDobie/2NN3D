@@ -64,13 +64,19 @@ still leave trails.
 
 Enable `pass.supersample` with `pass.temporal` to spread the samples over sixteen
 positions per pixel. The sequence visits every cell of a 4 by 4 grid and every
-sixteenth of each axis once. It still draws one scene sample per frame. A still
-pixel averages accepted samples during warmup, then keeps 15/16 of the bounded
-history on each frame. Motion smoothly restores the ordinary filter by 0.75
-display pixels of travel per frame. The same depth rejection and colour limits
-apply. Switching modes resets history without adding any render targets.
-Use motion vectors for moving rigid surfaces. Fast lighting changes or motion
-without vectors can take longer to settle.
+sixteenth of each axis once. It still draws one scene sample per frame. After warmup
+a stationary pixel normally keeps 15/16 of the bounded history. Motion restores
+the ordinary filter by 0.75 display pixels of travel per frame. Switching modes
+resets history without adding render targets.
+
+With motion vectors enabled, the renderer can verify that both the camera and
+the visible rigid meshes stayed still. In that case it averages the sky along
+with the surface, even when a thin edge misses every nearby sample for a phase.
+After one still cycle it keeps 63/64 of the history to reduce flicker between
+cycles. The usual depth and colour checks still apply to covered samples with
+valid depth history. Movement or a change in the visible set ends this extra
+accumulation. Skinned, blended, cutout, instanced and collider draws prevent it.
+For abrupt lighting or material changes, set `reset_history` on the affected frame.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
