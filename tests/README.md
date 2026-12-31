@@ -107,7 +107,10 @@ See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
 
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
-motion, repeatable captures, shadow reception and fully culled batches. Compare the
+motion, repeatable captures, shadow reception and fully culled batches. It also checks
+fallbacks with sync disabled and fills all rotating upload slots. On later game frames
+it draws different cells and requires slot reuse within 32 frames, comparing every
+pixel with ordinary uploads. Compare the
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
 the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
 in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
