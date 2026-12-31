@@ -2,6 +2,7 @@
 #define SPACESHIP_COURSE_H
 
 #include "nn3d/depth.h"
+#include "nn3d/draw_queue.h"
 #include "nn3d/scene.h"
 #include "route.h"
 #include "wind.h"
@@ -19,8 +20,9 @@ typedef struct {
     size_t bands[WINDSOCK_BANDS];
 } spaceship_course_t;
 
-/* Load the route and upload shared geometry. Deinit the zeroed course even on failure. */
-bool spaceship_course_init(spaceship_course_t *course);
+/* Load the course. Optionally copy the first hull face before releasing the CPU mesh.
+ * Deinit the zeroed course even on failure. */
+bool spaceship_course_init(spaceship_course_t *course, draw_occluder_t *face);
 
 /* Populate a fresh scene using the retained resources. Replaces all node indices. */
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene);

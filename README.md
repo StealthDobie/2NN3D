@@ -89,7 +89,9 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
 
-Choose the CMake targets your game needs.
+Choose the CMake targets your game needs. For a smaller browser package, see the
+[game and asset compilers](tools/compilation.md) and the
+[Spaceship release profile](examples/spaceship/README.md#compact-web-release).
 
 - `nn3d_core` provides the simulation, asset loaders, multiplayer protocol, and loopback simulator.
 - `nn3d_dogeos` tracks [sign-in attempts](src/dogeos/README.md) reported by a game host.
@@ -100,7 +102,7 @@ Choose the CMake targets your game needs.
   through that approval page. Enable it with `NN3D_DOGEOS_DESKTOP`.
 - `nn3d_dogeos_match` and `nn3d_dogeos_gate` handle [verified match admission](src/dogeos/README.md#match-admission).
   Try [joining a match](examples/rover/README.md#join-a-match) on desktop or web.
-- `nn3d_jobs` runs [independent batches](src/platform/README.md#independent-jobs)
+- `nn3d_jobs` runs [independent batches and physics worlds](src/platform/README.md#independent-jobs)
   with optional native background workers. It also works in headless builds.
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
@@ -181,6 +183,12 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+`render_init` links the basic mesh, line and output programs. The first draw that needs
+local lights, shadows, a sky, daylight or instancing links the corresponding programs.
+To move that work into loading, call `render_prepare(&renderer, &pass)` with just the
+desired feature settings. It reuses linked programs, including FXAA and supported bloom,
+without reading scene data or allocating render targets.
+
 ### Updating a scene
 
 Use the [scene setters](include/nn3d/scene.h) with `scene_update_changed` to rebuild
@@ -192,6 +200,19 @@ After direct writes to node fields, call `scene_update` for a complete refresh.
 `scene_interpolate_changed` builds a separate display graph, borrowing clean transforms
 from the simulation and rebuilding interpolated poses and their descendants. The
 [Spaceship view](examples/spaceship/view.c) updates its chase camera on this graph.
+
+To place distant objects, keep absolute metres in double-precision `scene_point_t`
+values. `scene_to_local` subtracts the origin before converting to a float vector.
+`scene_to_absolute` converts back. Call `scene_rebase` between steps to move the origin,
+shift all roots and previous positions together, and rebuild world matrices.
+For a moving target, `scene_center_xz` returns its local coordinates and snaps the
+horizontal origin to the nearest grid point when the target is more than a cell away
+on either axis. It preserves the vertical origin.
+
+Preserve absolute positions for distant objects that may lose precision in local floats. Keep
+other systems such as lights and collision geometry in the same local frame. A fixed
+heightfield expects its terrain node at the origin, so use a separate display graph
+if simulation terrain cannot move.
 
 ## Moving sounds
 
@@ -364,6 +385,19 @@ script. Pass a `pathlib.Path` and a mapping from keys to encoded bytes. Add nn3d
 `tools/` directory to the script's Python module search path. See
 [Rover's generator](examples/rover/tools/gen_assets.py) for a caller and the
 [platform guide](src/platform/README.md#shipped-asset-packs) for packaging.
+
+## Occlusion
+
+For a large opaque surface, call [draw_capture_occluder](include/nn3d/draw_queue.h)
+after uploading its mesh. Pass the same CPU mesh and a zero-based triangle index.
+The function copies that face so you can release the CPU arrays. Set its `node`
+with `scene_capture_ref` after placement and pass the face to `render_pass_t.occluder`.
+Capture it again if you replace the mesh. The main view skips a rigid colour
+draw only when its entire bound projects inside and behind that face. A clipped
+face disables the test. Shadow casters and main-view detail requests stay intact.
+Reflected views skip the occlusion test. A fully hidden mirror can skip capture
+and its own detail requests. Leave the pointer null to avoid the extra CPU work. See
+[Spaceship](examples/spaceship/README.md) for the opt-in hull example.
 
 ## Spatial queries
 
@@ -674,6 +708,8 @@ For a spike, inspect `perf_summary_t.p95_ns` and `worst`. The latter retains all
 and counters for the slowest frame. `worst_index` counts from zero at the oldest retained frame.
 `renderer.stats.stream_bytes` counts vertex and instance data streamed during `render_draw`.
 Read `hud_draws` and `hud_bytes` after drawing the HUD and before the next `render_draw`.
+The [Spaceship replay](examples/spaceship/README.md#inspect-a-flight) reports the slowest tick
+and checks work limits without making test success depend on host speed.
 
 ## Web build
 
@@ -706,3 +742,14 @@ Start with the [open issues](https://github.com/StealthDobie/2NN3D/issues). The 
 ## Licence
 
 nn3d is licensed under the [MIT License](LICENSE). Vendored third-party code retains its own licence notices.
+
+## Optional engine modules
+
+| Name | CMake option | When disabled |
+| --- | --- | --- |
+| `gltf` | `NN3D_WITH_GLTF` | Omits cgltf, glTF import and GPU upload, and the world loader. |
+| `instances` | `NN3D_WITH_INSTANCES` | Omits grass, crowds, instance draws and their shader sources. A nonempty instance or crowd pass returns `RENDER_ERR_ARG`. |
+
+Both CMake options default to on. To disable either when embedding the engine,
+turn off `NN3D_BUILD_TESTS` and `NN3D_BUILD_EXAMPLES` for the library build.
+The full tests and examples require both modules.
