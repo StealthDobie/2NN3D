@@ -11,6 +11,10 @@ verify the software limit.
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The renderer check starts a second renderer with three programs and prepares shadows,
+local lighting and FXAA separately. It checks for reused links and no render target
+allocation.
+
 The local light test views the front face of the block as a white plane. It samples the
 point light's range, the inner and outer spot cone and the overlap of two colours before
 checking that a zero count restores the sunlit bytes even with a retained light list.
@@ -56,6 +60,9 @@ The texture stays white at all filter settings, so the check reads the parameter
 including a request beyond the reported limit and a reset. Both accessors must preserve
 another texture's binding and reject cubemaps.
 
+The scene scaling test checks a reduced scene with full-size postprocessing, MSAA,
+daylight at two scales and adaptive timing after pauses, resizes and view cuts.
+
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
@@ -86,7 +93,9 @@ from the original glTF buffers. Its silhouette and shadow must both move.
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
 They exercise independent error histories, byte limits, missing and evicted levels,
-and an anchored reed under a reflected camera. The GPU queue check reads pixels at
+and an anchored reed under a reflected camera. Moving the camera or hiding the
+occluding face must reveal the target without dropping its shadow.
+The GPU queue check reads pixels at
 the base and tip of a moving quad, then evicts it and compares the fallback frame
 byte for byte. A second card behind the camera appears only in a planar reflection.
 Its reflected tip changes sides while its base stays fixed, and two identical
@@ -273,8 +282,9 @@ ctest --test-dir build-spatial -R '^nn3d_core_test$' --output-on-failure
 
 ## Fixed-step replay
 
-`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times.
-It also checks bounded batches, failure order, reentrancy and
+`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times,
+then compares physics worlds against serial replay hashes and event order at every tick.
+It also checks shared scene rejection, bounded batches, failure order, reentrancy and
 worker shutdown. Run with `-DNN3D_JOB_THREADS=OFF` to check the serial fallback.
 
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
@@ -348,8 +358,10 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
 - The native audio check plays the camera cue through SDL's dummy driver.
+- The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
+  and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, clustered gate lights, two pilots switching
+  grayscale rendering, clustered gate lights, hull occlusion, two pilots switching
   seats on a loopback link and delayed reconciliation with historical queries.
   Exclude them with `-LE gpu` without a display.
 
@@ -362,8 +374,10 @@ python3 examples/spaceship/tests/browser.py build-web/examples/spaceship
 ```
 
 Pass `--chromium /path/to/chromium` to select a browser executable. The check serves only
-the four local build files through Playwright. It holds W until the title reports the first
-checkpoint, then presses R and checks that speed and checkpoint count return to zero.
+the four local build files through Playwright. It checks mouse look with a stationary clock,
+simulates overlapping focus and tab changes during boost, then holds W through the first gate.
+It uses `WEBGL_lose_context` twice to verify that the ship reappears, progress survives and
+thrust releases. It also tests R to reset and the reload button during a third interruption.
 
 ## Run without the examples
 

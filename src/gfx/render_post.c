@@ -9,6 +9,7 @@
 
 #include "gl.h"
 #include "glsl.h"
+#include "nn3d/quality.h"
 #include "render_aa.h"
 #include "render_metrics.h"
 #include "render_post.h"
@@ -100,9 +101,6 @@ static render_stage_t render_choose_stage(const render_pass_t *pass, size_t inde
 
 /* Count the optional legacy final effect with the ordered display stages. */
 static size_t render_count_stages(const render_pass_t *pass);
-
-/* Build bloom programs lazily on the first requested float-capable draw. */
-static render_status_t render_prepare_bloom(renderer_t *renderer);
 
 /* Prepare all intermediate targets before drawing into the scene. */
 static render_status_t render_prepare_targets(renderer_t *renderer, const render_pass_t *pass);
@@ -222,9 +220,12 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
 {
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
-    render_status_t status = render_post_prepare_scene(renderer, pass);
+    render_pass_t scene = *pass;
+    scene.width_px = quality_scene_pixels(pass->width_px, pass->scene_percent);
+    scene.height_px = quality_scene_pixels(pass->height_px, pass->scene_percent);
+    render_status_t status = render_post_prepare_scene(renderer, &scene);
     if (status == RENDER_OK && planar)
-        status = render_post_fit(renderer, &renderer->planar.target, pass,
+        status = render_post_fit(renderer, &renderer->planar.target, &scene,
                                  renderer->scene_target.floating);
     if (!planar && renderer->planar.target.framebuffer) {
         render_target_deinit(renderer, &renderer->planar.target);
@@ -342,7 +343,7 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     return RENDER_OK;
 }
 
-static render_status_t render_prepare_bloom(renderer_t *renderer)
+render_status_t render_prepare_bloom(renderer_t *renderer)
 {
     assert(renderer != NULL);
     if (render_post_is_live(&renderer->upsample))
@@ -585,6 +586,8 @@ static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
     assert(renderer != NULL && pass != NULL && scene != 0);
     bool intermediate = pass->fxaa || render_count_stages(pass) != 0;
     GLuint target = intermediate ? renderer->post_target.framebuffer : destination;
+    if (pass->scene_percent)
+        glViewport(0, 0, pass->width_px, pass->height_px);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
     render_bind_program(renderer, renderer->output.shader);
     glUniform1f(renderer->output_exposure, pass->env.exposure);
