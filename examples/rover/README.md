@@ -555,6 +555,11 @@ a trim or fine mesh using a three-pixel screen error threshold. The preview allo
 32 KiB of uploads per frame and 44 KiB of resident optional geometry. The counters
 show what was drawn, including a coarser version while a page loads.
 
+Try `./build/examples/rover/rover --vehicle=cybertruck --lod=predict` to prefetch
+one page while driving. The chase view uses the vehicle's velocity to look 0.4 seconds
+ahead. Pausing or switching to the free camera restores demand-only streaming.
+The detail thresholds and byte limits stay the same.
+
 For a dedicated browser package, activate Emscripten and run
 
 ```sh
@@ -566,7 +571,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-stream/examples/r
 Open [the near camera](http://127.0.0.1:8765/rover.html?lod=full&lod-frame=0).
 The stream build removes both optional meshes from `rover.data` and stages them
 in `assets/meshes` alongside the worker script in the package. The worker requests
-only visible detail. With `?lod=lean` requests stop at trim. Use a separate build
+only visible detail by default. Try `?vehicle=cybertruck&lod=predict` in the stream build
+to enable the same prediction. With `?lod=lean` requests stop at trim. Use a separate build
 directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
 
 ## Terrain pack

@@ -74,6 +74,7 @@ static const float ROVER_TRIM_PX = 32;
 static const float ROVER_LEAN_PX = 60;
 static const float ROVER_CULL_M = 38;
 static const float ROVER_CULL_PX = 3;
+static const float ROVER_LOOKAHEAD_S = 0.4f;
 static const float ROVER_FINISH_REFLECTION = 0.35f;
 static const appearance_t ROVER_RAIN = {
     .surface = {.albedo = 0.8f, .roughness = 0.65f, .dielectric_f0 = 0.025f},
@@ -201,6 +202,9 @@ static const char *rover_select_filter_label(const rover_t *rover);
 
 /* Open two optional pages once. The ordinary crate stays drawable during loading. */
 static rover_status_t rover_open_pages(rover_t *rover);
+
+/* Use the player's velocity only for the moving chase view. The pass is borrowed. */
+static mesh_stream_frame_t rover_step_pages(rover_t *rover, const render_pass_t *pass);
 
 /* Configure the shared descriptor for this frame's visible crates. */
 static rover_status_t rover_crate_detail(rover_t *rover);
@@ -607,8 +611,7 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
     if (ROVER_STREAM_ENABLED && rover->pages) {
-        mesh_stream_frame_t frame = mesh_stream_step(rover->pages, &rover->renderer,
-                                                      &rover->presentation, ROVER_PAGE_BYTES);
+        mesh_stream_frame_t frame = rover_step_pages(rover, pass);
         if (frame.status != MESH_OK)
             fprintf(stderr, "rover: using fallback for missing detail (%d)\n", (int)frame.status);
     }
@@ -704,6 +707,17 @@ static const char *rover_select_filter_label(const rover_t *rover)
     if (filter.anisotropy > 1 && !rover->demo.anisotropic)
         return filter.unavailable;
     return filter.label;
+}
+
+static mesh_stream_frame_t rover_step_pages(rover_t *rover, const render_pass_t *pass)
+{
+    assert(rover && rover->pages && pass);
+    mesh_lookahead_t motion = {.horizon_s = ROVER_LOOKAHEAD_S, .upload_bytes = ROVER_PAGE_BYTES};
+    if (rover->predict_lod && !rover->pause.open && demo_is_chasing(&rover->demo) &&
+        physics_velocity(&rover->physics, &motion.velocity_mps, rover->demo.player.body) ==
+            PHYSICS_OK)
+        return mesh_stream_step_ahead(rover->pages, &rover->renderer, pass, motion);
+    return mesh_stream_step(rover->pages, &rover->renderer, pass->scene, ROVER_PAGE_BYTES);
 }
 
 static rover_status_t rover_open_pages(rover_t *rover)
