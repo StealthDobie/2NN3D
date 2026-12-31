@@ -36,6 +36,30 @@ static bool temporal_replace(game_t *game, gpu_quad_t *quad, render_pass_t pass)
 /* Check storage lifetime across motion-only cuts, scale changes and mode switches. */
 static bool temporal_motion_lifetime(game_t *game, render_pass_t pass);
 
+/* Use a second scene with identical camera identifiers to check history ownership. */
+static bool temporal_continuity(game_t *game, const gpu_quad_t *source, render_pass_t pass);
+
+/* A hidden frame or a replacement mesh must reject even a matching depth sample. */
+static bool temporal_interrupt(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Draw red lines after motion to ensure the pass restored the scene framebuffer. */
+static bool temporal_lines(game_t *game, gpu_quad_t *quad, render_pass_t pass, size_t cover);
+
+/* Require the full current shade at the right edge of the translated quad. */
+static bool temporal_fresh_edge(game_t *game, render_pass_t pass, size_t edge);
+
+/* Compare a tilted surface with a view that tracks its translation exactly. */
+static bool temporal_track(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Cutouts and skins must not submit a rigid velocity draw when moved. */
+static bool temporal_exclusions(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Move a visible surface without changing its submission count. */
+static bool temporal_camera_only(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Upload a screen-centred triangle controlled by a single joint. */
+static bool temporal_upload_skin(mesh_t *out);
+
 /* A modest illumination change allows edge reuse but flat interiors clamp immediately. */
 static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 
@@ -208,7 +232,8 @@ static bool temporal_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass)
     if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK ||
         renderer->stats.draw_calls != still || renderer->stats.program_binds + 1 != moving_binds)
         return false;
-    return temporal_replace(game, quad, pass) && temporal_motion_lifetime(game, pass);
+    return temporal_replace(game, quad, pass) && temporal_motion_lifetime(game, pass) &&
+           temporal_continuity(game, quad, pass);
 }
 
 static bool temporal_replace(game_t *game, gpu_quad_t *quad, render_pass_t pass)
@@ -261,6 +286,211 @@ static bool temporal_motion_lifetime(game_t *game, render_pass_t pass)
     return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
            !renderer->temporal.used && renderer->target_objects == live &&
            !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+}
+
+static bool temporal_continuity(game_t *game, const gpu_quad_t *source, render_pass_t pass)
+{
+    assert(game && source && pass.motion_vectors);
+    gpu_quad_t *quad = calloc(1, sizeof(*quad));
+    if (!quad)
+        return false;
+    quad->surface = source->surface;
+    quad->camera = source->camera;
+    if (scene_interpolate(&source->scene, &quad->scene, 1) != SCENE_OK ||
+        gpu_quad_upload(&quad->mesh, vec_make(1, 1, -3), false, false) != GPU_OK) {
+        free(quad);
+        return false;
+    }
+    pass.scene = &quad->scene;
+    pass.camera = &quad->camera;
+    pass.env.ambient = 0.2f;
+    bool ok = false;
+    if (render_draw(&game->renderer, &pass) != RENDER_OK || game->renderer.temporal.used)
+        fprintf(stderr, "FAIL motion history crossed presentation scenes\n");
+    else if (!temporal_interrupt(game, quad, pass))
+        fprintf(stderr, "FAIL motion visibility, mesh change or collider lines\n");
+    else if (!temporal_track(game, quad, pass))
+        fprintf(stderr, "FAIL motion tracking a tilted surface\n");
+    else if (!temporal_exclusions(game, quad, pass))
+        fprintf(stderr, "FAIL motion on cutout or skinned geometry\n");
+    else
+        ok = true;
+    mesh_deinit(&quad->mesh);
+    free(quad);
+    return ok;
+}
+
+static bool temporal_interrupt(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad && quad->mesh.vao);
+    scene_t *scene = &quad->scene;
+    size_t slot = quad->surface;
+    size_t cover = NN_NONE;
+    /* Keep the previous depth occupied. Empty sky would reject even a stale pose. */
+    if (scene_add(scene, &cover, NN_NONE) != SCENE_OK ||
+        scene_set_drawable(scene, cover, quad->mesh, game->white) != SCENE_OK ||
+        scene_set_visible(scene, slot, false) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    if (render_draw(&game->renderer, &pass) != RENDER_OK || !game->renderer.temporal.used)
+        return false;
+    if (scene_set_visible(scene, cover, false) != SCENE_OK ||
+        scene_set_visible(scene, slot, true) != SCENE_OK ||
+        scene_set_position(scene, slot, vec_make(0.2f, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    pass.env.ambient = 0.3f;
+    if (!temporal_fresh_edge(game, pass, EDGE + 6))
+        return false;
+    if (scene_set_drawable(scene, slot, quad->mesh, game->white) != SCENE_OK ||
+        scene_set_position(scene, slot, vec_zero()) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    pass.env.ambient = 0.4f;
+    return temporal_fresh_edge(game, pass, EDGE) && temporal_lines(game, quad, pass, cover);
+}
+
+static bool temporal_lines(game_t *game, gpu_quad_t *quad, render_pass_t pass, size_t cover)
+{
+    assert(game && quad);
+    scene_t *scene = &quad->scene;
+    if (scene_set_position(scene, cover, vec_make(2, 0, -3)) != SCENE_OK ||
+        scene_set_position(scene, quad->surface, vec_make(0.2f, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    physics_world_t *world = calloc(1, sizeof(*world));
+    if (!world)
+        return false;
+    size_t body = NN_NONE;
+    physics_desc_t sphere = {.node = cover, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 0.5f};
+    pass.physics = world;
+    pass.draw_colliders = true;
+    pass.env.line_color = vec_make(1, 0, 0);
+    bool ok = physics_init(world, scene) == PHYSICS_OK &&
+              physics_add(world, &body, sphere) == PHYSICS_OK &&
+              gpu_read_pass(&game->renderer, &game->candidate, &pass) == GPU_OK;
+    free(world);
+    if (!ok || !game->renderer.temporal.used)
+        return false;
+    for (size_t i = 0; i < GPU_PIXELS; ++i) {
+        const uint8_t *pixel = game->candidate.pixels[i];
+        if (pixel[0] > pixel[1] + TOLERANCE && pixel[0] > pixel[2] + TOLERANCE)
+            return true;
+    }
+    return false;
+}
+
+static bool temporal_fresh_edge(game_t *game, render_pass_t pass, size_t edge)
+{
+    assert(game && edge < GPU_PIXELS);
+    if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK ||
+        !game->renderer.temporal.used)
+        return false;
+    int centre = game->candidate.pixels[CENTRE][0];
+    return centre > TOLERANCE && abs(game->candidate.pixels[edge][0] - centre) <= TOLERANCE;
+}
+
+static bool temporal_track(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad);
+    scene_t *scene = &quad->scene;
+    renderer_t *renderer = &game->renderer;
+    /* This tilt exposes depth differences between the two vertex programs on Metal. */
+    vec3_t tilt = vec_make(0.287f, -0.07f, 0.14f);
+    if (scene_set_position(scene, quad->surface, vec_zero()) != SCENE_OK ||
+        scene_set_euler(scene, quad->surface, tilt) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    render_pass_t first = pass;
+    first.reset_history = true;
+    pass.env.ambient = 0.3f;
+    if (render_draw(renderer, &first) != RENDER_OK ||
+        gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK || !renderer->temporal.used ||
+        gpu_read_pass(renderer, &game->candidate, &first) != GPU_OK)
+        return false;
+    int old = game->candidate.pixels[CENTRE][0];
+    int current = game->baseline.pixels[CENTRE][0];
+    /* The same displacement leaves projected coverage and depth unchanged. */
+    vec3_t delta = vec_make(0, 0, 1);
+    if (scene_set_position(scene, quad->camera.node.slot, delta) != SCENE_OK ||
+        scene_set_position(scene, quad->surface, delta) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || !renderer->temporal.used)
+        return false;
+    size_t blended = 0;
+    for (size_t i = 0; i < GPU_PIXELS; ++i) {
+        int reference = game->baseline.pixels[i][0];
+        if (reference <= old + TOLERANCE || reference + TOLERANCE >= current)
+            continue;
+        if (abs(game->candidate.pixels[i][0] - reference) > TOLERANCE)
+            return false;
+        ++blended;
+    }
+    return blended > 0;
+}
+
+static bool temporal_exclusions(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad);
+    scene_t *scene = &quad->scene;
+    size_t slot = quad->surface;
+    scene_material_t mask = {.tint = {1, 1, 1}, .blend = SCENE_CUTOUT, .cutoff = 0.5f};
+    if (scene_set_position(scene, quad->camera.node.slot, vec_zero()) != SCENE_OK ||
+        scene_set_euler(scene, slot, vec_zero()) != SCENE_OK ||
+        scene_set_material(scene, slot, mask) != SCENE_OK ||
+        !temporal_camera_only(game, quad, pass))
+        return false;
+    mesh_t mesh = mesh_empty();
+    mat4_t joint = mat_identity();
+    render_skin_t skin = {.matrices = &joint, .count = 1};
+    pass.skins = &skin;
+    pass.skin_count = 1;
+    bool ok = temporal_upload_skin(&mesh) &&
+              scene_set_drawable(scene, slot, mesh, game->white) == SCENE_OK &&
+              scene_set_material(scene, slot, scene_material_default()) == SCENE_OK &&
+              scene_capture_ref(scene, &skin.node, slot) == SCENE_OK &&
+              temporal_camera_only(game, quad, pass);
+    mesh_deinit(&mesh);
+    return ok;
+}
+
+static bool temporal_camera_only(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad && pass.motion_vectors);
+    scene_t *scene = &quad->scene;
+    renderer_t *renderer = &game->renderer;
+    if (scene_set_position(scene, quad->surface, vec_zero()) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    pass.reset_history = true;
+    if (render_draw(renderer, &pass) != RENDER_OK)
+        return false;
+    uint64_t still = renderer->stats.draw_calls;
+    pass.reset_history = false;
+    if (scene_set_position(scene, quad->surface, vec_make(0.2f, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
+           renderer->temporal.used && renderer->stats.draw_calls == still &&
+           game->candidate.pixels[CENTRE][0] > TOLERANCE;
+}
+
+static bool temporal_upload_skin(mesh_t *out)
+{
+    assert(out);
+    mesh_vertex_t vertices[] = {
+        {.px = -1, .py = -1, .pz = -3, .nz = 1},
+        {.px = 1, .py = -1, .pz = -3, .nz = 1},
+        {.py = 1, .pz = -3, .nz = 1}
+    };
+    uint32_t indices[] = {0, 1, 2};
+    anim_weights_t weights[] = {{.weights = {1}}, {.weights = {1}}, {.weights = {1}}};
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .vertex_count = MESH_TRIANGLE_CORNERS,
+        .indices = indices, .index_count = MESH_TRIANGLE_CORNERS
+    };
+    return mesh_upload_skin(out, &cpu, weights, 1) == MESH_OK;
 }
 
 static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass)

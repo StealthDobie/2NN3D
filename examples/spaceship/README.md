@@ -21,6 +21,12 @@ cmake --build build-web --target spaceship
 python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/examples/spaceship
 ```
 
+For a SIMD128 flight build, add `-DNN3D_WASM_SIMD=ON` to the Release configure command.
+This lets Emscripten multiply four rows together when composing the ship, gates and
+camera transforms. The resulting module requires a browser with WebAssembly SIMD.
+Keep the default build for older browsers. See the [matrix test](../../tests/README.md#wasm-transforms)
+to compare the two builds before choosing one.
+
 Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 
 | Flight control | Keyboard or mouse | Xbox layout |
@@ -77,10 +83,12 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | `--supersample` | `?render=supersample` | Use 16 subpixel phases with rigid motion vectors. |
 | `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
 
-Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
-Press C or R to start a fresh view without blending the previous image.
 With `--supersample`, hold the camera still to see fine gate edges settle. The
 HUD displays `TAA16` and stays outside the temporal filter.
+
+Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
+Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
+Press C or R to start a fresh view without blending the previous image.
 
 The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
 does not guarantee 144 Hz gameplay. At least 24 over-budget samples in a 32-sample
@@ -110,6 +118,19 @@ files or running the full test suite. Re-run the compiler after editing inputs.
 each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
+
+## Preview local edits
+
+Run `./build/examples/spaceship/spaceship --preview` on desktop. While flying, edit the
+copies of `hull.material`, `meshes/hull.obj` or `preview.frag` in
+`build/examples/spaceship/assets/`. For example, replace the material's first row with
+`1 0 0` to tint the hull red. Press F5 to reload all three for the next draw without
+resetting the route or moving the camera. A bad edit keeps the previous set active.
+Check the console, correct the file and press F5 again.
+
+Copy any changes you want to keep back to the [source assets](assets/README.md#desktop-preview)
+before rebuilding. The build refreshes the staged copies. The browser package omits the
+developer material and effect.
 
 ## Test Spaceship
 

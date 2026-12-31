@@ -111,6 +111,7 @@ typedef struct {
     scene_detail_t crate_detail; /* Borrowed by presentation only. */
     mesh_stream_t *pages;
     bool stream_lod;
+    bool predict_lod;
     bool lean_lod;
     float render_alpha;
     quality_t quality;
@@ -130,6 +131,7 @@ typedef struct {
     render_post_t grayscale; /* Built on demand by the game. */
     indirect_field_t field;
     indirect_t indirect;
+    struct rover_bounce *bounce; /* Owned only in the moving lamp preview. */
     timestep_t timestep;
     demo_t demo;
     rover_pause_t pause;
@@ -167,6 +169,7 @@ rover_status_t rover_enable_multiplayer(rover_t *rover);
 rover_status_t rover_enable_grayscale(rover_t *rover);
 
 typedef struct {
+    bool probes;
     bool baked;
     bool live;
     bool reflection;

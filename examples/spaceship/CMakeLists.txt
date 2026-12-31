@@ -40,7 +40,8 @@ if(EMSCRIPTEN)
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")
     set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS "${web_options}")
     target_link_options(spaceship PRIVATE "--pre-js=${web_options}")
-    nn3d_web_assets(spaceship route.txt meshes/hull.obj meshes/rail.obj grayscale.frag switch.wav)
+    nn3d_web_assets(spaceship route.txt meshes/body.obj meshes/wings.obj meshes/rail.obj
+        grayscale.frag switch.wav)
 else()
     set_property(TARGET spaceship PROPERTY NN3D_REPLAY_INVENTORY "spaceship-replay-assets.txt")
     nn3d_stage_assets(spaceship spaceship_assets)
@@ -58,17 +59,19 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
         ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     add_test(NAME spaceship_render_test COMMAND spaceship --self-test)
     add_test(NAME spaceship_self_test COMMAND spaceship --flight --self-test)
+    add_test(NAME spaceship_preview_test COMMAND spaceship --preview --self-test)
     add_test(NAME spaceship_grayscale_test COMMAND spaceship --grayscale --self-test)
-    add_test(NAME spaceship_occlusion_test COMMAND spaceship --occlusion --self-test)
-    add_test(NAME spaceship_lights_test COMMAND spaceship --gate-lights --self-test)
     add_test(NAME spaceship_motion_test COMMAND spaceship --motion-vectors --self-test)
     add_test(NAME spaceship_supersample_test COMMAND spaceship --supersample --self-test)
     add_test(NAME spaceship_temporal_test COMMAND spaceship --adaptive-temporal --self-test)
+    add_test(NAME spaceship_occlusion_test COMMAND spaceship --occlusion --self-test)
+    add_test(NAME spaceship_lights_test COMMAND spaceship --gate-lights --self-test)
     add_test(NAME spaceship_multiplayer_test COMMAND spaceship --multiplayer --self-test)
     add_test(NAME spaceship_rewind_test COMMAND spaceship --rewind --self-test)
     set_tests_properties(spaceship_render_test spaceship_self_test spaceship_grayscale_test
-        spaceship_lights_test spaceship_occlusion_test spaceship_temporal_test spaceship_motion_test
-        spaceship_supersample_test spaceship_multiplayer_test spaceship_rewind_test
+        spaceship_lights_test spaceship_occlusion_test spaceship_multiplayer_test
+        spaceship_preview_test spaceship_motion_test spaceship_temporal_test
+        spaceship_supersample_test spaceship_rewind_test
         PROPERTIES LABELS gpu TIMEOUT 30)
 
     add_executable(spaceship_audio_test tests/test_audio.c)

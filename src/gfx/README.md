@@ -27,8 +27,10 @@ The engine adds deterministic interleaved gradient noise below half of an 8-bit 
 
 Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
 scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
-Projection aspect and detail selection still use the display size. Tone mapping,
-post-processing and HUD output retain their requested dimensions. Reducing scene
+Projection aspect and detail selection still use the display size. At reduced scales
+the renderer skips the optional occlusion test because a display pixel no longer
+covers a full scene pixel. Tone mapping, post-processing and HUD output retain
+their requested dimensions. Reducing scene
 resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
 
 For adaptive rendering, initialize a `quality_t` with `quality_init` and call
@@ -58,7 +60,7 @@ changed meshes and nodes returning after a gap reject old samples for the first 
 The pass uses one RGBA16UI texture (8 bytes per scene pixel), released on disable.
 Switching the mode restarts history. Skinned, cutout, blended and instanced draws retain
 camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
-still leave trails. Use `--motion-vectors` in Spaceship to try it.
+still leave trails.
 
 Enable `pass.supersample` with `pass.temporal` to spread the samples over sixteen
 positions per pixel. The sequence visits every cell of a 4 by 4 grid and every
@@ -67,8 +69,8 @@ pixel averages accepted samples during warmup, then keeps 15/16 of the bounded
 history on each frame. Motion smoothly restores the ordinary filter by 0.75
 display pixels of travel per frame. The same depth rejection and colour limits
 apply. Switching modes resets history without adding any render targets.
-Use motion vectors for moving rigid surfaces as in Spaceship's `--supersample`
-mode. Fast lighting changes or motion without vectors can take longer to settle.
+Use motion vectors for moving rigid surfaces. Fast lighting changes or motion
+without vectors can take longer to settle.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
@@ -159,6 +161,40 @@ For a moving sphere set `attached = true` and capture its `node` once with
 The radius stays in metres. Missing or stale nodes contribute nothing. For a static bake,
 use world-space spheres or call `indirect_resolve` first.
 
+For changing diffuse light, keep a zero-initialized `indirect_probes_t probes` across
+frames. Supply a world-space `indirect_source_t` with the grid and proxies above
+plus up to four point or spot lights. Each ray picks the nearest surface and adds
+its emission and diffuse response to the sun and unshadowed lamps. A white lamp
+near a red surface adds red light to nearby meshes. Use the existing field slot
+after the first sweep. Update the `light_t work_lamp` position before each draw.
+With three probes per draw a sweep takes nine draws.
+
+```c
+indirect_source_t source = {
+    .grid = grid, .scene = {.count = 1, .spheres = {
+        {.center = {1, 1, 0}, .radius_m = 0.5f, .albedo.x = 1}
+    }},
+    .light_count = 1, .lights = {work_lamp}
+};
+indirect_t light = {0};
+if (indirect_refresh(&probes, &source, 3) == INDIRECT_OK && probes.field.spacing_m > 0) {
+    light.baked = 1;
+    light.field = &probes.field;
+}
+pass.indirect = &light;
+status = render_draw(&renderer, &pass);
+pass.indirect = NULL;
+```
+
+Keep the source and cache separate. Each sweep freezes its inputs and publishes
+all 27 probes together, so a change during a sweep can take almost two sweeps
+to appear. Unchanged inputs skip further tracing. A zero budget pauses work.
+Moving or resizing the grid invalidates both fields on the next nonzero budget.
+Keep the grid fixed or move it in coarse steps. With a partial budget, following a
+moving object every frame restarts each sweep before it can publish.
+Clear the cache for camera cuts. Disable the baked contribution while spacing is
+zero. The same interpolation, fade and receiver restrictions apply as for a bake.
+
 Live diffuse uses each sphere's projected
 area, emission and sunlit surface facing the receiver. It ignores occlusion between proxies.
 For GGX, a single reflected ray picks the nearest sphere and blends its radiance with the
@@ -239,3 +275,23 @@ Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128
 For emission, set a linear `emissive` colour and a positive `emissive_strength`. An
 optional `TEXTURE_SRGB` emissive map multiplies the result, including in shadow.
 The scene borrows all texture handles. Keep them live until the material is removed.
+
+## Rigid parts with different colours
+
+When adjacent opaque parts differ only in their linear tint, use the multipart
+uploader to draw them as one scene node. This also combines their shadow casters.
+All positions must already be in the same local space. Each group shares one pose,
+material, texture, visibility bound, detail selection and set of local lights. Keep
+moving parts, independently hidden objects and differing finishes separate.
+
+Reserve the exact vertex and index totals with
+`render_parts_init`. Append each source mesh in triangle order with
+`render_parts_append`, releasing its CPU storage after the call. Pass a zeroed
+`mesh_t` to `render_parts_drawable` and use the borrowed mesh in
+`scene_set_drawable`. Set the shared material tint to white to preserve the
+original colours. Other tints multiply the per-part colours. The GPU retains an
+extra four floats per vertex. Texture coordinates, tangents and normals are unchanged.
+
+Keep the `render_parts_t` owner alive through the last draw and release it with
+`render_parts_deinit`, including on error. Never release the borrowed mesh
+separately. For a resident instance batch use `render_parts_finish` instead.
