@@ -21,6 +21,7 @@
 #include "nn3d/skybox.h"
 
 enum {
+    RENDER_UPLOAD_SLOTS = 3,
     RENDER_MSAA_OBJECTS = 3, /* One framebuffer plus colour and depth renderbuffers. */
     RENDER_BLOOM_LEVELS = 5,
     RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS,
@@ -97,6 +98,7 @@ typedef struct {
     size_t cell_count;
     float max_distance_m;
     bool grass;
+    bool rotate_uploads; /* Reuse completed streaming buffers before replacing storage. */
 } render_batch_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -291,6 +293,21 @@ typedef struct {
     int32_t skin;
 } render_mesh_program_t;
 
+/* Private to the renderer. A non-null fence protects a submitted buffer from reuse. */
+typedef struct {
+    uint32_t vbo;
+    size_t capacity_bytes;
+    void *fence;
+} render_upload_slot_t;
+
+/* Probe each slot at most once per view. A sync failure disables rotation until teardown. */
+typedef struct {
+    render_upload_slot_t slots[RENDER_UPLOAD_SLOTS];
+    size_t cursor;
+    bool disabled;
+    bool alternate_bound;
+} render_upload_pool_t;
+
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
     shader_t shader;
@@ -312,6 +329,7 @@ typedef struct {
     int32_t prop_view_proj;
     int32_t prop_distance;
     int32_t prop_coverage;
+    render_upload_pool_t uploads;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;

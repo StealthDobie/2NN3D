@@ -6,6 +6,19 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
+## Dynamic instance uploads
+
+Set `render_batch_t.rotate_uploads` on a streamed batch to reuse GPU storage after its
+previous draw completes. Each renderer allocates up to three extra buffers on demand,
+each capped at 2 MiB. Each view checks each slot at most once, with a zero timeout.
+A busy slot is skipped. Oversized spans or exhausted slots use the original streaming
+path for that draw. A sync failure disables rotation until renderer teardown. The default
+path allocates no extra buffers. Neither path changes the instance format or draw order.
+
+Compare `stats.stream_rotations` and `stats.stream_fallbacks` to see which path submitted
+each opted-in span. Both contribute to `stats.stream_bytes`. Rotation adds fences and
+attribute changes, so measure on the target device before enabling it.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.

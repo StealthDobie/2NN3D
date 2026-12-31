@@ -242,6 +242,9 @@ static void turf_bind_materials(turf_t *turf, const demo_t *demo)
     grass->mesh = turf->tuft.mesh;
     grass->texture = turf->tuft.texture;
     grass->grass = true;
+#ifdef NN3D_ROVER_ROTATE_UPLOADS
+    grass->rotate_uploads = true;
+#endif
     grass->material.blend = SCENE_CUTOUT;
     grass->material.cutoff = GRASS_CUTOFF;
 }

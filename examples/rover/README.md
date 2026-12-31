@@ -470,6 +470,9 @@ See the shipped course for all action names. To change the default course, follo
 
 ## Grass preview
 
+Configure with `-DNN3D_ROVER_ROTATE_UPLOADS=ON` to exercise completion-based upload
+rotation on the grass in this preview. Stones use ordinary streaming in this mode.
+
 Press **G** to scatter grass and small stones over the course. The first press uploads
 one tuft and reuses the existing box mesh with the rock texture. Spawn and prop positions
 stay clear. Walk close to see the grass tips bend in the wind while the opaque stones stay

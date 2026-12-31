@@ -13,6 +13,7 @@
 #include "render_units.h"
 
 enum {
+    INSTANCE_UPLOAD_LIMIT_BYTES = 2 * 1024 * 1024,
     INSTANCE_ROOT = 6,
     INSTANCE_SCALE = 7,
     INSTANCE_COMPONENTS = 4
@@ -46,7 +47,10 @@ static bool render_is_finite(vec3_t v);
 /* Validates a nonempty batch and each instance span without scanning individual blades. */
 static render_status_t render_check_batch(const render_batch_t *batch);
 
-/* Configures an attribute that advances once per instance. */
+/* Use the currently bound buffer for both parts of the instance record. */
+static void render_set_base(void);
+
+/* Update one packed attribute on the stream array. */
 static void render_divisor(GLuint slot, size_t offset);
 
 /* Bind the receiver on the first visible cell and on transitions to or from grass. */
@@ -72,6 +76,22 @@ static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
 static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t first,
                        size_t count);
 
+/* Upload one borrowed visible span. Return its slot for fencing or NULL for ordinary draws. */
+static render_upload_slot_t *render_stream_span(renderer_t *renderer, const render_batch_t *batch,
+                                                 size_t first, size_t count);
+
+/* Find a safe upload destination. Return NULL on exhaustion or a failed sync. */
+static render_upload_slot_t *render_next_upload(render_upload_pool_t *pool);
+
+/* Poll an existing fence once. Only a completed draw permits the buffer to be reused. */
+static bool render_upload_ready(render_upload_pool_t *pool, render_upload_slot_t *slot);
+
+/* Redirect both packed attributes together. A NULL slot restores the ordinary buffer. */
+static void render_select_upload(render_instances_t *state, const render_upload_slot_t *slot);
+
+/* Protect the optional slot until its draw completes. On failure retire the whole pool. */
+static void render_fence_upload(render_upload_pool_t *pool, render_upload_slot_t *slot);
+
 render_status_t render_instances_init(render_instances_t *state)
 {
     if (state == NULL)
@@ -87,8 +107,11 @@ render_status_t render_instances_init(render_instances_t *state)
     }
     glBindVertexArray(state->vao);
     glBindBuffer(GL_ARRAY_BUFFER, state->vbo);
-    render_divisor(INSTANCE_ROOT, offsetof(instance_t, position));
-    render_divisor(INSTANCE_SCALE, offsetof(instance_t, scale));
+    glEnableVertexAttribArray(INSTANCE_ROOT);
+    glEnableVertexAttribArray(INSTANCE_SCALE);
+    glVertexAttribDivisor(INSTANCE_ROOT, 1);
+    glVertexAttribDivisor(INSTANCE_SCALE, 1);
+    render_set_base();
     glBindVertexArray(0);
     render_cache_instances(state);
     return RENDER_OK;
@@ -115,6 +138,13 @@ void render_instances_deinit(render_instances_t *state)
         return;
     shader_deinit(&state->props.shader);
     shader_deinit(&state->shader);
+    for (size_t i = 0; i < RENDER_UPLOAD_SLOTS; ++i) {
+        render_upload_slot_t *slot = &state->uploads.slots[i];
+        if (slot->fence)
+            glDeleteSync(slot->fence);
+        if (slot->vbo)
+            glDeleteBuffers(1, &slot->vbo);
+    }
     glDeleteVertexArrays(1, &state->vao);
     glDeleteBuffers(1, &state->vbo);
     *state = (render_instances_t){0};
@@ -158,6 +188,7 @@ void render_instances_draw(renderer_t *renderer, const render_pass_t *pass, mat4
         .wind = wind, .bend_m = vec_length(wind),
         .props = {.pass = pass, .mesh = &renderer->instances.props, .uploaded = SIZE_MAX}
     };
+    renderer->instances.uploads.cursor = 0;
     for (size_t i = 0; i < pass->batch_count; i++)
         render_batch(renderer, &field, &pass->batches[i]);
     if (!field.bound)
@@ -217,13 +248,17 @@ static render_status_t render_check_batch(const render_batch_t *batch)
     return RENDER_OK;
 }
 
+static void render_set_base(void)
+{
+    render_divisor(INSTANCE_ROOT, offsetof(instance_t, position));
+    render_divisor(INSTANCE_SCALE, offsetof(instance_t, scale));
+}
+
 static void render_divisor(GLuint slot, size_t offset)
 {
     assert(offset < sizeof(instance_t));
-    glEnableVertexAttribArray(slot);
     glVertexAttribPointer(slot, INSTANCE_COMPONENTS, GL_FLOAT, GL_FALSE,
                           (GLsizei)sizeof(instance_t), (const void *)offset);
-    glVertexAttribDivisor(slot, 1);
 }
 
 static void render_batch_view(renderer_t *renderer, render_field_t *field, bool full_material)
@@ -360,10 +395,86 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
                        size_t count)
 {
     assert(renderer && batch && first <= batch->count && count <= batch->count - first);
-    GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(instance_t));
-    glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances + first, GL_STREAM_DRAW);
-    renderer->stats.stream_bytes += (uint64_t)bytes;
+    render_upload_slot_t *slot = render_stream_span(renderer, batch, first, count);
     glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,
                             (GLsizei)count);
+    if (slot)
+        render_fence_upload(&renderer->instances.uploads, slot);
     render_count_instances(renderer, batch->mesh, count);
+}
+
+static render_upload_slot_t *render_stream_span(renderer_t *renderer, const render_batch_t *batch,
+                                                 size_t first, size_t count)
+{
+    assert(renderer && batch && batch->instances);
+    assert(count && count <= (size_t)PTRDIFF_MAX / sizeof(instance_t));
+    render_instances_t *state = &renderer->instances;
+    const instance_t *items = batch->instances + first;
+    size_t bytes = count * sizeof(instance_t);
+    render_upload_slot_t *slot = NULL;
+    if (batch->rotate_uploads && bytes <= INSTANCE_UPLOAD_LIMIT_BYTES)
+        slot = render_next_upload(&state->uploads);
+    if (slot || state->uploads.alternate_bound)
+        render_select_upload(state, slot);
+    if (slot && bytes <= slot->capacity_bytes) {
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, items);
+    } else {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, items, GL_STREAM_DRAW);
+        if (slot)
+            slot->capacity_bytes = bytes;
+    }
+    renderer->stats.stream_bytes += bytes;
+    if (slot)
+        renderer->stats.stream_rotations++;
+    else if (batch->rotate_uploads)
+        renderer->stats.stream_fallbacks++;
+    return slot;
+}
+
+static render_upload_slot_t *render_next_upload(render_upload_pool_t *pool)
+{
+    assert(pool && pool->cursor <= RENDER_UPLOAD_SLOTS);
+    while (!pool->disabled && pool->cursor < RENDER_UPLOAD_SLOTS) {
+        render_upload_slot_t *slot = &pool->slots[pool->cursor++];
+        if (!slot->vbo) {
+            glGenBuffers(1, &slot->vbo);
+            return slot->vbo ? slot : NULL;
+        }
+        if (render_upload_ready(pool, slot))
+            return slot;
+    }
+    return NULL;
+}
+
+static bool render_upload_ready(render_upload_pool_t *pool, render_upload_slot_t *slot)
+{
+    assert(pool && !pool->disabled);
+    assert(slot && slot->fence);
+    /* A browser may not report completion until control returns to its event loop. */
+    GLenum result = glClientWaitSync(slot->fence, 0, 0);
+    if (result != GL_ALREADY_SIGNALED && result != GL_CONDITION_SATISFIED) {
+        pool->disabled = result != GL_TIMEOUT_EXPIRED;
+        return false;
+    }
+    glDeleteSync(slot->fence);
+    slot->fence = NULL;
+    return true;
+}
+
+static void render_select_upload(render_instances_t *state, const render_upload_slot_t *slot)
+{
+    assert(state && state->vbo);
+    assert(!slot || slot->vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, slot ? slot->vbo : state->vbo);
+    render_set_base();
+    state->uploads.alternate_bound = slot != NULL;
+}
+
+static void render_fence_upload(render_upload_pool_t *pool, render_upload_slot_t *slot)
+{
+    assert(pool && !pool->disabled);
+    assert(slot && slot->vbo && !slot->fence);
+    slot->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!slot->fence)
+        pool->disabled = true;
 }
