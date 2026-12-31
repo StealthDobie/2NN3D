@@ -17,6 +17,7 @@ endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
+option(NN3D_WASM_SIMD "Allow SIMD128 for WebAssembly matrix transforms" OFF)
 option(NN3D_JOB_THREADS "Allow persistent POSIX workers in the optional job pool" ON)
 option(NN3D_DOGEOS_DESKTOP "Enable the native DogeOS sign-in adapter" OFF)
 option(NN3D_WSS "Enable native TLS WebSocket clients" OFF)
@@ -129,6 +130,10 @@ add_library(nn3d_core STATIC
 )
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+if(EMSCRIPTEN AND NN3D_WASM_SIMD)
+    # Vectorize independent rows of mat_mul while preserving the order of each dot product.
+    set_property(SOURCE src/core/mat.c APPEND PROPERTY COMPILE_OPTIONS -msimd128)
+endif()
 target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
