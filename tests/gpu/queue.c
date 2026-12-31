@@ -22,7 +22,8 @@ enum {
     GPU_QUEUE_MIRROR_EDGE = GPU_QUEUE_CENTRE + 9 * GPU_WIDTH,
     GPU_QUEUE_MIRROR_BASE = GPU_QUEUE_CENTRE - 13 * GPU_WIDTH,
     GPU_QUEUE_RECEIVER_GAP_X = 264,
-    GPU_QUEUE_RECEIVER_BOARD_X = 304
+    GPU_QUEUE_RECEIVER_BOARD_X = 304,
+    GPU_QUEUE_UPPER_SHADOW = 164 * GPU_WIDTH + 284
 };
 
 static const float GPU_QUEUE_OUTSIDE_M = 64;
@@ -112,9 +113,19 @@ static gpu_status_t gpu_queue_shadow(game_t *game, render_pass_t pass, scene_t *
 static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *scene,
                                     gpu_queue_pair_t pair);
 
+/* Compare the textured cutout and its shadow to the general program's saved frame. */
+static bool gpu_queue_variant(game_t *game, render_pass_t pass);
+
 /* Check both the savings and the exact pixels after updating just the far tile. */
 static gpu_status_t gpu_queue_tile(game_t *game, render_pass_t pass, scene_t *scene,
                                    gpu_queue_pair_t pair);
+
+/* Sweep an opaque shadow across the cutout, then remove its caster entirely. */
+static gpu_status_t gpu_queue_regions(game_t *game, render_pass_t pass, scene_t *scene,
+                                      gpu_queue_pair_t pair);
+
+/* Check the gap, stationary board and full readback. Preserve the new revision. */
+static bool gpu_queue_region_frame(game_t *game, render_pass_t *pass, bool gap_lit);
 
 /* Captures the test view without involving the golden fixture. */
 static bool gpu_queue_frame(renderer_t *renderer, render_pass_t pass, gpu_frame_t *out);
@@ -597,6 +608,8 @@ static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *s
         renderer->stats.draw_calls != 2 + GPU_OUTPUT_DRAWS ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
         return GPU_ERR_PICTURE;
+    if (!gpu_queue_variant(game, pass))
+        return GPU_ERR_PICTURE;
     /* Push the mask behind the camera and beyond both fitted near planes.
      * Moving along the light ray must preserve both the gap and its shadow. */
     vec3_t mask = mat_translation(scene->nodes[pair.b].world);
@@ -620,6 +633,15 @@ static gpu_status_t gpu_queue_cache(game_t *game, render_pass_t pass, scene_t *s
     if (renderer->stats.draw_calls != expected)
         return GPU_ERR_PICTURE;
     return gpu_queue_tile(game, pass, scene, pair);
+}
+
+static bool gpu_queue_variant(game_t *game, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    pass.specialize_materials = true;
+    return gpu_queue_frame(renderer, pass, &game->candidate) && renderer->mesh_program &&
+           renderer->mesh_program == renderer->lambert.mesh.shader.program &&
+           memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) == 0;
 }
 
 static gpu_status_t gpu_queue_tile(game_t *game, render_pass_t pass, scene_t *scene,
@@ -650,7 +672,83 @@ static gpu_status_t gpu_queue_tile(game_t *game, render_pass_t pass, scene_t *sc
         return GPU_ERR_PICTURE;
     uint64_t full = renderer->stats.draw_calls;
     printf("Shadow tile refresh: %" PRIu64 " draws versus %" PRIu64 " full\n", partial, full);
-    return partial == 3 + GPU_OUTPUT_DRAWS && full == partial + 1 ? GPU_OK : GPU_ERR_PICTURE;
+    if (partial != 3 + GPU_OUTPUT_DRAWS || full != partial + 1)
+        return GPU_ERR_PICTURE;
+    /* Extend the receiver and reuse the far caster above the moving region.
+     * Light shifts its shadow to (3, 1.8, -4), near pixel (284, 164). */
+    if (scene_set_scale(scene, pair.a, vec_make(1, 2, 1)) != SCENE_OK ||
+        scene_set_position(scene, extra, vec_make(0, 1.8f, -2)) != SCENE_OK ||
+        scene_set_scale(scene, extra, vec_make(0.15f, 0.15f, 0.15f)) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    return gpu_queue_regions(game, pass, scene, pair);
+}
+
+static gpu_status_t gpu_queue_regions(game_t *game, render_pass_t pass, scene_t *scene,
+                                      gpu_queue_pair_t pair)
+{
+    assert(game && scene && pair.b < scene->count);
+    pass.env.shadow = (shadow_cfg_t){
+        .radius_m = 12, .strength = 1, .cache_revision = 1, .cache_regions = true, .filtered = true
+    };
+    /* At z = -1 the shadow shifts 4.5 m right. Cover the gap, then uncover it
+     * without clearing the stationary triangle's shadow under the board. */
+    size_t moving = NN_NONE;
+    const scene_node_t *mask = &scene->nodes[pair.b];
+    vec3_t cover = vec_make(-2.2f, 0, -1);
+    if (scene_set_position(scene, pair.b, vec_make(0, 0, -2)) != SCENE_OK ||
+        scene_add(scene, &moving, NN_NONE) != SCENE_OK ||
+        scene_set_drawable(scene, moving, mask->mesh, mask->texture) != SCENE_OK ||
+        scene_set_position(scene, moving, cover) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate))
+        return GPU_ERR_RENDER;
+    if (scene_set_position(scene, moving, vec_make(-3.3f, 0, -1)) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    if (!gpu_queue_region_frame(game, &pass, true))
+        return GPU_ERR_PICTURE;
+    if (scene_set_position(scene, moving, cover) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    if (!gpu_queue_region_frame(game, &pass, false))
+        return GPU_ERR_PICTURE;
+    if (scene_set_visible(scene, moving, false) != SCENE_OK)
+        return GPU_ERR_SCENE;
+    scene_update(scene);
+    if (!gpu_queue_region_frame(game, &pass, true))
+        return GPU_ERR_PICTURE;
+    pass.env.shadow.strength = 0;
+    return gpu_queue_frame(&game->renderer, pass, &game->candidate) &&
+           game->candidate.pixels[GPU_QUEUE_UPPER_SHADOW][0] > 100 ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_queue_region_frame(game_t *game, render_pass_t *pass, bool gap_lit)
+{
+    assert(game && pass);
+    renderer_t *renderer = &game->renderer;
+    if (!gpu_queue_frame(renderer, *pass, &game->candidate) ||
+        renderer->shadow_history.region_mask != 1)
+        return false;
+    render_shadow_region_t region = renderer->shadow_history.regions[0];
+    int32_t width = region.right - region.left;
+    int32_t height = region.top - region.bottom;
+    size_t row = (GPU_HEIGHT / 3) * GPU_WIDTH;
+    uint8_t gap = game->candidate.pixels[row + GPU_QUEUE_RECEIVER_GAP_X][0];
+    uint8_t board = game->candidate.pixels[row + GPU_QUEUE_RECEIVER_BOARD_X][0];
+    uint8_t upper = game->candidate.pixels[GPU_QUEUE_UPPER_SHADOW][0];
+    uint64_t partial = renderer->stats.draw_calls;
+    ++pass->env.shadow.cache_revision;
+    if (!gpu_queue_frame(renderer, *pass, &game->baseline))
+        return false;
+    uint64_t full = renderer->stats.draw_calls;
+    printf("Shadow region: %" PRId32 " x %" PRId32 " texels, %" PRIu64 " draws versus %"
+           PRIu64 " full, gap %u board %u upper %u\n", width, height, partial, full,
+           (unsigned)gap, (unsigned)board, (unsigned)upper);
+    return width > 0 && width < SHADOW_DEFAULT_SIZE && height > 0 &&
+           height < SHADOW_DEFAULT_SIZE && (gap_lit ? gap > 100 : gap == 0) && board == 0 &&
+           upper == 0 && full == partial + 1 &&
+           memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) == 0;
 }
 
 static bool gpu_queue_toggle(game_t *game, render_pass_t pass, scene_t *scene, size_t node)

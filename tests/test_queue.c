@@ -49,6 +49,9 @@ static void test_queue_presets(test_queue_fixture_t *fixture);
 /* Load, miss and evict screen-error levels across two independent view histories. */
 static void test_queue_cache(test_queue_fixture_t *fixture);
 
+/* Preview the borrowed empty-cache fixture without changing its actual draw history. */
+static void test_queue_cache_preview(const test_queue_fixture_t *fixture, draw_view_t view);
+
 /* Compare a predicted view with the real draw without contaminating history. */
 static void test_queue_preview(test_queue_fixture_t *fixture);
 
@@ -644,7 +647,6 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
     if (!test_queue_reset(fixture))
         return;
     scene_t *scene = &fixture->scene;
-    draw_queue_t *queue = &fixture->queue;
     draw_view_t view = test_queue_view();
     view.shadows = true;
     mesh_cache_t cache = {0};
@@ -664,10 +666,11 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
     bad = detail;
     bad.levels[1].slot = cache.count;
     test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject unbound level");
-    draw_history_t *history = queue->history;
+    const draw_history_t *history = fixture->queue.history;
     test_check(test_queue_mesh(fixture, view, 4) == UINT32_MAX &&
-               history->requested == 0 && history->level == 2 && queue->entries[0].caster,
+               history->requested == 0 && history->level == 2 && fixture->queue.entries[0].caster,
                "empty cache keeps colour and caster on the permanent mesh");
+    test_queue_cache_preview(fixture, view);
     mesh_t fine = TEST_QUEUE_LEVELS.levels[0].mesh;
     mesh_t middle = TEST_QUEUE_LEVELS.levels[1].mesh;
     test_check(mesh_cache_admit(&cache, 1, middle, 40) == MESH_OK &&
@@ -677,6 +680,36 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
                history->requested == 0 && history->level == 1,
                "budget and overflow rejection preserve the nearest coarser resident");
     test_queue_residents(fixture, &cache, view);
+}
+
+static void test_queue_cache_preview(const test_queue_fixture_t *fixture, draw_view_t view)
+{
+    assert(fixture && fixture->scene.count == 1);
+    const scene_node_t *node = &fixture->scene.nodes[0];
+    assert(node->detail && node->detail->cache);
+    const draw_history_t *history = &fixture->queue.history[0];
+    uint8_t saved[sizeof(*history)];
+    memcpy(saved, history, sizeof(saved));
+    test_check(draw_preview_level(node, &view) == 0, "preview requests the missing fine mesh");
+    scene_node_t copy = *node;
+    copy.visible = false;
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS, "hidden node needs no hint");
+    copy.visible = true;
+    copy.world = mat_translate(vec_make(0, 0, 50));
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS,
+               "caster behind the eye needs no hint");
+    copy.world = node->world;
+    scene_detail_t foliage = *node->detail;
+    foliage.wind_root_m = -100;
+    foliage.wind_response = 1;
+    copy.detail = &foliage;
+    test_check(draw_preview_level(&copy, &view) == 0, "still foliage requests the fine mesh");
+    view.wind_dir.x = 1;
+    view.wind_strength_m = 1;
+    view.wind_time_s = 1;
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS,
+               "wind carries the preview outside the frustum");
+    test_check(memcmp(saved, history, sizeof(saved)) == 0, "preview preserves draw history");
 }
 
 static void test_queue_preview(test_queue_fixture_t *fixture)

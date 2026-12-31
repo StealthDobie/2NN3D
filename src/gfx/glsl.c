@@ -7,7 +7,11 @@
 
 #define GLSL_TEXT_IMPL(value) #value
 #define GLSL_TEXT(value) GLSL_TEXT_IMPL(value)
-#define GLSL_LOCAL_PREFIX "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n"
+#define GLSL_LAMBERT_PREFIX "#define FIXED_LAMBERT\n"
+#define GLSL_SCALAR_PREFIX "#define FIXED_MATERIAL\n"
+#define GLSL_FIXED_PREFIX GLSL_LAMBERT_PREFIX GLSL_SCALAR_PREFIX
+#define GLSL_LOCAL_PREFIX "#ifndef FIXED_MATERIAL\n" \
+                          "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n#endif\n"
 #define GLSL_MASK_PREFIX "#define MESH_DISCARD\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
@@ -84,7 +88,9 @@ const char GLSL_DAY_FRAG[] =
     "    f_color = vec4(sky_radiance(ray), 1.0);\n"
     "}\n";
 
-const char GLSL_LOCAL_FRAG[] =
+/* All programs share one source body. Each starts at its own feature prefix. */
+const char GLSL_LAMBERT_FRAG[] =
+    GLSL_FIXED_PREFIX
     GLSL_LOCAL_PREFIX
     GLSL_MASK_PREFIX
     "#ifdef LOCAL_LIGHTS\n"
@@ -112,17 +118,29 @@ const char GLSL_LOCAL_FRAG[] =
     "uniform mat4 u_planar_clip;\n"
     "uniform float u_planar_strength;\n"
     "uniform float u_occlusion_strength;\n"
+    "#ifdef FIXED_LAMBERT\n"
+    "const bool u_ggx = false;\n"
+    "#elif defined(FIXED_MATERIAL)\n"
+    "const bool u_ggx = true;\n"
+    "#else\n"
     "uniform bool u_ggx;\n"
+    "#endif\n"
     "uniform float u_metallic;\n"
     "uniform float u_roughness;\n"
     "uniform vec3 u_emissive;\n"
     "uniform highp sampler2D u_emissive_map;\n"
+    "#ifdef FIXED_MATERIAL\n"
+    "const bool u_has_emissive = false;\n"
+    "const bool u_has_packed = false;\n"
+    "const bool u_has_normal = false;\n"
+    "#else\n"
     "uniform bool u_has_emissive;\n"
+    "uniform bool u_has_packed;\n"
+    "uniform bool u_has_normal;\n"
+    "#endif\n"
     "uniform float u_normal_scale;\n"
     "uniform highp sampler2D u_packed_map;\n"
     "uniform highp sampler2D u_normal_map;\n"
-    "uniform bool u_has_packed;\n"
-    "uniform bool u_has_normal;\n"
     "in vec2 v_uv;\n"
     "in vec3 v_shadow;\n"
     "uniform sampler2D u_albedo;\n"
@@ -403,11 +421,16 @@ const char GLSL_CUTOUT_FRAG[] =
     "    if (texture(u_albedo, v_uv).a < u_cutoff) discard;\n"
     "}\n";
 
+/* Each entry skips the definitions for features it does not need. */
+const char *const GLSL_SCALAR_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_LAMBERT_PREFIX) - 1);
+const char *const GLSL_LOCAL_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREFIX) - 1);
+const char *const GLSL_MESH_FRAG =
+    GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREFIX GLSL_LOCAL_PREFIX) - 1);
+
 /* Share all lighting math. An opaque, unclipped view can also omit both discards,
  * allowing the GPU to reject hidden samples before shading them. */
-const char *const GLSL_MESH_FRAG = GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX) - 1);
 const char *const GLSL_OPAQUE_FRAG =
-    GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX GLSL_MASK_PREFIX) - 1);
+    GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREFIX GLSL_LOCAL_PREFIX GLSL_MASK_PREFIX) - 1);
 
 const char GLSL_SKY_VERT[] =
     "in vec3 a_position;\n"
