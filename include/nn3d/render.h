@@ -229,6 +229,9 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Optional borrowed front face for conservative main-camera occlusion.
+     * Reflections, temporal passes and reduced scene resolutions skip culling by this face. */
+    const draw_occluder_t *occluder;
     /* 0 or 100 draws at full size. 50..99 scales the scene, preserving the output
      * dimensions, camera aspect, HUD and post stages. Never changes by itself. */
     uint8_t scene_percent;

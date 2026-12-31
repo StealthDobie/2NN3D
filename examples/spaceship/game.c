@@ -95,6 +95,8 @@ struct game {
     bool motion_vectors;
     bool supersample;
     bool reset_history;
+    draw_occluder_t face;
+    bool occlusion;
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -186,8 +188,9 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Run spaceship [--grayscale | --gate-lights | --adaptive | --temporal "
-              "| --motion-vectors | --supersample | --adaptive-temporal] [--self-test].\n",
+        fputs("Run spaceship [--grayscale | --gate-lights | --occlusion | --adaptive "
+              "| --temporal | --motion-vectors | --supersample | --adaptive-temporal] "
+              "[--self-test].\n",
               stderr);
         return GAME_ERR;
     }
@@ -272,6 +275,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+    game->occlusion = strcmp(argv[1], "--occlusion") == 0;
+    game->monochrome = strcmp(argv[1], "--grayscale") == 0;
+    if (game->occlusion || game->monochrome)
+        return true;
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
@@ -284,10 +291,6 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
     if (game->temporal)
         return true;
-    if (strcmp(argv[1], "--grayscale") == 0) {
-        game->monochrome = true;
-        return true;
-    }
 #ifdef SPACESHIP_TESTS
     if (game->self_test && scenario_select(&game->scenario, argv[1])) {
         game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
@@ -421,7 +424,8 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
         render_post_is_live(&game->renderer.temporal.resolve) != game->temporal)
         return false;
     return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
-           spaceship_course_init(&game->course) && flight_scene(game, saved);
+           spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
+           flight_scene(game, saved);
 }
 
 static bool flight_lamps(game_t *game)
@@ -474,6 +478,8 @@ static bool flight_scene(game_t *game, const windsock_t *saved)
     size_t origin = NN_NONE;
     return (!game->lamps || (scene_add(scene, &origin, NN_NONE) == SCENE_OK &&
                              scene_capture_ref(scene, &game->lamp_origin, origin) == SCENE_OK)) &&
+           (!game->occlusion ||
+            scene_capture_ref(scene, &game->face.node, game->course.ship) == SCENE_OK) &&
            spaceship_view_snap(&game->view, &game->course, &game->pilot);
 }
 
@@ -578,6 +584,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .post = game->monochrome ? &game->grayscale : NULL,
         .temporal = game->temporal, .motion_vectors = game->motion_vectors,
         .supersample = game->supersample,
+        .occluder = game->occlusion ? &game->face : NULL,
         .width_px = width_px, .height_px = height_px
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)

@@ -32,6 +32,13 @@ typedef struct {
     size_t b;
 } gpu_queue_pair_t;
 
+/* The back quad is entirely behind one triangle. A single colour submission suffices. */
+static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene,
+                                gpu_queue_pair_t pair);
+
+/* Retain both quads when a scaled or jittered raster invalidates the occlusion guard. */
+static bool gpu_queue_unculled(renderer_t *renderer, render_pass_t pass);
+
 /* Builds a pair of front-facing triangles about the local origin. */
 static bool gpu_queue_quad(mesh_t *out);
 
@@ -175,7 +182,8 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
             return GPU_ERR_SCENE;
     }
     gpu_queue_pair_t pair = {.a = nodes[0], .b = nodes[1]};
-    if (!gpu_queue_foliage(game, pass, scene, pair) ||
+    if (!gpu_queue_occlusion(game, pass, scene, pair) ||
+        !gpu_queue_foliage(game, pass, scene, pair) ||
         !gpu_queue_mirror(game, pass, scene, pair))
         return GPU_ERR_PICTURE;
     bool tied = gpu_queue_tie(game, scene, pass, pair);
@@ -590,4 +598,51 @@ static bool gpu_queue_blend(game_t *game, scene_t *scene, render_pass_t pass,
         return false;
     bool hidden = gpu_queue_is_occluded(game, scene, pass, pair.a);
     return hidden && pixel[0] == 255 && pixel[2] == 0;
+}
+
+static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene,
+                                gpu_queue_pair_t pair)
+{
+    assert(game && scene);
+    draw_occluder_t face = {
+        .vao = scene->nodes[pair.a].mesh.vao, .triangle = {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}}
+    };
+    if (scene_capture_ref(scene, &face.node, pair.a) != SCENE_OK ||
+        scene_set_position(scene, pair.b, vec_make(1, -1, -10)) != SCENE_OK ||
+        scene_set_scale(scene, pair.b, vec_make(0.25f, 0.25f, 0.25f)) != SCENE_OK ||
+        scene_set_material(scene, pair.b, GPU_QUEUE_RED) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    if (!gpu_queue_frame(&game->renderer, pass, &game->baseline))
+        return false;
+    uint64_t draws = game->renderer.stats.draw_calls;
+    pass.occluder = &face;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
+        game->renderer.stats.draw_calls + 1 != draws ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
+        return false;
+    pass.scene_percent = 50;
+    if (!gpu_queue_unculled(&game->renderer, pass))
+        return false;
+    pass.scene_percent = 0;
+    pass.temporal = true;
+    pass.supersample = true;
+    if (render_draw(&game->renderer, &pass) != RENDER_OK ||
+        !gpu_queue_unculled(&game->renderer, pass) || !game->renderer.temporal.used)
+        return false;
+    if (scene_set_position(scene, pair.b, vec_make(0, 0, -4)) != SCENE_OK ||
+        scene_set_scale(scene, pair.b, vec_make(1, 1, 1)) != SCENE_OK ||
+        scene_set_material(scene, pair.b, scene_material_default()) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    printf("PASS hidden opaque quad saves one draw with identical pixels\n");
+    return true;
+}
+
+static bool gpu_queue_unculled(renderer_t *renderer, render_pass_t pass)
+{
+    assert(renderer && pass.occluder);
+    const draw_queue_t *queue = &renderer->queue;
+    return render_draw(renderer, &pass) == RENDER_OK && queue->count == 2 &&
+           queue->entries[0].visible && queue->entries[1].visible;
 }

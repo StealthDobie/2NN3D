@@ -109,7 +109,7 @@ static bool temporal_supersample(game_t *game, gpu_quad_t *quad, render_pass_t p
     if (!temporal_motion(game, quad, pass))
         return false;
     /* Scale by cos(angle) to place the right edge at x = 30 - y / EDGE_ROWS. */
-    float angle = atanf(1.0f / EDGE_ROWS);
+    float angle = atanf(1.0f / (float)EDGE_ROWS);
     quat_t tilt = quat_from_euler(vec_make(0, 0, angle));
     if (scene_set_rotation(&quad->scene, quad->surface, tilt) != SCENE_OK ||
         scene_set_scale(&quad->scene, quad->surface, vec_make(cosf(angle), 1, 1)) != SCENE_OK)
@@ -148,7 +148,7 @@ static bool temporal_cycle(game_t *game, float *out_error, render_pass_t pass)
             return false;
         error += temporal_error(&game->candidate, pass.env.ambient);
     }
-    *out_error = error / SETTLE_FRAMES;
+    *out_error = error / (float)SETTLE_FRAMES;
     if (!pass.supersample)
         return true;
     /* Switch back from a phase beyond the old four-entry table. */
@@ -168,11 +168,11 @@ static float temporal_error(const gpu_frame_t *frame, float intensity)
     float error = 0;
     for (size_t row = 0; row < EDGE_ROWS; ++row) {
         /* A straight line crossing one column covers its midpoint width in each row. */
-        float expected = 1 - ((float)row + 0.5f) / EDGE_ROWS;
+        float expected = 1 - ((float)row + 0.5f) / (float)EDGE_ROWS;
         float shown = (float)frame->pixels[EDGE + row * GPU_WIDTH][0] / UINT8_MAX;
         error += fabsf(color_srgb_to_linear(shown) / intensity - expected);
     }
-    return error / EDGE_ROWS;
+    return error / (float)EDGE_ROWS;
 }
 
 static bool temporal_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass)

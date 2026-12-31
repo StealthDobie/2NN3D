@@ -56,6 +56,7 @@ enum {
     RENDER_NORMAL_STRIDE = 3,
     RENDER_RGBA_BYTES = 4,
     RENDER_READ_MAX_PX = 8192,
+    RENDER_FULL_PERCENT = 100,
     RENDER_ROW_X = 0,
     RENDER_ROW_Y = 1,
     RENDER_ROW_Z = 2,
@@ -635,12 +636,16 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 {
     assert(renderer && batch && batch->pass && batch->mesh);
     const render_pass_t *pass = batch->pass;
+    /* The one-pixel guard assumes the final raster matches the collection projection. */
+    bool scaled = pass->scene_percent && pass->scene_percent < RENDER_FULL_PERCENT;
+    bool occlude = !batch->capturing && !pass->temporal && !scaled;
     draw_view_t gather = {
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count,
         .wind_dir = pass->env.wind_dir, .wind_strength_m = pass->env.wind_strength_m,
-        .wind_time_s = pass->env.wind_time_s
+        .wind_time_s = pass->env.wind_time_s, .width_px = pass->width_px,
+        .occluder = occlude ? pass->occluder : NULL
     };
     return render_collect_view(renderer, pass->scene, gather, batch->capturing);
 }
