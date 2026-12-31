@@ -481,7 +481,8 @@ render_status_t render_init(renderer_t *renderer);
  * targets, lights or batches are read. A non-null daylight supersedes a sky.
  * Temporal with MSAA returns RENDER_ERR_ARG, as does using motion_vectors or supersample
  * without temporal. Repeated calls reuse linked programs. Failures leave prior links
- * available. Uses the current GL context. */
+ * available. Uses the current GL context.
+ * Builds without instances reject nonzero batch or crowd counts with RENDER_ERR_ARG. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
