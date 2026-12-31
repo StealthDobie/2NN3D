@@ -28,6 +28,11 @@ nn3d_add_fuzzer(world)
 
 nn3d_add_fuzzer(asset_pack)
 
+# Keep a single copy of each known-good KTX2 fixture in the source tree.
+configure_file(../gpu/assets/rows.ktx2 corpus/ktx/rows.ktx2 COPYONLY)
+configure_file(../gpu/assets/plain.ktx2 corpus/ktx/plain.ktx2 COPYONLY)
+nn3d_add_fuzzer(ktx)
+
 foreach(parser IN ITEMS ws_handshake ws_frame)
     nn3d_add_fuzzer(${parser})
     target_include_directories(nn3d_fuzz_${parser} PRIVATE "${PROJECT_SOURCE_DIR}/src/net")

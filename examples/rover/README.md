@@ -76,11 +76,12 @@ Press **M** again to restore the original finish.
 
 ## Proxy lighting
 
-Start with one flag at a time or combine all three. In a browser use the matching query
+Start with one flag at a time or combine them. In a browser use the matching query
 parameters, for example `?baked-bounce=1&live-bounce=1&local-reflections=1`.
 
 ```sh
 ./build/examples/rover/rover --baked-bounce
+./build/examples/rover/rover --vehicle=cybertruck --probe-bounce
 ./build/examples/rover/rover --live-bounce
 ./build/examples/rover/rover --local-reflections
 ./build/examples/rover/rover --baked-bounce --live-bounce --local-reflections
@@ -91,6 +92,12 @@ ahead and a warm patch around the push crate that moves with it. Use **H** to va
 sun on the crate. Local reflections start with the metal finish enabled. Orbit the camera
 to follow the cool highlight across the roof or use **M** to compare the matte finish.
 The lamp and crate approximations only affect lighting.
+
+With `--probe-bounce` or `?vehicle=cybertruck&probe-bounce=1`, drive towards the
+push crate. A white work light moves with the vehicle. The orange proxy for the crate
+bounces that light onto nearby meshes in the starting lane. Move the crate or drive
+away to see the reflected light change. Three of the 27 probes update per draw.
+Adding `--baked-bounce` includes the amber emitter in the same starting-lane grid.
 
 For a wet course, run `./build/examples/rover/rover --wet-track`. The terrain receives
 a blue water tint and moving ripples. The rover keeps its paint response. Lane lamps
@@ -555,6 +562,11 @@ a trim or fine mesh using a three-pixel screen error threshold. The preview allo
 32 KiB of uploads per frame and 44 KiB of resident optional geometry. The counters
 show what was drawn, including a coarser version while a page loads.
 
+Try `./build/examples/rover/rover --vehicle=cybertruck --lod=predict` to prefetch
+one page while driving. The chase view uses the vehicle's velocity to look 0.4 seconds
+ahead. Pausing or switching to the free camera restores demand-only streaming.
+The detail thresholds and byte limits stay the same.
+
 For a dedicated browser package, activate Emscripten and run
 
 ```sh
@@ -566,7 +578,8 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-stream/examples/r
 Open [the near camera](http://127.0.0.1:8765/rover.html?lod=full&lod-frame=0).
 The stream build removes both optional meshes from `rover.data` and stages them
 in `assets/meshes` alongside the worker script in the package. The worker requests
-only visible detail. With `?lod=lean` requests stop at trim. Use a separate build
+only visible detail by default. Try `?vehicle=cybertruck&lod=predict` in the stream build
+to enable the same prediction. With `?lod=lean` requests stop at trim. Use a separate build
 directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
 
 ## KTX2 rock texture

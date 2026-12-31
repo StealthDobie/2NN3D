@@ -1,4 +1,4 @@
-# Compiling game assets
+# Compiling game assets and browser releases
 
 ## Individual meshes and images
 
@@ -52,8 +52,10 @@ python3 -B tools/compile_ktx.py --target etc-rgba source-basis.ktx2 web.ktx2
 - The other targets encode PNGs through UASTC by default. `--encode basis-lz` selects
   ETC1S. Existing Basis inputs must supply bottom-left orientation, straight alpha,
   BT.709 primaries and all mip levels. The offline step transcodes to BC3, ASTC 4×4
-  or ETC2 RGBA. Each 4×4 block takes 16 bytes versus 64 for RGBA8. These codecs are
-  lossy. Check representative frames and the total download before enabling a variant.
+  or ETC2 RGBA. WebGL requires both sides of a BC3 base level to be at least four
+  pixels. Smaller mip levels are fine. Each 4×4 block takes 16 bytes versus 64 for
+  RGBA8. These codecs are lossy. Check representative frames and the total download
+  before enabling a variant.
 - PNGs default to sRGB. Use `--space linear` for numeric channels. The option assigns
   the encoding, so the input pixels must already use it. Basis inputs keep their encoding.
 
@@ -70,3 +72,57 @@ This path accepts the builder's single-image 2D subset on little-endian hosts, u
 pixels. Row order must be bottom-first. Custom metadata, arrays, cubemaps, runtime
 Basis transcoding and KTX2 embedded in glTF are outside this loader. Only ship
 assets from a trusted build. See the [Rover example](../examples/rover/README.md#ktx2-rock-texture).
+
+## Per-game release profiles
+
+The [Spaceship example](../examples/spaceship/README.md#compact-web-release)
+builds a native reader and then runs Emscripten with size optimization and link-time
+optimization. Pass `--reader build/host/nn3d_asset_source` to reuse a native reader.
+Keep the game source and its dedicated output directory separate.
+
+Pass a relative or absolute path to compile a game in another repository.
+A bare example name such as `spaceship` selects the bundled example. Use
+`./spaceship` to select a local directory of the same name.
+
+```sh
+python3 -B tools/compile_game.py "../External Game" --build build/compact
+```
+
+The tool sets `NN3D_WEB_TARGET` to the game directory. CMake adds the
+directory after defining `nn3d_main`. If the game's `CMakeLists.txt` normally
+fetches the engine, guard that step with `if(NOT TARGET nn3d_main)`.
+External packages go in `build/compact/web/game`. The executable name
+defaults to the directory name. Set `target` in the game's `release.json`
+when they differ or the directory name contains spaces.
+
+```json
+{"target": "pilot", "modules": [], "assets": {"level.txt": "copy"}}
+```
+
+Register web inputs in CMake with paths relative to the game's `assets`
+directory and declare the same paths in `release.json`.
+
+```cmake
+add_executable(pilot game.c)
+target_link_libraries(pilot PRIVATE nn3d_main)
+if(EMSCRIPTEN)
+    nn3d_web_assets(pilot level.txt)
+endif()
+```
+
+Each `assets` value is `mesh`, `texture` or `copy`. Source builds preload the
+original files. In a release profile, `NN3D_COMPILED_ASSETS` tells the game to
+use compiled loaders for the converted paths. Unlisted stage files are excluded
+from the preload list. Missing required inputs fail the build.
+
+The `modules` list explicitly retains optional modules. The build tools leave
+feature selection to the game author so data-driven features remain predictable.
+
+| Name | CMake option | When disabled |
+| --- | --- | --- |
+| `gltf` | `NN3D_WITH_GLTF` | Omits cgltf, glTF import and GPU upload, and the world loader. |
+| `instances` | `NN3D_WITH_INSTANCES` | Omits grass, instance draws and their shader sources. A nonempty instance pass returns `RENDER_ERR_ARG`. |
+
+Both CMake options default to on. To disable either when embedding the engine,
+turn off `NN3D_BUILD_TESTS` and `NN3D_BUILD_EXAMPLES` for the library build.
+The full tests and examples require both modules.
