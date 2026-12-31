@@ -26,14 +26,14 @@ static void render_count_draw(renderer_t *renderer, mesh_t mesh, size_t count);
 /* Allocates a reusable query only when the elapsed-time counter has usable bits. */
 static void render_timer_probe(render_timer_t *timer);
 
-/* Discard every pending interval on WebGL disjoint, otherwise poll just this query. */
-static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer);
-
 /* Polls a timer, returns whether another interval started, and reports freshness separately. */
 static bool render_measure_start(renderer_t *renderer, render_timer_t *timer,
                                  perf_stage_t *sample, bool *fresh);
 
 #ifdef __EMSCRIPTEN__
+/* Invalidate all renderer queries after a context-wide timing discontinuity. */
+static void render_timer_reset_all(renderer_t *renderer);
+
 /* Discard invalid samples from a borrowed timer without releasing its query. */
 static void render_timer_reset(render_timer_t *timer);
 #endif
@@ -52,7 +52,13 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
         glBindVertexArray(mesh.vao);
         bindings->vao = mesh.vao;
     }
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
+#endif
     glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     render_count_mesh(renderer, mesh);
 }
 
@@ -60,6 +66,9 @@ void render_bind_program(renderer_t *renderer, shader_t shader)
 {
     assert(renderer != NULL);
     shader_use(shader);
+#ifdef NN3D_DRAW_TRACE
+    renderer->trace.bound_program = shader.program;
+#endif
     renderer->stats.program_binds++;
 }
 
@@ -154,19 +163,14 @@ static void render_timer_probe(render_timer_t *timer)
         glGenQueries(1, &timer->query);
 }
 
-static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
+bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 {
     assert(renderer != NULL && timer != NULL && timer->query != 0);
 #ifdef __EMSCRIPTEN__
     GLboolean disjoint = GL_FALSE;
     glGetBooleanv(GL_GPU_DISJOINT_EXT, &disjoint);
     if (disjoint) {
-        /* Reading the disjoint flag consumes it for the context, not just this query. */
-        render_timer_reset(&renderer->timer);
-        for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
-            render_timer_reset(&renderer->stage_timers[i]);
-            renderer->stats.stages[i] = (perf_stage_t){0};
-        }
+        render_timer_reset_all(renderer);
         return false;
     }
 #else
@@ -195,6 +199,20 @@ static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 }
 
 #ifdef __EMSCRIPTEN__
+static void render_timer_reset_all(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    /* Reading the disjoint flag consumes it for the context, not just this query. */
+    render_timer_reset(&renderer->timer);
+#ifdef NN3D_DRAW_TRACE
+    render_timer_reset(&renderer->trace_timer);
+#endif
+    for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
+        render_timer_reset(&renderer->stage_timers[i]);
+        renderer->stats.stages[i] = (perf_stage_t){0};
+    }
+}
+
 static void render_timer_reset(render_timer_t *timer)
 {
     assert(timer != NULL);

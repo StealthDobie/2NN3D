@@ -646,7 +646,13 @@ static void render_post_draw_triangle(renderer_t *renderer, const render_post_t 
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
     render_bind_texture(renderer, GL_TEXTURE_2D, texture);
     glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_POST, 0, NN_REF_NONE);
+#endif
     glDrawArrays(GL_TRIANGLES, 0, RENDER_POST_TRIANGLE_VERTICES);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     renderer->stats.draw_calls++;
     renderer->stats.triangles++;
 }

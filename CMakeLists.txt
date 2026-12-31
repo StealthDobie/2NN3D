@@ -24,6 +24,7 @@ option(NN3D_DOGEOS_MATCH_SERVER "Build the private DogeOS match server" OFF)
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UBSan" OFF)
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
+option(NN3D_DRAW_TRACE "Build optional per-draw timing and upload diagnostics" OFF)
 option(NN3D_WITH_GLTF "Build glTF and world loading" ON)
 option(NN3D_WITH_INSTANCES "Build instanced drawing and its shader variants" ON)
 set(NN3D_WEB_TARGET "" CACHE STRING "Game directory or example name for tools/compile_game.py")
@@ -333,6 +334,10 @@ add_library(nn3d STATIC
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
 )
+if(NN3D_DRAW_TRACE)
+    target_compile_definitions(nn3d PUBLIC NN3D_DRAW_TRACE)
+    target_sources(nn3d PRIVATE src/gfx/render_trace.c)
+endif()
 if(NN3D_WITH_GLTF)
     target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
 endif()

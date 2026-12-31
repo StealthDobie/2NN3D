@@ -53,6 +53,14 @@ game_status_t game_frame(game_t *game)
         }
         return GAME_OK;
     }
+#ifdef NN3D_DRAW_TRACE
+    if (!game->trace_done) {
+        gpu_status_t check = gpu_check_trace(game);
+        if (check != GPU_OK)
+            fprintf(stderr, "FAIL draw trace (step %zu, status %d)\n", game->trace_checks, check);
+        return check == GPU_OK ? GAME_OK : GAME_ERR;
+    }
+#endif
     if (game->perf.count == 0 && gpu_regression_checks(game) != GAME_OK)
         return GAME_ERR;
     gpu_status_t status = gpu_profile_frame(game);

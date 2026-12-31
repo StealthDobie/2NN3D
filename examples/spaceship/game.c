@@ -96,10 +96,21 @@ struct game {
     bool title_ready;
     bool self_test;
     bool renderer_ready;
+#ifdef NN3D_DRAW_TRACE
+    bool profile_draws;
+#endif
 };
 
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
+#ifdef NN3D_DRAW_TRACE
+
+/* Print the observed peaks in submission cost, streamed bytes and sampled GPU duration. */
+static void flight_profile(render_trace_t *trace);
+
+/* Identify a single submission from a borrowed renderer trace. */
+static void flight_profile_draw(const char *label, const render_trace_draw_t *draw, bool gpu);
+#endif
 
 #ifndef __EMSCRIPTEN__
 /* Register the fixed-step pilot and the same scene and HUD as interactive flight. */
@@ -167,8 +178,11 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
-              stderr);
+        fputs("Usage: spaceship [--grayscale | --gate-lights"
+#ifdef NN3D_DRAW_TRACE
+              " | --profile-draws"
+#endif
+              "] [--self-test]\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -260,6 +274,12 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+#ifdef NN3D_DRAW_TRACE
+    if (strcmp(argv[1], "--profile-draws") == 0) {
+        game->profile_draws = true;
+        return true;
+    }
+#endif
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
@@ -370,6 +390,9 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     if (render_init(&game->renderer) != RENDER_OK)
         return false;
     game->renderer_ready = true;
+#ifdef NN3D_DRAW_TRACE
+    game->renderer.trace.enabled = game->profile_draws;
+#endif
     return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
            spaceship_course_init(&game->course) && flight_scene(game, saved);
 }
@@ -527,6 +550,10 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
     if (render_draw(&game->renderer, &pass) != RENDER_OK || !flight_hud(game, hud))
         return false;
+#ifdef NN3D_DRAW_TRACE
+    if (game->profile_draws)
+        flight_profile(&game->renderer.trace);
+#endif
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
         !scenario_check(game->frames, &game->pilot, &game->course, &pass)) {
@@ -644,3 +671,40 @@ static bool flight_is_gray(const uint8_t *pixels, size_t count)
     }
     return true;
 }
+
+#ifdef NN3D_DRAW_TRACE
+static void flight_profile(render_trace_t *trace)
+{
+    enum { FLIGHT_REPORT_PERIOD = 120 };
+    assert(trace && trace->enabled);
+    if (trace->frame != FLIGHT_TEST_FRAMES && trace->frame % FLIGHT_REPORT_PERIOD)
+        return;
+    flight_profile_draw("peak CPU submit", &trace->worst_submit, false);
+    flight_profile_draw("largest stream", &trace->largest_stream, false);
+    if (trace->worst_gpu.draw)
+        flight_profile_draw("peak sampled GPU", &trace->worst_gpu, true);
+    else
+        puts("profile GPU unavailable or pending");
+    trace->reset = true;
+}
+
+static void flight_profile_draw(const char *label, const render_trace_draw_t *draw, bool gpu)
+{
+    static const char *const kinds[] = {
+        "mesh", "mirror", "shadow", "instances", "crowd", "sky", "lines", "post"
+    };
+    assert(label && draw);
+    if (!draw->draw)
+        return;
+    assert((size_t)draw->kind < sizeof(kinds) / sizeof(kinds[0]));
+    printf("profile %s frame=%" PRIu64 " draw=%" PRIu64 " %s program=%" PRIu32
+           " vao=%" PRIu32, label, draw->frame, draw->draw, kinds[draw->kind],
+           draw->program, draw->vao);
+    if (!nn_ref_is_none(draw->node))
+        printf(" node=%zu generation=%" PRIu64, draw->node.slot, draw->node.generation);
+    printf(" cpu_ns=%" PRIu64 " streamed=%" PRIu64, draw->submit_ns, draw->stream_bytes);
+    if (gpu)
+        printf(" gpu_ns=%" PRIu64, draw->gpu_ns);
+    putchar('\n');
+}
+#endif

@@ -162,6 +162,36 @@ together as three independent groups. This takes precedence over measure_gpu bec
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
 
+## Draw tracing
+
+Configure with `-DNN3D_DRAW_TRACE=ON` and set `renderer.trace.enabled = true` after
+`render_init`. The default build omits the storage and hooks. In a diagnostic build the
+renderer owns a fixed trace and at most one extra elapsed-time query. Read the trace after
+a successful `render_draw`. It covers that call's submissions, excluding the separate HUD.
+
+- `draws[0..count)` holds the first 64 submissions of the latest view. A frame is one view.
+  Draw and frame IDs start at one. Each record identifies its pass and GL program name.
+  Mesh draws also identify the mesh VAO and the node's slot and generation. Resolve the
+  reference before reuse. For instancing the VAO identifies the source mesh.
+- `omitted` counts later draws. They still contribute to `worst_submit`, `largest_stream`
+  and `programs[0..program_count)`. These peaks and totals span traced views for the
+  renderer's lifetime unless you set `trace.reset = true`. The next view starts a new
+  reporting window and drops outstanding samples without restarting the draw rotation.
+  The first 16 program names get totals. `ungrouped_draws` counts other submissions.
+  Reusing a GL program name combines its totals.
+- `submit_ns` measures host time around the draw and any associated buffer stream.
+  `stream_bytes` covers instance and collider uploads counted by the renderer. Initial
+  asset uploads, texture transfers, uniforms and driver-internal copies are outside it.
+- With both pass timing flags off the renderer rotates a nonblocking GPU query through
+  the draw list, sampling at most one submission per view. `completed.draw` is zero
+  until a fresh result arrives. Use its original IDs and `gpu_ns`, or inspect `worst_gpu`
+  for the peak sample. Program GPU totals include only `gpu_samples` completed draws.
+  Unsampled draws can still contain spikes. Diagnostic timing itself can perturb costs.
+- Set `trace.cpu_only` during external elapsed queries. Unsupported timers and views with
+  `measure_gpu` or `measure_stages` still record CPU time and bytes. Pausing the trace or
+  switching timing modes discards any pending draw result. A WebGL disjoint event also
+  invalidates pending intervals. Previously completed peaks remain available.
+
 ## GGX materials
 
 Start with `scene_material_default()` and assign the result with `scene_set_material`.

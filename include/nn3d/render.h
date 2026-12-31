@@ -15,6 +15,9 @@
 #include "nn3d/physics.h"
 #include "nn3d/planar.h"
 #include "nn3d/render_samples.h"
+#ifdef NN3D_DRAW_TRACE
+#include "nn3d/render_trace.h"
+#endif
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
@@ -355,6 +358,10 @@ typedef struct {
      * Separate HUD submissions are excluded. GPU time is unavailable until a query completes. */
     perf_render_t stats;
     render_timer_t timer;
+#ifdef NN3D_DRAW_TRACE
+    render_trace_t trace;
+    render_timer_t trace_timer;
+#endif
     render_timer_t stage_timers[PERF_POST_GROUPS];
     render_target_t pool[RENDER_POOL_TARGETS];
     size_t pool_used;

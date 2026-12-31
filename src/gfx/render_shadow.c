@@ -314,6 +314,10 @@ static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *st
     bool cutout = node->material.blend == SCENE_CUTOUT;
     render_shadow_select_program(renderer, state, cutout);
     const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
+#ifdef NN3D_DRAW_TRACE
+    state->bindings.kind = RENDER_TRACE_SHADOW;
+    state->bindings.node = (nn_ref_t){entry->node, node->generation};
+#endif
     if (cutout) {
         render_bind_skin(renderer->cutout_skinned, renderer->cutout_skin, skin);
         glUniform1f(renderer->cutout_threshold, node->material.cutoff);
