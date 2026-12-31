@@ -227,6 +227,11 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Borrowed front face for native-size, non-temporal main views only. */
+    const draw_occluder_t *occluder;
+    /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
+    crowd_t *const *crowds;
+    size_t crowd_count;
     /* 0 or 100 draws at full size. 50..99 scales the scene, preserving the output
      * dimensions, camera aspect, HUD and post stages. Never changes by itself. */
     uint8_t scene_percent;
@@ -234,9 +239,6 @@ typedef struct {
      * Request a fresh unjittered frame on teleports, cuts or unrelated scene changes. */
     bool temporal;
     bool reset_history;
-    /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
-    crowd_t *const *crowds;
-    size_t crowd_count;
     /* Opt in to screen velocities for opaque rigid nodes. Requires temporal. */
     bool motion_vectors;
 } render_pass_t;
@@ -473,7 +475,8 @@ render_status_t render_init(renderer_t *renderer);
  * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene,
  * targets, lights or batches are read. A non-null daylight supersedes a sky. Temporal
  * with MSAA or motion_vectors without temporal returns RENDER_ERR_ARG. Repeated calls
- * reuse linked programs. Failures leave prior links available. Uses the current GL context. */
+ * reuse linked programs. Failures leave prior links available. Uses the current GL context.
+ * Builds without instances reject nonzero batch or crowd counts with RENDER_ERR_ARG. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.

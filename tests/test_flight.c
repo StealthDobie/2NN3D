@@ -87,6 +87,12 @@ static void test_flight_boost(void);
 /* A frame's look is applied once, however many steps or frames share it. */
 static void test_flight_look(void);
 
+/* Unconsumed look affects presentation only. Cancelling retains motion. */
+static void test_flight_preview(void);
+
+/* Keep the preview through the consuming step while turn and bank still interpolate. */
+static void test_flight_present(void);
+
 /* A steady mouse turn gives the same roll with one, two or four steps per frame. */
 static void test_flight_bank(void);
 
@@ -116,6 +122,8 @@ void test_flight_run(void)
     test_flight_edges();
     test_flight_boost();
     test_flight_look();
+    test_flight_preview();
+    test_flight_present();
     test_flight_bank();
     test_flight_bounds();
     test_flight_resets();
@@ -258,6 +266,12 @@ static void test_flight_args(void)
 
     command = (flight_command_t){.throttle = 1, .look_yaw_rad = 0.5f};
     test_check(flight_latch(&flight, &command) == FLIGHT_OK, "flight accepts a command");
+    vec3_t angles = {0};
+    flight_look_t look = flight_snapshot_look(&flight);
+    test_check(!flight_present_look(&flight, &angles, look, NAN) &&
+               !flight_present_look(NULL, &angles, look, 0) &&
+               !flight_present_look(&flight, NULL, look, 0) &&
+               angles.y == 0, "invalid preview leaves the pose alone");
     before = flight;
     flight_path_t path = {0};
     test_check(flight_step(&flight, &path, 0) == FLIGHT_OK &&
@@ -508,6 +522,67 @@ static void test_flight_look(void)
     test_check(flight_init(&once, &cfg) == FLIGHT_OK, "look banking is optional");
     test_flight_hold(&once, look, 1);
     test_check(once.state.roll_rad == 0, "looking can keep the wings level");
+}
+
+static void test_flight_preview(void)
+{
+    flight_t flight = test_flight_make();
+    test_flight_hold(&flight, (flight_command_t){.throttle = 1}, 5);
+    flight_t idle = test_flight_make();
+    idle.state = flight.state;
+    flight_command_t command = {.look_yaw_rad = 0.3f, .look_pitch_rad = 2, .boost_pressed = true};
+    test_check(flight_latch(&flight, &command) == FLIGHT_OK, "latch preview");
+    flight_t before = flight;
+    vec3_t pose = {0, 0, 0.1f};
+    test_check(flight_preview_look(&flight, &pose) &&
+               vec_near(pose, vec_make(1, 0.3f, 0.1f), FLIGHT_TEST_EPS) &&
+               test_flight_is_same(&flight, &before), "preview clamps without consuming look");
+    test_check(flight_step(&before, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               !flight_preview_look(&before, &pose) &&
+               before.state.motion.pitch_rad == pose.x && before.state.motion.yaw_rad == pose.y,
+               "step consumes the full look exactly once");
+    flight_cancel_input(&flight);
+    test_check(test_flight_is_same(&flight, &idle) &&
+               flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               flight_step(&idle, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               test_flight_is_same(&flight, &idle), "interruption cancels pending boost and look");
+}
+
+static void test_flight_present(void)
+{
+    flight_t flight = test_flight_make();
+    test_flight_hold(&flight, (flight_command_t){.turn = 1, .tilt = 1}, 2);
+    flight_command_t drag = {.look_yaw_rad = 0.3f, .look_pitch_rad = 0.2f, .turn = 1};
+    flight_look_t look = flight_snapshot_look(&flight);
+    vec3_t pose = quat_euler(flight_rotation(&flight.state));
+    vec3_t expected = vec_add(pose, vec_make(0.2f, 0.3f, 0));
+    test_check(flight_latch(&flight, &drag) == FLIGHT_OK &&
+               flight_present_look(&flight, &pose, look, 0.5f) &&
+               vec_near(pose, expected, FLIGHT_TEST_EPS),
+               "look is visible before any step");
+    look = flight_snapshot_look(&flight);
+    vec3_t start = {0};
+    test_check(flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               flight_present_look(&flight, &start, look, 0) &&
+               vec_near(start, pose, FLIGHT_TEST_EPS), "consuming look keeps the preview");
+    vec3_t middle = {0};
+    test_check(flight_present_look(&flight, &middle, look, 0.5f) &&
+               middle.y > start.y && middle.y < flight.state.motion.yaw_rad &&
+               middle.z > start.z && middle.z < flight.state.roll_rad,
+               "turn and bank interpolate from the preview");
+    test_check(flight_latch(&flight, &(flight_command_t){.look_yaw_rad = -0.1f}) == FLIGHT_OK,
+               "a later frame adds a new drag");
+    flight_t before = flight;
+    vec3_t next = {0};
+    test_check(flight_present_look(&flight, &next, look, 0.5f) &&
+               vec_near(next, vec_make(middle.x, middle.y - 0.1f, middle.z), FLIGHT_TEST_EPS) &&
+               test_flight_is_same(&flight, &before), "new look applies once on top of the blend");
+    flight_cancel_input(&flight);
+    look = flight_snapshot_look(&flight);
+    test_check(flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               !flight_present_look(&flight, &next, look, 0.5f) &&
+               vec_near(next, vec_make(middle.x, middle.y - 0.1f, middle.z), FLIGHT_TEST_EPS),
+               "a step without look leaves the scene interpolation alone");
 }
 
 static void test_flight_bank(void)
