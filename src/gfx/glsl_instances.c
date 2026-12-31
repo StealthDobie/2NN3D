@@ -17,9 +17,10 @@ const char GLSL_INSTANCE_VERT[] =
     "in vec3 a_normal;\n"
     "in vec4 a_tangent;\n"
     "in vec2 a_uv;\n"
-    /* Attribute locations match INSTANCE_ROOT and INSTANCE_SCALE in render_instances.c. */
+    /* Attribute locations match the slots in render_instances.h. */
     "layout(location = 6) in vec4 a_root_yaw;\n"
-    "layout(location = 7) in vec4 a_scale_tint;\n"
+    "layout(location = 7) in float a_scale;\n"
+    "layout(location = 8) in vec3 a_tint;\n"
     "uniform mat4 u_view_proj;\n"
     "uniform mat4 u_shadow_clip;\n"
     "uniform vec3 u_eye;\n"
@@ -40,7 +41,7 @@ const char GLSL_INSTANCE_VERT[] =
     "    float c = cos(yaw);\n"
     "    float s = sin(yaw);\n"
     "    mat2 turn = mat2(c, -s, s, c);\n"
-    "    float scale = a_scale_tint.x;\n"
+    "    float scale = a_scale;\n"
     "    if (u_distance > 0.0)\n"
     "        scale *= 1.0 - smoothstep(FADE_START, 1.0, length(root - u_eye) / u_distance);\n"
     "    vec3 p = a_position;\n"
@@ -61,7 +62,7 @@ const char GLSL_INSTANCE_VERT[] =
     "    v_tangent = a_tangent;\n"
     "    v_tangent.xz = turn * a_tangent.xz;\n"
     "    v_shadow = (u_shadow_clip * world).xyz * CLIP_HALF + CLIP_HALF;\n"
-    "    v_tint = a_scale_tint.yzw;\n"
+    "    v_tint = a_tint;\n"
     "    v_uv = a_uv;\n"
     "}\n";
 

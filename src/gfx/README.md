@@ -6,6 +6,27 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
+## Fixed transforms with changing instance colours
+
+With the instances module enabled, start with a zeroed `render_tints_t`. Call
+`render_tints_init(&tints, items, count)` once and check for `RENDER_OK`. Keep the usual
+mesh, material, texture, count and visibility cells. Set `batch.tints = &tints` and
+`batch.instances = NULL`. The original instance array can be released.
+
+Call `render_tints_update(&tints, first, rgb, count)` between draws with contiguous
+linear `vec3_t` colours. Indices refer to the original array, including hidden cells.
+One changed instance submits 12 bytes. A complete colour replacement also leaves the
+20-byte transform untouched. Both buffers retain the original float precision. Read
+`tints.submitted_bytes` for cumulative payload, including 32 bytes per item at setup.
+Repeated draws and mirror captures add no instance uploads to `stats.stream_bytes`.
+A successful update invalidates a cached planar image. Advance the mirror revision
+when replacing the snapshot or changing cell data.
+
+Keep streamed instances for moving objects. To move fixed transforms or change the
+count, release the snapshot and create a new one with updated cell bounds. Call
+`render_tints_deinit` while the original context is current and rebuild on restoration.
+The [Spaceship gate markers](../../examples/spaceship/signal_colors.c) show both paths.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.

@@ -82,6 +82,17 @@ typedef struct {
     float wind_time_s;
 } render_env_t;
 
+/* Caller-owned instance snapshot. Keep the fields read-only, do not copy live handles.
+ * submitted_bytes includes initial transforms and colours, then explicit RGB writes only. */
+typedef struct {
+    uint32_t vao;
+    uint32_t poses;
+    uint32_t colors;
+    size_t count;
+    size_t first;
+    uint64_t submitted_bytes;
+} render_tints_t;
+
 /* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
  * Supply a mesh_upload mesh, one opaque or cutout material and positive scales.
  * Material and instance tints are linear RGB. Albedo textures use TEXTURE_SRGB.
@@ -97,6 +108,8 @@ typedef struct {
     size_t cell_count;
     float max_distance_m;
     bool grass;
+    /* For fixed transforms, supply a live snapshot of count items in place of instances. */
+    render_tints_t *tints;
 } render_batch_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -426,6 +439,22 @@ typedef struct {
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when required GPU resources cannot be created. */
 render_status_t render_init(renderer_t *renderer);
+
+#ifndef NN3D_NO_INSTANCES
+/* Copy count nonempty, finite instances with positive scales into separate transform
+ * and colour buffers. Start with a zeroed handle. Needs a current GL context.
+ * Bad inputs return RENDER_ERR_ARG, oversized requests or insufficient staging memory
+ * return RENDER_ERR_LIMIT and GPU setup failures return RENDER_ERR_GL. */
+render_status_t render_tints_init(render_tints_t *tints, const instance_t *items, size_t count);
+
+/* Submit a nonempty span of finite, linear RGB triples between draws. Return RENDER_ERR_ARG
+ * for an invalid handle, range or colour without writing any of the span. */
+render_status_t render_tints_update(render_tints_t *tints, size_t first, const vec3_t *rgb,
+                                    size_t count);
+
+/* Release the snapshot with its GL context current. Safe on NULL or a zeroed handle. */
+void render_tints_deinit(render_tints_t *tints);
+#endif
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
  * Sample display-space uniform sampler2D u_scene at in vec2 v_uv and write an out vec4.

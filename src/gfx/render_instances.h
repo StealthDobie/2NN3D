@@ -3,6 +3,17 @@
 
 #include "render_day.h"
 
+enum {
+    INSTANCE_ROOT = 6,
+    INSTANCE_SCALE = 7,
+    INSTANCE_TINT = 8,
+    INSTANCE_COMPONENTS = 4,
+    INSTANCE_RGB = 3
+};
+
+/* Shift both streams of the bound snapshot to the same first visible instance. */
+void render_tints_base(render_tints_t *tints, size_t first);
+
 /* Creates the shader and streaming buffers, releasing partial results on failure. */
 render_status_t render_instances_init(render_instances_t *state);
 

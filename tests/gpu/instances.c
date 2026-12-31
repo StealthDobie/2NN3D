@@ -1,6 +1,7 @@
 /* instances.c: isolated image checks for a single instance under controlled lighting. */
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,16 @@ static gpu_status_t gpu_instance_scene(gpu_instance_t *test);
 /* Upload a one-sided quad with a constant alpha below the grass cutoff. */
 static gpu_status_t gpu_instance_quad(gpu_instance_t *test);
 
+/* Compare a split snapshot against the same visible cells streamed at full precision. */
+static bool gpu_tint_match(game_t *game, render_pass_t pass, render_batch_t batch,
+                            render_tints_t *tints);
+
+/* Reject invalid setup and updates, leaving a valid snapshot for the pixel checks. */
+static bool gpu_tint_setup(render_tints_t *tints, const instance_t *items, size_t count);
+
+/* Check validation, noncontiguous draws and both partial and complete RGB replacement. */
+static gpu_status_t gpu_instance_tints(const gpu_instance_t *test, game_t *game);
+
 /* Compare opaque and two-sided geometry. The fixture owns both scratch frames. */
 static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game);
 
@@ -91,6 +102,8 @@ gpu_status_t gpu_check_instances(game_t *game)
     gpu_status_t status = gpu_instance_scene(test);
     if (status == GPU_OK)
         status = gpu_instance_quad(test);
+    if (status == GPU_OK)
+        status = gpu_instance_tints(test, game);
     if (status == GPU_OK)
         status = gpu_instance_faces(test, game);
     if (status == GPU_OK)
@@ -172,6 +185,81 @@ static gpu_status_t gpu_instance_quad(gpu_instance_t *test)
     };
     texture_status_t texture = texture_upload_rgba(&test->batch.texture, image, TEXTURE_SRGB);
     return texture == TEXTURE_OK ? GPU_OK : GPU_ERR_ASSET;
+}
+
+static bool gpu_tint_match(game_t *game, render_pass_t pass, render_batch_t batch,
+                            render_tints_t *tints)
+{
+    assert(game && tints && batch.instances);
+    pass.batches = &batch;
+    renderer_t *renderer = &game->renderer;
+    if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK)
+        return false;
+    uint64_t drawn = renderer->stats.instances_drawn;
+    uint64_t calls = renderer->stats.draw_calls;
+    if (drawn != batch.cell_count || renderer->stats.stream_bytes != drawn * sizeof(instance_t))
+        return false;
+    batch.tints = tints;
+    if (render_draw(renderer, &pass) != RENDER_ERR_ARG)
+        return false;
+    batch.instances = NULL;
+    return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
+           renderer->stats.instances_drawn == drawn && renderer->stats.draw_calls == calls &&
+           renderer->stats.stream_bytes == 0 &&
+           memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)) == 0;
+}
+
+static bool gpu_tint_setup(render_tints_t *tints, const instance_t *items, size_t count)
+{
+    assert(tints && items && count > 1);
+    const vec3_t invalid[] = {{0, 0, 0}, {0, NAN, 0}};
+    instance_t broken = *items;
+    broken.scale = 0;
+    return render_tints_init(tints, &broken, 1) == RENDER_ERR_ARG &&
+           render_tints_init(tints, items, SIZE_MAX) == RENDER_ERR_LIMIT &&
+           render_tints_init(tints, items, count) == RENDER_OK &&
+           render_tints_init(tints, items, count) == RENDER_ERR_ARG &&
+           render_tints_update(tints, 0, invalid, 2) == RENDER_ERR_ARG &&
+           render_tints_update(tints, 1, invalid, SIZE_MAX) == RENDER_ERR_ARG;
+}
+
+static gpu_status_t gpu_instance_tints(const gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    instance_t items[] = {test->item, test->item, test->item};
+    items[0].position.x = -3;
+    items[0].scale = 0.75f;
+    items[2].position.x = 3;
+    items[2].yaw_rad = 0.37f;
+    instance_cell_t cells[] = {test->cell, test->cell, test->cell};
+    for (size_t i = 0; i < 3; i++) {
+        cells[i].first = i;
+        cells[i].centre = items[i].position;
+    }
+    render_batch_t batch = test->batch;
+    batch.instances = items;
+    batch.cells = cells;
+    batch.count = 3;
+    batch.cell_count = 3;
+    render_tints_t tints = {0};
+    const vec3_t rgb[] = {{0.017f, 1, 0}, {0, 0.009f, 1}, {1, 0, 0.21f}};
+    bool ok = gpu_tint_setup(&tints, items, batch.count) &&
+              gpu_tint_match(game, test->pass, batch, &tints) &&
+              game->candidate.pixels[GPU_INSTANCE_ROW][0] >= GPU_INSTANCE_BRIGHT;
+    items[1].tint = rgb[0];
+    ok = ok && render_tints_update(&tints, 1, rgb, 1) == RENDER_OK &&
+         gpu_tint_match(game, test->pass, batch, &tints) &&
+         game->candidate.pixels[GPU_INSTANCE_ROW][0] < GPU_INSTANCE_BRIGHT;
+    for (size_t i = 0; i < 3; i++)
+        items[i].tint = rgb[i];
+    cells[1] = cells[2];
+    batch.cell_count = 2;
+    ok = ok && render_tints_update(&tints, 0, rgb, 3) == RENDER_OK &&
+         gpu_tint_match(game, test->pass, batch, &tints) &&
+         tints.submitted_bytes == sizeof(items) + sizeof(rgb[0]) + sizeof(rgb);
+    render_tints_deinit(&tints);
+    ok = ok && render_tints_update(&tints, 0, rgb, 1) == RENDER_ERR_ARG;
+    return ok ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game)

@@ -12,12 +12,6 @@
 #include "render_shadow.h"
 #include "render_units.h"
 
-enum {
-    INSTANCE_ROOT = 6,
-    INSTANCE_SCALE = 7,
-    INSTANCE_COMPONENTS = 4
-};
-
 _Static_assert(offsetof(instance_t, yaw_rad) == sizeof(vec3_t), "packed yaw");
 _Static_assert(offsetof(instance_t, scale) == INSTANCE_COMPONENTS * sizeof(float), "packed root");
 _Static_assert(offsetof(instance_t, tint) == offsetof(instance_t, scale) + sizeof(float),
@@ -47,7 +41,7 @@ static bool render_is_finite(vec3_t v);
 static render_status_t render_check_batch(const render_batch_t *batch);
 
 /* Configures an attribute that advances once per instance. */
-static void render_divisor(GLuint slot, size_t offset);
+static void render_divisor(GLuint slot, GLint components, size_t offset);
 
 /* Bind the receiver on the first visible cell and on transitions to or from grass. */
 static void render_batch_view(renderer_t *renderer, render_field_t *field, bool full_material);
@@ -68,7 +62,7 @@ static void render_lit_cells(renderer_t *renderer, render_field_t *field,
 static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
                                const render_batch_t *batch, size_t start);
 
-/* Uploads only the consecutive visible range and counts the resulting triangles. */
+/* Selects or uploads the consecutive visible range and counts the resulting triangles. */
 static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t first,
                        size_t count);
 
@@ -87,8 +81,9 @@ render_status_t render_instances_init(render_instances_t *state)
     }
     glBindVertexArray(state->vao);
     glBindBuffer(GL_ARRAY_BUFFER, state->vbo);
-    render_divisor(INSTANCE_ROOT, offsetof(instance_t, position));
-    render_divisor(INSTANCE_SCALE, offsetof(instance_t, scale));
+    render_divisor(INSTANCE_ROOT, INSTANCE_COMPONENTS, offsetof(instance_t, position));
+    render_divisor(INSTANCE_SCALE, 1, offsetof(instance_t, scale));
+    render_divisor(INSTANCE_TINT, INSTANCE_RGB, offsetof(instance_t, tint));
     glBindVertexArray(0);
     render_cache_instances(state);
     return RENDER_OK;
@@ -196,7 +191,10 @@ static render_status_t render_check_batch(const render_batch_t *batch)
         return RENDER_ERR_LIMIT;
     mesh_t mesh = batch->mesh;
     scene_material_t mat = batch->material;
-    if (batch->instances == NULL || batch->cells == NULL || batch->cell_count == 0 ||
+    const render_tints_t *tints = batch->tints;
+    if (tints && (!tints->vao || !tints->poses || !tints->colors || tints->count != batch->count))
+        return RENDER_ERR_ARG;
+    if ((batch->instances != NULL) == (tints != NULL) || !batch->cells || !batch->cell_count ||
         batch->cell_count > batch->count || !mesh_is_live(mesh) || !mesh.vbo || !mesh.ebo ||
         mesh.index_count <= 0 || !isfinite(mesh.radius_m) || mesh.radius_m < 0 ||
         !batch->texture.id || !isfinite(batch->max_distance_m) || batch->max_distance_m < 0 ||
@@ -217,11 +215,11 @@ static render_status_t render_check_batch(const render_batch_t *batch)
     return RENDER_OK;
 }
 
-static void render_divisor(GLuint slot, size_t offset)
+static void render_divisor(GLuint slot, GLint components, size_t offset)
 {
     assert(offset < sizeof(instance_t));
     glEnableVertexAttribArray(slot);
-    glVertexAttribPointer(slot, INSTANCE_COMPONENTS, GL_FLOAT, GL_FALSE,
+    glVertexAttribPointer(slot, components, GL_FLOAT, GL_FALSE,
                           (GLsizei)sizeof(instance_t), (const void *)offset);
     glVertexAttribDivisor(slot, 1);
 }
@@ -275,11 +273,15 @@ static void render_batch(renderer_t *renderer, render_field_t *field, const rend
     bool full = !batch->grass && field->pass->appearance->lighting.light_props;
     if (!field->bound || field->full_material != full)
         render_batch_view(renderer, field, full);
+    if (batch->tints)
+        glBindVertexArray(batch->tints->vao);
     render_batch_material(renderer, batch, field);
     if (full && field->pass->local_lights.count)
         render_lit_cells(renderer, field, batch, start);
     else
         render_batch_cells(renderer, view, batch, start);
+    if (batch->tints)
+        glBindVertexArray(renderer->instances.vao);
 }
 
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
@@ -360,9 +362,14 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
                        size_t count)
 {
     assert(renderer && batch && first <= batch->count && count <= batch->count - first);
-    GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(instance_t));
-    glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances + first, GL_STREAM_DRAW);
-    renderer->stats.stream_bytes += (uint64_t)bytes;
+    if (batch->tints) {
+        if (batch->tints->first != first)
+            render_tints_base(batch->tints, first);
+    } else {
+        GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(instance_t));
+        glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances + first, GL_STREAM_DRAW);
+        renderer->stats.stream_bytes += (uint64_t)bytes;
+    }
     glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,
                             (GLsizei)count);
     render_count_instances(renderer, batch->mesh, count);
