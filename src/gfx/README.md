@@ -23,6 +23,28 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Scene resolution
+
+Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
+scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
+Projection aspect and detail selection still use the display size. At reduced scales
+the renderer skips the optional occlusion test because a display pixel no longer
+covers a full scene pixel. Tone mapping, post-processing and HUD output retain
+their requested dimensions. Reducing scene
+resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+
+For adaptive rendering, initialize a `quality_t` with `quality_init` and call
+`render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
+in nanoseconds and choose the scene percentage for each tier in `quality_cfg_t.scene_percent`.
+A zero entry retains the pass percentage, so a game can instead select effects by
+`quality.level` before each draw. Each view owns its policy.
+
+A nonzero budget enables whole-draw timing. Leave the GPU timer free. The renderer
+measures CPU submission, tracks the interval between draws and uses fresh GPU results
+when available. The policy applies its decision to the next frame. Pauses, stage
+profiling, cuts, failures and scene target replacements interrupt sampling, including
+outstanding queries. If drawing stops entirely, call `quality_interrupt` before resuming.
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`
@@ -72,7 +94,7 @@ Read `renderer.planar.captures` to count completed captures.
 
 Set `pass.hybrid_reflections = true` alongside `pass.planar` to trace the shading
 normal, including normal maps and water ripples. The renderer saves the opaque
-scene before drawing the receiver or any blended mesh. The extra full-size target
+scene before drawing the receiver or any blended mesh. The extra scene-sized target
 holds linear colour in the scene format and 24-bit depth. Both attachments are
 copied together, resolving MSAA if enabled. The receiver never samples its own
 draw target. Blended draws keep their relative order.
@@ -85,8 +107,10 @@ ends or the shading normal departs from the plane. Screen rays only see the firs
 opaque layer and can miss thin geometry. The ordinary planar path remains preferable
 for a perfectly flat mirror or when the extra copy and ray tracing cost too much.
 
-The receiver variant compiles on first visible use. Clearing the flag, removing the
-plane or setting its strength to zero releases the additional target on the next draw.
+To link the receiver during loading, call `render_prepare` with both `pass.planar` and
+`pass.hybrid_reflections` set. Otherwise it compiles on first visible use. Clearing the flag,
+removing the plane or setting its strength to zero releases the additional target on the next
+draw.
 
 ## Proxy lighting
 
