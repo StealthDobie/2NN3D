@@ -104,6 +104,7 @@ add_library(nn3d_core STATIC
     src/core/scene.c
     src/core/scene_origin.c
     src/core/draw_queue.c
+    src/core/draw_occlusion.c
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
@@ -329,6 +330,7 @@ add_library(nn3d STATIC
     src/gfx/render_planar.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
+    src/gfx/render_temporal.c
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
