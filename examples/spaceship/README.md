@@ -48,6 +48,8 @@ Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 The HUD and window title show speed and checkpoint progress. Fly through the six gates in
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
+It submits the effect before loading the course and polls once per frame until the
+program is ready. Simulation starts with the first monochrome frame.
 
 Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
 The renderer skips a colour draw only if that face hides the entire mesh bound.
@@ -64,6 +66,10 @@ restart from the beginning if graphics do not return.
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
+
+Run `spaceship --specialize-materials` to let the renderer specialize the hull and
+gates for GGX with scalar material properties. Add `--self-test` to check that the
+course actually selects the specialized program and the ship remains visible.
 
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
@@ -118,6 +124,15 @@ files or running the full test suite. Re-run the compiler after editing inputs.
 each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
+
+To move gate assembly from game startup to the host compiler, run
+`python3 -B tools/compile_game.py spaceship --render-plan --build build-web/baked`.
+The compiler uses the [same eight-rail recipe](gate_mesh.c) and packages the
+finished mesh once for all six checkpoints. The rail still ships for the tail.
+This removes runtime gate assembly at startup and after graphics recovery.
+It leaves the in-flight draw count unchanged. The extra mesh can outweigh the
+smaller Wasm file after gzip. Compare the two `sizes.json` reports before
+choosing the profile for your download budget.
 
 ## Preview local edits
 

@@ -57,6 +57,14 @@ game_status_t game_frame(game_t *game)
         }
         return GAME_OK;
     }
+    if (!game->shader_checked) {
+        gpu_status_t status = gpu_check_post_job(game);
+        if (status != GPU_OK) {
+            fprintf(stderr, "FAIL submitted effect (status %d)\n", status);
+            return GAME_ERR;
+        }
+        return GAME_OK;
+    }
     if (game->perf.count == 0 && gpu_regression_checks(game) != GAME_OK)
         return GAME_ERR;
     gpu_status_t status = gpu_profile_frame(game);

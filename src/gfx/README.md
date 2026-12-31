@@ -6,6 +6,15 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
+With a nonzero `cache_revision`, set `env.shadow.cache_regions` to restrict each stable
+tile's depth work to one rectangle. It covers both the old and new projected caster
+bounds. The renderer clears depth there and resubmits every overlapping caster,
+including stationary geometry revealed by motion. Removed casters still contribute
+their last bounds. Large changes can cover the whole tile. A moved projection or
+a changed revision requires a complete tile redraw. Increment the revision after
+editing mesh buffers or cutout texture contents, changing their sampling state or
+recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.
@@ -228,6 +237,23 @@ from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. 
 textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
 program with render_post_deinit before destroying the context.
 
+To overlap compilation with loading, start with a zeroed `render_post_t`. Call
+`render_post_submit` with the effect source, then release the source. On success, call
+`render_post_poll` once per frame. While it returns `RENDER_PENDING`, keep the previous
+effect active or continue loading. Use the new effect only after `RENDER_OK`. Compiler
+errors release the pending resources. Cancel an unfinished effect with `render_post_deinit`.
+
+Custom programs use `shader_job_submit` on a zeroed `shader_job_t`, then
+`shader_job_poll` with an empty `shader_t`. Success transfers the linked program to
+that handle. `SHADER_PENDING` leaves both handles intact. Submit, poll and cancel
+(`shader_job_deinit`) on the same current GL context. Resubmit after context restoration.
+
+WebGL uses `KHR_parallel_shader_compile`. Desktop GL accepts the KHR or ARB variant.
+These let the driver report completion before the renderer asks for link status or
+uniform locations. The driver chooses how much work runs in parallel. Without either
+extension the first poll may block until the link finishes. The original synchronous
+functions remain available.
+
 Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
 pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
 RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the display image
@@ -242,12 +268,39 @@ together as three independent groups. This takes precedence over measure_gpu bec
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
 
+## Schedule optional GPU work
+
+Set `pass.measure_gpu` on a single-view frame. After its required draws, call
+[`gpu_schedule_begin`](../../include/nn3d/gpu_schedule.h) once with the renderer's
+current stats, elapsed CPU work and your budget minus a safety margin, in nanoseconds.
+Start with a zeroed schedule. Reserve each optional task in priority order with
+`gpu_schedule_claim`. Submit it only on `GPU_SCHEDULE_OK`. A deferred task spends
+nothing, so a smaller one can still run. Required work bypasses this budget.
+
+A fresh whole-draw timer result can arrive several frames late. The scheduler charges
+the sum of CPU work and GPU time, even if they overlapped. It takes the smaller of
+two successive headroom estimates. Cached results grant nothing. CPU pressure can
+reduce the next grant while a query is pending. Unsupported, disjoint or stage-only
+measurements clear the history. Pass a zero limit on interruptions. No call waits
+for a timer, changes render quality or measures the optional tasks themselves.
+
 ## GGX materials
 
 Start with `scene_material_default()` and assign the result with `scene_set_material`.
 The default is a rough white non-metal. A tint-only initializer keeps Lambert shading.
 For a custom indexed mesh, split mirrored UV seams and call `mesh_cpu_tangents` before
 upload. The OBJ, glTF and terrain builders already supply tangent frames.
+
+Set `pass.specialize_materials = true` to select a fragment program for visible scene
+meshes that all use Lambert or all use GGX with scalar parameters. Base colour textures
+and scalar emission still work. Mixed queues, local lights, and normal, emissive or
+metallic-roughness maps keep the usual program. Instance and crowd shaders are unchanged.
+
+The renderer checks each view separately and keeps draw order intact. Call `render_prepare`
+with the flag set to link both extra programs before gameplay. Otherwise each links on
+first use. A failed link falls back to the usual program until renderer reinitialization.
+The extra scan and first-use cost vary by scene and device. Compare with the flag off
+and check `renderer.mesh_program` after a draw to see which program the main view used.
 
 Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic` and
 `roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by

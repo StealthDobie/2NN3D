@@ -124,7 +124,10 @@ Both passes submit the same cutout triangle. A second quad receives light throug
 its gap and a shadow under the solid board. The same fixed and fitted views must
 match byte for byte with no caster draws on a cache hit. Moving the fixed cube
 away removes the caster draw. Changing only the far cascade refreshes one tile,
-preserves the near tile and matches a forced redraw of both. The headless checks
+preserves the near tile and matches a forced redraw of both. With subregions enabled,
+an off-camera caster moves its shadow across the gap and then disappears. Each
+filtered frame must match a full redraw byte for byte, preserve the board shadow
+and skip a distant caster in the same tile. The headless checks
 cover projection changes, moved and removed casters, skins, mesh selection,
 cutouts, atlas layout and explicit resource revisions.
 See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
@@ -253,6 +256,9 @@ Its [tracked seed](fuzz/corpus/asset_pack/two-entries.pack) contains `first.bin`
 `second.bin` with the corresponding ASCII payloads `first` and `second`.
 Recreate it with `write_pack` from [the pack writer](../tools/asset_pack.py). The
 loader's index and read checks also run in the ordinary core suite.
+
+The KTX2 target reads the BC3 and zlib fixtures from the GPU tests. It checks the
+container without a graphics context and decodes small RGBA levels into a fixed buffer.
 
 ## glTF scene checks
 
