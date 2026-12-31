@@ -149,7 +149,7 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 /* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
 
-/* Check the borrowed crowd and instance groups before drawing. */
+/* Check instance batches and animated crowds against the enabled modules. */
 static render_status_t render_validate_groups(const render_pass_t *pass);
 
 /* Check the display chain before touching any GL state. */
@@ -365,6 +365,10 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
     if ((pass->temporal && pass->samples) || (pass->motion_vectors && !pass->temporal))
         return RENDER_ERR_ARG;
+#ifdef NN3D_NO_INSTANCES
+    if (pass->batch_count || pass->crowd_count)
+        return RENDER_ERR_ARG;
+#endif
     RENDER_TRY(render_prepare_view(renderer, pass));
     if (pass->temporal)
         RENDER_TRY(render_temporal_init(&renderer->temporal, pass->motion_vectors));
@@ -461,7 +465,9 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
+#ifndef NN3D_NO_INSTANCES
     render_instances_deinit(&renderer->instances);
+#endif
     render_output_deinit(renderer);
     render_shadow_deinit(renderer);
     texture_deinit(&renderer->reflection_fallback);
@@ -602,6 +608,7 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     /* Reflection reverses winding for world geometry, including instanced draws. */
     if (batch->capturing)
         glFrontFace(GL_CW);
+#ifndef NN3D_NO_INSTANCES
     if (pass->batch_count)
         render_instances_draw(renderer, pass, view_proj, day);
     if (pass->crowd_count) {
@@ -612,6 +619,7 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
                 group->draw(group, renderer, &crowd_view);
         }
     }
+#endif
     render_scene(renderer, batch, view_proj, day);
     if (!batch->capturing && pass->motion_vectors)
         render_motion_draw(renderer, pass, view_proj);
@@ -793,10 +801,12 @@ static render_status_t render_prepare_view(renderer_t *renderer, const render_pa
         renderer->sky_view_proj = shader_uniform(renderer->sky, "u_view_proj");
         renderer->sky_sampler = shader_uniform(renderer->sky, "u_sky");
     }
+#ifndef NN3D_NO_INSTANCES
     if (pass->batch_count && !renderer->instances.vao)
         RENDER_TRY(render_instances_init(&renderer->instances));
     if (pass->batch_count && pass->appearance && pass->appearance->lighting.light_props)
         RENDER_TRY(render_props_init(&renderer->instances));
+#endif
     return RENDER_OK;
 }
 
@@ -918,12 +928,16 @@ static render_status_t render_validate(const render_pass_t *pass)
 static render_status_t render_validate_groups(const render_pass_t *pass)
 {
     assert(pass);
+#ifdef NN3D_NO_INSTANCES
+    return (pass->batch_count || pass->crowd_count) ? RENDER_ERR_ARG : RENDER_OK;
+#else
     if (pass->crowd_count > SIZE_MAX / sizeof(*pass->crowds))
         return RENDER_ERR_LIMIT;
     for (size_t i = 0; i < pass->crowd_count; ++i)
         if (!pass->crowds || !pass->crowds[i])
             return RENDER_ERR_ARG;
     return render_instances_validate(pass);
+#endif
 }
 
 static bool render_is_chain_valid(const render_pass_t *pass)

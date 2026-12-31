@@ -286,8 +286,9 @@ ctest --test-dir build-spatial -R '^nn3d_core_test$' --output-on-failure
 
 ## Fixed-step replay
 
-`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times.
-It also checks bounded batches, failure order, reentrancy and
+`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times,
+then compares physics worlds against serial replay hashes and event order at every tick.
+It also checks shared scene rejection, bounded batches, failure order, reentrancy and
 worker shutdown. Run with `-DNN3D_JOB_THREADS=OFF` to check the serial fallback.
 
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
@@ -361,6 +362,8 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
 - The native audio check plays the camera cue through SDL's dummy driver.
+- The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
+  and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
   grayscale rendering, clustered gate lights, adaptive temporal antialiasing, rigid
   motion vectors, two pilots switching seats on a loopback link and delayed
@@ -376,8 +379,10 @@ python3 examples/spaceship/tests/browser.py build-web/examples/spaceship
 ```
 
 Pass `--chromium /path/to/chromium` to select a browser executable. The check serves only
-the four local build files through Playwright. It holds W until the title reports the first
-checkpoint, then presses R and checks that speed and checkpoint count return to zero.
+the four local build files through Playwright. It checks mouse look with a stationary clock,
+simulates overlapping focus and tab changes during boost, then holds W through the first gate.
+It uses `WEBGL_lose_context` twice to verify that the ship reappears, progress survives and
+thrust releases. It also tests R to reset and the reload button during a third interruption.
 
 ## Run without the examples
 
