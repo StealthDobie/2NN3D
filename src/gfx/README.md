@@ -1,5 +1,19 @@
 The only code that includes OpenGL, always through `gl.h`. Stay inside the calls shared by OpenGL 3.3 core and OpenGL ES 3.0 so the web build works. `glsl.c` holds the built-in shader sources without a `#version` line; `shader.c` prepends the dialect.
 
+For a stationary view, give `render_pass_t.commands` a zero-initialized `draw_commands_t`.
+Keep that storage at a fixed address for the life of the recording. The first rigid
+pass records the ordered draw list in the renderer's existing queue and retains the
+clip transforms used for culling. An identical pass skips gathering, culling, sorting
+and recomputing those transforms. `commands->replays` counts hits. Lighting, shadow
+drawing, material uniforms and framebuffer output still run every frame.
+
+Camera, projection, target height, shader, shadow enablement and all visible slots
+(including offscreen objects) must match. A slot's generation, transform, mesh,
+texture or material change forces a rebuild. Skins, detail levels and uncached
+passes replace the recording. Reflections use a separate queue. Leave the pointer
+null for moving views to avoid the extra per-slot storage and input comparisons.
+The same option is available to core callers through `draw_view_t.commands`.
+
 Games enable directional shadows through `render_env_t.shadow`. Set `center` in world coordinates.
 The cube extends `radius_m` in both directions along each light-space axis. The 1024 × 1024 depth map
 uses the same light direction as the material shader. A smaller radius concentrates the

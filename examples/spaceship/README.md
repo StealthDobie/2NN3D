@@ -47,6 +47,10 @@ again after returning. If WebGL stops working, Spaceship waits for the browser t
 graphics and resumes with the same speed and gate progress. Choose **Reload game** to
 restart from the beginning if graphics do not return.
 
+Run `spaceship --commands` to reuse the course draw list while the camera and ship
+are stationary. Flight or a change of camera rebuilds it. Add `--self-test` to draw
+the opening view twice, require a command replay and run the usual flight test.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.

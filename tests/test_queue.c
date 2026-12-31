@@ -13,6 +13,7 @@
 typedef struct {
     scene_t scene;
     draw_queue_t queue;
+    draw_commands_t commands;
 } test_queue_fixture_t;
 
 static const scene_detail_t TEST_QUEUE_LEVELS = {
@@ -25,6 +26,15 @@ static const scene_detail_t TEST_QUEUE_LEVELS = {
 
 /* Reset reusable caller storage before one queue scenario. */
 static bool test_queue_reset(test_queue_fixture_t *fixture);
+
+/* Verify that the camera, target and shader key participate in command reuse. */
+static void test_queue_commands(test_queue_fixture_t *fixture);
+
+/* A changed material, handle, visibility or world transform can affect any sorted entry. */
+static void test_queue_changes(test_queue_fixture_t *fixture);
+
+/* A recycled slot, dynamic draw, failure or intervening uncached pass ends the recording. */
+static void test_queue_retire(test_queue_fixture_t *fixture);
 
 /* Check independent histories, caps, thresholds, viewport changes and single meshes. */
 static void test_queue_presets(test_queue_fixture_t *fixture);
@@ -121,6 +131,9 @@ void test_queue_run(void)
     test_queue_fixture_t *fixture = calloc(1, sizeof(*fixture));
     if (!test_check(fixture != NULL, "allocate queue test scene"))
         return;
+    test_queue_commands(fixture);
+    test_queue_changes(fixture);
+    test_queue_retire(fixture);
     test_queue_sort(fixture);
     test_queue_ties(fixture);
     test_queue_lens(fixture);
@@ -143,6 +156,7 @@ static bool test_queue_reset(test_queue_fixture_t *fixture)
 {
     assert(fixture != NULL);
     memset(&fixture->queue, 0, sizeof(fixture->queue));
+    memset(&fixture->commands, 0, sizeof(fixture->commands));
     scene_status_t status = scene_init(&fixture->scene);
     return test_check(status == SCENE_OK, "reset live scene");
 }
@@ -166,6 +180,116 @@ static bool test_queue_item(scene_t *scene, float depth, uint32_t texture, scene
     return test_add_root(scene, &node, vec_make(0, 0, -depth)) &&
            scene_set_drawable(scene, node, mesh, (texture_t){.id = texture}) == SCENE_OK &&
            scene_set_material(scene, node, material) == SCENE_OK;
+}
+
+static void test_queue_commands(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    view.commands = &fixture->commands;
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_queue_item(scene, 5, 1, SCENE_OPAQUE), "command setup"))
+        return;
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               !view.commands->replays, "first frame compiles the visible draw");
+    mat4_t expected = mat_mul(mat_mul(view.projection, view.view), scene->nodes[0].world);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && view.commands->replays == 1 &&
+               !memcmp(&view.commands->clips[0], &expected, sizeof(expected)),
+               "unchanged frame replays the exact clip transform");
+    view.view.m[12] = 12;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && !queue->count,
+               "camera movement drops an offscreen object");
+    view.shadows = true;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               !queue->entries[0].visible && queue->entries[0].caster,
+               "shadow pass restores an offscreen caster");
+    view.projection.m[0] *= 0.1f;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->entries[0].visible,
+               "wider projection restores colour");
+    view.program = 3;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK &&
+               queue->entries[0].key.layer_program == 3, "new shader changes the sort key");
+    view.height_px = 600;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && view.commands->replays == 1 &&
+               draw_collect(queue, scene, view) == DRAW_OK && view.commands->replays == 2,
+               "viewport change compiles once");
+}
+
+static void test_queue_changes(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    view.commands = &fixture->commands;
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_queue_item(scene, 5, 1, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 120, 1, SCENE_OPAQUE), "command edit setup"))
+        return;
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1,
+               "record an offscreen slot too");
+    test_check(scene_set_position(scene, 1, vec_make(0, 0, -3)) == SCENE_OK, "move into view");
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 2 &&
+               queue->entries[0].node == 1, "movement changes culling and depth order");
+    scene_material_t blend = {.blend = SCENE_BLENDED, .opacity = 0.5f};
+    test_check(scene_set_material(scene, 1, blend) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->entries[1].node == 1,
+               "transparency changes submission order");
+    mesh_t mesh = scene->nodes[0].mesh;
+    mesh.index_count = 3;
+    test_check(scene_set_drawable(scene, 0, mesh, scene->nodes[0].texture) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK &&
+               queue->entries[0].mesh.index_count == 3,
+               "geometry changes even when the VAO does not");
+    test_check(scene_set_drawable(scene, 0, mesh, (texture_t){.id = 7}) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && !view.commands->replays,
+               "texture changes rebuild the batch");
+    test_check(scene_set_visible(scene, 0, false) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].node == 1, "hidden slot leaves the batch");
+}
+
+static void test_queue_retire(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    view.commands = &fixture->commands;
+    nn_ref_t ref = {0};
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_queue_item(scene, 5, 1, SCENE_OPAQUE) &&
+                    scene_capture_ref(scene, &ref, 0) == SCENE_OK, "slot lifetime setup"))
+        return;
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK &&
+               scene_remove(scene, 0) == SCENE_OK && test_queue_item(scene, 5, 1, SCENE_OPAQUE),
+               "replace a slot with an identical drawable");
+    scene_update(scene);
+    size_t slot = NN_NONE;
+    test_check(scene_resolve_ref(scene, &slot, ref) != SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && !view.commands->replays,
+               "a stale generation cannot replay");
+    draw_view_t other = test_queue_view();
+    other.view.m[12] = 20;
+    test_check(draw_collect(queue, scene, other) == DRAW_OK && !queue->count &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1,
+               "an uncached pass replaces the recorded queue");
+    view.skin_count = 1;
+    test_check(draw_collect(queue, scene, view) == DRAW_ERR_ARG && !queue->count,
+               "invalid skin input must not be hidden by replay");
+    view.skin_count = 0;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               !view.commands->replays, "recover after an invalid pass");
+    test_check(scene_set_detail(scene, 0, &TEST_QUEUE_LEVELS) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && !view.commands->replays,
+               "detail selection stays live on every pass");
 }
 
 static void test_queue_sort(test_queue_fixture_t *fixture)

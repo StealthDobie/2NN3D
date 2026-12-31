@@ -36,6 +36,22 @@ typedef struct {
     mat4_t model;
 } draw_bounds_t;
 
+/* Build the ordered list on a miss. An invalid scene or view leaves an empty queue. */
+static draw_status_t draw_build(draw_queue_t *queue, const scene_t *scene, draw_view_t view);
+
+/* Match rigid inputs to the ordered commands still in the supplied queue. */
+static bool draw_has_recording(const draw_queue_t *queue, const scene_t *scene,
+                               const draw_view_t *view);
+
+/* Check a slot against its last snapshot, including draws outside the previous frustum. */
+static bool draw_is_unchanged(const draw_source_t *source, const scene_node_t *node);
+
+/* Commit a successful rigid collection. Mutable detail descriptors bypass recording. */
+static void draw_record(draw_queue_t *queue, const scene_t *scene, const draw_view_t *view);
+
+/* Capture the slot's exact inputs without retaining any borrowed descriptors. */
+static void draw_save_source(draw_source_t *source, const scene_node_t *node);
+
 /* Apply an optional world-space shear about a local root plane to a presentation copy. */
 static bool draw_wind(mat4_t *model, const scene_detail_t *detail, const draw_view_t *view);
 
@@ -55,6 +71,9 @@ static bool draw_is_skin_valid(const scene_node_t *node, const draw_skin_t *skin
 /* Append at most one draw to the required list. Reject a malformed borrowed descriptor. */
 static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, size_t index,
                                  draw_frame_t *frame);
+
+/* Retain the exact clip transform used for culling in optional command storage. */
+static mat4_t draw_clip(const draw_frame_t *frame, mat4_t model, size_t index);
 
 /* Build the key from the mesh actually submitted, recording the first opaque texture use. */
 static draw_key_t draw_sort_key(draw_frame_t *frame, size_t index, mesh_t mesh, float depth_m);
@@ -125,6 +144,22 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
 {
     if (!queue)
         return DRAW_ERR_ARG;
+    if (view.commands && scene && draw_has_recording(queue, scene, &view)) {
+        view.commands->replays++;
+        return DRAW_OK;
+    }
+    queue->recording = 0;
+    if (view.commands)
+        view.commands->queue = 0;
+    draw_status_t status = draw_build(queue, scene, view);
+    if (status == DRAW_OK && view.commands && !view.skin_count)
+        draw_record(queue, scene, &view);
+    return status;
+}
+
+static draw_status_t draw_build(draw_queue_t *queue, const scene_t *scene, draw_view_t view)
+{
+    assert(queue && !queue->recording);
     queue->count = 0;
     if (!scene || scene->count > SCENE_MAX_NODES || view.height_px <= 0)
         return DRAW_ERR_ARG;
@@ -151,6 +186,73 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
     }
     assert(queue->count <= scene->count);
     return DRAW_OK;
+}
+
+static bool draw_has_recording(const draw_queue_t *queue, const scene_t *scene,
+                               const draw_view_t *view)
+{
+    assert(queue && scene && view && view->commands);
+    const draw_commands_t *record = view->commands;
+    if (queue->recording != (uintptr_t)record || record->queue != (uintptr_t)queue)
+        return false;
+    if (scene->count > SCENE_MAX_NODES || record->count != scene->count || view->skin_count ||
+        record->shadows != view->shadows || record->program != view->program ||
+        record->height_px != view->height_px ||
+        memcmp(record->view.m, view->view.m, sizeof(record->view.m)) ||
+        memcmp(record->projection.m, view->projection.m, sizeof(record->projection.m)))
+        return false;
+    for (size_t i = 0; i < scene->count; ++i) {
+        if (!draw_is_unchanged(&record->sources[i], &scene->nodes[i]))
+            return false;
+    }
+    return true;
+}
+
+static bool draw_is_unchanged(const draw_source_t *source, const scene_node_t *node)
+{
+    assert(source && node);
+    if (!node->occupied || !node->visible)
+        return source->generation == 0;
+    return node->generation && !node->detail && source->generation == node->generation &&
+           !memcmp(source->world.m, node->world.m, sizeof(source->world.m)) &&
+           !memcmp(source->mesh, &node->mesh, sizeof(source->mesh)) &&
+           !memcmp(source->texture, &node->texture, sizeof(source->texture)) &&
+           !memcmp(source->material, &node->material, sizeof(source->material));
+}
+
+static void draw_record(draw_queue_t *queue, const scene_t *scene, const draw_view_t *view)
+{
+    assert(queue && scene && view && view->commands);
+    assert(scene->count <= SCENE_MAX_NODES && view->skin_count == 0);
+    draw_commands_t *record = view->commands;
+    for (size_t i = 0; i < scene->count; ++i) {
+        const scene_node_t *node = &scene->nodes[i];
+        if (node->occupied && (node->detail || !node->generation))
+            return;
+        draw_save_source(&record->sources[i], node);
+    }
+    record->count = scene->count;
+    record->view = view->view;
+    record->projection = view->projection;
+    record->height_px = view->height_px;
+    record->program = view->program;
+    record->shadows = view->shadows;
+    record->queue = (uintptr_t)queue;
+    queue->recording = (uintptr_t)record;
+}
+
+static void draw_save_source(draw_source_t *source, const scene_node_t *node)
+{
+    assert(source && node);
+    source->generation = 0;
+    if (!node->occupied || !node->visible)
+        return;
+    assert(node->generation && !node->detail);
+    source->generation = node->generation;
+    source->world = node->world;
+    memcpy(source->mesh, &node->mesh, sizeof(source->mesh));
+    memcpy(source->texture, &node->texture, sizeof(source->texture));
+    memcpy(source->material, &node->material, sizeof(source->material));
 }
 
 static draw_status_t draw_index_skins(draw_queue_t *queue, const scene_t *scene,
@@ -213,7 +315,7 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
         return DRAW_ERR_ARG;
     float radius = draw_radius(node, skin);
     bool caster = frame->view.shadows && !blend && !node->material.no_shadow;
-    bool visible = mat_is_sphere_visible(mat_mul(frame->clip, model), radius);
+    bool visible = mat_is_sphere_visible(draw_clip(frame, model, index), radius);
     if (!visible && !caster)
         return DRAW_OK;
     /* Wind changes visibility, but distance and detail follow the unbent node. */
@@ -230,6 +332,18 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
                           .model = model, .visible = visible, .caster = caster};
     draw_insert(queue, entry);
     return DRAW_OK;
+}
+
+static mat4_t draw_clip(const draw_frame_t *frame, mat4_t model, size_t index)
+{
+    assert(frame && index < SCENE_MAX_NODES);
+    draw_commands_t *commands = frame->view.commands;
+    mat4_t clip = mat_mul(frame->clip, model);
+    if (commands) {
+        assert(!commands->queue);
+        commands->clips[index] = clip;
+    }
+    return clip;
 }
 
 static draw_key_t draw_sort_key(draw_frame_t *frame, size_t index, mesh_t mesh, float depth_m)

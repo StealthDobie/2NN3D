@@ -199,6 +199,7 @@ typedef struct {
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;
+    draw_commands_t *commands; /* Optional reusable main-view commands, borrowed for this draw. */
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */

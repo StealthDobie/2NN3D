@@ -45,7 +45,34 @@ typedef struct {
     draw_history_t history[SCENE_MAX_NODES];
     size_t skin_by_slot[SCENE_MAX_NODES]; /* Palette index plus one, or zero for bind pose. */
     size_t count;
+    uintptr_t recording; /* Identity only. The queue retains no pointer to caller storage. */
 } draw_queue_t;
+
+/* Exact inputs for one rigid slot. Zero generation denotes a vacant or hidden slot.
+ * Copy handle and material representations byte for byte. Padding changes can only miss. */
+typedef struct {
+    uint64_t generation;
+    mat4_t world;
+    unsigned char mesh[sizeof(mesh_t)];
+    unsigned char texture[sizeof(texture_t)];
+    unsigned char material[sizeof(scene_material_t)];
+} draw_source_t;
+
+/* Optional zero-initialized recording for one queue. The commands themselves remain
+ * in the queue. Only successful rigid collections can reuse them. Keep both objects
+ * in place and unmodified between calls. replays counts full command list hits. */
+typedef struct {
+    draw_source_t sources[SCENE_MAX_NODES];
+    mat4_t clips[SCENE_MAX_NODES]; /* Indexed by node for each visible entry. */
+    uintptr_t queue;
+    size_t count;
+    mat4_t view;
+    mat4_t projection;
+    int32_t height_px;
+    uint32_t program;
+    bool shadows;
+    uint64_t replays;
+} draw_commands_t;
 
 /* A borrowed presentation-time palette. Every level must use the same skeleton. */
 typedef struct {
@@ -65,6 +92,7 @@ typedef struct {
     vec3_t wind_dir;
     float wind_strength_m;
     float wind_time_s;
+    draw_commands_t *commands; /* Optional caller storage. Skins and detail bypass recording. */
 } draw_view_t;
 
 /* Exact major radius of a projected sphere in a perspective view with square pixels.

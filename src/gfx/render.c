@@ -595,6 +595,7 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
     assert(renderer && batch && batch->pass && batch->mesh);
     const render_pass_t *pass = batch->pass;
     draw_view_t gather = {
+        .commands = batch->capturing ? NULL : pass->commands,
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count,
@@ -1420,7 +1421,8 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         batch->blending = true;
         render_begin_blend();
     }
-    mat4_t mvp = mat_mul(view_proj, entry->model);
+    bool recorded = !batch->capturing && renderer->queue.recording;
+    mat4_t mvp = recorded ? pass->commands->clips[entry->node] : mat_mul(view_proj, entry->model);
     float normal[MAT_NORMAL_FLOATS] = {0};
     render_fill_normal(normal, entry->model);
     const render_mesh_program_t *mesh = batch->mesh;
