@@ -79,6 +79,9 @@ static selftest_status_t selftest_strafe(rover_t *rover);
 /* Use the shipped keys to turn right, check the four local axles and brake. */
 static selftest_status_t selftest_truck(rover_t *rover);
 
+/* Publish a changed grid within one sweep, with warm reflected light at spawn. */
+static selftest_status_t selftest_bounce(rover_t *rover, uint64_t previous);
+
 /* Check the turn, wheel rotation and steering after the scripted drive. */
 static selftest_status_t selftest_axles(rover_t *rover);
 
@@ -162,6 +165,11 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     if ((rover->indirect.live > 0 || rover->indirect.reflection > 0) &&
         rover_attach_push_proxy(rover, &rover->indirect) != ROVER_OK)
         return SELFTEST_ERR_RUN;
+    uint64_t initial = 0;
+    if (rover->bounce) {
+        SELFTEST_TRY(selftest_bounce(rover, 0));
+        initial = indirect_revision(&rover->indirect);
+    }
     SELFTEST_TRY(selftest_forward(rover));
     if (!rover->demo.host.truck) {
         SELFTEST_TRY(selftest_strafe(rover));
@@ -171,6 +179,8 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     SELFTEST_TRY(selftest_push(rover));
     if (rover->demo.host.truck)
         SELFTEST_TRY(selftest_truck(rover));
+    if (rover->bounce)
+        SELFTEST_TRY(selftest_bounce(rover, initial));
     if (rover_draw(rover, true) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
@@ -299,6 +309,27 @@ static selftest_status_t selftest_axles(rover_t *rover)
             return SELFTEST_ERR_MOTION;
     }
     return SELFTEST_OK;
+}
+
+static selftest_status_t selftest_bounce(rover_t *rover, uint64_t previous)
+{
+    for (size_t i = 0; i < INDIRECT_PROBES; ++i) {
+        if (rover_draw(rover, false) != ROVER_OK)
+            return SELFTEST_ERR_RUN;
+        if (rover->indirect.field && indirect_revision(&rover->indirect) != previous)
+            break;
+    }
+    const indirect_field_t *field = rover->indirect.field;
+    if (!field || rover->indirect.baked == 0 || indirect_revision(&rover->indirect) == previous)
+        return SELFTEST_ERR_RUN;
+    if (previous)
+        return SELFTEST_OK;
+    /* A white work lamp on the orange crate should give more red than blue. */
+    for (size_t i = 0; i < INDIRECT_COEFFICIENTS; i += INDIRECT_CHANNELS * INDIRECT_TERMS) {
+        if (field->coefficients[i] > field->coefficients[i + 2 * INDIRECT_TERMS])
+            return SELFTEST_OK;
+    }
+    return SELFTEST_ERR_RUN;
 }
 
 static selftest_status_t selftest_truck(rover_t *rover)
