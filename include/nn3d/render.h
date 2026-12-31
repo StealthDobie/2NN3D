@@ -425,13 +425,21 @@ typedef struct {
     size_t line_count;
 } renderer_t;
 
-/* Builds the mesh, sky, line and output programs. Needs a current GL
+/* Builds the mesh, line and output programs. Needs a current GL
  * context. Fails with RENDER_ERR_ARG on NULL.
  * Fails with RENDER_ERR_LIMIT if the local lights exceed the fragment uniform budget.
  * Fails with RENDER_ERR_LIMIT when the vertex uniform budget cannot fit one joint.
  * Fails with RENDER_ERR_SHADER when a program fails to build.
  * Fails with RENDER_ERR_GL when required GPU resources cannot be created. */
 render_status_t render_init(renderer_t *renderer);
+
+/* Optionally compile a view's remaining programs before entering gameplay. Supply an
+ * initialized renderer and a pass with just the desired sky, daylight, local light count,
+ * batch count, appearance, shadow strength, FXAA and bloom settings. No scene, targets,
+ * lights or batches are read. A non-null daylight supersedes a sky. Repeated calls reuse
+ * linked programs. Failures leave prior links available. Uses the current GL context.
+ * Builds without instances reject nonzero batch or crowd counts with RENDER_ERR_ARG. */
+render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* A frozen frame at the current drawable size. Draw the same scene and overlays
  * into the default framebuffer on each call, without swapping or stepping the game.
@@ -477,7 +485,7 @@ void render_post_deinit(render_post_t *post);
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
- * RENDER_ERR_SHADER means the optional prop program failed to link on first use.
+ * RENDER_ERR_SHADER means an optional program failed to link on first use.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
