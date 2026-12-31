@@ -108,6 +108,19 @@ each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
 
+## Preview local edits
+
+Run `./build/examples/spaceship/spaceship --preview` on desktop. While flying, edit the
+copies of `hull.material`, `meshes/hull.obj` or `preview.frag` in
+`build/examples/spaceship/assets/`. For example, replace the material's first row with
+`1 0 0` to tint the hull red. Press F5 to reload all three for the next draw without
+resetting the route or moving the camera. A bad edit keeps the previous set active.
+Check the console, correct the file and press F5 again.
+
+Copy any changes you want to keep back to the [source assets](assets/README.md#desktop-preview)
+before rebuilding. The build refreshes the staged copies. The browser package omits the
+developer material and effect.
+
 ## Test Spaceship
 
 Run all application checks from a native build with tests enabled. The
