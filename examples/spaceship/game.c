@@ -10,6 +10,7 @@
 #include "nn3d/game.h"
 #include "nn3d/host.h"
 #include "nn3d/path.h"
+#include "nn3d/quality.h"
 #include "nn3d/render.h"
 #include "nn3d/runner.h"
 #include "nn3d/window.h"
@@ -44,6 +45,13 @@ enum {
     FLIGHT_HULL_COLOR_DELTA = 30
 };
 
+/* Adapt only the scene resolution. Retain the full display for output and HUD. */
+static const quality_cfg_t FLIGHT_BUDGET = {
+    .level = QUALITY_HIGH, .budget_ns = 6944444,
+    .overload_percent = 75, .recovery_percent = 70,
+    .scene_percent = {[QUALITY_LOW] = 75, [QUALITY_BALANCED] = 88, [QUALITY_HIGH] = 100}
+};
+static const float FLIGHT_CUT_S = 0.25f;
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
@@ -86,6 +94,8 @@ struct game {
     render_post_t grayscale;
     draw_occluder_t face;
     bool occlusion;
+    quality_t resolution;
+    bool reset_history;
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -140,6 +150,9 @@ static bool ship_frame(game_t *game, float elapsed);
 /* Drive the same pilot, airflow, shadow and camera controls during play and scripted flight. */
 static bool flight_controls(game_t *game, const input_t *input, float elapsed);
 
+/* Run the fixed steps from one frame's latched controls. */
+static bool flight_advance(game_t *game, const input_t *input, float elapsed);
+
 /* Expose current speed and course progress in the native and browser title. */
 static void flight_update_title(game_t *game);
 
@@ -171,7 +184,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion"
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive"
 #ifndef NN3D_NO_INSTANCES
               " | --signal-colors"
 #endif
@@ -216,6 +229,8 @@ game_status_t game_frame(game_t *game)
     uint64_t now = host_ticks_ns();
     float elapsed = (float)((double)(now - game->last_ns) * FLIGHT_NS_TO_S);
     game->last_ns = now;
+    if (width_px <= 0 || height_px <= 0 || elapsed > FLIGHT_CUT_S || game->input.interrupted)
+        game->reset_history = true;
     if (!game->self_test && game->input.interrupted) {
         elapsed = 0;
         flight_cancel_input(&game->controller);
@@ -266,10 +281,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
     int32_t options = argc - 1 - (int32_t)game->self_test;
     if (options != 1)
         return options <= 0;
-    if (strcmp(argv[1], "--occlusion") == 0) {
-        game->occlusion = true;
+    game->occlusion = strcmp(argv[1], "--occlusion") == 0;
+    game->monochrome = strcmp(argv[1], "--grayscale") == 0;
+    if (game->occlusion || game->monochrome)
         return true;
-    }
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
@@ -280,10 +295,8 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return game->signals != NULL;
     }
 #endif
-    if (strcmp(argv[1], "--grayscale") == 0) {
-        game->monochrome = true;
-        return true;
-    }
+    if (strcmp(argv[1], "--adaptive") == 0)
+        return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
 #ifdef SPACESHIP_TESTS
     if (game->self_test && scenario_select(&game->scenario, argv[1])) {
         game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
@@ -366,6 +379,7 @@ static bool flight_grayscale(render_post_t *post)
 static bool flight_context(void *user, bool restored)
 {
     game_t *game = user;
+    game->reset_history = true;
     input_interrupt(&game->input);
     flight_cancel_input(&game->controller);
     if (!restored) {
@@ -487,16 +501,32 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
     if (input_is_pressed(input, SHIP_FILTER))
         game->filtered = !game->filtered;
     if (input_is_pressed(input, SHIP_RESET)) {
+        game->reset_history = true;
         flight_reset(&game->controller);
         spaceship_pilot_reset(&game->pilot);
         return timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK &&
                flight_scene(game, NULL);
     }
-    if (input_is_pressed(input, SHIP_CAMERA))
+    if (input_is_pressed(input, SHIP_CAMERA)) {
+        game->reset_history = true;
         game->pilot.wide = !wide;
+    }
     windsock_t *wind = &game->course.wind;
     if (input_is_pressed(input, SHIP_GUST))
         windsock_gust(wind);
+    if (!flight_advance(game, input, elapsed))
+        return false;
+    if (wide != game->pilot.wide && !game->self_test && game->camera_cue &&
+        audio_sound_play(game->camera_cue) != AUDIO_OK) {
+        fputs("Spaceship camera audio disabled after playback failure.\n", stderr);
+        audio_sound_destroy(game->camera_cue);
+        game->camera_cue = NULL;
+    }
+    return true;
+}
+
+static bool flight_advance(game_t *game, const input_t *input, float elapsed)
+{
     size_t steps = 0;
     if (!spaceship_latch(&game->controller, input, elapsed) ||
         timestep_advance(&game->clock, &steps, elapsed) != TIMESTEP_OK)
@@ -504,12 +534,6 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
     for (size_t i = 0; i < steps; ++i) {
         if (!spaceship_view_step(&game->view, &game->course, &game->pilot, &game->controller))
             return false;
-    }
-    if (wide != game->pilot.wide && !game->self_test && game->camera_cue &&
-        audio_sound_play(game->camera_cue) != AUDIO_OK) {
-        fputs("Spaceship camera audio disabled after playback failure.\n", stderr);
-        audio_sound_destroy(game->camera_cue);
-        game->camera_cue = NULL;
     }
     return true;
 }
@@ -537,16 +561,15 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     assert(game);
     spaceship_view_t *view = &game->view;
     spaceship_frame_t frame = {&game->controller, timestep_alpha(&game->clock)};
-    if (!spaceship_view_present(view, &game->course, &game->pilot, frame))
-        return false;
-    if (game->lamps && !flight_lamps(game))
+    if (!spaceship_view_present(view, &game->course, &game->pilot, frame) ||
+        (game->lamps && !flight_lamps(game)))
         return false;
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,
         .occluder = game->occlusion ? &game->face : NULL,
-        .width_px = width_px, .height_px = height_px
+        .width_px = width_px, .height_px = height_px, .reset_history = game->reset_history
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
         return false;
@@ -559,7 +582,10 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     pass.measure_gpu = runner_requested();
 #endif
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
-    if (render_draw(&game->renderer, &pass) != RENDER_OK || !flight_hud(game, hud))
+    game->reset_history = false;
+    bool paused = !game->self_test && game->input.suspended;
+    if (render_draw_adaptive(&game->renderer, &pass, &game->resolution, paused) != RENDER_OK ||
+        !flight_hud(game, hud))
         return false;
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
@@ -582,8 +608,17 @@ static bool flight_hud(game_t *game, hud_view_t view)
                          (int32_t)game->pilot.state.motion.speed_mps, game->pilot.run.next,
                          SPACESHIP_GATE_COUNT,
                          gust ? gust : filter);
-    return bytes > 0 && (size_t)bytes < sizeof(line) &&
-           render_draw_hud_text(&game->renderer, view, line, style) == RENDER_OK;
+    if (bytes <= 0 || (size_t)bytes >= sizeof(line))
+        return false;
+    if (game->resolution.budget_ns) {
+        size_t room = sizeof(line) - (size_t)bytes;
+        const render_target_t *scene = &game->renderer.scene_target;
+        int extra = snprintf(line + bytes, room, "  AUTO %" PRId32 "X%" PRId32,
+                             scene->width_px, scene->height_px);
+        if (extra <= 0 || (size_t)extra >= room)
+            return false;
+    }
+    return render_draw_hud_text(&game->renderer, view, line, style) == RENDER_OK;
 }
 
 static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)

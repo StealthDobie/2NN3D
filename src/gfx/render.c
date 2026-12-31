@@ -9,6 +9,7 @@
 #include "gl.h"
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
+#include "nn3d/quality.h"
 #include "nn3d/render.h"
 #include "render_aa.h"
 #include "render_crowd.h"
@@ -50,6 +51,7 @@ enum {
     RENDER_POSITION_FLOATS = 3,
     RENDER_SKY_VERTICES = 3,
     RENDER_CLIP_SPAN = 2,
+    RENDER_FULL_PERCENT = 100,
     RENDER_NORMAL_STRIDE = 3,
     RENDER_RGBA_BYTES = 4,
     RENDER_READ_MAX_PX = 8192,
@@ -499,7 +501,7 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
         RENDER_TRY(render_select_plane(&batch, &surface, &renderer->queue, day.eye));
     int32_t destination = 0;
     RENDER_TRY(render_target_begin(renderer, &destination, pass, planar));
-    render_viewport(pass->width_px, pass->height_px);
+    render_viewport(renderer->scene_target.width_px, renderer->scene_target.height_px);
     render_status_t status = render_capture(renderer, batch, view, camera);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)destination);
@@ -607,13 +609,16 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 {
     assert(renderer && batch && batch->pass && batch->mesh);
     const render_pass_t *pass = batch->pass;
+    /* Keep detail selection in display pixels. The occlusion inset needs a full
+     * raster pixel, so only apply it when the scene and display scales agree. */
+    bool scaled = pass->scene_percent && pass->scene_percent < RENDER_FULL_PERCENT;
     draw_view_t gather = {
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count,
         .wind_dir = pass->env.wind_dir, .wind_strength_m = pass->env.wind_strength_m,
         .wind_time_s = pass->env.wind_time_s, .width_px = pass->width_px,
-        .occluder = batch->capturing ? NULL : pass->occluder
+        .occluder = batch->capturing || scaled ? NULL : pass->occluder
     };
     return render_collect_view(renderer, pass->scene, gather, batch->capturing);
 }
@@ -881,6 +886,8 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
+    if (!quality_scene_pixels(pass->width_px, pass->scene_percent))
+        return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
@@ -1048,8 +1055,10 @@ static render_day_view_t render_day_view(const render_pass_t *pass, mat4_t camer
     vec3_t x = vec_scale(mat_right(camera), 1 / projection.m[0]);
     vec3_t y = vec_scale(mat_up_axis(camera), 1 / projection.m[MAT_ORDER + 1]);
     vec3_t origin = vec_sub(mat_forward(camera), vec_add(x, y));
-    vec3_t dx = vec_scale(x, (float)RENDER_CLIP_SPAN / (float)pass->width_px);
-    vec3_t dy = vec_scale(y, (float)RENDER_CLIP_SPAN / (float)pass->height_px);
+    int32_t width = quality_scene_pixels(pass->width_px, pass->scene_percent);
+    int32_t height = quality_scene_pixels(pass->height_px, pass->scene_percent);
+    vec3_t dx = vec_scale(x, (float)RENDER_CLIP_SPAN / (float)width);
+    vec3_t dy = vec_scale(y, (float)RENDER_CLIP_SPAN / (float)height);
     return (render_day_view_t){
         .rays = {dx.x, dx.y, dx.z, dy.x, dy.y, dy.z, origin.x, origin.y, origin.z},
         .eye = mat_translation(camera)
