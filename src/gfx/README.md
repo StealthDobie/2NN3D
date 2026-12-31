@@ -237,6 +237,23 @@ from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. 
 textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
 program with render_post_deinit before destroying the context.
 
+To overlap compilation with loading, start with a zeroed `render_post_t`. Call
+`render_post_submit` with the effect source, then release the source. On success, call
+`render_post_poll` once per frame. While it returns `RENDER_PENDING`, keep the previous
+effect active or continue loading. Use the new effect only after `RENDER_OK`. Compiler
+errors release the pending resources. Cancel an unfinished effect with `render_post_deinit`.
+
+Custom programs use `shader_job_submit` on a zeroed `shader_job_t`, then
+`shader_job_poll` with an empty `shader_t`. Success transfers the linked program to
+that handle. `SHADER_PENDING` leaves both handles intact. Submit, poll and cancel
+(`shader_job_deinit`) on the same current GL context. Resubmit after context restoration.
+
+WebGL uses `KHR_parallel_shader_compile`. Desktop GL accepts the KHR or ARB variant.
+These let the driver report completion before the renderer asks for link status or
+uniform locations. The driver chooses how much work runs in parallel. Without either
+extension the first poll may block until the link finishes. The original synchronous
+functions remain available.
+
 Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
 pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
 RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the display image
