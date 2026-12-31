@@ -118,14 +118,9 @@ static void test_ktx_limits(const uint8_t *data, size_t bytes)
     memcpy(copy + KTX_TEST_INDEX + KTX_TEST_ENTRY, &offset, sizeof(offset));
     test_check(ktx_read_image(&image, copy, bytes, TEXTURE_SRGB) == TEXTURE_ERR_DECODE,
                "reject aligned mip overlapping the base by one block");
-    size_t size = KTX_MAX_BYTES + 1;
-    uint8_t *large = calloc(size, 1);
-    if (!test_check(large != NULL, "allocate large KTX2"))
-        return;
-    memcpy(large, data, bytes);
-    test_check(ktx_read_image(&image, large, size, TEXTURE_SRGB) == TEXTURE_ERR_LIMIT,
-               "reject file above KTX2 size limit");
-    free(large);
+    /* Reject an oversized byte count before reading any payload. */
+    texture_status_t status = ktx_read_image(&image, data, KTX_MAX_BYTES + 1, TEXTURE_SRGB);
+    test_check(status == TEXTURE_ERR_LIMIT, "reject file above KTX2 size limit");
 }
 
 static void test_ktx_incomplete(const uint8_t *data, size_t bytes)
