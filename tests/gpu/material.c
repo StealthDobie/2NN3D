@@ -101,6 +101,9 @@ static bool material_is_bounded(const gpu_frame_t *sample, const gpu_frame_t *re
 /* Check a second direct lobe and the loss of diffuse under transmission. */
 static bool material_check_layers(material_test_t *test, game_t *game);
 
+/* Check the split probe reflected by the coat alone on a borrowed black metal fixture. */
+static bool material_check_coat_probe(material_test_t *test, game_t *game);
+
 /* Check the opposite cube face through glass with the reflection probe already active. */
 static bool material_check_glass(material_test_t *test, game_t *game);
 
@@ -370,6 +373,26 @@ static bool material_check_layers(material_test_t *test, game_t *game)
     /* Both reflect the same rough dielectric lobe with no diffuse. */
     printf("Clearcoat rough %d, polished %d, clear glass %d\n", rough, smooth, glass);
     return abs(glass - rough) <= MATERIAL_REFERENCE_TOLERANCE;
+}
+
+static bool material_check_coat_probe(material_test_t *test, game_t *game)
+{
+    assert(test && game && test->pass.reflection_probe);
+    scene_material_t material = scene_material_default();
+    material.metallic = 1;
+    material.tint = vec_zero();
+    material.clearcoat = 1;
+    material.clearcoat_roughness = MATERIAL_POLISHED;
+    if (!material_read(test, &game->renderer, &game->candidate, material))
+        return false;
+    /* The base reflects nothing. Near normal incidence the coat returns 4% of +Z. */
+    float exposure = test->pass.env.exposure;
+    int left = game->candidate.pixels[MATERIAL_PROBE_LEFT][0];
+    int right = game->candidate.pixels[MATERIAL_PROBE_RIGHT][0];
+    bool valid = material_matches_linear(left, 0, exposure) &&
+                 material_matches_linear(right, MATERIAL_F0, exposure);
+    printf("%s clearcoat probe left red %d, right red %d\n", valid ? "PASS" : "FAIL", left, right);
+    return valid;
 }
 
 static bool material_check_glass(material_test_t *test, game_t *game)
@@ -672,7 +695,8 @@ static bool material_check_reflection(material_test_t *test, game_t *game)
     if (!material_probe_init(&probe))
         return false;
     bool valid = material_sample_probe(test, game, &probe) &&
-                 material_check_probe_edge(test, game, &probe);
+                 material_check_probe_edge(test, game, &probe) &&
+                 material_check_coat_probe(test, game) && material_check_glass(test, game);
     test->pass.reflection_probe = NULL;
     skybox_deinit(&probe);
     return valid;
@@ -748,7 +772,7 @@ static bool material_check_probe_edge(material_test_t *test, game_t *game, const
                  material_matches_linear(right, 0.75f, exposure);
     printf("%s seamless cubemap edge, left red %d, right red %d\n",
            valid ? "PASS" : "FAIL", left, right);
-    return valid && material_check_glass(test, game);
+    return valid;
 }
 
 static bool material_probe_init(skybox_t *probe)

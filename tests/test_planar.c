@@ -32,6 +32,9 @@ static void test_planar_shadow(const renderer_t *renderer, render_pass_t pass);
 static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,
                                    scene_material_t *material);
 
+/* Replacing a resident instance buffer invalidates the mirrored image. */
+static void test_planar_batch(const renderer_t *renderer, render_pass_t pass);
+
 /* Reject malformed inputs even when the saved view is identical. */
 static void test_planar_inputs(planar_view_t saved);
 
@@ -209,12 +212,22 @@ static void test_planar_appearance(const renderer_t *renderer, render_pass_t pas
     material->water = false;
     view.lighting.light_props = true;
     test_check(render_planar_content(renderer, &pass) != key, "mirror prop lighting");
+    test_planar_batch(renderer, pass);
+}
+
+static void test_planar_batch(const renderer_t *renderer, render_pass_t pass)
+{
     render_batch_t batch = {.count = 1, .material = scene_material_default()};
     pass.batches = &batch;
     pass.batch_count = 1;
-    key = render_planar_content(renderer, &pass);
+    uint64_t key = render_planar_content(renderer, &pass);
     batch.material.water = true;
     test_check(render_planar_content(renderer, &pass) != key, "mirror batch material");
+    render_resident_t resident = {.vbo = 1};
+    batch.resident = &resident;
+    key = render_planar_content(renderer, &pass);
+    resident.vbo++;
+    test_check(render_planar_content(renderer, &pass) != key, "mirror instance replacement");
 }
 
 static void test_planar_finish(const renderer_t *renderer, const render_pass_t *pass,
