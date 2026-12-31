@@ -60,6 +60,16 @@ Switching the mode restarts history. Skinned, cutout, blended and instanced draw
 camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
 still leave trails. Use `--motion-vectors` in Spaceship to try it.
 
+Enable `pass.supersample` with `pass.temporal` to spread the samples over sixteen
+positions per pixel. The sequence visits every cell of a 4 by 4 grid and every
+sixteenth of each axis once. It still draws one scene sample per frame. A still
+pixel averages accepted samples during warmup, then keeps 15/16 of the bounded
+history on each frame. Motion smoothly restores the ordinary filter by 0.75
+display pixels of travel per frame. The same depth rejection and colour limits
+apply. Switching modes resets history without adding any render targets.
+Use motion vectors for moving rigid surfaces as in Spaceship's `--supersample`
+mode. Fast lighting changes or motion without vectors can take longer to settle.
+
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
 depth texture replaces the scene depth renderbuffer. Disabling temporal rendering frees

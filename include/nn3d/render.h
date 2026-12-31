@@ -157,6 +157,8 @@ typedef struct {
     int32_t width_px;
     int32_t height_px;
     unsigned phase;
+    unsigned samples; /* Valid samples since a cut, capped at the supersampling period. */
+    bool supersample;
     bool valid;
     bool used;
 } render_temporal_t;
@@ -239,6 +241,8 @@ typedef struct {
     size_t crowd_count;
     /* Opt in to screen velocities for opaque rigid nodes. Requires temporal. */
     bool motion_vectors;
+    /* Use sixteen subpixel phases with longer accumulation on still pixels. Requires temporal. */
+    bool supersample;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -471,9 +475,10 @@ render_status_t render_init(renderer_t *renderer);
 /* Optionally compile a view's remaining programs before entering gameplay. Supply an
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
  * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene,
- * targets, lights or batches are read. A non-null daylight supersedes a sky. Temporal
- * with MSAA or motion_vectors without temporal returns RENDER_ERR_ARG. Repeated calls
- * reuse linked programs. Failures leave prior links available. Uses the current GL context. */
+ * targets, lights or batches are read. A non-null daylight supersedes a sky.
+ * Temporal with MSAA returns RENDER_ERR_ARG, as does using motion_vectors or supersample
+ * without temporal. Repeated calls reuse linked programs. Failures leave prior links
+ * available. Uses the current GL context. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
@@ -495,8 +500,8 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid scale, temporal with MSAA, motion_vectors without temporal, invalid appearance,
- * lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, temporal with MSAA, motion_vectors or supersample without temporal,
+ * invalid appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.

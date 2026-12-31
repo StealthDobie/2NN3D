@@ -92,6 +92,7 @@ struct game {
     quality_t resolution;
     bool temporal;
     bool motion_vectors;
+    bool supersample;
     bool reset_history;
     bool filtered;
     bool monochrome;
@@ -165,7 +166,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Run spaceship [--grayscale | --gate-lights | --adaptive | --temporal "
-              "| --motion-vectors | --adaptive-temporal] [--self-test].\n", stderr);
+              "| --motion-vectors | --supersample | --adaptive-temporal] [--self-test].\n",
+              stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -263,7 +265,8 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return game->lamps != NULL;
     }
     bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
-    game->motion_vectors = strcmp(argv[1], "--motion-vectors") == 0;
+    game->supersample = strcmp(argv[1], "--supersample") == 0;
+    game->motion_vectors = game->supersample || strcmp(argv[1], "--motion-vectors") == 0;
     game->temporal = both || game->motion_vectors || strcmp(argv[1], "--temporal") == 0;
     if (both || strcmp(argv[1], "--adaptive") == 0)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
@@ -335,7 +338,8 @@ static bool flight_setup(game_t *game)
     render_pass_t features = {
         .env = FLIGHT_LIGHT,
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0},
-        .temporal = game->temporal, .motion_vectors = game->motion_vectors
+        .temporal = game->temporal, .motion_vectors = game->motion_vectors,
+        .supersample = game->supersample
     };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
         return false;
@@ -459,6 +463,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,
         .temporal = game->temporal, .motion_vectors = game->motion_vectors,
+        .supersample = game->supersample,
         .width_px = width_px, .height_px = height_px
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
@@ -496,9 +501,11 @@ static bool flight_hud(game_t *game, hud_view_t view)
     if (game->resolution.budget_ns || game->temporal) {
         size_t room = sizeof(line) - (size_t)bytes;
         const render_target_t *scene = &game->renderer.scene_target;
+        const char *mode = game->temporal ? "TAA " : "";
         int extra = snprintf(line + bytes, room, "  %s%s%" PRId32 "X%" PRId32,
                              game->resolution.budget_ns ? "AUTO " : "",
-                             game->temporal ? "TAA " : "", scene->width_px, scene->height_px);
+                             game->supersample ? "TAA16 " : mode,
+                             scene->width_px, scene->height_px);
         if (extra <= 0 || (size_t)extra >= room)
             return false;
     }

@@ -149,6 +149,9 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 /* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
 
+/* Check that the borrowed pass selects a compatible set of temporal options. */
+static bool render_is_temporal_valid(const render_pass_t *pass);
+
 /* Check the borrowed crowd and instance groups before drawing. */
 static render_status_t render_validate_groups(const render_pass_t *pass);
 
@@ -363,7 +366,7 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     if (!renderer || !renderer->output.shader.program || !pass)
         return RENDER_ERR_ARG;
-    if ((pass->temporal && pass->samples) || (pass->motion_vectors && !pass->temporal))
+    if (!render_is_temporal_valid(pass))
         return RENDER_ERR_ARG;
     RENDER_TRY(render_prepare_view(renderer, pass));
     if (pass->temporal)
@@ -895,7 +898,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if ((pass->samples && pass->temporal) || (pass->motion_vectors && !pass->temporal) ||
+    if (!render_is_temporal_valid(pass) ||
         !quality_scene_pixels(pass->width_px, pass->scene_percent))
         return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
@@ -913,6 +916,14 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
     return render_validate_groups(pass);
+}
+
+static bool render_is_temporal_valid(const render_pass_t *pass)
+{
+    assert(pass);
+    if (pass->temporal)
+        return pass->samples == 0;
+    return !pass->motion_vectors && !pass->supersample;
 }
 
 static render_status_t render_validate_groups(const render_pass_t *pass)
