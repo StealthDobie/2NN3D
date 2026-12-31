@@ -51,6 +51,7 @@ static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_PROBE_FLAG[] = "--probe-bounce";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
 static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
@@ -342,7 +343,9 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (game_parse_planar(&args->planar_preset, arg)) {
+    if (strcmp(arg, GAME_PROBE_FLAG) == 0) {
+        args->indirect.probes = true;
+    } else if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0 ||
                strcmp(arg, GAME_STREAM_FLAG) == 0) {
@@ -514,7 +517,8 @@ static game_status_t game_start(game_t *game)
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
     rover_indirect_t indirect = game->args.indirect;
-    if (status == ROVER_OK && (indirect.baked || indirect.live || indirect.reflection))
+    bool bounce = indirect.baked || indirect.live || indirect.probes;
+    if (status == ROVER_OK && (bounce || indirect.reflection))
         status = rover_enable_indirect(&game->rover, indirect);
     if (status != ROVER_OK)
         return GAME_ERR;
