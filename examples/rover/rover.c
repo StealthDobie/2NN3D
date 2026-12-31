@@ -676,6 +676,13 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     uint64_t budget = rover->quality.budget_ns;
     quality_level_t level = rover->quality.level;
     rover_limit_quality(pass, level);
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    /* Streamed detail may replace mesh contents under a reused GPU name. */
+    if (!rover->stream_lod) {
+        pass->env.shadow.cache_revision = 1;
+        pass->env.shadow.cache_regions = true;
+    }
+#endif
     render_status_t status = render_draw_adaptive(&rover->renderer, pass, &rover->quality,
                                                   rover->pause.open);
     if (status != RENDER_OK)

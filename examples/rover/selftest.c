@@ -79,6 +79,11 @@ static selftest_status_t selftest_strafe(rover_t *rover);
 /* Use the shipped keys to turn right, check the four local axles and brake. */
 static selftest_status_t selftest_truck(rover_t *rover);
 
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+/* Draw the borrowed truck after braking. Fail if its cached fixed shadow was not refreshed. */
+static selftest_status_t selftest_truck_shadow(rover_t *rover);
+#endif
+
 /* Publish a changed grid within one sweep, with warm reflected light at spawn. */
 static selftest_status_t selftest_bounce(rover_t *rover, uint64_t previous);
 
@@ -345,6 +350,11 @@ static selftest_status_t selftest_truck(rover_t *rover)
         input_end_frame(input);
     }
     SELFTEST_TRY(selftest_axles(rover));
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    /* Prime the cache in motion so braking exercises a partial refresh. */
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+#endif
     input_feed_key(input, INPUT_KEY_W, false);
     input_feed_key(input, INPUT_KEY_D, false);
     input_feed_key(input, INPUT_KEY_LSHIFT, true);
@@ -358,8 +368,30 @@ static selftest_status_t selftest_truck(rover_t *rover)
     if (physics_velocity(&rover->physics, &velocity, rover->demo.player.body) != PHYSICS_OK)
         return SELFTEST_ERR_RUN;
     selftest_log("truck braked", velocity);
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    SELFTEST_TRY(selftest_truck_shadow(rover));
+#endif
     return vec_length(velocity) < SELFTEST_STOP_SPEED_MPS ? SELFTEST_OK : SELFTEST_ERR_MOTION;
 }
+
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+static selftest_status_t selftest_truck_shadow(rover_t *rover)
+{
+    assert(rover && rover->demo.host.truck);
+    /* A probe sweep can draw several more frames, replacing the braking region. */
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    const render_shadow_history_t *history = &rover->renderer.shadow_history;
+    if (!history->revision || history->cascades || rover->demo.daylight_active)
+        return SELFTEST_OK;
+    if (history->region_mask != 1)
+        return SELFTEST_ERR_RUN;
+    render_shadow_region_t region = history->regions[0];
+    fprintf(stderr, "truck shadow: %" PRId32 " x %" PRId32 " of %" PRIu32 " square\n",
+            region.right - region.left, region.top - region.bottom, history->tile_px);
+    return SELFTEST_OK;
+}
+#endif
 
 static selftest_status_t selftest_jump_binding(rover_t *rover)
 {

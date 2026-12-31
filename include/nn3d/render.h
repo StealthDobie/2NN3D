@@ -442,15 +442,30 @@ typedef struct {
     float cutoff;
     float radius_m;
     bool skinned;
+    bool live;
+    bool phase; /* Matches history.phase when submitted this frame. */
 } render_shadow_caster_t;
 
+/* Half-open texel coordinates relative to the bottom left of one atlas tile. */
 typedef struct {
+    int32_t left;
+    int32_t bottom;
+    int32_t right;
+    int32_t top;
+} render_shadow_region_t;
+
+typedef struct {
+    /* Stable scene slots keep draw sorting and removals from shifting every key. */
     render_shadow_caster_t casters[SCENE_MAX_NODES];
+    /* Only bits in region_mask have a live subregion for the current update. */
+    render_shadow_region_t regions[SHADOW_MAX_CASCADES];
+    uint32_t region_mask;
     mat4_t clips[SHADOW_MAX_CASCADES];
     size_t count;
     uint64_t revision;
     uint32_t cascades;
     uint32_t tile_px;
+    bool phase; /* Flip each frame to retire missing slots only after a removal. */
 } render_shadow_history_t;
 
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.

@@ -264,6 +264,14 @@ back to hear the click alone. Camera switching also works without a playback dev
 
 ## Shadow filtering
 
+Build with `-DNN3D_ROVER_SHADOW_REGIONS=ON` to update only the changing part of the
+shadow map. Drive past the stationary crate with the default fixed light volume.
+The wheels and body move through the scene while static geometry outside their
+projected bounds keeps its depth. Streamed detail uses full refreshes because
+a new mesh page can reuse a GPU name. With this option the Cybertruck self-test
+draws before and after braking and reports the updated rectangle. Compare the
+saved picture against a default build with the same vehicle and display settings.
+
 Press **V** once to fit three shadow maps to the first 50 metres of the view.
 Press it again to tint the near, middle and far layers red, green and blue. Drive forward
 and watch each boundary follow the camera. A third press restores the fixed map.
