@@ -25,6 +25,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     if (status == GPU_OK)
         status = gpu_fixture_init(game);
     if (status == GPU_OK)
+        status = gpu_check_prepare();
+    if (status == GPU_OK)
         status = gpu_check_reload(game);
     if (status != GPU_OK) {
         fprintf(stderr, "FAIL fixture (status %d) %s\n", status, window_last_error());
@@ -82,10 +84,20 @@ static game_status_t gpu_regression_checks(game_t *game)
     gpu_status_t field = gpu_check_field(game);
     gpu_status_t instances = gpu_check_instances(game);
     gpu_status_t planar = gpu_check_planar(game);
-    bool checks = switches == GPU_OK && queue == GPU_OK &&
+    gpu_status_t temporal = gpu_check_temporal(game);
+    if (temporal != GPU_OK)
+        fprintf(stderr, "FAIL temporal resolution (status %d)\n", temporal);
+    bool checks = temporal == GPU_OK && switches == GPU_OK && queue == GPU_OK &&
                   field == GPU_OK && instances == GPU_OK && planar == GPU_OK;
     if (planar != GPU_OK)
         fprintf(stderr, "FAIL planar reflection (status %d)\n", planar);
+#ifndef __EMSCRIPTEN__
+    gpu_status_t stream = gpu_check_stream();
+    if (stream != GPU_OK) {
+        fprintf(stderr, "FAIL mesh streaming (status %d)\n", stream);
+        checks = false;
+    }
+#endif
     if (game->write_golden && !checks) {
         fprintf(stderr, "FAIL refusing to record a scene with failed renderer checks\n");
         return GAME_ERR;

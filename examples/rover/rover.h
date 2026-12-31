@@ -14,6 +14,7 @@
 #endif
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
+#include "nn3d/mesh_stream.h"
 #include "nn3d/path.h"
 #include "nn3d/preferences.h"
 #include "nn3d/render.h"
@@ -108,10 +109,11 @@ typedef struct {
     scene_t scene;
     scene_t presentation;
     scene_detail_t crate_detail; /* Borrowed by presentation only. */
+    mesh_stream_t *pages;
+    bool stream_lod;
     bool lean_lod;
     float render_alpha;
     quality_t quality;
-    uint64_t quality_prev_ns; /* Start of the previous measured scene. */
     bool show_impacts;
     nn_ref_t gate_node; /* The preview owns this root and its trigger while enabled. */
     nn_ref_t gate_body;

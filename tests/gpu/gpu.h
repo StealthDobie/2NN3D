@@ -117,6 +117,9 @@ struct game {
     bool write_golden;
 };
 
+/* Check selective preparation before the timed frames. */
+gpu_status_t gpu_check_prepare(void);
+
 /* Check staged updates and rollback before the timed frames. */
 gpu_status_t gpu_check_reload(game_t *game);
 
@@ -162,6 +165,9 @@ gpu_status_t gpu_profile_frame(game_t *game);
 /* Compare rigid and skinned two-joint bars and measure shadow movement. */
 gpu_status_t gpu_check_bar(game_t *game);
 
+/* Reuse the bar upload in an animated crowd with staggered phases. */
+bool gpu_check_crowd(game_t *game, scene_t *scene, mesh_t mesh);
+
 /* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
 gpu_status_t gpu_check_bloom(game_t *game);
 
@@ -170,6 +176,9 @@ gpu_status_t gpu_check_material(game_t *game);
 
 /* Check appearance controls on a regular quad and on the same geometry as a prop. */
 gpu_status_t gpu_check_appearance(game_t *game);
+
+/* Validate history, disocclusion, scene resizing and full-size output. */
+gpu_status_t gpu_check_temporal(game_t *game);
 
 /* Check reflected pixels, reprojection, clip rejection and attachment lifetimes. */
 gpu_status_t gpu_check_planar(game_t *game);
@@ -203,6 +212,11 @@ gpu_status_t gpu_check_switches(game_t *game);
 
 /* Verifies albedo binding counts, compositing, depth rejection and shared caster LOD. */
 gpu_status_t gpu_check_queue(game_t *game);
+
+#ifndef __EMSCRIPTEN__
+/* Check worker ownership, cancellation and admission on the current GL context. */
+gpu_status_t gpu_check_stream(void);
+#endif
 
 /* Measures instanced grass and checks placement, wind, culling and shadow reception. */
 gpu_status_t gpu_check_field(game_t *game);
