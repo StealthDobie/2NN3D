@@ -323,6 +323,8 @@ static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *st
     int32_t mvp = cutout ? renderer->cutout_mvp : renderer->line_mvp;
     glUniformMatrix4fv(mvp, 1, GL_FALSE, clip.m);
     texture_t texture = cutout ? node->texture : texture_empty();
+    state->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
+    state->bindings.time_s = pass->time_s;
     render_submit(renderer, &state->bindings, entry->mesh, texture);
 }
 

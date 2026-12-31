@@ -22,8 +22,26 @@
     "           u_skin[j.z] * a_weights.z + u_skin[j.w] * a_weights.w;\n"          \
     "}\n"
 
+#ifdef NN3D_NO_INSTANCES
+#define GLSL_REPEAT "#define row_position(p) (p)\n"
+#else
+/* Constant attributes on the mesh VAO leave the full skin palette available. The
+ * original (and every ordinary non-instanced draw) never reads the row parameters. */
+#define GLSL_REPEAT                                                               \
+    "layout(location=14) in vec4 a_step_phase;\n"                                  \
+    "layout(location=15) in vec4 a_swing_stride;\n"                                \
+    "vec4 row_position(vec4 p) {\n"                                              \
+    "    if (gl_InstanceID == 0) return p;\n"                                     \
+    "    float i = float(gl_InstanceID);\n"                                       \
+    "    float wave = sin(a_step_phase.w + i * a_swing_stride.w);\n"              \
+    "    p.xyz += i * a_step_phase.xyz + wave * a_swing_stride.xyz;\n"            \
+    "    return p;\n"                                                            \
+    "}\n"
+#endif
+
 const char GLSL_MESH_VERT[] =
     GLSL_SKIN
+    GLSL_REPEAT
     "in vec3 a_position;\n"
     /* Singular blended transforms have no inverse. Keep the original normal. */
     "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
@@ -54,6 +72,7 @@ const char GLSL_MESH_VERT[] =
     "            normal = transpose(inverse(basis)) * normal;\n"
     "        }\n"
     "    }\n"
+    "    position = row_position(position);\n"
     "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
     "    v_normal = u_normal * normal;\n"
     "    v_world = (u_model * position).xyz;\n"
@@ -371,11 +390,12 @@ const char GLSL_LOCAL_FRAG[] =
 #define GLSL_SHADOW_POSITION                                                       \
     "    vec4 position = vec4(a_position, 1.0);\n"                                \
     "    if (u_skinned) position = skin_matrix() * position;\n"                   \
-    "    gl_Position = u_mvp * position;\n"                                      \
+    "    gl_Position = u_mvp * row_position(position);\n"                        \
     "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
 
 const char GLSL_CUTOUT_VERT[] =
     GLSL_SKIN
+    GLSL_REPEAT
     "in vec3 a_position;\n"
     "in vec2 a_uv;\n"
     "uniform mat4 u_mvp;\n"
@@ -422,6 +442,7 @@ const char GLSL_SKY_FRAG[] =
 
 const char GLSL_LINE_VERT[] =
     GLSL_SKIN
+    GLSL_REPEAT
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp;\n"
     "uniform bool u_clamp_near;\n"

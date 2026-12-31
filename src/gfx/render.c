@@ -1434,6 +1434,8 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
     render_mat3(mesh->normal, normal);
     render_apply_material(renderer, batch, &node->material);
+    batch->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
+    batch->bindings.time_s = pass->time_s;
     render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
 }
 

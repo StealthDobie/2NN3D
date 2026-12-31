@@ -23,6 +23,9 @@ static const scene_detail_t TEST_QUEUE_LEVELS = {
     }
 };
 
+/* Check anchored rows at the frustum boundary and reject malformed offsets. */
+static void test_queue_repeat(test_queue_fixture_t *fixture);
+
 /* Reset reusable caller storage before one queue scenario. */
 static bool test_queue_reset(test_queue_fixture_t *fixture);
 
@@ -132,6 +135,7 @@ void test_queue_run(void)
     /* At 4 m near depth and 3 m radial extent the perspective multiplier is 5/4. */
     test_queue_density(fixture, vec_make(1.2f, 1.6f, -5), 1, 31.25f);
     test_queue_density(fixture, vec_make(0, 0, -7), 3, 93.75f);
+    test_queue_repeat(fixture);
     test_queue_wind(fixture);
     test_queue_wind_limits(fixture);
     test_queue_shadows(fixture);
@@ -166,6 +170,41 @@ static bool test_queue_item(scene_t *scene, float depth, uint32_t texture, scene
     return test_add_root(scene, &node, vec_make(0, 0, -depth)) &&
            scene_set_drawable(scene, node, mesh, (texture_t){.id = texture}) == SCENE_OK &&
            scene_set_material(scene, node, material) == SCENE_OK;
+}
+
+static void test_queue_repeat(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    if (!test_queue_reset(fixture) || !test_queue_item(scene, 4, 1, SCENE_OPAQUE))
+        return;
+    test_check(scene_set_position(scene, 0, vec_make(13, 0, -4)) == SCENE_OK, "place anchor");
+    scene_update(scene);
+    scene_detail_t row = {.repeat = {.step_m = {-3, 0, 0}, .excursion_m = {-2, 0, 0}}};
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && !queue->count,
+               "disabled repeats leave the anchor outside");
+    row.repeat.count = 3;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].visible && queue->entries[0].radius_m == 9,
+               "include the last copy and its full excursion in one bound");
+    row.repeat.speed_rad_s = NAN;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG &&
+               draw_collect(queue, scene, view) == DRAW_ERR_ARG, "reject invalid row motion");
+    row.repeat.speed_rad_s = 1;
+    row.repeat.count = SCENE_MAX_REPEATS + 1;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "bound instance count");
+    row.repeat.count = 2;
+    row.repeat.step_m.y = FLT_MAX;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "reject overflowed extent");
+    row.repeat.step_m.y = 0;
+    scene_material_t blend = {.blend = SCENE_BLENDED, .opacity = 0.5f};
+    test_check(scene_set_material(scene, 0, blend) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_ERR_ARG, "no unsorted alpha rows");
+    test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "release row");
 }
 
 static void test_queue_sort(test_queue_fixture_t *fixture)

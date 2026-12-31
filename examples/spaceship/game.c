@@ -83,6 +83,7 @@ struct game {
     nn_ref_t lamp_origin;
     render_post_t grayscale;
     bool filtered;
+    bool beacons;
     bool monochrome;
     bool expect_peer;
     size_t test_frames;
@@ -167,7 +168,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights] [--self-test]\n",
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --beacons] [--self-test]\n",
               stderr);
         return GAME_ERR;
     }
@@ -260,6 +261,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+    if (strcmp(argv[1], "--beacons") == 0) {
+        game->beacons = true;
+        return true;
+    }
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
@@ -418,6 +423,8 @@ static bool flight_scene(game_t *game, const windsock_t *saved)
     if (!spaceship_view_init(&game->view) ||
         !spaceship_course_place(&game->course, &game->view.scene))
         return false;
+    if (game->beacons && !spaceship_course_beacons(&game->course, &game->view.scene))
+        return false;
     if (saved)
         game->course.wind = *saved;
     scene_t *scene = &game->view.scene;
@@ -520,6 +527,11 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
         return false;
+    if (game->beacons) {
+        pass.time_s = (float)game->pilot.run.elapsed_s;
+        if (pass.time_s > 0 && game->pilot.run.next < SPACESHIP_GATE_COUNT)
+            pass.time_s -= (1 - frame.alpha) * SHIP_CLOCK.step_s;
+    }
     pass.env.shadow.filtered = game->filtered;
 #ifndef __EMSCRIPTEN__
     pass.measure_gpu = runner_requested();
@@ -574,6 +586,12 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
                 (int)drawn, (int)device_ok, draws, (double)game->pilot.state.motion.speed_mps,
                 (double)game->pilot.state.motion.position.z);
         return false;
+    }
+    if (game->beacons) {
+        const perf_render_t *stats = &game->renderer.stats;
+        printf("Beacon instances across passes %" PRIu64 ".\n", stats->instances_drawn);
+        if (!stats->instances_drawn || stats->stream_bytes)
+            return false;
     }
     if (game->lamps) {
         const light_clusters_t *clusters = &game->renderer.light_clusters;

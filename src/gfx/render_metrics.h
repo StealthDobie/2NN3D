@@ -8,6 +8,8 @@
 typedef struct {
     uint32_t texture;
     uint32_t vao;
+    const scene_repeat_t *repeat; /* Required only for procedural draws. */
+    float time_s;
 } render_bindings_t;
 
 /* Submits one queued mesh and binds only changed state. No other VAO or albedo binds

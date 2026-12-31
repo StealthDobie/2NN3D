@@ -9,7 +9,7 @@
 static render_shadow_caster_t render_shadow_key(const draw_entry_t *entry,
                                                 const render_pass_t *pass, bool skinned);
 
-/* Palettes can change in place. Never assume a skinned caster has stopped moving. */
+/* Palette and row motion can change depth without changing the node transform. */
 static bool render_shadow_same(const render_shadow_caster_t *a, const render_shadow_caster_t *b);
 
 /* Mark every unchanged projection touched by an old or new posed bound. */
@@ -63,6 +63,7 @@ static render_shadow_caster_t render_shadow_key(const draw_entry_t *entry,
     return (render_shadow_caster_t){
         .model = entry->model, .radius_m = entry->radius_m, .generation = node->generation,
         .vao = entry->mesh.vao, .index_count = entry->mesh.index_count, .skinned = skinned,
+        .repeated = node->detail && node->detail->repeat.count,
         .cutout = cutout ? node->texture.id : 0, .cutoff = cutout ? node->material.cutoff : 0
     };
 }
@@ -70,7 +71,8 @@ static render_shadow_caster_t render_shadow_key(const draw_entry_t *entry,
 static bool render_shadow_same(const render_shadow_caster_t *a, const render_shadow_caster_t *b)
 {
     assert(a && b);
-    return !a->skinned && !b->skinned && a->generation == b->generation && a->vao == b->vao &&
+    return !a->skinned && !b->skinned && !a->repeated && !b->repeated &&
+           a->generation == b->generation && a->vao == b->vao &&
            a->index_count == b->index_count && a->radius_m == b->radius_m &&
            a->cutout == b->cutout && a->cutoff == b->cutoff &&
            memcmp(a->model.m, b->model.m, sizeof(a->model.m)) == 0;

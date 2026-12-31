@@ -23,6 +23,23 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Procedural rows
+
+Set `scene_detail_t.repeat` on an opaque or cutout drawable and supply simulation seconds
+in `render_pass_t.time_s`. The first mesh stays at its local origin. Each later copy
+adds its index times `step_m`, then moves along `excursion_m` with a sine wave.
+`speed_rad_s` controls temporal phase and `stride_rad` separates neighbouring copies.
+All distances are in local metres before the node transform. Pass the same time for
+all views. A zero excursion gives a static row. A zero count restores the usual mesh.
+
+Each row uses one instanced draw per submitted pass, including cutout and opaque
+shadows. The shader reads two constant vertex attributes and derives each offset
+from the instance index. There is no transform buffer to stream. The row shares
+one conservative sphere, light selection and LOD. Distance limits still apply at
+the anchor. Split long runs if culling is too coarse. A row refreshes shadow tiles
+it touches, even when paused. Active rows require `NN3D_WITH_INSTANCES`.
+See the [Spaceship approach markers](../../examples/spaceship/course.c).
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`
