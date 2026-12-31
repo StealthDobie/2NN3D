@@ -15,6 +15,10 @@ The renderer check starts a second renderer with three programs and prepares sha
 local lighting, FXAA and temporal antialiasing. It checks for reused links and no target
 allocation.
 
+Bad material, mesh and shader edits must leave the original red ridge
+byte-identical. A valid post effect turns the ridge blue. Swapping the geometry and material
+then replaces it with a smaller green block.
+
 The local light test views the front face of the block as a white plane. It samples the
 point light's range, the inner and outer spot cone and the overlap of two colours before
 checking that a zero count restores the sunlit bytes even with a retained light list.
@@ -122,12 +126,16 @@ See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
 
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
-motion, repeatable captures, shadow reception and fully culled batches. Compare the
+motion, repeatable captures, shadow reception and fully culled batches. It compares
+resident and streamed spans across views, replaces both a subrange and a whole buffer,
+and checks that returning from opaque rendering restores alpha cutouts. Compare the
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
 the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
 in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
 An isolated quad checks wind displacement at the frustum edge, shrink distance, scale,
 yaw, face culling, alpha cutoff and lighting. The opaque version stays fixed in wind.
+The fixture also compares sequential and indexed draws with distance fading, then
+checks that a mixed batch samples its blue texture after a white pass.
 An off-camera caster shadows that instance in the second cascade. The check also verifies
 the tile tint and that both effects disappear beyond the final split.
 The core tests pin the scatter hash and check that changing an exclusion leaves all
@@ -367,9 +375,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, clustered gate lights, hull occlusion, adaptive resolution with
-  temporal antialiasing, two pilots switching seats on a loopback link and delayed
-  reconciliation with historical queries.
+  desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion,
+  adaptive resolution with temporal antialiasing, rigid motion vectors, two pilots
+  switching seats on a loopback link and delayed reconciliation with historical queries.
   Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
@@ -436,6 +444,32 @@ The desktop and web harnesses load all three references. A missing reference fai
 the run. Each comparison uses the same pixel budget and per-channel thresholds.
 
 A PR that changes a golden shows the before and after images and explains the visible change.
+
+## Wasm transforms
+
+`NN3D_WASM_SIMD` is off by default. With Emscripten it enables SIMD128 only for
+`src/core/mat.c`. Release builds can vectorize across the rows of a matrix product
+without changing the ordered additions within each dot product. Native builds ignore
+the switch. The WebAssembly test keeps its reference calculation scalar and checks all
+16 results byte for byte across 16,384 pairs of poses plus two products covering
+cancellation, signed zero and subnormals.
+
+After activating the SDK, run these commands from the repository root.
+
+```sh
+for mode in OFF ON; do
+    build="build-matrix-$mode"
+    emcmake cmake -S . -B "$build" -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release \
+        -DNN3D_WASM_SIMD="$mode"
+    cmake --build "$build" --target nn3d_matrix_test
+    node "$build/tests/nn3d_matrix_test.js" --time
+done
+```
+
+The optional timing loop composes a 128-joint hierarchy under a moving root and
+projects its children. Compare corresponding checksums and repeat with the order
+reversed. Timings cover matrix products and their call overhead in Node. They give
+no estimate of total browser frame time. CTest only enforces arithmetic agreement.
 
 ## Run in Chrome
 

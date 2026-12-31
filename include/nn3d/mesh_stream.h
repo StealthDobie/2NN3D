@@ -23,6 +23,14 @@ typedef struct {
     bool pending;
 } mesh_stream_frame_t;
 
+/* Estimate a future main view by translating the camera at constant world velocity.
+ * Seconds in [0, 1]. The upload allowance includes all visible and speculative work. */
+typedef struct {
+    vec3_t velocity_mps;
+    float horizon_s;
+    size_t upload_bytes;
+} mesh_lookahead_t;
+
 /* Optional speculative work. Prepared bytes count decoded CPU payload, excluding
  * decoder scratch. Completion and allocation failures never suppress an actual request. */
 typedef struct {
@@ -51,6 +59,16 @@ const mesh_cache_t *mesh_stream_cache(const mesh_stream_t *stream);
  * to demand. Inputs are borrowed for this call only. */
 mesh_stream_frame_t mesh_stream_step(mesh_stream_t *stream, const renderer_t *renderer,
                                       const scene_t *scene, size_t upload_bytes);
+
+/* Call instead of mesh_stream_step after drawing the borrowed pass. A missing page
+ * requested by either view blocks prediction even when it exceeds a budget. Failed
+ * requests do not block it. At most one additional page uses the same budgets.
+ * A hint can report an error in frame.status even when all visible pages are ready.
+ * Changed demand can cancel a hint. Zero motion or a displacement beyond the far
+ * plane distance disables prediction for that step.
+ * Invalid pass, nonfinite velocity or invalid horizon gives MESH_ERR_ARG. */
+mesh_stream_frame_t mesh_stream_step_ahead(mesh_stream_t *stream, const renderer_t *renderer,
+                                           const render_pass_t *pass, mesh_lookahead_t motion);
 
 /* Optionally call once after mesh_stream_step with the same borrowed rendered pass,
  * a monotonic timestamp and horizon in (0, 0.5] seconds. Forecasts a turning camera.
