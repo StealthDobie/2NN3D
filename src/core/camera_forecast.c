@@ -56,7 +56,7 @@ camera_status_t camera_forecast(camera_forecast_t *path, mat4_t world, uint64_t 
     if (!camera_limit_motion(&lead, horizon_s * CAMERA_NS_PER_S / (float)gap_ns))
         return CAMERA_OK;
     for (size_t i = 0; i < CAMERA_FORECAST_VIEWS; ++i) {
-        float fraction = (float)(i + 1) / CAMERA_FORECAST_VIEWS;
+        float fraction = (float)(i + 1) / (float)CAMERA_FORECAST_VIEWS;
         mat4_t sample = camera_extrapolate(world, lead, fraction);
         if (!camera_is_pose(sample) || mat_rigid_inverse(&path->views[i], sample) != MAT_OK ||
             !camera_is_pose(path->views[i]))
