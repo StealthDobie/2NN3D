@@ -50,6 +50,8 @@ static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WET_FLAG[] = "--wet-track";
+static const char GAME_GRAIN_FLAG[] = "--grain";
+static const scene_grain_t GAME_TRACK_GRAIN = {.cell_m = 0.0625f, .strength = 0.6f};
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
@@ -104,6 +106,7 @@ typedef struct {
     bool planar;
     planar_preset_t planar_preset;
     bool wet_track;
+    scene_grain_t grain;
     bool grayscale;
     rover_indirect_t indirect;
     bool multiplayer;
@@ -210,6 +213,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
     rover_options_t options = {
         .truck = args.truck,
+        .grain = args.grain,
         .interactive = interactive,
         .planar = args.planar,
         .planar_preset = args.planar_preset,
@@ -342,7 +346,9 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (game_parse_planar(&args->planar_preset, arg)) {
+    if (strcmp(arg, GAME_GRAIN_FLAG) == 0) {
+        args->grain = GAME_TRACK_GRAIN;
+    } else if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0 ||
                strcmp(arg, GAME_STREAM_FLAG) == 0) {

@@ -36,6 +36,20 @@ ambient occlusion. Green remains roughness and blue remains metallic. The red ch
 only changes indirect diffuse and specular light. glTF uses this path when the occlusion
 and metallic-roughness properties name the same texture and base UV set.
 
+## Procedural terrain grain
+
+For a ground mesh, set `material.grain = (scene_grain_t){.cell_m = 0.0625f, .strength = 0.6f}`
+before calling `scene_set_material`. Cell size is in metres, from 0.001 to 1024.
+Strength ranges from zero (default, disabled) to one. The shader varies linear albedo
+and the shading normal together. It adds no maps, geometry, draw calls or collision detail.
+It works on Lambert and GGX meshes and on props with `lighting.light_props` enabled.
+Grass and the lightweight prop shader skip this effect.
+
+Two layers of smooth noise repeat every 4096 cells in absolute XZ. Each fades between
+five and two pixels per cell, including at grazing angles. The projection suits horizontal
+surfaces and stretches on steep walls. Keep local positions within 131072 cells via
+`scene_rebase` for full precision. Relief fades out by 262144 cells from the local origin.
+
 ## Planar reflections
 
 To reflect the scene on one flat mesh, give the renderer a live node reference, a

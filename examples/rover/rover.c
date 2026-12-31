@@ -1186,6 +1186,7 @@ static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
         .control = &rover->control,
         .input = &rover->input,
         .truck = options.truck,
+        .grain = options.grain,
         .asset_root = assets,
         .camera_motion = options.camera_motion
     };

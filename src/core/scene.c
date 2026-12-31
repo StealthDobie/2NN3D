@@ -22,6 +22,9 @@
 
 _Static_assert(SCENE_MAX_NODES <= UINT32_MAX, "scene slots must fit the traversal index");
 
+static const float SCENE_GRAIN_MIN_M = 0.001f;
+static const float SCENE_GRAIN_MAX_M = 1024;
+
 /* Record a local change for propagation through the parent-first sequence. */
 static void scene_changed(scene_t *scene, size_t idx);
 
@@ -39,6 +42,9 @@ static bool scene_pose_changed(const scene_node_t *node, const scene_node_t *sou
 
 /* Check the blend mode and its factors for both the colour and shadow passes. */
 static bool scene_is_blend_valid(const scene_material_t *material);
+
+/* Require a usable lattice spacing when procedural relief is active. */
+static bool scene_is_grain_valid(scene_grain_t grain);
 
 /* RGB radiances and colour factors must be finite and nonnegative. */
 static bool scene_is_color_valid(vec3_t color);
@@ -613,6 +619,7 @@ bool scene_is_unit_factor(float value)
 bool scene_is_material_valid(const scene_material_t *material)
 {
     return material != NULL && scene_is_blend_valid(material) &&
+           scene_is_grain_valid(material->grain) &&
            (!material->override_surface || surface_response_is_valid(material->surface)) &&
            isfinite(material->fog_per_m) && material->fog_per_m >= 0 &&
            scene_is_unit_factor(material->metallic) && scene_is_unit_factor(material->roughness) &&
@@ -628,6 +635,14 @@ static bool scene_is_blend_valid(const scene_material_t *material)
     assert(material);
     return material->blend >= SCENE_OPAQUE && material->blend <= SCENE_BLENDED &&
            scene_is_unit_factor(material->opacity) && scene_is_unit_factor(material->cutoff);
+}
+
+static bool scene_is_grain_valid(scene_grain_t grain)
+{
+    if (grain.cell_m == 0)
+        return grain.strength == 0;
+    return grain.cell_m >= SCENE_GRAIN_MIN_M && grain.cell_m <= SCENE_GRAIN_MAX_M &&
+           scene_is_unit_factor(grain.strength);
 }
 
 static bool scene_is_color_valid(vec3_t color)
