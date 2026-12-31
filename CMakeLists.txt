@@ -322,6 +322,7 @@ add_library(nn3d STATIC
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
     src/gfx/mesh_stream.c
+    src/gfx/render_parts.c
     src/gfx/texture.c
     src/gfx/shader.c
     src/gfx/reload.c
@@ -342,7 +343,8 @@ if(NN3D_WITH_GLTF)
 endif()
 if(NN3D_WITH_INSTANCES)
     target_sources(nn3d PRIVATE src/gfx/grass.c src/gfx/crowd.c
-        src/gfx/glsl_instances.c src/gfx/render_instances.c)
+        src/gfx/glsl_instances.c src/gfx/render_instances.c
+        src/gfx/render_faces.c)
 else()
     target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
 endif()
