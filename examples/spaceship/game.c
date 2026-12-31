@@ -90,10 +90,11 @@ struct game {
     light_t *lamps;
     nn_ref_t lamp_origin;
     render_post_t grayscale;
+    quality_t resolution;
+    bool temporal;
+    bool reset_history;
     draw_occluder_t face;
     bool occlusion;
-    quality_t resolution;
-    bool reset_history;
     bool filtered;
     bool beacons;
     bool monochrome;
@@ -186,8 +187,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive"
-              " | --beacons] [--self-test]\n", stderr);
+        fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive "
+              "| --temporal | --adaptive-temporal | --beacons] [--self-test]\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -281,20 +282,21 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
-    game->beacons = strcmp(argv[1], "--beacons") == 0;
-    game->occlusion = strcmp(argv[1], "--occlusion") == 0;
-    if (game->beacons || game->occlusion)
+    bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
+    game->temporal = both || strcmp(argv[1], "--temporal") == 0;
+    if (both || strcmp(argv[1], "--adaptive") == 0)
+        return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
+    if (game->temporal)
         return true;
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
     }
-    if (strcmp(argv[1], "--adaptive") == 0)
-        return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
-    if (strcmp(argv[1], "--grayscale") == 0) {
-        game->monochrome = true;
+    game->occlusion = strcmp(argv[1], "--occlusion") == 0;
+    game->monochrome = strcmp(argv[1], "--grayscale") == 0;
+    game->beacons = strcmp(argv[1], "--beacons") == 0;
+    if (game->occlusion || game->monochrome || game->beacons)
         return true;
-    }
 #ifdef SPACESHIP_TESTS
     if (game->self_test && scenario_select(&game->scenario, argv[1])) {
         game->expect_peer = game->scenario == SCENARIO_MULTIPLAYER;
@@ -377,7 +379,6 @@ static bool flight_grayscale(render_post_t *post)
 static bool flight_context(void *user, bool restored)
 {
     game_t *game = user;
-    game->reset_history = true;
     input_interrupt(&game->input);
     flight_cancel_input(&game->controller);
     if (!restored) {
@@ -398,12 +399,17 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     if (render_init(&game->renderer) != RENDER_OK)
         return false;
     game->renderer_ready = true;
+    game->reset_history = true;
     render_pass_t features = {
-        .env = FLIGHT_LIGHT,
+        .env = FLIGHT_LIGHT, .temporal = game->temporal,
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
     };
-    return render_prepare(&game->renderer, &features) == RENDER_OK &&
-           (!game->monochrome || flight_grayscale(&game->grayscale)) &&
+    if (render_prepare(&game->renderer, &features) != RENDER_OK)
+        return false;
+    if (game->self_test &&
+        render_post_is_live(&game->renderer.temporal.resolve) != game->temporal)
+        return false;
+    return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
            spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
            flight_scene(game, saved);
 }
@@ -584,6 +590,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     pass.measure_gpu = runner_requested();
 #endif
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
+    pass.temporal = game->temporal;
     pass.reset_history = game->reset_history;
     game->reset_history = false;
     bool paused = !game->self_test && game->input.suspended;
@@ -613,11 +620,12 @@ static bool flight_hud(game_t *game, hud_view_t view)
                          gust ? gust : filter);
     if (bytes <= 0 || (size_t)bytes >= sizeof(line))
         return false;
-    if (game->resolution.budget_ns) {
+    if (game->resolution.budget_ns || game->temporal) {
         size_t room = sizeof(line) - (size_t)bytes;
         const render_target_t *scene = &game->renderer.scene_target;
-        int extra = snprintf(line + bytes, room, "  AUTO %" PRId32 "X%" PRId32,
-                             scene->width_px, scene->height_px);
+        int extra = snprintf(line + bytes, room, "  %s%s%" PRId32 "X%" PRId32,
+                             game->resolution.budget_ns ? "AUTO " : "",
+                             game->temporal ? "TAA " : "", scene->width_px, scene->height_px);
         if (extra <= 0 || (size_t)extra >= room)
             return false;
     }

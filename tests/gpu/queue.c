@@ -36,6 +36,12 @@ typedef struct {
 static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene,
                                 gpu_queue_pair_t pair);
 
+/* At half resolution, compare both pixels and draw counts with occlusion disabled. */
+static bool gpu_queue_half_scale(game_t *game, render_pass_t pass, uint64_t draws);
+
+/* Scaled and jittered views must retain both quads even with an occluder. */
+static bool gpu_queue_retains_pair(renderer_t *renderer, const render_pass_t *pass);
+
 /* Builds a pair of front-facing triangles about the local origin. */
 static bool gpu_queue_quad(mesh_t *out);
 
@@ -689,6 +695,37 @@ static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene
         game->renderer.stats.draw_calls + 1 != draws ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
         return false;
+    if (!gpu_queue_half_scale(game, pass, draws))
+        return false;
+    /* Collection uses the unjittered display view. Its one-pixel guard only
+     * applies at native resolution and without temporal offsets. */
+    pass.scene_percent = 75;
+    if (!gpu_queue_retains_pair(&game->renderer, &pass))
+        return false;
+    pass.scene_percent = 100;
+    pass.temporal = true;
+    if (!gpu_queue_retains_pair(&game->renderer, &pass))
+        return false;
+    if (scene_set_position(scene, pair.b, vec_make(0, 0, -4)) != SCENE_OK ||
+        scene_set_scale(scene, pair.b, vec_make(1, 1, 1)) != SCENE_OK ||
+        scene_set_material(scene, pair.b, scene_material_default()) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    printf("PASS hidden opaque quad saves one draw with identical pixels\n");
+    return true;
+}
+
+static bool gpu_queue_retains_pair(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && pass && pass->occluder);
+    const draw_queue_t *queue = &renderer->queue;
+    return render_draw(renderer, pass) == RENDER_OK && queue->count == 2 &&
+           queue->entries[0].visible && queue->entries[1].visible;
+}
+
+static bool gpu_queue_half_scale(game_t *game, render_pass_t pass, uint64_t draws)
+{
+    assert(game && pass.occluder);
     /* Downsampling changes the coverage guard. Draw both objects at the reduced scale. */
     pass.scene_percent = 50;
     if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
@@ -698,11 +735,5 @@ static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene
     if (!gpu_queue_frame(&game->renderer, pass, &game->baseline) ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
         return false;
-    if (scene_set_position(scene, pair.b, vec_make(0, 0, -4)) != SCENE_OK ||
-        scene_set_scale(scene, pair.b, vec_make(1, 1, 1)) != SCENE_OK ||
-        scene_set_material(scene, pair.b, scene_material_default()) != SCENE_OK)
-        return false;
-    scene_update(scene);
-    printf("PASS hidden opaque quad saves one draw with identical pixels\n");
     return true;
 }

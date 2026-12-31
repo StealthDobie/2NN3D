@@ -126,10 +126,33 @@ typedef struct {
     uint32_t framebuffer;
     uint32_t color;
     uint32_t depth;
+    bool depth_texture; /* Otherwise a renderbuffer. */
     bool floating;
     int32_t width_px;
     int32_t height_px;
 } render_target_t;
+
+/* A single temporal view per renderer. The alternating HDR or RGBA8 targets never
+ * alias each other. Alpha stores logarithmic depth for history rejection. */
+enum { RENDER_HISTORY_TARGETS = 2 };
+typedef struct {
+    render_post_t resolve;
+    render_target_t history[RENDER_HISTORY_TARGETS];
+    mat4_t previous;
+    mat4_t projection;
+    mat4_t reproject;
+    nn_ref_t camera;
+    int32_t depth;
+    int32_t past;
+    int32_t transform;
+    int32_t clip;
+    int32_t reuse;
+    int32_t width_px;
+    int32_t height_px;
+    unsigned phase;
+    bool valid;
+    bool used;
+} render_temporal_t;
 
 /* Mesh and shadow submissions share one palette across all detail levels. */
 typedef draw_skin_t render_skin_t;
@@ -197,7 +220,7 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
-    /* Optional borrowed front face for conservative main-camera occlusion only. */
+    /* Borrowed front face for native-size, non-temporal main views only. */
     const draw_occluder_t *occluder;
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
@@ -205,7 +228,10 @@ typedef struct {
     /* 0 or 100 draws at full size. 50..99 scales the scene, preserving the output
      * dimensions, camera aspect, HUD and post stages. Never changes by itself. */
     uint8_t scene_percent;
-    bool reset_history; /* Interrupt timing samples on a camera cut or teleport. */
+    /* Reproject the prior view before tone mapping. Use with single-sample depth.
+     * Request a fresh unjittered frame on teleports, cuts or unrelated scene changes. */
+    bool temporal;
+    bool reset_history;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -381,6 +407,7 @@ typedef struct {
     render_planar_t planar;
     render_instances_t instances;
     render_target_t scene_target;
+    render_temporal_t temporal;
     render_target_t post_target;
     render_post_t output;
     int32_t output_exposure;
@@ -437,9 +464,10 @@ render_status_t render_init(renderer_t *renderer);
 
 /* Optionally compile a view's remaining programs before entering gameplay. Supply an
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
- * batch count, appearance, shadow strength, FXAA and bloom settings. No scene, targets,
- * lights or batches are read. A non-null daylight supersedes a sky. Repeated calls reuse
- * linked programs. Failures leave prior links available. Uses the current GL context.
+ * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene,
+ * targets, lights or batches are read. A non-null daylight supersedes a sky. Temporal
+ * with MSAA returns RENDER_ERR_ARG. Repeated calls reuse linked programs. Failures
+ * leave prior links available. Uses the current GL context.
  * Builds without instances reject nonzero batch or crowd counts with RENDER_ERR_ARG. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
@@ -462,7 +490,8 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid scale, appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, simultaneous temporal and MSAA, invalid appearance, lighting or exposure,
+ * an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.
