@@ -97,6 +97,10 @@ struct game {
     window_t *window;
     renderer_t renderer;
     render_post_t post;
+    render_post_t queued_post;
+    size_t shader_frames;
+    size_t shader_case;
+    bool shader_checked;
     scene_t scene;
     camera_t camera;
     mesh_t ridge;
@@ -118,6 +122,10 @@ struct game {
     bool strict;
     bool write_golden;
 };
+
+/* Compare an asynchronously linked effect with the original program on live frames.
+ * Keeps the borrowed fixture usable while the replacement compiles. */
+gpu_status_t gpu_check_post_job(game_t *game);
 
 /* Check selective preparation before the timed frames. */
 gpu_status_t gpu_check_prepare(void);

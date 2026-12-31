@@ -250,6 +250,23 @@ from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. 
 textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
 program with render_post_deinit before destroying the context.
 
+To overlap compilation with loading, start with a zeroed `render_post_t`. Call
+`render_post_submit` with the effect source, then release the source. On success, call
+`render_post_poll` once per frame. While it returns `RENDER_PENDING`, keep the previous
+effect active or continue loading. Use the new effect only after `RENDER_OK`. Compiler
+errors release the pending resources. Cancel an unfinished effect with `render_post_deinit`.
+
+Custom programs use `shader_job_submit` on a zeroed `shader_job_t`, then
+`shader_job_poll` with an empty `shader_t`. Success transfers the linked program to
+that handle. `SHADER_PENDING` leaves both handles intact. Submit, poll and cancel
+(`shader_job_deinit`) on the same current GL context. Resubmit after context restoration.
+
+WebGL uses `KHR_parallel_shader_compile`. Desktop GL accepts the KHR or ARB variant.
+These let the driver report completion before the renderer asks for link status or
+uniform locations. The driver chooses how much work runs in parallel. Without either
+extension the first poll may block until the link finishes. The original synchronous
+functions remain available.
+
 Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
 pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
 RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the display image
@@ -263,6 +280,22 @@ Set pass.measure_stages to query elapsed GPU time for bloom, output and the game
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
+
+## Schedule optional GPU work
+
+Set `pass.measure_gpu` on a single-view frame. After its required draws, call
+[`gpu_schedule_begin`](../../include/nn3d/gpu_schedule.h) once with the renderer's
+current stats, elapsed CPU work and your budget minus a safety margin, in nanoseconds.
+Start with a zeroed schedule. Reserve each optional task in priority order with
+`gpu_schedule_claim`. Submit it only on `GPU_SCHEDULE_OK`. A deferred task spends
+nothing, so a smaller one can still run. Required work bypasses this budget.
+
+A fresh whole-draw timer result can arrive several frames late. The scheduler charges
+the sum of CPU work and GPU time, even if they overlapped. It takes the smaller of
+two successive headroom estimates. Cached results grant nothing. CPU pressure can
+reduce the next grant while a query is pending. Unsupported, disjoint or stage-only
+measurements clear the history. Pass a zero limit on interruptions. No call waits
+for a timer, changes render quality or measures the optional tasks themselves.
 
 ## GGX materials
 

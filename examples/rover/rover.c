@@ -37,6 +37,7 @@ enum {
     ROVER_CONVOY_OFFSET_PX = 60, /* Both link rows end at y = 106. */
     ROVER_TITLE_BYTES = 128,
     ROVER_COUNTER_BYTES = 64,
+    ROVER_UPLOAD_ESTIMATE_NS = 1000000,
     ROVER_PAGE_BYTES = 32 * 1024,
     ROVER_RESIDENT_BYTES = 44 * 1024,
     ROVER_CLOCK_BYTES = 16,
@@ -480,9 +481,38 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
         ROVER_TRY(rover_simulate(rover, elapsed_s));
     rover_update_settings(rover, chase, demo_is_chasing(&rover->demo), rebound);
     ROVER_TRY(rover_draw(rover, demo_shows_colliders(&rover->demo)));
+    if (rover->warm_limit_ns)
+        rover_warm_detail(rover, &rover->renderer.stats, host_ticks_ns() - rover->prev_ns);
     window_swap(rover->window);
     rover_retitle(rover);
     return ROVER_OK;
+}
+
+void rover_warm_detail(rover_t *rover, const perf_render_t *draw, uint64_t cpu_ns)
+{
+    if (!rover || !draw || !rover->warm_limit_ns)
+        return;
+    demo_t *demo = &rover->demo;
+    bool unsupported = !rover->pause.open && !draw->stages_requested && !draw->gpu_supported;
+    if (unsupported || demo->show_queue ||
+        (!demo->staged_trim.vertices && !demo->staged_fine.vertices)) {
+        rover->warm_limit_ns = 0;
+        return;
+    }
+
+    uint64_t limit = rover->pause.open ? 0 : rover->warm_limit_ns;
+    gpu_schedule_t *uploads = &rover->uploads;
+    if (gpu_schedule_begin(uploads, draw, cpu_ns, limit) != GPU_SCHEDULE_OK ||
+        gpu_schedule_claim(uploads, ROVER_UPLOAD_ESTIMATE_NS) != GPU_SCHEDULE_OK)
+        return;
+
+    /* Only the first request also creates the small cutout texture. */
+    bool fine = !demo->staged_trim.vertices;
+    demo_status_t status = demo_load_detail(demo, fine, false);
+    if (status != DEMO_OK || !demo->staged_fine.vertices)
+        rover->warm_limit_ns = 0;
+    if (status != DEMO_OK)
+        fprintf(stderr, "rover: optional detail upload failed (%d)\n", (int)status);
 }
 
 rover_status_t rover_tick(rover_t *rover)
@@ -557,6 +587,7 @@ static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders)
         .env = demo_env(&rover->demo),
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
         .force_rgba8 = demo_preset(rover->demo.output).force_rgba8,
+        .measure_gpu = rover->warm_limit_ns && !rover->pause.open,
         .draw_colliders = colliders
     };
 }

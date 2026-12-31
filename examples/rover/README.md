@@ -178,6 +178,8 @@ display to exercise a turn, wheel rotation, braking and crate contact and save a
 The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
 `rover_truck_test` without the picture file.
 The [asset generator](assets/README.md) rebuilds the GLB with the course.
+To check the wheel pivots after importing Meshopt or Draco geometry, run the
+[headless truck replay](../../tools/gltf/README.md#checking-a-truck-and-its-wheel-pivots).
 
 The classic rover remains the default. Select it explicitly with `--classic`,
 `--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
@@ -538,6 +540,21 @@ Use either preset in local play or with `--multiplayer`. For example,
 rows below the mesh counts. Tab still switches seats. The scripted camera tour
 is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
 
+### Prepare optional uploads in spare frames
+
+Start with `rover --vehicle=cybertruck --warm-detail` or
+`?vehicle=cybertruck&warm-detail=1`. This trades a little startup time and CPU memory
+for earlier uploads. It decodes the packaged preview meshes before play, then uses
+[GPU timing](../../include/nn3d/gpu_schedule.h) to upload at most one mesh per frame.
+The first upload includes the cutout texture. Each job needs an estimated 1 ms of
+headroom within the 120 Hz budget. Timings are delayed, so this is a scheduling hint,
+not a deadline guarantee.
+
+**Y** immediately uploads any remaining detail, even without timer support. Opening in
+preview, streaming pages and the scripted tour bypass this option. Render settings,
+shadows and the mesh thresholds stay unchanged. Run `rover --vehicle=cybertruck
+--warm-detail --self-test` to exercise a partial upload followed by immediate demand.
+
 ### Compare the two presets
 
 ```sh
@@ -600,6 +617,28 @@ in `assets/meshes` alongside the worker script in the package. The worker reques
 only visible detail by default. Try `?vehicle=cybertruck&lod=predict` in the stream build
 to enable the same prediction. With `?lod=lean` requests stop at trim. Use a separate build
 directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
+
+## KTX2 rock texture
+
+The default game uses the generated BMP. To try a matching lossless KTX2, start
+at the repository root with [the KTX tools](../../tools/compilation.md#ktx2-textures)
+on PATH. These commands put all generated files in a new build directory.
+
+```sh
+mkdir build-rock
+(cd examples/rover/tools && python3 -B -c '
+import sys
+from gen_assets import rgb_png, rock_color
+sys.stdout.buffer.write(rgb_png(64, 64, rock_color))') > build-rock/source.png
+python3 -B tools/compile_ktx.py --target lossless build-rock/source.png build-rock/texture.ktx2
+cmake -S . -B build-rock -DNN3D_ROVER_KTX2="$PWD/build-rock/texture.ktx2"
+cmake --build build-rock --target rover
+build-rock/examples/rover/rover --vehicle=cybertruck --self-test build-rock/frame.ppm
+```
+
+Use the same CMake setting with `emcmake` for WebGL. GPU block targets can
+change the original rock detail. The build retains the portable fallback BMP,
+so selecting a KTX2 adds a file to the package.
 
 ## Terrain pack
 
