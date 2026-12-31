@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/mesh_stream_internal.h"
 #include "nn3d/draw_queue.h"
+#include "nn3d/inspector.h"
 #include "test.h"
 
 /* Keep test-only scene storage off the 64 KiB WebAssembly stack. */
@@ -22,6 +24,12 @@ static const scene_detail_t TEST_QUEUE_LEVELS = {
         {.mesh = {.vao = 8, .index_count = 3, .radius_m = 1}, .below_px = 10}
     }
 };
+
+/* Check anchored rows at the frustum boundary and reject malformed offsets. */
+static void test_queue_repeat(test_queue_fixture_t *fixture);
+
+/* Apply the same row to a cache fallback and a single-joint pose. */
+static void test_queue_repeat_bounds(test_queue_fixture_t *fixture, scene_repeat_t repeat);
 
 /* Verify the selected triangle survives a mesh release without retaining a stale owner. */
 static void test_queue_face(void);
@@ -46,6 +54,19 @@ static void test_queue_presets(test_queue_fixture_t *fixture);
 
 /* Load, miss and evict screen-error levels across two independent view histories. */
 static void test_queue_cache(test_queue_fixture_t *fixture);
+
+/* Preview the borrowed empty-cache fixture without changing its actual draw history. */
+static void test_queue_cache_preview(const test_queue_fixture_t *fixture, draw_view_t view);
+
+/* Compare a predicted view with the real draw without contaminating history. */
+static void test_queue_preview(test_queue_fixture_t *fixture);
+
+/* Check which requests block a hint for the borrowed fine-level preview. */
+static void test_queue_hint_state(const test_queue_fixture_t *fixture,
+                                  const scene_detail_t *detail, draw_view_t view);
+
+/* Add competing hints to a borrowed two-slot cache with a capped node in slot one. */
+static void test_queue_hint_priority(scene_t *scene, mesh_cache_t *cache, draw_view_t view);
 
 /* Complete the resident ladder, compare both view histories and evict its two levels. */
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
@@ -131,6 +152,12 @@ static void test_queue_pose_levels(test_queue_fixture_t *fixture, size_t slot, d
 /* Tests the intersection of the colour and shadow lists. */
 static void test_queue_shadows(test_queue_fixture_t *fixture);
 
+/* Inspect a live child at reduced detail across a hidden sibling and a vacant slot. */
+static void test_queue_inspector(test_queue_fixture_t *fixture);
+
+/* Reuse the selected child's index. A stale generation starts a fresh inspection. */
+static void test_queue_reselect(test_queue_fixture_t *fixture, inspector_t *sample);
+
 void test_queue_run(void)
 {
     test_queue_fixture_t *fixture = calloc(1, sizeof(*fixture));
@@ -143,16 +170,19 @@ void test_queue_run(void)
     test_queue_detail(fixture);
     test_queue_presets(fixture);
     test_queue_cache(fixture);
+    test_queue_preview(fixture);
     test_queue_cache_bounds(fixture);
     /* At 4 m near depth and 3 m radial extent the perspective multiplier is 5/4. */
     test_queue_density(fixture, vec_make(1.2f, 1.6f, -5), 1, 31.25f);
     test_queue_density(fixture, vec_make(0, 0, -7), 3, 93.75f);
+    test_queue_repeat(fixture);
     test_queue_wind(fixture);
     test_queue_wind_limits(fixture);
     test_queue_shadows(fixture);
     test_queue_face();
     test_queue_occlusion(fixture);
     test_queue_pose(fixture);
+    test_queue_inspector(fixture);
     free(fixture);
 }
 
@@ -183,6 +213,87 @@ static bool test_queue_item(scene_t *scene, float depth, uint32_t texture, scene
     return test_add_root(scene, &node, vec_make(0, 0, -depth)) &&
            scene_set_drawable(scene, node, mesh, (texture_t){.id = texture}) == SCENE_OK &&
            scene_set_material(scene, node, material) == SCENE_OK;
+}
+
+static void test_queue_repeat(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    if (!test_queue_reset(fixture) || !test_queue_item(scene, 4, 1, SCENE_OPAQUE))
+        return;
+    test_check(scene_set_position(scene, 0, vec_make(13, 0, -4)) == SCENE_OK, "place anchor");
+    scene_update(scene);
+    scene_detail_t row = {.repeat = {.step_m = {-3, 0, 0}, .excursion_m = {-2, 0, 0}}};
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && !queue->count,
+               "disabled repeats leave the anchor outside");
+    row.repeat.count = 1;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "reject a single-copy row");
+    row.repeat.count = 3;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].visible && queue->entries[0].radius_m == 9,
+               "include the last copy and its full excursion in one bound");
+    row.repeat.stride_rad = INFINITY;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "reject infinite row stride");
+    row.repeat.stride_rad = 0;
+    row.repeat.speed_rad_s = NAN;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG &&
+               draw_collect(queue, scene, view) == DRAW_ERR_ARG, "reject invalid row motion");
+    row.repeat.speed_rad_s = 1;
+    row.repeat.count = SCENE_MAX_REPEATS + 1;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "bound instance count");
+    row.repeat.count = 3;
+    row.repeat.step_m.y = FLT_MAX;
+    test_check(scene_set_detail(scene, 0, &row) == SCENE_ERR_ARG, "reject overflowed extent");
+    row.repeat.step_m.y = 0;
+    scene_material_t blend = {.blend = SCENE_BLENDED, .opacity = 0.5f};
+    test_check(scene_set_material(scene, 0, blend) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_ERR_ARG, "no unsorted alpha rows");
+    test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "release row");
+    test_queue_repeat_bounds(fixture, row.repeat);
+}
+
+static void test_queue_repeat_bounds(test_queue_fixture_t *fixture, scene_repeat_t repeat)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    mesh_slot_t slot;
+    mesh_cache_t cache;
+    scene_detail_t cached = {
+        .repeat = repeat, .cache = &cache, .radius_m = 1.5f, .max_error_px = 1,
+        .count = 1, .levels = {{.slot = 0, .error_m = 1}}
+    };
+    if (!test_queue_reset(fixture) ||
+        !test_check(test_queue_item(scene, 4, 1, SCENE_OPAQUE) &&
+                    mesh_cache_init(&cache, &slot, 1, 0) == MESH_OK, "set up row bounds"))
+        return;
+    scene_update(scene);
+    test_check(scene_set_detail(scene, 0, &cached) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 9.5f, "add row extent to the empty cache bound");
+    mat4_t joint = mat_translate(vec_make(4, 0, 0));
+    draw_skin_t skin = {.matrices = &joint, .count = 1};
+    view.skins = &skin;
+    view.skin_count = 1;
+    mesh_t mesh = scene->nodes[0].mesh;
+    mesh.skin_vbo = 2;
+    mesh.joint_count = 1;
+    scene_detail_t row = {.repeat = repeat};
+    test_check(scene_set_drawable(scene, 0, mesh, (texture_t){.id = 1}) == SCENE_OK &&
+               scene_set_detail(scene, 0, &row) == SCENE_OK &&
+               scene_capture_ref(scene, &skin.node, 0) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 13, "add row extent to the posed mesh bound");
+    mesh.radius_m = FLT_MAX;
+    joint = mat_scale(vec_make(2, 1, 1));
+    test_check(scene_set_drawable(scene, 0, mesh, (texture_t){.id = 1}) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_ERR_ARG, "reject overflowed row bound");
+    test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "release repeated bounds");
 }
 
 static void test_queue_sort(test_queue_fixture_t *fixture)
@@ -624,7 +735,6 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
     if (!test_queue_reset(fixture))
         return;
     scene_t *scene = &fixture->scene;
-    draw_queue_t *queue = &fixture->queue;
     draw_view_t view = test_queue_view();
     view.shadows = true;
     mesh_cache_t cache = {0};
@@ -644,10 +754,11 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
     bad = detail;
     bad.levels[1].slot = cache.count;
     test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject unbound level");
-    draw_history_t *history = queue->history;
+    const draw_history_t *history = fixture->queue.history;
     test_check(test_queue_mesh(fixture, view, 4) == UINT32_MAX &&
-               history->requested == 0 && history->level == 2 && queue->entries[0].caster,
+               history->requested == 0 && history->level == 2 && fixture->queue.entries[0].caster,
                "empty cache keeps colour and caster on the permanent mesh");
+    test_queue_cache_preview(fixture, view);
     mesh_t fine = TEST_QUEUE_LEVELS.levels[0].mesh;
     mesh_t middle = TEST_QUEUE_LEVELS.levels[1].mesh;
     test_check(mesh_cache_admit(&cache, 1, middle, 40) == MESH_OK &&
@@ -657,6 +768,149 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
                history->requested == 0 && history->level == 1,
                "budget and overflow rejection preserve the nearest coarser resident");
     test_queue_residents(fixture, &cache, view);
+}
+
+static void test_queue_cache_preview(const test_queue_fixture_t *fixture, draw_view_t view)
+{
+    assert(fixture && fixture->scene.count == 1);
+    const scene_node_t *node = &fixture->scene.nodes[0];
+    assert(node->detail && node->detail->cache);
+    const draw_history_t *history = &fixture->queue.history[0];
+    uint8_t saved[sizeof(*history)];
+    memcpy(saved, history, sizeof(saved));
+    test_check(draw_preview_level(node, &view) == 0, "preview requests the missing fine mesh");
+    scene_node_t copy = *node;
+    copy.visible = false;
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS, "hidden node needs no hint");
+    copy.visible = true;
+    copy.world = mat_translate(vec_make(0, 0, 50));
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS,
+               "caster behind the eye needs no hint");
+    copy.world = node->world;
+    scene_detail_t foliage = *node->detail;
+    foliage.wind_root_m = -100;
+    foliage.wind_response = 1;
+    copy.detail = &foliage;
+    test_check(draw_preview_level(&copy, &view) == 0, "still foliage requests the fine mesh");
+    view.wind_dir.x = 1;
+    view.wind_strength_m = 1;
+    view.wind_time_s = 1;
+    test_check(draw_preview_level(&copy, &view) == SCENE_MAX_LODS,
+               "wind carries the preview outside the frustum");
+    test_check(memcmp(saved, history, sizeof(saved)) == 0, "preview preserves draw history");
+}
+
+static void test_queue_preview(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    mesh_cache_t cache = {0};
+    mesh_slot_t slots[2] = {0};
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 1, .max_error_px = 1, .max_distance_m = 12,
+        .levels = {{.slot = 0, .error_m = 0.05f}, {.slot = 1, .error_m = 0.1f}}
+    };
+    scene_t *scene = &fixture->scene;
+    draw_view_t view = test_queue_view();
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 100) == MESH_OK &&
+                    test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 0, &detail) == SCENE_OK, "preview setup"))
+        return;
+    scene_update(scene);
+    const scene_node_t *node = &scene->nodes[0];
+    test_check(draw_preview_level(node, &view) == SCENE_MAX_LODS, "too far for a hint");
+    view.view = mat_translate(vec_make(0, 0, 8));
+    test_check(draw_collect(&fixture->queue, scene, view) == DRAW_OK &&
+               fixture->queue.history[0].requested == 1, "actual view wants trim");
+    view.view = mat_translate(vec_make(0, 0, 12));
+    test_queue_hint_state(fixture, &detail, view);
+    scene_detail_t capped = detail;
+    capped.finest = 1;
+    capped.max_distance_m = 0;
+    if (!test_check(scene_set_detail(scene, 0, &capped) == SCENE_OK, "cap preview at trim"))
+        return;
+    test_check(draw_preview_level(node, &view) == 1, "future view respects cap");
+    draw_view_t outside = view;
+    outside.view = mat_translate(vec_make(100, 0, 12));
+    test_check(draw_preview_level(node, &outside) == SCENE_MAX_LODS, "no hint outside frustum");
+    test_queue_hint_priority(scene, &cache, view);
+}
+
+static void test_queue_hint_state(const test_queue_fixture_t *fixture,
+                                  const scene_detail_t *detail, draw_view_t view)
+{
+    assert(fixture && detail && detail->cache);
+    const scene_t *scene = &fixture->scene;
+    const mesh_cache_t *cache = detail->cache;
+    assert(cache->count == 2);
+    mesh_cache_t other = {0};
+    mesh_slot_t slots[2] = {0};
+    if (!test_check(mesh_cache_init(&other, slots, 2, 100) == MESH_OK, "second preview cache"))
+        return;
+    mesh_page_t pages[2] = {0};
+    mesh_page_predict(pages, &other, scene, &view);
+    if (!test_check(!pages[0].wanted && !pages[1].wanted, "ignore hints for another cache"))
+        return;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && !pages[1].wanted &&
+               fixture->queue.history[0].requested == 1, "approach predicts fine in isolation");
+    pages[0].wanted = false;
+    pages[0].failed = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && pages[0].failed,
+               "repeated hint does not retry a failed hint");
+    pages[0].wanted = false;
+    test_check(mesh_page_request(pages, detail, 0) == MESH_OK && pages[0].wanted &&
+               !pages[0].failed && !pages[0].predicted && !pages[1].wanted,
+               "speculative failure cannot suppress the first real request");
+    pages[0].wanted = false;
+    pages[0].failed = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && !pages[0].failed,
+               "hint retries a former demand failure");
+    pages[0] = (mesh_page_t){0};
+    pages[1].wanted = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(!pages[0].wanted && !pages[0].predicted, "missing visible page blocks a hint");
+    pages[1].failed = true;
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted, "failed visible page allows a hint");
+}
+
+static void test_queue_hint_priority(scene_t *scene, mesh_cache_t *cache, draw_view_t view)
+{
+    assert(scene && scene->count == 1 && scene->nodes[0].detail);
+    assert(cache && cache->count == 2);
+    const scene_detail_t *capped = scene->nodes[0].detail;
+    scene_detail_t fine = *capped;
+    fine.finest = 0;
+    scene_detail_t wide = fine;
+    wide.radius_m = 2;
+    mesh_t mesh = TEST_QUEUE_LEVELS.levels[0].mesh;
+    if (!test_check(test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 1, &wide) == SCENE_OK &&
+                    test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 2, &fine) == SCENE_OK &&
+                    mesh_cache_admit(cache, 0, mesh, 60) == MESH_OK, "competing preview slots"))
+        return;
+    scene_update(scene);
+    mesh_page_t pages[2] = {0};
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].predicted && !pages[1].wanted && !pages[1].predicted,
+               "only the lower slot is hinted even when encountered second");
+    test_check(pages[0].radius_m == 1, "shared hint takes the smaller radius");
+    test_check(pages[0].keep, "retain a resident hinted page");
+    if (!test_check(scene_set_detail(scene, 0, &fine) == SCENE_OK &&
+                    scene_set_detail(scene, 2, capped) == SCENE_OK, "reverse hint order"))
+        return;
+    pages[0] = (mesh_page_t){0};
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].radius_m == 1 && !pages[1].wanted, "hint is independent of scene order");
+    pages[0] = (mesh_page_t){.wanted = true, .keep = true, .radius_m = 2};
+    mesh_page_predict(pages, cache, scene, &view);
+    test_check(pages[0].wanted && pages[0].keep && !pages[0].predicted && pages[0].radius_m == 2 &&
+               pages[1].wanted && pages[1].predicted, "preserve a visible resident and hint next");
 }
 
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
@@ -780,6 +1034,11 @@ static void test_queue_wind(test_queue_fixture_t *fixture)
         return;
     mat4_t first = queue->entries[0].model;
     mat4_t original = scene->nodes[0].world;
+    inspector_t sample = {0};
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               test_near_vec(sample.position, mat_translation(first)) &&
+               !test_near_vec(sample.position, mat_translation(original)),
+               "inspection follows the submitted wind displacement");
     vec3_t root = vec_make(0, -1, 0);
     vec3_t tip = vec_make(0, 1, 0);
     vec3_t bent = mat_mul_point(first, tip);
@@ -956,6 +1215,79 @@ static void test_queue_presets(test_queue_fixture_t *fixture)
     test_check(draw_level(&capped, 1, 15) == 0, "invalid cap selects the base mesh");
     test_check(scene_set_detail(scene, 0, NULL) == SCENE_OK, "return to a single mesh");
     test_check(test_queue_mesh(fixture, view, 20) == UINT32_MAX, "single mesh stays available");
+}
+
+static void test_queue_inspector(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    inspector_t sample = {0};
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               nn_ref_is_none(sample.selected), "empty scene has no selection");
+    size_t root = NN_NONE;
+    bool ready = test_add_root(scene, &root, vec_make(2, 0, 0)) &&
+                 test_queue_item(scene, 5, 10, SCENE_OPAQUE) &&
+                 test_queue_item(scene, 8, 11, SCENE_OPAQUE) &&
+                 test_queue_item(scene, 40, 12, SCENE_CUTOUT) &&
+                 scene_set_parent(scene, 3, root) == SCENE_OK &&
+                 scene_set_detail(scene, 3, &TEST_QUEUE_LEVELS) == SCENE_OK &&
+                 scene_set_visible(scene, 1, false) == SCENE_OK &&
+                 scene_remove(scene, 2) == SCENE_OK;
+    if (!test_check(ready, "configure inspected scene"))
+        return;
+    scene_update(scene);
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK, "collect inspected draw");
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               sample.selected.slot == 1 && !sample.visible && !sample.colour &&
+               sample.triangles == 0, "hidden mesh remains inspectable");
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_PREVIOUS) == INSPECTOR_OK &&
+               sample.selected.slot == 3 && sample.parent == root && sample.texture == 12 &&
+               sample.material.blend == SCENE_CUTOUT && sample.colour && sample.caster &&
+               sample.triangles == 1 && test_near_vec(sample.position, vec_make(2, 0, -40)),
+               "inspect queued level and presentation transform across wrap");
+    test_queue_reselect(fixture, &sample);
+}
+
+static void test_queue_reselect(test_queue_fixture_t *fixture, inspector_t *sample)
+{
+    assert(fixture && sample);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    test_check(inspector_sample(sample, scene, queue, INSPECTOR_NEXT) == INSPECTOR_OK &&
+               sample->selected.slot == 1 && !sample->caster && !sample->colour,
+               "inspection wraps past non-drawable root and clears stale flags");
+    test_check(inspector_sample(sample, scene, queue, INSPECTOR_NEXT) == INSPECTOR_OK &&
+               sample->selected.slot == 3, "inspection skips vacant slot");
+    nn_ref_t saved = sample->selected;
+    test_check(inspector_sample(sample, scene, NULL, INSPECTOR_NEXT) == INSPECTOR_ERR_ARG &&
+               sample->selected.generation == saved.generation, "bad queue keeps selection");
+    inspector_t invalid = *sample;
+    test_check(inspector_sample(&invalid, scene, queue, (inspector_step_t)3) == INSPECTOR_ERR_ARG &&
+               invalid.selected.slot == saved.slot &&
+               invalid.selected.generation == saved.generation,
+               "invalid inspection step keeps selection");
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    test_check(scene_set_position(scene, saved.slot, vec_make(0, 0, 4)) == SCENE_OK,
+               "move inspected mesh behind the camera");
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK &&
+               inspector_sample(sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               sample->selected.slot == saved.slot && sample->caster && !sample->colour,
+               "off-camera mesh appears only in the shadow pass");
+    bool replaced = scene_remove(scene, 3) == SCENE_OK &&
+                    test_queue_item(scene, 10, 13, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 11, 14, SCENE_OPAQUE);
+    scene_update(scene);
+    test_check(replaced && draw_collect(queue, scene, test_queue_view()) == DRAW_OK &&
+               inspector_sample(sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               sample->selected.slot == 1 && sample->texture == 10,
+               "reused slot cannot inherit a stale selection");
 }
 
 static void test_queue_face(void)

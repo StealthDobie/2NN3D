@@ -2,6 +2,7 @@
  * behind the mirror would cover the red one without world-space clipping. */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "gpu.h"
 #include "nn3d/mesh_gpu.h"
@@ -59,6 +60,9 @@ static bool planar_sky(planar_test_t *test);
 /* A mirror may occlude objects in the main view but must never hide its own reflection. */
 static bool planar_occlusion(planar_test_t *test);
 
+/* A moving reflected copy must refresh without a camera or node edit. */
+static bool planar_repeat(planar_test_t *test, gpu_frame_t *previous);
+
 gpu_status_t gpu_check_planar(game_t *game)
 {
     planar_test_t *test = calloc(1, sizeof(*test));
@@ -67,7 +71,8 @@ gpu_status_t gpu_check_planar(game_t *game)
     gpu_status_t status = GPU_ERR_RENDER;
     if (render_init(&test->renderer) == RENDER_OK && planar_setup(test, game))
         status = planar_images(test) && planar_resize(test) && planar_lighting(test) &&
-                 planar_occlusion(test) ? GPU_OK : GPU_ERR_PICTURE;
+                 planar_occlusion(test) && planar_repeat(test, &game->baseline) ?
+                 GPU_OK : GPU_ERR_PICTURE;
     render_target_t target = test->renderer.planar.target;
     render_deinit(&test->renderer);
     mesh_deinit(&test->quad.mesh);
@@ -262,7 +267,14 @@ static bool planar_resize(planar_test_t *test)
         return false;
     test->surface.strength = 1;
     test->surface.preset = PLANAR_QUALITY;
-    return planar_sample(test, 1, 8) &&
+    /* The rear card is green. A red reflection after an opaque view proves that
+     * clipping is active again, even though all three materials are opaque. */
+    scene_t *scene = &test->quad.scene;
+    if (scene_set_material(scene, test->card, PLANAR_RED) != SCENE_OK ||
+        !planar_sample(test, 0, 8) ||
+        scene_set_material(scene, test->card, PLANAR_GREEN) != SCENE_OK)
+        return false;
+    return planar_sample(test, 1, 9) &&
            planar_live(test->renderer.planar.target) == PLANAR_OBJECTS && planar_sky(test) &&
            planar_motion(test) && planar_fitted(test);
 }
@@ -323,4 +335,29 @@ static bool planar_occlusion(planar_test_t *test)
     bool reflected = planar_sample(test, 0, test->renderer.planar.captures + 1);
     test->pass.occluder = NULL;
     return reflected;
+}
+
+static bool planar_repeat(planar_test_t *test, gpu_frame_t *previous)
+{
+    /* Both cards sit behind the eye. Only their reflection reaches the screen. */
+    scene_detail_t row = {
+        .repeat = {.count = 2, .step_m = {-6, 0, 0}, .excursion_m = {-5, 0, 0},
+                   .speed_rad_s = 1}
+    };
+    scene_t *scene = &test->quad.scene;
+    uint64_t first = test->renderer.planar.captures + 1;
+    test->pass.time_s = 0;
+    if (scene_set_detail(scene, test->card, &row) != SCENE_OK ||
+        !planar_sample(test, 0, first) || !planar_sample(test, 0, first))
+        return false;
+    memcpy(previous, test->frame, sizeof(*previous));
+    test->pass.time_s = MAT_PI / 2;
+    if (!planar_sample(test, 0, first + 1) ||
+        !memcmp(previous, test->frame, sizeof(*previous)))
+        return false;
+    memcpy(previous, test->frame, sizeof(*previous));
+    ++test->surface.revision;
+    return planar_sample(test, 0, first + 2) &&
+           !memcmp(previous, test->frame, sizeof(*previous)) &&
+           scene_set_detail(scene, test->card, NULL) == SCENE_OK;
 }

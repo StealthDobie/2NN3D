@@ -1,5 +1,12 @@
 # GPU fixtures
 
+## Reload fixtures
+
+`red.material` and `green.material` tint the ridge and the replacement block.
+`copy.frag` preserves the image, `swap.frag`
+exchanges red and blue, and `wrong.frag` deliberately uses the wrong type for the
+post effect's time uniform. All five were made for nn3d under the repository licence.
+
 ## In-memory texture
 
 Regenerate `memory.png` with `python3 tests/gpu/assets/make_memory.py`. The 2 × 2 RGB
@@ -17,3 +24,11 @@ the half-red image for the other five faces.
 
 Regenerate both files from the repository root with
 `python3 tests/gpu/assets/make_probes.py`.
+
+## KTX2 rows
+
+`rows.ktx2` and `plain.ktx2` are generated red-over-blue 8 × 8 images created for these
+tests under the repository licence. Regenerate them with Khronos KTX-Software 4.4.2
+on PATH using `python3 -B tests/gpu/assets/make_ktx.py`. The first file takes the
+UASTC to BC3 route. The second takes the lossless zlib RGBA8 route. Both share
+the same source pixels and bottom-left orientation.

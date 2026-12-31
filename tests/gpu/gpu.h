@@ -97,6 +97,10 @@ struct game {
     window_t *window;
     renderer_t renderer;
     render_post_t post;
+    render_post_t queued_post;
+    size_t shader_frames;
+    size_t shader_case;
+    bool shader_checked;
     scene_t scene;
     camera_t camera;
     mesh_t ridge;
@@ -112,13 +116,22 @@ struct game {
     uint64_t last_present_ns;
     gpu_timer_check_t timer_check;
     size_t timer_check_frames;
+    struct gpu_field *field; /* Owns the grass fixture between upload checks. */
+    bool field_done;
     vec3_t overlay_vertices[GPU_OVERLAY_VERTICES];
     bool strict;
     bool write_golden;
 };
 
+/* Compare an asynchronously linked effect with the original program on live frames.
+ * Keeps the borrowed fixture usable while the replacement compiles. */
+gpu_status_t gpu_check_post_job(game_t *game);
+
 /* Check selective preparation before the timed frames. */
 gpu_status_t gpu_check_prepare(void);
+
+/* Check staged updates and rollback before the timed frames. */
+gpu_status_t gpu_check_reload(game_t *game);
 
 /* Builds a fixed view in zeroed caller-owned storage. On failure release partial resources
  * through gpu_fixture_deinit while the window context is still current. */
@@ -174,8 +187,8 @@ gpu_status_t gpu_check_material(game_t *game);
 /* Check appearance controls on a regular quad and on the same geometry as a prop. */
 gpu_status_t gpu_check_appearance(game_t *game);
 
-/* Check adaptive timing, reduced daylight and scene scaling. */
-gpu_status_t gpu_check_scale(game_t *game);
+/* Validate history, disocclusion, scene resizing and full-size output. */
+gpu_status_t gpu_check_temporal(game_t *game);
 
 /* Check reflected pixels, reprojection, clip rejection and attachment lifetimes. */
 gpu_status_t gpu_check_planar(game_t *game);
@@ -215,11 +228,18 @@ gpu_status_t gpu_check_queue(game_t *game);
 gpu_status_t gpu_check_stream(void);
 #endif
 
-/* Measures instanced grass and checks placement, wind, culling and shadow reception. */
+/* Check grass and advance the upload test by one host frame until field_done.
+ * Return GPU_ERR_RUN if no completed slot can be reused within the frame limit. */
 gpu_status_t gpu_check_field(game_t *game);
+
+/* Release a partial grass check before the fixture's GL context is destroyed. */
+void gpu_field_deinit(game_t *game);
 
 /* Check a single quad in opaque and grass batches using the fixture's scratch frames. */
 gpu_status_t gpu_check_instances(game_t *game);
+
+/* Compare a packed drawable and ordinary meshes in the instance fixture's empty view. */
+gpu_status_t gpu_check_tints(game_t *game, scene_t *scene, render_pass_t pass);
 
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */

@@ -72,6 +72,26 @@ Headless CTest also [checks generated scenes, physics drops and quaternion prope
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
 can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz target is opt-in.
 
+### Keep only the image decoders a game uses
+
+`NN3D_IMAGE_FORMATS` defaults to `ALL`. To build both examples with only the decoders
+their assets use, run
+
+```sh
+cmake -S . -B build/small -DCMAKE_BUILD_TYPE=Release -DNN3D_BUILD_TESTS=OFF \
+    '-DNN3D_IMAGE_FORMATS=BMP;PNG'
+cmake --build build/small --target spaceship rover
+```
+
+Choose a semicolon-separated list of `BMP`, `GIF`, `HDR`, `JPEG`, `PNG`, `PNM` (PPM and PGM),
+`PSD` and `TGA`, or `NONE` for a game using only raw or compiled pixels. Deflate support
+for compiled meshes and textures stays available. Source images in asset packs, glTF
+materials and height maps still need their decoders. Omitted formats fail at load time.
+
+After adding the engine, call `nn3d_require_image_formats(my_game PNG JPEG)` in the game's
+CMake file to catch missing formats at configuration time. Rover requires BMP and PNG.
+The engine tests also need PNM and PNG, plus TGA for the native asset compiler test.
+
 ## Layout
 
 | Path | Contents |
@@ -183,11 +203,18 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+For local iteration, [reload_files](include/nn3d/reload.h) stages a material, an OBJ and a
+fullscreen fragment shader together between frames. Start with a zeroed `reload_t`. Keep
+the old bindings if a load fails. After success, refresh all borrowed handles and update
+any affected planar revision before drawing. Call `reload_deinit` before closing the GL
+context. [Spaceship](examples/spaceship/README.md#preview-local-edits) shows the complete
+flow without per-frame file checks.
+
 `render_init` links the basic mesh, line and output programs. The first draw that needs
 local lights, shadows, a sky, daylight or instancing links the corresponding programs.
 To move that work into loading, call `render_prepare(&renderer, &pass)` with just the
-desired feature settings. It reuses linked programs, including FXAA and supported bloom,
-without reading scene data or allocating render targets.
+desired feature settings. It reuses linked programs, including temporal antialiasing,
+FXAA and supported bloom, without reading scene data or allocating render targets.
 
 ### Updating a scene
 
@@ -247,6 +274,9 @@ more submitted triangles. Blended and individually animated geometry should stay
 on separate nodes to preserve sorting and motion.
 
 ## Loading a glTF scene
+
+For Meshopt or Draco geometry, [convert the model to a GLB](tools/gltf/README.md)
+before packaging. The native and browser loaders share the same decoded file.
 
 [gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque
 metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
@@ -433,6 +463,38 @@ Supply those arrays, the uploaded mesh, texture and material in a `render_batch_
 `pass.batches` and `pass.batch_count` for each draw. The renderer borrows the arrays, culls
 cells and shrinks instances near `max_distance_m`. Set the distance to zero to disable that limit.
 
+For stable batches, keep one zeroed `render_resident_t` per mesh and call
+`render_resident_init(&storage, &batch)` with the original CPU data. On success set
+`batch.resident = &storage` and `batch.instances = NULL`. You may release the CPU records.
+Keep the cell array, count and mesh live. On failure the batch can still stream.
+Use `render_resident_update(&storage, first, items, count)` between draws for contiguous
+edits. Maintain conservative cell bounds and advance the planar revision after edits.
+Call `render_resident_deinit(&storage)` before freeing the mesh with its context current.
+
+When the CPU mesh is available at setup, use
+`render_resident_init_mesh(&storage, &cpu, items, count)` to let the resident own
+both uploads. Use `storage.mesh` as the batch mesh and release only the resident.
+The opaque white WebGL pass can reuse coincident positions on small repeated
+meshes when all three normals of each triangle agree exactly. This keeps the
+last corner for the face normal. Smooth, textured, grass, shadowed and fully lit
+passes use the original geometry.
+
+### One pose for several tinted meshes
+
+Use `render_parts_t` for adjacent rigid parts with one material, visibility bound,
+light selection and coordinate system. Start with a zeroed builder and resident.
+Call `render_parts_init(&parts, total_vertices, total_indices)`, then
+`render_parts_append(&parts, &mesh, tint)` for each CPU mesh in draw order.
+The GPU retains the geometry, UVs, tangents and tint. Release each input after
+appending it. Only one part needs to be in CPU memory at a time.
+
+On success `render_parts_finish(&parts, &storage, &root)` transfers the buffers.
+Use `storage.mesh` with `batch.resident = &storage`, a null CPU instance pointer,
+one instance and a conservative cell. Use unit scale and white root tint, move
+or yaw the root with `render_resident_update`, and tint the whole shape through
+the material. Check each result. On failure call `render_parts_deinit(&parts)`.
+Call `render_resident_deinit(&storage)` once to release the mesh and its buffers.
+
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
@@ -512,6 +574,24 @@ wait until both budgets can fit them, then load again. If demand disappears, a w
 fetch is aborted and late results on either platform are discarded before upload.
 Call `mesh_stream_destroy` on the original context before destroying it. This joins
 the native thread, so an active file read may finish during shutdown.
+
+For moving views, call `mesh_stream_step_ahead(pages, renderer, pass, motion)` instead.
+Supply the completed render pass and a `mesh_lookahead_t` with world-space camera velocity
+in `velocity_mps`, a `horizon_s` between zero and one, and the usual `upload_bytes`.
+The forecast translates the main view at constant velocity, keeping the current orientation,
+lens and object transforms. It uses nominal screen-error thresholds without changing draw
+history. Stationary views and jumps beyond the far plane distance skip prediction.
+
+A missing page requested by the main or reflected view blocks prediction, even if
+the page is too large for the current budgets. Failed requests do not block it.
+The worker can prepare one extra page within the usual upload and residency limits.
+It picks the lowest candidate slot. If that hint fails or exceeds a budget, the worker
+skips other candidates while the same slot remains selected. The returned `frame.status`
+can report a hint error even when all visible pages are ready.
+
+New demand discards unrelated work and releases unneeded pages. A native read already
+in progress may finish first. A failed prediction gets a fresh attempt if the page
+becomes visible.
 
 For Emscripten, build the optional `nn3d_mesh_worker` target and serve
 `nn3d_mesh_worker.js` beside the main script. Worker URLs are same-origin and
