@@ -129,13 +129,16 @@ size_t draw_preview_level(const scene_node_t *node, const draw_view_t *view)
     float focal = draw_focal_px(view);
     if (!isfinite(focal) || focal <= 0)
         return SCENE_MAX_LODS;
-    mat4_t model_view = mat_mul(view->view, node->world);
+    mat4_t model = node->world;
+    if (node->detail->wind_response > 0 && !draw_wind(&model, node->detail, view))
+        return SCENE_MAX_LODS;
     float radius = draw_radius(node, NULL);
-    if (!mat_is_sphere_visible(mat_mul(view->projection, model_view), radius))
+    mat4_t clip = mat_mul(view->projection, view->view);
+    if (!mat_is_sphere_visible(mat_mul(clip, model), radius))
         return SCENE_MAX_LODS;
     draw_bounds_t bounds = {
-        .centre = mat_translation(model_view), .radius_m = radius,
-        .focal_px = focal, .model = node->world
+        .centre = mat_mul_point(view->view, mat_translation(node->world)),
+        .radius_m = radius, .focal_px = focal, .model = node->world
     };
     draw_history_t preview = {0};
     mesh_t mesh = node->mesh;

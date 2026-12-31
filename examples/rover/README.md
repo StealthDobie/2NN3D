@@ -567,6 +567,14 @@ one page while driving. The chase view uses the vehicle's velocity to look 0.4 s
 ahead. Pausing or switching to the free camera restores demand-only streaming.
 The detail thresholds and byte limits stay the same.
 
+On desktop add `--lookahead` to `--lod=stream` to prepare detail as you turn or
+move. The preview samples the next 125 and 250 milliseconds. A second worker can
+hold up to two decoded crate pages in 44 KiB of CPU payload, excluding temporary
+decode memory. It drops stale predictions on a camera cut. Only the main view
+and reflection can request uploads. The same upload and GPU limits apply. The
+extra visibility tests and file reads are optional and disabled by default.
+With `--lod=predict`, Rover uses vehicle velocity only and ignores `--lookahead`.
+
 For a dedicated browser package, activate Emscripten and run
 
 ```sh

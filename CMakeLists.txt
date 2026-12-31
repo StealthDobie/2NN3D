@@ -122,6 +122,7 @@ add_library(nn3d_core STATIC
     src/core/physics.c
     src/core/spatial.c
     src/core/camera.c
+    src/core/camera_forecast.c
     src/core/control.c
     src/core/control_vehicle.c
     src/core/control_replay.c
@@ -329,6 +330,7 @@ add_library(nn3d STATIC
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
     src/gfx/mesh_stream.c
+    src/gfx/mesh_forecast.c
     src/gfx/render_parts.c
     src/gfx/texture.c
     src/gfx/shader.c

@@ -112,6 +112,7 @@ typedef struct {
     mesh_stream_t *pages;
     bool stream_lod;
     bool predict_lod;
+    bool lookahead;
     bool lean_lod;
     float render_alpha;
     quality_t quality;
