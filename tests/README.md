@@ -376,8 +376,8 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
   desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion,
-  adaptive resolution with temporal antialiasing, two pilots switching seats on a
-  loopback link and delayed reconciliation with historical queries.
+  adaptive resolution with temporal antialiasing, rigid motion vectors, two pilots
+  switching seats on a loopback link and delayed reconciliation with historical queries.
   Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the

@@ -98,6 +98,7 @@ struct game {
 #endif
     quality_t resolution;
     bool temporal;
+    bool motion_vectors;
     bool reset_history;
     draw_occluder_t face;
     bool occlusion;
@@ -198,7 +199,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive "
-              "| --temporal | --adaptive-temporal | --preview (desktop)] [--self-test]\n", stderr);
+              "| --temporal | --motion-vectors | --adaptive-temporal | --preview (desktop)] "
+              "[--self-test]\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -295,11 +297,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
     if (options != 1)
         return options <= 0;
     bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
-    game->temporal = both || strcmp(argv[1], "--temporal") == 0;
+    game->motion_vectors = strcmp(argv[1], "--motion-vectors") == 0;
+    game->temporal = both || game->motion_vectors || strcmp(argv[1], "--temporal") == 0;
     if (both || strcmp(argv[1], "--adaptive") == 0)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
-    if (game->temporal)
-        return true;
     if (strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
@@ -311,7 +312,7 @@ static bool flight_options(game_t *game, int argc, char **argv)
 #endif
     game->occlusion = strcmp(argv[1], "--occlusion") == 0;
     game->monochrome = strcmp(argv[1], "--grayscale") == 0;
-    if (game->occlusion || game->monochrome)
+    if (game->occlusion || game->monochrome || game->temporal)
         return true;
 #ifdef SPACESHIP_TESTS
     if (game->self_test && scenario_select(&game->scenario, argv[1])) {
@@ -453,7 +454,7 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     game->renderer_ready = true;
     game->reset_history = true;
     render_pass_t features = {
-        .env = FLIGHT_LIGHT, .temporal = game->temporal,
+        .env = FLIGHT_LIGHT, .temporal = game->temporal, .motion_vectors = game->motion_vectors,
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
     };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
@@ -635,7 +636,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .post = game->monochrome ? &game->grayscale : NULL,
         .occluder = game->occlusion ? &game->face : NULL,
         .temporal = game->temporal, .reset_history = game->reset_history,
-        .width_px = width_px, .height_px = height_px
+        .motion_vectors = game->motion_vectors, .width_px = width_px, .height_px = height_px
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
         return false;
