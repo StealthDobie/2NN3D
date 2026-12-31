@@ -297,6 +297,27 @@ reduce the next grant while a query is pending. Unsupported, disjoint or stage-o
 measurements clear the history. Pass a zero limit on interruptions. No call waits
 for a timer, changes render quality or measures the optional tasks themselves.
 
+## Scene inspection
+
+Keep a zeroed `inspector_t` per view. After a successful `render_draw`, call
+`render_draw_inspector(renderer, &inspector, &pass, INSPECTOR_STAY)` before swapping.
+Pass `INSPECTOR_NEXT` or `INSPECTOR_PREVIOUS` once per selection edge. Skip the call
+to hide it. The overlay uses ordinary HUD submissions, counted separately from scene
+draws. No GPU readback or extra scene draw is required.
+
+The marker tracks the selected mesh origin. The panel reports the node, parent, world
+metres, main queue membership and triangle count for the selected mesh level. A caster
+is eligible for shadow drawing even if a cached map needs no redraw. The last row counts
+draws and triangles for the whole frame. The chip shows the linear tint encoded for
+display, before texture, lighting or tone mapping. Material values are the node inputs.
+The texture number is a handle in this context.
+
+Call `inspector_sample` directly for a headless snapshot. Supply the unchanged scene
+and its collected queue. Selection includes hidden and culled mesh nodes, skips empty
+slots, wraps in slot order and starts fresh after removal or scene reset. Empty scenes
+clear the reference and draw no overlay. Instance batches outside the scene graph are
+included only in frame totals.
+
 ## GGX materials
 
 Start with `scene_material_default()` and assign the result with `scene_set_material`.

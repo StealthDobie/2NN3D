@@ -74,8 +74,11 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
 /* Reset the supplied scene and attach its only camera at the origin. */
 static bool gpu_queue_camera(scene_t *scene, camera_t *camera);
 
-/* Draw the required alternating batch. Report submission failure or a bind-count mismatch. */
-static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *pass);
+/* Check the borrowed alternating batch for draw, binding or inspection failures. */
+static gpu_status_t gpu_queue_batch(game_t *game, const render_pass_t *pass);
+
+/* Verify inspection marks a projected node without changing the next uninspected frame. */
+static bool gpu_queue_inspect(game_t *game, const render_pass_t *pass);
 
 /* Check the triangle fallback, resident quad and bend in actual framebuffer pixels. */
 static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,
@@ -219,7 +222,7 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
         .scene = scene, .camera = &camera, .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
         .env = {.ambient = 1, .light_dir = {0, 0, -1}, .exposure = 1, .tone = RENDER_TONE_NONE}
     };
-    gpu_status_t batch = gpu_queue_batch(&game->renderer, &pass);
+    gpu_status_t batch = gpu_queue_batch(game, &pass);
     if (batch != GPU_OK)
         return batch;
     for (size_t i = 2; i < GPU_QUEUE_DRAWS; i++) {
@@ -241,9 +244,10 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
     return gpu_queue_detail(game, pass, scene, pair);
 }
 
-static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *pass)
+static gpu_status_t gpu_queue_batch(game_t *game, const render_pass_t *pass)
 {
-    assert(renderer && pass);
+    assert(game && pass);
+    renderer_t *renderer = &game->renderer;
     /* Warm the scene target so its allocation never counts as an albedo bind. */
     render_status_t drawn = render_draw(renderer, pass);
     if (drawn == RENDER_OK)
@@ -259,7 +263,28 @@ static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *p
     /* The mesh pass also binds the fallback cubemap once. */
     if (draws != GPU_QUEUE_DRAWS || binds != 3)
         return GPU_ERR_PICTURE;
-    return GPU_OK;
+    return gpu_queue_inspect(game, pass) ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_queue_inspect(game_t *game, const render_pass_t *pass)
+{
+    enum { PANEL_PIXEL = 12 * GPU_WIDTH + GPU_WIDTH - 18 };
+    assert(game && pass);
+    renderer_t *renderer = &game->renderer;
+    inspector_t sample = {0};
+    gpu_frame_t *before = &game->baseline;
+    gpu_frame_t *after = &game->candidate;
+    uint64_t draws = renderer->stats.draw_calls;
+    if (render_read_rgba((uint8_t *)before->pixels, GPU_WIDTH, GPU_HEIGHT) != RENDER_OK ||
+        render_draw_inspector(renderer, &sample, pass, INSPECTOR_STAY) != RENDER_OK ||
+        render_read_rgba((uint8_t *)after->pixels, GPU_WIDTH, GPU_HEIGHT) != RENDER_OK)
+        return false;
+    if (!sample.colour || !renderer->stats.hud_draws || renderer->stats.draw_calls != draws)
+        return false;
+    if (!memcmp(before->pixels[GPU_QUEUE_CENTRE], after->pixels[GPU_QUEUE_CENTRE], GPU_RGB) ||
+        !memcmp(before->pixels[PANEL_PIXEL], after->pixels[PANEL_PIXEL], GPU_RGB))
+        return false;
+    return gpu_queue_frame(renderer, *pass, after) && !memcmp(before, after, sizeof(*before));
 }
 
 static bool gpu_queue_parts(game_t *game, render_pass_t pass, scene_t *scene,

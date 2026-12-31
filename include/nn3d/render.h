@@ -10,6 +10,7 @@
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/indirect.h"
+#include "nn3d/inspector.h"
 #include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
@@ -705,6 +706,13 @@ render_status_t render_draw_hud_text(renderer_t *renderer, hud_view_t view, cons
 /* Draws caller-built HUD triangles in one colour. The batch is borrowed for this call. */
 render_status_t render_draw_hud_batch(renderer_t *renderer, hud_view_t view,
                                       const hud_batch_t *batch, vec3_t color);
+
+/* After a successful render_draw, inspect its unchanged borrowed pass. Draw the selected
+ * origin and material panel over the final output. Zero the inspector before first use.
+ * NULL arguments or invalid dimensions return RENDER_ERR_ARG. Invalid camera state returns
+ * RENDER_ERR_CAMERA. Text beyond HUD limits returns RENDER_ERR_LIMIT. */
+render_status_t render_draw_inspector(renderer_t *renderer, inspector_t *inspector,
+                                      const render_pass_t *pass, inspector_step_t step);
 
 /* GL renderer name for diagnostics. Borrowed until the current context is destroyed.
  * Call with a current context. Returns an empty string when the name is unavailable. */

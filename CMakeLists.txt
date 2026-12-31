@@ -94,6 +94,7 @@ add_library(nn3d_core STATIC
     src/core/gpu_schedule.c
     src/core/quality.c
     src/core/perf_overlay.c
+    src/core/inspector.c
     src/core/path.c
     src/core/compiled.c
     src/core/asset_checksum.c
@@ -361,6 +362,7 @@ add_library(nn3d STATIC
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
+    src/gfx/render_inspector.c
 )
 if(NN3D_WITH_GLTF)
     target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
