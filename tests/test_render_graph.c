@@ -31,4 +31,15 @@ void test_render_graph_run(void)
     render_graph_compile(&pass, scratch);
     test_check(pass.stage_count == 0 && pass.post == &generator,
                "standalone final effect has no upstream game work");
+
+    const render_stage_t chain[] = {
+        {.program = &effect, .divisor = 1},
+        {.program = &generator, .divisor = 1},
+        {.program = &effect, .divisor = 2}
+    };
+    pass = (render_pass_t){.stages = chain, .stage_count = sizeof(chain) / sizeof(*chain)};
+    pass.post = &effect;
+    render_graph_compile(&pass, scratch);
+    test_check(pass.stage_count == 2 && pass.stages[0].program == &generator &&
+               pass.stages[1].divisor == 2, "final effect keeps inputs back to the generator");
 }
