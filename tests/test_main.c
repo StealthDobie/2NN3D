@@ -128,6 +128,7 @@ static void test_assets(const char *dir)
     test_world_run(dir);
     test_gltf_run(dir);
     test_asset_pack_run(dir);
+    test_ktx_run();
 }
 
 static void test_rendering(void)

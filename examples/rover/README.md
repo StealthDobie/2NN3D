@@ -615,6 +615,28 @@ only visible detail by default. Try `?vehicle=cybertruck&lod=predict` in the str
 to enable the same prediction. With `?lod=lean` requests stop at trim. Use a separate build
 directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
 
+## KTX2 rock texture
+
+The default game uses the generated BMP. To try a matching lossless KTX2, start
+at the repository root with [the KTX tools](../../tools/compilation.md#ktx2-textures)
+on PATH. These commands put all generated files in a new build directory.
+
+```sh
+mkdir build-rock
+(cd examples/rover/tools && python3 -B -c '
+import sys
+from gen_assets import rgb_png, rock_color
+sys.stdout.buffer.write(rgb_png(64, 64, rock_color))') > build-rock/source.png
+python3 -B tools/compile_ktx.py --target lossless build-rock/source.png build-rock/texture.ktx2
+cmake -S . -B build-rock -DNN3D_ROVER_KTX2="$PWD/build-rock/texture.ktx2"
+cmake --build build-rock --target rover
+build-rock/examples/rover/rover --vehicle=cybertruck --self-test build-rock/frame.ppm
+```
+
+Use the same CMake setting with `emcmake` for WebGL. GPU block targets can
+change the original rock detail. The build retains the portable fallback BMP,
+so selecting a KTX2 adds a file to the package.
+
 ## Terrain pack
 
 Rover reads the terrain colour from [`assets/textures/terrain.pack`](assets/textures/terrain.pack)
