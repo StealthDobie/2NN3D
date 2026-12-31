@@ -618,7 +618,8 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count,
         .wind_dir = pass->env.wind_dir, .wind_strength_m = pass->env.wind_strength_m,
-        .wind_time_s = pass->env.wind_time_s
+        .wind_time_s = pass->env.wind_time_s, .width_px = pass->width_px,
+        .occluder = batch->capturing ? NULL : pass->occluder
     };
     return render_collect_view(renderer, pass->scene, gather, batch->capturing);
 }
