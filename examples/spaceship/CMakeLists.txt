@@ -32,6 +32,9 @@ if(NN3D_HEADLESS)
 endif()
 
 add_executable(spaceship game.c course.c pilot.c route.c view.c wind.c)
+if(NOT NN3D_WEB_TARGET OR NOT NN3D_GAME_BATCHES)
+    target_sources(spaceship PRIVATE gate_mesh.c)
+endif()
 target_link_libraries(spaceship PRIVATE nn3d_main)
 target_compile_options(spaceship PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 

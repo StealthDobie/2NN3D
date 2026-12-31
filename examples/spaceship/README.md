@@ -119,6 +119,15 @@ each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
 
+To move gate assembly from game startup to the host compiler, run
+`python3 -B tools/compile_game.py spaceship --render-plan --build build-web/baked`.
+The compiler uses the [same eight-rail recipe](gate_mesh.c) and packages the
+finished mesh once for all six checkpoints. The rail still ships for the tail.
+This removes runtime gate assembly at startup and after graphics recovery.
+It leaves the in-flight draw count unchanged. The extra mesh can outweigh the
+smaller Wasm file after gzip. Compare the two `sizes.json` reports before
+choosing the profile for your download budget.
+
 ## Preview local edits
 
 Run `./build/examples/spaceship/spaceship --preview` on desktop. While flying, edit the

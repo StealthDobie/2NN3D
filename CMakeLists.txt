@@ -112,7 +112,6 @@ add_library(nn3d_core STATIC
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
-    src/core/mesh_batch.c
     src/core/mesh_cache.c
     src/core/mesh_pages.c
     src/core/mesh_tangent.c
@@ -131,6 +130,9 @@ add_library(nn3d_core STATIC
     src/core/hud.c
     src/core/menu.c
 )
+if(NOT NN3D_WEB_TARGET OR NOT NN3D_GAME_BATCHES)
+    target_sources(nn3d_core PRIVATE src/core/mesh_batch.c)
+endif()
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 if(EMSCRIPTEN AND NN3D_WASM_SIMD)
@@ -252,7 +254,11 @@ endif()
 if(NOT EMSCRIPTEN)
     add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
     target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
-    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS})
+    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+    if(NN3D_BATCH_RECIPE)
+        target_sources(nn3d_asset_source PRIVATE "${NN3D_BATCH_RECIPE}")
+        target_compile_definitions(nn3d_asset_source PRIVATE NN3D_BATCH_RECIPE)
+    endif()
 endif()
 
 if(NN3D_BUILD_TESTS)
@@ -288,6 +294,10 @@ function(nn3d_web_assets target)
     if(NN3D_WEB_TARGET)
         set(root "${NN3D_GAME_STAGE}")
         target_compile_definitions(${target} PRIVATE NN3D_COMPILED_ASSETS)
+        if(NN3D_GAME_BATCHES)
+            list(APPEND ARGN ${NN3D_GAME_BATCHES})
+            target_compile_definitions(${target} PRIVATE NN3D_RENDER_PLAN)
+        endif()
     endif()
     foreach(name IN LISTS ARGN)
         if(NN3D_WEB_TARGET AND NOT name IN_LIST NN3D_GAME_ASSETS)

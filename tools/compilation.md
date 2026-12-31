@@ -86,3 +86,48 @@ feature selection to the game author so data-driven features remain predictable.
 Both CMake options default to on. To disable either when embedding the engine,
 turn off `NN3D_BUILD_TESTS` and `NN3D_BUILD_EXAMPLES` for the library build.
 The full tests and examples require both modules.
+
+## Precompute static geometry
+
+For a game that builds all its rigid batches at load time, add an optional
+`render_plan` to `release.json`. For example, [Spaceship](../examples/spaceship/release.json)
+uses the following field.
+
+```json
+{
+  "render_plan": {
+    "recipe": "gate_mesh.c",
+    "batches": {"meshes/gate.n3m": "meshes/rail.obj"}
+  }
+}
+```
+
+Each entry maps a new `.n3m` output to an OBJ under the game's `assets` directory.
+The output name also selects the recipe inside
+[`game_build_mesh`](../include/nn3d/mesh_recipe.h). Implement it in a C file
+relative to the game root. The compiler links that file against `nn3d_core` on
+the host. Pass only trusted game directories. The build executes the recipe.
+
+```sh
+python3 -B tools/compile_game.py "../External Game" --render-plan --build build/baked
+```
+
+The compiler builds its own reader, so omit `--reader`. It runs each recipe once,
+compresses the resulting vertex and index buffers, and checks them with
+`compiled_mesh_load`. The normal compiled mesh size limits apply. The
+`batches` section of `sizes.json` reports vertex and index counts and the
+uncompressed upload size. The `assets` section reports the packaged bytes.
+
+Register the ordinary assets with `nn3d_web_assets`. It adds the batch outputs
+automatically. Leave the source OBJ out of the ordinary asset list if it is
+used only by the host recipe. Keep it as a `mesh` if the game also draws it.
+In the game CMake file, compile the recipe for source builds only when
+`NOT NN3D_WEB_TARGET OR NOT NN3D_GAME_BATCHES`. When the target defines
+`NN3D_RENDER_PLAN`, load each finished mesh with `compiled_mesh_load` at its
+path under `assets/`. Otherwise call the same recipe at startup.
+
+The planned release omits the runtime mesh batcher. Keep the ordinary profile
+if the game needs `mesh_batch_next` during play. Only combine geometry that
+can share a material, visibility and shadow settings. Use deterministic recipes
+and compare rendered frames on the target platform, since host and browser math
+libraries can round differently.
