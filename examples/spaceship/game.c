@@ -397,7 +397,12 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
 #ifdef NN3D_DRAW_TRACE
     game->renderer.trace.enabled = game->profile_draws;
 #endif
-    return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
+    render_pass_t features = {
+        .env = FLIGHT_LIGHT,
+        .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
+    };
+    return render_prepare(&game->renderer, &features) == RENDER_OK &&
+           (!game->monochrome || flight_grayscale(&game->grayscale)) &&
            spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
            flight_scene(game, saved);
 }
