@@ -11,6 +11,10 @@ verify the software limit.
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The renderer check starts a second renderer with three programs and prepares shadows,
+local lighting and FXAA separately. It checks for reused links and no render target
+allocation.
+
 The local light test views the front face of the block as a white plane. It samples the
 point light's range, the inner and outer spot cone and the overlap of two colours before
 checking that a zero count restores the sunlit bytes even with a retained light list.
@@ -86,7 +90,9 @@ from the original glTF buffers. Its silhouette and shadow must both move.
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
 They exercise independent error histories, byte limits, missing and evicted levels,
-and an anchored reed under a reflected camera. The GPU queue check reads pixels at
+and an anchored reed under a reflected camera. Moving the camera or hiding the
+occluding face must reveal the target without dropping its shadow.
+The GPU queue check reads pixels at
 the base and tip of a moving quad, then evicts it and compares the fallback frame
 byte for byte. A second card behind the camera appears only in a planar reflection.
 Its reflected tip changes sides while its base stays fixed, and two identical
@@ -352,7 +358,7 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, clustered gate lights, two pilots switching
+  grayscale rendering, clustered gate lights, hull occlusion, two pilots switching
   seats on a loopback link and delayed reconciliation with historical queries.
   Exclude them with `-LE gpu` without a display.
 
