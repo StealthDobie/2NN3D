@@ -91,10 +91,14 @@ add_library(nn3d_core STATIC
     src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
+    src/core/gpu_schedule.c
     src/core/quality.c
     src/core/perf_overlay.c
+    src/core/inspector.c
     src/core/path.c
     src/core/compiled.c
+    src/core/asset_checksum.c
+    src/core/texture_ktx.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -112,7 +116,6 @@ add_library(nn3d_core STATIC
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
-    src/core/mesh_batch.c
     src/core/mesh_cache.c
     src/core/mesh_pages.c
     src/core/mesh_tangent.c
@@ -122,6 +125,7 @@ add_library(nn3d_core STATIC
     src/core/physics.c
     src/core/spatial.c
     src/core/camera.c
+    src/core/camera_forecast.c
     src/core/control.c
     src/core/control_vehicle.c
     src/core/control_replay.c
@@ -130,6 +134,9 @@ add_library(nn3d_core STATIC
     src/core/hud.c
     src/core/menu.c
 )
+if(NOT NN3D_WEB_TARGET OR NOT NN3D_GAME_BATCHES)
+    target_sources(nn3d_core PRIVATE src/core/mesh_batch.c)
+endif()
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 if(EMSCRIPTEN AND NN3D_WASM_SIMD)
@@ -251,7 +258,11 @@ endif()
 if(NOT EMSCRIPTEN)
     add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
     target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
-    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS})
+    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+    if(NN3D_BATCH_RECIPE)
+        target_sources(nn3d_asset_source PRIVATE "${NN3D_BATCH_RECIPE}")
+        target_compile_definitions(nn3d_asset_source PRIVATE NN3D_BATCH_RECIPE)
+    endif()
 endif()
 
 if(NN3D_BUILD_TESTS)
@@ -287,6 +298,10 @@ function(nn3d_web_assets target)
     if(NN3D_WEB_TARGET)
         set(root "${NN3D_GAME_STAGE}")
         target_compile_definitions(${target} PRIVATE NN3D_COMPILED_ASSETS)
+        if(NN3D_GAME_BATCHES)
+            list(APPEND ARGN ${NN3D_GAME_BATCHES})
+            target_compile_definitions(${target} PRIVATE NN3D_RENDER_PLAN)
+        endif()
     endif()
     foreach(name IN LISTS ARGN)
         if(NN3D_WEB_TARGET AND NOT name IN_LIST NN3D_GAME_ASSETS)
@@ -329,8 +344,10 @@ add_library(nn3d STATIC
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
     src/gfx/mesh_stream.c
+    src/gfx/mesh_forecast.c
     src/gfx/render_parts.c
     src/gfx/texture.c
+    src/gfx/texture_ktx.c
     src/gfx/shader.c
     src/gfx/reload.c
     src/gfx/glsl.c
@@ -346,6 +363,7 @@ add_library(nn3d STATIC
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
+    src/gfx/render_inspector.c
 )
 if(NN3D_WITH_GLTF)
     target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
@@ -356,6 +374,7 @@ if(NN3D_WITH_INSTANCES)
         src/gfx/render_faces.c)
 else()
     target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
+    target_compile_definitions(nn3d_core PRIVATE NN3D_NO_INSTANCES)
 endif()
 if(EMSCRIPTEN)
     target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)

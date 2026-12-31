@@ -57,6 +57,20 @@ game_status_t game_frame(game_t *game)
         }
         return GAME_OK;
     }
+    if (!game->shader_checked) {
+        gpu_status_t status = gpu_check_post_job(game);
+        if (status != GPU_OK) {
+            fprintf(stderr, "FAIL submitted effect (status %d)\n", status);
+            return GAME_ERR;
+        }
+        return GAME_OK;
+    }
+    if (!game->field_done) {
+        gpu_status_t field = gpu_check_field(game);
+        if (field != GPU_OK)
+            fprintf(stderr, "FAIL grass field (status %d)\n", field);
+        return field == GPU_OK ? GAME_OK : GAME_ERR;
+    }
     if (game->perf.count == 0 && gpu_regression_checks(game) != GAME_OK)
         return GAME_ERR;
     gpu_status_t status = gpu_profile_frame(game);
@@ -72,6 +86,7 @@ game_status_t game_frame(game_t *game)
 
 void game_destroy(game_t *game)
 {
+    gpu_field_deinit(game);
     gpu_fixture_deinit(game);
     free(game);
 }
@@ -81,14 +96,13 @@ static game_status_t gpu_regression_checks(game_t *game)
     assert(game != NULL);
     gpu_status_t switches = gpu_check_switches(game);
     gpu_status_t queue = gpu_check_queue(game);
-    gpu_status_t field = gpu_check_field(game);
     gpu_status_t instances = gpu_check_instances(game);
     gpu_status_t planar = gpu_check_planar(game);
     gpu_status_t temporal = gpu_check_temporal(game);
     if (temporal != GPU_OK)
         fprintf(stderr, "FAIL temporal resolution (status %d)\n", temporal);
     bool checks = temporal == GPU_OK && switches == GPU_OK && queue == GPU_OK &&
-                  field == GPU_OK && instances == GPU_OK && planar == GPU_OK;
+                  instances == GPU_OK && planar == GPU_OK;
     if (planar != GPU_OK)
         fprintf(stderr, "FAIL planar reflection (status %d)\n", planar);
 #ifndef __EMSCRIPTEN__
@@ -104,8 +118,8 @@ static game_status_t gpu_regression_checks(game_t *game)
     }
     gpu_status_t golden = gpu_check_golden(game);
     bool passed = checks && golden == GPU_OK;
-    printf("%s scene checks (switches %d, queue %d, field %d, instances %d, golden %d)\n",
-           passed ? "PASS" : "FAIL", switches, queue, field, instances, golden);
+    printf("%s scene checks (switches %d, queue %d, instances %d, golden %d)\n",
+           passed ? "PASS" : "FAIL", switches, queue, instances, golden);
     return passed ? GAME_OK : GAME_ERR;
 }
 
