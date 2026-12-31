@@ -125,6 +125,7 @@ typedef struct {
     uint32_t framebuffer;
     uint32_t color;
     uint32_t depth;
+    bool depth_texture; /* Otherwise a renderbuffer. */
     bool floating;
     int32_t width_px;
     int32_t height_px;
@@ -199,12 +200,16 @@ typedef struct {
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;
+    /* Trace the visible planar receiver against this view's opaque colour and depth.
+     * Misses fall back to the saved plane, then the reflection probe or sky ambient. */
+    bool hybrid_reflections;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
 typedef struct {
     draw_queue_t queue;
     render_target_t target;
+    render_target_t snapshot; /* Separate colour and depth for screen-space rays. */
     planar_view_t captured;
     mat4_t clip;
     uint64_t captures;
@@ -382,6 +387,12 @@ typedef struct {
     bool fallback_logged;
     render_mesh_program_t mesh;
     render_mesh_program_t lit_mesh;
+    render_mesh_program_t hybrid_mesh;
+    int32_t screen_color;
+    int32_t screen_depth;
+    int32_t screen_clip;
+    int32_t depth_terms;
+    int32_t plane_normal;
     light_clusters_t light_clusters;
     shader_t cutout_shadow;
     int32_t cutout_mvp;

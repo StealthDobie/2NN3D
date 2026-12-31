@@ -146,6 +146,10 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
 static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
                                             const render_pass_t *pass, bool scene);
 
+/* Attach either a sampleable depth texture or an ordinary depth renderbuffer. */
+static void render_attach_depth(renderer_t *renderer, const render_target_t *target,
+                                int32_t width, int32_t height);
+
 /* One non-overlapping asynchronous query per group, only in stage timing mode. */
 static bool render_begin_group(renderer_t *renderer, perf_post_group_t group);
 
@@ -226,6 +230,12 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     if (status == RENDER_OK && planar)
         status = render_post_fit(renderer, &renderer->planar.target, pass,
                                  renderer->scene_target.floating);
+    bool hybrid = planar && pass->hybrid_reflections;
+    if (status == RENDER_OK && hybrid)
+        status = render_post_fit(renderer, &renderer->planar.snapshot, pass,
+                                 renderer->scene_target.floating);
+    if (!hybrid && renderer->planar.snapshot.framebuffer)
+        render_target_deinit(renderer, &renderer->planar.snapshot);
     if (!planar && renderer->planar.target.framebuffer) {
         render_target_deinit(renderer, &renderer->planar.target);
         renderer->planar.captured = (planar_view_t){0};
@@ -293,6 +303,7 @@ void render_output_deinit(renderer_t *renderer)
         render_target_deinit(renderer, &renderer->pool[i]);
     render_aa_deinit(renderer);
     render_target_deinit(renderer, &renderer->planar.target);
+    render_target_deinit(renderer, &renderer->planar.snapshot);
     render_target_deinit(renderer, &renderer->post_target);
     render_target_deinit(renderer, &renderer->scene_target);
     render_post_deinit(&renderer->downsample);
@@ -328,8 +339,9 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     assert(renderer != NULL && target != NULL && pass != NULL);
     if (render_is_target_match(target, render_plan_target(pass, 1, floating)))
         return RENDER_OK;
-    bool scene = target == &renderer->scene_target || target == &renderer->planar.target;
-    render_target_t replacement = {.floating = floating};
+    bool depth = target == &renderer->planar.snapshot;
+    bool scene = target == &renderer->scene_target || target == &renderer->planar.target || depth;
+    render_target_t replacement = {.floating = floating, .depth_texture = depth};
     render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
     if (status != RENDER_OK) {
         render_target_deinit(renderer, &replacement);
@@ -667,7 +679,10 @@ static void render_target_deinit(renderer_t *renderer, render_target_t *target)
     assert(renderer->target_objects >= owned);
     renderer->target_objects -= owned;
     glDeleteFramebuffers(1, &target->framebuffer);
-    glDeleteRenderbuffers(1, &target->depth);
+    if (target->depth_texture)
+        glDeleteTextures(1, &target->depth);
+    else
+        glDeleteRenderbuffers(1, &target->depth);
     glDeleteTextures(1, &target->color);
     *target = (render_target_t){0};
 }
@@ -681,7 +696,9 @@ static render_status_t render_post_allocate(renderer_t *renderer, render_target_
     assert(target != NULL && !target->framebuffer && !target->color && !target->depth);
     glGenFramebuffers(1, &target->framebuffer);
     glGenTextures(1, &target->color);
-    if (scene)
+    if (target->depth_texture)
+        glGenTextures(1, &target->depth);
+    else if (scene)
         glGenRenderbuffers(1, &target->depth);
     renderer->target_objects += render_count_objects(target);
     if (target->framebuffer == 0 || target->color == 0 || (scene && target->depth == 0))
@@ -697,15 +714,33 @@ static render_status_t render_post_allocate(renderer_t *renderer, render_target_
     glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, GL_RGBA, type, NULL);
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                            target->color, 0);
-    if (scene) {
-        glBindRenderbuffer(GL_RENDERBUFFER, target->depth);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
-        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
-                                  target->depth);
-    }
+    if (scene)
+        render_attach_depth(renderer, target, width, height);
     if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
         return RENDER_ERR_GL;
     target->width_px = width;
     target->height_px = height;
     return RENDER_OK;
+}
+
+static void render_attach_depth(renderer_t *renderer, const render_target_t *target,
+                                int32_t width, int32_t height)
+{
+    assert(target && target->depth);
+    if (!target->depth_texture) {
+        glBindRenderbuffer(GL_RENDERBUFFER, target->depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
+                                  target->depth);
+        return;
+    }
+    render_bind_texture(renderer, GL_TEXTURE_2D, target->depth);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0,
+                 GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                           target->depth, 0);
 }

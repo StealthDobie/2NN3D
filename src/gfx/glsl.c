@@ -7,6 +7,7 @@
 
 #define GLSL_TEXT_IMPL(value) #value
 #define GLSL_TEXT(value) GLSL_TEXT_IMPL(value)
+#define GLSL_HYBRID_PREFIX "#define HYBRID_REFLECTIONS\n"
 #define GLSL_LOCAL_PREFIX "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
@@ -80,7 +81,8 @@ const char GLSL_DAY_FRAG[] =
     "    f_color = vec4(sky_radiance(ray), 1.0);\n"
     "}\n";
 
-const char GLSL_LOCAL_FRAG[] =
+const char GLSL_HYBRID_FRAG[] =
+    GLSL_HYBRID_PREFIX
     GLSL_LOCAL_PREFIX
     "#ifdef LOCAL_LIGHTS\n"
     "const int rows = " GLSL_TEXT(GLSL_VECTORS_PER_LIGHT) ";\n"
@@ -248,6 +250,67 @@ const char GLSL_LOCAL_FRAG[] =
     "    vec3 probe = textureLod(u_reflection_probe, direction, lod).rgb;\n"
     "    return mix(fallback, probe * u_reflection_intensity, u_reflection_strength);\n"
     "}\n"
+    /* For perspective projection clip.w is eye distance along the view axis.
+     * Refine only the first crossing. Reject a silhouette discontinuity instead
+     * of sampling a foreground object that the reflected ray never touched. */
+    "#ifdef HYBRID_REFLECTIONS\n"
+    "uniform highp sampler2D u_screen_color;\n"
+    "uniform highp sampler2D u_screen_depth;\n"
+    "uniform mat4 u_screen_clip;\n"
+    "uniform vec2 u_depth_terms;\n"
+    "uniform vec3 u_plane_normal;\n"
+    "float edge_weight(vec2 uv)\n"
+    "{\n"
+    "    vec2 edge = min(uv, 1.0 - uv);\n"
+    "    return smoothstep(0.0, 0.04, min(edge.x, edge.y));\n"
+    "}\n"
+    "float depth_gap(vec4 p)\n"
+    "{\n"
+    "    vec2 uv = p.xy * (0.5 / p.w) + 0.5;\n"
+    "    float depth = textureLod(u_screen_depth, uv, 0.0).r;\n"
+    "    if (depth >= 1.0) return -1.0;\n"
+    "    return p.w - u_depth_terms.y / (2.0 * depth - 1.0 + u_depth_terms.x);\n"
+    "}\n"
+    "vec3 hybrid_reflection(vec3 n, vec3 ambient)\n"
+    "{\n"
+    "    vec3 view = normalize(u_eye - v_world);\n"
+    "    vec3 fallback = reflected_sky(view, n, 0.0, ambient);\n"
+    "    vec4 saved = u_planar_clip * vec4(v_world, 1.0);\n"
+    "    if (saved.w > abs(saved.z)) {\n"
+    "        vec2 uv = saved.xy * (0.5 / saved.w) + 0.5;\n"
+    "        float alignment = smoothstep(0.92, 1.0, dot(n, u_plane_normal));\n"
+    "        vec3 plane = textureLod(u_planar_map, uv, 0.0).rgb;\n"
+    "        fallback = mix(fallback, plane, alignment * edge_weight(uv));\n"
+    "    }\n"
+    "    vec4 start = u_screen_clip * vec4(v_world, 1.0);\n"
+    "    vec4 ray = u_screen_clip * vec4(reflect(-view, n), 0.0);\n"
+    "    if (ray.w <= 0.01 || start.w <= 0.0) return fallback;\n"
+    "    float lo = 0.0;\n"
+    "    for (int i = 1; i <= 32; ++i) {\n"
+    "        float f = float(i) / 32.0;\n"
+    "        float hi = 48.0 * f * f;\n"
+    "        vec4 p = start + hi * ray;\n"
+    "        if (any(greaterThanEqual(abs(p.xyz), vec3(p.w)))) break;\n"
+    "        if (depth_gap(p) < 0.0) {\n"
+    "            lo = hi;\n"
+    "            continue;\n"
+    "        }\n"
+    "        for (int j = 0; j < 6; ++j) {\n"
+    "            float mid = 0.5 * (lo + hi);\n"
+    "            if (depth_gap(start + mid * ray) < 0.0) lo = mid;\n"
+    "            else hi = mid;\n"
+    "        }\n"
+    "        p = start + hi * ray;\n"
+    "        float gap = depth_gap(p);\n"
+    "        if (gap > 0.06 || p.w - gap <= start.w + 0.01) break;\n"
+    "        vec2 uv = p.xy * (0.5 / p.w) + 0.5;\n"
+    "        vec3 hit = textureLod(u_screen_color, uv, 0.0).rgb;\n"
+    "        float weight = edge_weight(uv) * (1.0 - smoothstep(36.0, 48.0, hi));\n"
+    "        return mix(fallback, hit, weight);\n"
+    "    }\n"
+    "    return fallback;\n"
+    "}\n"
+    "#endif\n"
     /* Resolve material textures once, even when several emitters overlap. */
     "struct Surface { vec3 diffuse, f0, v; float a2; };\n"
     "vec3 direct_light(Surface s, vec3 n, vec3 l, vec3 energy, float weight)\n"
@@ -355,12 +418,17 @@ const char GLSL_LOCAL_FRAG[] =
     /* The capture already contains fog along the reflected ray. Map the surface
      * point through the saved camera even if the current camera has turned. */
     "    if (u_planar_strength > 0.0) {\n"
+    "#ifdef HYBRID_REFLECTIONS\n"
+    "        vec3 reflection = hybrid_reflection(normal, ambient);\n"
+    "        f_color.rgb = mix(f_color.rgb, reflection, u_planar_strength);\n"
+    "#else\n"
     "        vec4 clip = u_planar_clip * vec4(v_world, 1.0);\n"
     "        if (clip.w > 0.0) {\n"
     "            vec2 uv = 0.5 + 0.5 * clip.xy / clip.w;\n"
     "            vec3 reflected = textureLod(u_planar_map, uv, 0.0).rgb;\n"
     "            f_color.rgb = mix(f_color.rgb, reflected, u_planar_strength);\n"
     "        }\n"
+    "#endif\n"
     "    }\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
@@ -397,7 +465,9 @@ const char GLSL_CUTOUT_FRAG[] =
     "}\n";
 
 /* Skip the definition of LOCAL_LIGHTS to compile out the entire loop for empty views. */
-const char *const GLSL_MESH_FRAG = GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX) - 1);
+const char *const GLSL_LOCAL_FRAG = GLSL_HYBRID_FRAG + (sizeof(GLSL_HYBRID_PREFIX) - 1);
+const char *const GLSL_MESH_FRAG = GLSL_HYBRID_FRAG + (sizeof(GLSL_HYBRID_PREFIX) - 1) +
+                                  (sizeof(GLSL_LOCAL_PREFIX) - 1);
 
 const char GLSL_SKY_VERT[] =
     "in vec3 a_position;\n"

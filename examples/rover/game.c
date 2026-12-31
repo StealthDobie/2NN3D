@@ -47,6 +47,7 @@ static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_LOGIN_FLAG[] = "--dogeos-offline";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
+static const char GAME_HYBRID_FLAG[] = "--hybrid-reflections";
 static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WET_FLAG[] = "--wet-track";
@@ -102,6 +103,7 @@ typedef struct {
     bool quality_check;
     bool self_test;
     bool planar;
+    bool hybrid_reflections;
     planar_preset_t planar_preset;
     bool wet_track;
     bool grayscale;
@@ -212,6 +214,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         .truck = args.truck,
         .interactive = interactive,
         .planar = args.planar,
+        .hybrid_reflections = args.hybrid_reflections,
         .planar_preset = args.planar_preset,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
@@ -342,7 +345,10 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (game_parse_planar(&args->planar_preset, arg)) {
+    if (strcmp(arg, GAME_HYBRID_FLAG) == 0) {
+        args->planar = true;
+        args->hybrid_reflections = true;
+    } else if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0 ||
                strcmp(arg, GAME_STREAM_FLAG) == 0) {

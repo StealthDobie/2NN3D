@@ -184,6 +184,9 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     set_tests_properties(rover_compare_test PROPERTIES LABELS gpu TIMEOUT 360)
     add_test(NAME rover_self_test COMMAND rover --self-test)
     add_test(NAME rover_truck_test COMMAND rover --vehicle=cybertruck --self-test)
+    add_test(NAME rover_hybrid_test
+        COMMAND rover --vehicle=cybertruck --wet-track --hybrid-reflections --self-test)
+    set_tests_properties(rover_hybrid_test PROPERTIES LABELS gpu)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test
         COMMAND rover --quality=auto60 --quality-check --self-test)
