@@ -1641,6 +1641,8 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     if (pass->local_lights.count != 0)
         render_upload_lights(renderer, batch, entry->model, entry->radius_m);
     render_apply_material(renderer, batch, &node->material);
+    batch->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
+    batch->bindings.time_s = pass->time_s;
     render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
     batch->previous = entry;
 }

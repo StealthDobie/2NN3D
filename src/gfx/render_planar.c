@@ -238,6 +238,16 @@ static uint64_t render_hash_queue(uint64_t hash, const draw_queue_t *queue,
         if (casters ? !entry->caster : !entry->visible || entry->node == pass->planar->node.slot)
             continue;
         const scene_node_t *node = &pass->scene->nodes[entry->node];
+        if (node->detail && node->detail->repeat.count) {
+            const scene_repeat_t *row = &node->detail->repeat;
+            RENDER_HASH(row->count);
+            RENDER_HASH(row->step_m);
+            RENDER_HASH(row->excursion_m);
+            RENDER_HASH(row->speed_rad_s);
+            RENDER_HASH(row->stride_rad);
+            if (row->speed_rad_s != 0)
+                RENDER_HASH(pass->time_s);
+        }
         RENDER_HASH(node->generation);
         RENDER_HASH(entry->model.m);
         RENDER_HASH(entry->mesh.vao);

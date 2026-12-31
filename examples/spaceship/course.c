@@ -97,6 +97,36 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
     return true;
 }
 
+bool spaceship_course_beacons(const spaceship_course_t *course, scene_t *scene)
+{
+    /* Along the +Z approach, the 0.25 m scale yields markers 3 m apart with
+     * 0.75 m of vertical travel each way. The crest moves toward the gate. */
+    static const scene_detail_t row = {
+        .repeat = {.step_m = {0, 0, 12}, .excursion_m = {0, 3, 0},
+                   .speed_rad_s = 3, .stride_rad = 0.7f, .count = 14}
+    };
+    static const vec3_t offsets[] = {{-7, -3, 2}, {7, -3, 2}};
+    assert(course && scene);
+    course_mesh_t marker = {
+        .mesh = course->rail, .texture = course->white,
+        .scale = {0.25f, 0.25f, 0.25f}, .material = scene_material_default()
+    };
+    marker.material.tint = vec_make(0.04f, 0.6f, 1);
+    marker.material.emissive = marker.material.tint;
+    marker.material.emissive_strength = 1;
+    for (size_t gate = 0; gate < SPACESHIP_GATE_COUNT; ++gate) {
+        vec3_t center = course->route.records[gate].center;
+        for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+            marker.position = vec_add(center, offsets[i]);
+            size_t node = NN_NONE;
+            if (!course_add_mesh(scene, &node, &marker) ||
+                scene_set_detail(scene, node, &row) != SCENE_OK)
+                return false;
+        }
+    }
+    return true;
+}
+
 void spaceship_course_deinit(spaceship_course_t *course)
 {
     assert(course);

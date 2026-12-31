@@ -91,6 +91,22 @@ both histories. Changing the camera node, clipping planes, scene size, display s
 or target format starts fresh, as does a failed draw. Set `reset_history` for one frame
 on teleports, camera cuts, scene replacement and long pauses. That frame is unjittered.
 
+## Procedural rows
+
+Set `scene_detail_t.repeat` on an opaque or cutout drawable and supply simulation seconds
+in `render_pass_t.time_s`. The first mesh stays at its local origin. Each later copy
+adds its index times `step_m`, then moves along `excursion_m` with a sine wave.
+`speed_rad_s` controls temporal phase and `stride_rad` separates neighbouring copies.
+All distances are in local metres before the node transform. Pass the same time for
+all views. A zero excursion gives a static row. A zero count restores the usual mesh.
+
+Each row uses one instanced draw per submitted pass, including cutout and opaque
+shadows. The shader reads two constant vertex attributes and derives each offset
+from the instance index. There is no transform buffer to stream. The row shares
+one conservative sphere, light selection and LOD. Distance limits still apply at
+the anchor. Split long runs if culling is too coarse. A row refreshes shadow tiles
+it touches, even when paused. Active rows require `NN3D_WITH_INSTANCES`.
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`

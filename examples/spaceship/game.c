@@ -110,6 +110,7 @@ struct game {
     draw_occluder_t face;
     bool occlusion;
     bool filtered;
+    bool beacons;
     bool monochrome;
     bool atmosphere;
     bool expect_peer;
@@ -134,6 +135,9 @@ static bool flight_scenario(game_t *game, const char *option);
 
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
+
+/* Select one display mode on a fresh game. False for an unknown option. */
+static bool flight_display_mode(game_t *game, const char *option);
 
 #ifndef __EMSCRIPTEN__
 /* Register the fixed-step pilot and the same scene and HUD as interactive flight. */
@@ -184,6 +188,9 @@ static bool flight_advance(game_t *game, const input_t *input, float elapsed);
 /* Expose current speed and course progress in the native and browser title. */
 static void flight_update_title(game_t *game);
 
+/* Follow the interpolated race clock for beacons. Other modes use zero. */
+static float flight_row_time(const game_t *game, float alpha);
+
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
@@ -202,6 +209,9 @@ static bool flight_hud(game_t *game, hud_view_t view);
 
 /* Verify the visible ship, HUD and camera after the scripted frames. */
 static bool flight_check(game_t *game, int32_t width_px, int32_t height_px);
+
+/* Reject a missing instance draw or streamed transforms on a beacon flight. */
+static bool flight_check_beacons(const perf_render_t *stats);
 
 /* Inspect the framebuffer in the ship and HUD regions and reject any colour in gray mode. */
 static bool flight_picture(const game_t *game, const uint8_t *pixels, hud_view_t view);
@@ -225,6 +235,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         fputs("Usage: spaceship [--grayscale "
               "| --gate-lights | --lacquer | --occlusion | --adaptive "
               "| --temporal | --motion-vectors | --adaptive-temporal "
+              "| --beacons "
               "| --specialize-materials | --preview (desktop)] [--self-test]\n", stderr);
         fputs("       spaceship --atmosphere [--self-test]\n", stderr);
         return GAME_ERR;
@@ -348,21 +359,28 @@ static bool flight_options(game_t *game, int argc, char **argv)
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
     }
-#ifndef __EMSCRIPTEN__
-    game->preview = strcmp(argv[1], "--preview") == 0;
-    if (game->preview)
-        return true;
-#endif
-    game->occlusion = strcmp(argv[1], "--occlusion") == 0;
-    game->specialize_materials = strcmp(argv[1], "--specialize-materials") == 0;
-    game->monochrome = strcmp(argv[1], "--grayscale") == 0;
-    if (game->occlusion || game->specialize_materials || game->monochrome || game->temporal)
+    if (game->temporal || flight_display_mode(game, argv[1]))
         return true;
 #ifdef SPACESHIP_TESTS
     if (game->self_test)
         return flight_scenario(game, argv[1]);
 #endif
     return false;
+}
+
+static bool flight_display_mode(game_t *game, const char *option)
+{
+    assert(game && option);
+#ifndef __EMSCRIPTEN__
+    game->preview = strcmp(option, "--preview") == 0;
+    if (game->preview)
+        return true;
+#endif
+    game->occlusion = strcmp(option, "--occlusion") == 0;
+    game->specialize_materials = strcmp(option, "--specialize-materials") == 0;
+    game->monochrome = strcmp(option, "--grayscale") == 0;
+    game->beacons = strcmp(option, "--beacons") == 0;
+    return game->occlusion || game->specialize_materials || game->monochrome || game->beacons;
 }
 
 #ifndef __EMSCRIPTEN__
@@ -556,6 +574,8 @@ static bool flight_scene(game_t *game, const windsock_t *saved)
     if (!spaceship_view_init(&game->view) ||
         !spaceship_course_place(&game->course, &game->view.scene))
         return false;
+    if (game->beacons && !spaceship_course_beacons(&game->course, &game->view.scene))
+        return false;
     if (saved)
         game->course.wind = *saved;
     scene_t *scene = &game->view.scene;
@@ -662,6 +682,17 @@ static void flight_update_title(game_t *game)
     game->title_ready = true;
 }
 
+static float flight_row_time(const game_t *game, float alpha)
+{
+    assert(game);
+    if (!game->beacons)
+        return 0;
+    float time_s = (float)game->pilot.run.elapsed_s;
+    if (time_s > 0 && game->pilot.run.next < SPACESHIP_GATE_COUNT)
+        time_s -= (1 - alpha) * SHIP_CLOCK.step_s;
+    return time_s;
+}
+
 static game_status_t flight_present(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
@@ -692,10 +723,10 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     render_pass_t pass = {
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
-        .post = game->monochrome ? &game->grayscale : NULL,
+        .post = game->monochrome ? &game->grayscale : NULL, .motion_vectors = game->motion_vectors,
         .specialize_materials = game->specialize_materials, .temporal = game->temporal,
         .occluder = game->occlusion ? &game->face : NULL, .reset_history = game->reset_history,
-        .motion_vectors = game->motion_vectors, .width_px = width_px, .height_px = height_px
+        .time_s = flight_row_time(game, frame.alpha), .width_px = width_px, .height_px = height_px
     };
     daylight_t day = {0};
     if (!flight_lighting(game, &pass, &day))
@@ -806,6 +837,7 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     }
     if (!drawn || !device_ok || draws == 0 ||
+        (game->beacons && !flight_check_beacons(&game->renderer.stats)) ||
         game->pilot.state.motion.speed_mps <= FLIGHT_TEST_MIN_SPEED_MPS ||
         game->pilot.state.motion.position.z >= -FLIGHT_TEST_MIN_TRAVEL_M) {
         fprintf(stderr, "Spaceship self-test failed. "
@@ -824,6 +856,13 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
     }
     puts("Spaceship self-test passed.");
     return true;
+}
+
+static bool flight_check_beacons(const perf_render_t *stats)
+{
+    assert(stats);
+    printf("Beacon instances across passes %" PRIu64 ".\n", stats->instances_drawn);
+    return stats->instances_drawn && !stats->stream_bytes;
 }
 
 static bool flight_picture(const game_t *game, const uint8_t *pixels, hud_view_t view)

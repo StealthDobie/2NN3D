@@ -455,7 +455,7 @@ typedef struct {
 } render_timer_t;
 
 /* Private depth inputs from the last shadow pass. Keep exact values, never borrowed
- * pointers. A skinned caster forces a refresh in each tile its posed bound touches. */
+ * pointers. Skins and rows refresh tiles touched by their posed bounds. */
 typedef struct {
     mat4_t model;
     uint64_t generation;
@@ -465,6 +465,7 @@ typedef struct {
     float cutoff;
     float radius_m;
     bool skinned;
+    bool repeated;
     bool live;
     bool phase; /* Matches history.phase when submitted this frame. */
 } render_shadow_caster_t;
