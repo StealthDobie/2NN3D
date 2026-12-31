@@ -105,6 +105,7 @@ struct game {
     bool filtered;
     bool monochrome;
     bool expect_peer;
+    bool specialize_materials;
     size_t test_frames;
 #ifdef SPACESHIP_TESTS
     scenario_t scenario;
@@ -199,8 +200,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Usage: spaceship [--grayscale | --gate-lights | --occlusion | --adaptive "
-              "| --temporal | --motion-vectors | --adaptive-temporal | --preview (desktop)] "
-              "[--self-test]\n", stderr);
+              "| --temporal | --motion-vectors | --adaptive-temporal "
+              "| --specialize-materials | --preview (desktop)] [--self-test]\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -311,8 +312,9 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
 #endif
     game->occlusion = strcmp(argv[1], "--occlusion") == 0;
+    game->specialize_materials = strcmp(argv[1], "--specialize-materials") == 0;
     game->monochrome = strcmp(argv[1], "--grayscale") == 0;
-    if (game->occlusion || game->monochrome || game->temporal)
+    if (game->occlusion || game->specialize_materials || game->monochrome || game->temporal)
         return true;
 #ifdef SPACESHIP_TESTS
     if (game->self_test && scenario_select(&game->scenario, argv[1])) {
@@ -455,6 +457,7 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     game->reset_history = true;
     render_pass_t features = {
         .env = FLIGHT_LIGHT, .temporal = game->temporal, .motion_vectors = game->motion_vectors,
+        .specialize_materials = game->specialize_materials,
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
     };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
@@ -634,8 +637,8 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL,
-        .occluder = game->occlusion ? &game->face : NULL,
-        .temporal = game->temporal, .reset_history = game->reset_history,
+        .specialize_materials = game->specialize_materials, .temporal = game->temporal,
+        .occluder = game->occlusion ? &game->face : NULL, .reset_history = game->reset_history,
         .motion_vectors = game->motion_vectors, .width_px = width_px, .height_px = height_px
     };
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
@@ -701,6 +704,11 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
     free(pixels);
     bool device_ok = render_device_is_ok();
     uint64_t draws = game->renderer.stats.draw_calls;
+    if (game->specialize_materials && (!game->renderer.mesh_program ||
+        game->renderer.mesh_program != game->renderer.scalar_ggx.mesh.shader.program)) {
+        fputs("Spaceship did not select its scalar GGX program.\n", stderr);
+        return false;
+    }
     if (!drawn || !device_ok || draws == 0 ||
         game->pilot.state.motion.speed_mps <= FLIGHT_TEST_MIN_SPEED_MPS ||
         game->pilot.state.motion.position.z >= -FLIGHT_TEST_MIN_TRAVEL_M) {

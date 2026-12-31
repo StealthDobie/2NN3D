@@ -270,6 +270,8 @@ typedef struct {
     bool reset_history;
     /* Opt in to screen velocities for opaque rigid nodes. Requires temporal. */
     bool motion_vectors;
+    /* Select one fixed material program when the visible queue is homogeneous. */
+    bool specialize_materials;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -316,7 +318,7 @@ typedef struct {
     int32_t clip_plane;
 } render_lighting_t;
 
-/* The two mesh variants have separate uniform locations. */
+/* Each mesh program has its own uniform locations. */
 typedef struct {
     shader_t shader;
     int32_t mvp;
@@ -361,6 +363,12 @@ typedef struct {
     int32_t skinned;
     int32_t skin;
 } render_mesh_program_t;
+
+/* Renderer-owned. A failed first link leaves the slot empty until the next render_init. */
+typedef struct {
+    render_mesh_program_t mesh;
+    bool attempted;
+} render_variant_t;
 
 /* Uniform locations belong to one linked program. */
 typedef struct {
@@ -481,6 +489,9 @@ typedef struct {
     render_mesh_program_t mesh;
     render_mesh_program_t opaque_mesh; /* Optional variant for unclipped opaque views. */
     render_mesh_program_t lit_mesh;
+    render_variant_t lambert;
+    render_variant_t scalar_ggx;
+    uint32_t mesh_program; /* Program selected for the main scene queue on the last draw. */
     light_clusters_t light_clusters;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
@@ -582,10 +593,12 @@ render_status_t render_init(renderer_t *renderer);
 
 /* Optionally compile a view's remaining programs before entering gameplay. Supply an
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
- * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene,
- * targets, lights or batches are read. A non-null daylight supersedes a sky. Temporal
- * with MSAA or motion_vectors without temporal returns RENDER_ERR_ARG. Repeated calls
- * reuse linked programs. Failures leave prior links available. Uses the current GL context.
+ * batch count, appearance, shadow strength, temporal, motion_vectors, FXAA, bloom and
+ * specialize_materials. No scene, targets, lights or batches are read. A non-null daylight
+ * supersedes a sky. With specialize_materials, try both fixed programs. A failed variant
+ * falls back to the usual program without failing preparation. Temporal with MSAA or
+ * motion_vectors without temporal returns RENDER_ERR_ARG. Repeated calls reuse linked
+ * programs. Failures leave prior links available. Uses the current GL context.
  * Builds without instances reject nonzero batch or crowd counts with RENDER_ERR_ARG. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
