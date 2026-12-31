@@ -116,7 +116,7 @@ static bool grain_motion(game_t *game, gpu_quad_t *quad)
     scene_t *scene = &quad->scene;
     size_t camera = quad->camera.node.slot;
     float height = 2 * GRAIN_HEIGHT_M * tanf(0.5f * quad->camera.cfg.lens.fov_y_rad);
-    vec3_t step = {height * GRAIN_SHIFT_PX / GPU_HEIGHT, 0, 0};
+    vec3_t step = {height * (float)GRAIN_SHIFT_PX / (float)GPU_HEIGHT, 0, 0};
     if (scene_set_position(scene, camera, vec_zero()) != SCENE_OK ||
         !grain_read(game, quad, GRAIN_FINE, &game->baseline) ||
         scene_set_position(scene, camera, step) != SCENE_OK ||
