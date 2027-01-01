@@ -75,7 +75,7 @@ jobs:
           ctest --test-dir build-headless --output-on-failure
       - name: Compile the full engine and both examples
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN3D_DRAW_TRACE=ON
           cmake --build build --parallel
       - name: Rebuild after native asset changes
         run: python3 examples/rover/tools/test_assets.py

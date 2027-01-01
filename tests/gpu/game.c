@@ -7,6 +7,9 @@
 
 #include "gpu.h"
 
+/* Advance the borrowed fixture's GPU timer check. Report a failed phase to the host. */
+static game_status_t gpu_timer_frame(game_t *game);
+
 /* Runs the regression checks once before showing the overlay. */
 static game_status_t gpu_regression_checks(game_t *game);
 
@@ -48,15 +51,16 @@ game_status_t game_frame(game_t *game)
 {
     if (game == NULL)
         return GAME_ERR;
-    if (game->timer_check != GPU_TIMER_CHECK_DONE) {
-        gpu_status_t timer = gpu_check_timer(game);
-        if (timer != GPU_OK) {
-            fprintf(stderr, "FAIL GPU timer flags (phase %d, status %d)\n",
-                    game->timer_check, timer);
-            return GAME_ERR;
-        }
-        return GAME_OK;
+    if (game->timer_check != GPU_TIMER_CHECK_DONE)
+        return gpu_timer_frame(game);
+#ifdef NN3D_DRAW_TRACE
+    if (!game->trace_done) {
+        gpu_status_t check = gpu_check_trace(game);
+        if (check != GPU_OK)
+            fprintf(stderr, "FAIL draw trace (step %zu, status %d)\n", game->trace_checks, check);
+        return check == GPU_OK ? GAME_OK : GAME_ERR;
     }
+#endif
     if (!game->shader_checked) {
         gpu_status_t status = gpu_check_post_job(game);
         if (status != GPU_OK) {
@@ -89,6 +93,18 @@ void game_destroy(game_t *game)
     gpu_field_deinit(game);
     gpu_fixture_deinit(game);
     free(game);
+}
+
+static game_status_t gpu_timer_frame(game_t *game)
+{
+    assert(game && game->timer_check != GPU_TIMER_CHECK_DONE);
+    gpu_status_t timer = gpu_check_timer(game);
+    if (timer != GPU_OK) {
+        fprintf(stderr, "FAIL GPU timer flags (phase %d, status %d)\n",
+                game->timer_check, timer);
+        return GAME_ERR;
+    }
+    return GAME_OK;
 }
 
 static game_status_t gpu_regression_checks(game_t *game)

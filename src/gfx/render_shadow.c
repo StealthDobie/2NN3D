@@ -332,6 +332,9 @@ static void render_shadow_draw_tile(renderer_t *renderer, render_caster_state_t 
     for (size_t i = 0; i < renderer->queue.count; i++) {
         const draw_entry_t *entry = &renderer->queue.entries[i];
         if (entry->caster) {
+#ifdef NN3D_DRAW_TRACE
+            render_bind_trace(&state->bindings, pass->scene, entry->node, RENDER_TRACE_SHADOW);
+#endif
             render_shadow_submit(renderer, state, pass, entry);
         }
     }

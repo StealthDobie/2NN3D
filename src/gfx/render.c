@@ -135,6 +135,9 @@ static render_status_t render_timed_view(renderer_t *renderer, const render_pass
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
 
+/* Choose non-overlapping measurement scopes for this view. Return true for a whole-view timer. */
+static bool render_begin_timing(renderer_t *renderer, const render_pass_t *pass);
+
 /* Borrow a linked program for a validated pass. Planar captures require clipping. */
 static const render_mesh_program_t *render_select_mesh(const renderer_t *renderer,
                                                         const render_pass_t *pass, bool planar);
@@ -294,6 +297,11 @@ static vec3_t render_spot_axis(vec3_t direction);
 /* Submit the borrowed visible entry at its selected level of detail. */
 static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                         const draw_entry_t *entry);
+
+/* Submit one visible entry after its material and transforms are bound.
+ * The scene and the entry must remain valid for all meshlet ranges. */
+static void render_submit_node(renderer_t *renderer, render_mesh_batch_t *batch,
+                               const draw_entry_t *entry, const scene_node_t *node);
 
 /* Recover the camera origin from a validated rigid view matrix. */
 static vec3_t render_eye(mat4_t view);
@@ -468,10 +476,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
 static render_status_t render_timed_view(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer && pass);
-    bool measure = pass->measure_gpu && !pass->measure_stages;
-    if (!measure && renderer->timer.pending)
-        renderer->timer.discard_pending = true;
-    bool timing = measure && render_timer_begin(renderer);
+    bool timing = render_begin_timing(renderer, pass);
     light_clusters_build(&renderer->light_clusters, pass->local_lights);
     render_status_t status = render_view(renderer, pass);
     renderer->light_clusters.list = (light_list_t){0};
@@ -522,6 +527,9 @@ void render_deinit(renderer_t *renderer)
     if (renderer == NULL)
         return;
     render_timer_deinit(&renderer->timer);
+#ifdef NN3D_DRAW_TRACE
+    render_timer_deinit(&renderer->trace_timer);
+#endif
 #ifndef NN3D_NO_INSTANCES
     render_instances_deinit(&renderer->instances);
 #endif
@@ -551,6 +559,18 @@ void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *sk
     glUniform1i(enabled, skin != NULL);
     if (skin != NULL)
         glUniformMatrix4fv(matrices, (GLsizei)skin->count, GL_FALSE, skin->matrices[0].m);
+}
+
+static bool render_begin_timing(renderer_t *renderer, const render_pass_t *pass)
+{
+    assert(renderer && pass);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_frame(renderer, pass);
+#endif
+    bool measure = pass->measure_gpu && !pass->measure_stages;
+    if (!measure && renderer->timer.pending)
+        renderer->timer.discard_pending = true;
+    return measure && render_timer_begin(renderer);
 }
 
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
@@ -1165,7 +1185,13 @@ static void render_sky(renderer_t *renderer, const render_pass_t *pass, mat4_t v
     render_sampler(renderer->sky_sampler, RENDER_UNIT_ALBEDO);
     const skybox_t *sky = pass->sky;
     render_scalar(renderer->sky_intensity, pass->env.sky_intensity);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_SKY, sky->mesh.vao, NN_REF_NONE);
+#endif
     skybox_draw(sky);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     renderer->stats.texture_binds++; /* skybox_draw binds its cubemap once. */
     render_count_mesh(renderer, sky->mesh);
     glDepthMask(GL_TRUE);
@@ -1244,7 +1270,13 @@ static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
     render_vec3(renderer->day_light, pass->env.light_dir);
     render_vec3(renderer->day_sun, vec_scale(pass->env.sun_color, pass->env.sun_intensity));
     glBindVertexArray(renderer->line_vao);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_SKY, 0, NN_REF_NONE);
+#endif
     glDrawArrays(GL_TRIANGLES, 0, RENDER_SKY_VERTICES);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     renderer->stats.draw_calls++;
     renderer->stats.triangles++;
     glBindVertexArray(0);
@@ -1570,10 +1602,16 @@ static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t co
     render_vec3(renderer->line_color, color);
     glBindVertexArray((GLuint)renderer->line_vao);
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)renderer->line_vbo);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_LINES, renderer->line_vao, NN_REF_NONE);
+#endif
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(renderer->line_count * sizeof(render_vert_t)),
                  renderer->line_verts, GL_DYNAMIC_DRAW);
     renderer->stats.stream_bytes += renderer->line_count * sizeof(render_vert_t);
     glDrawArrays(GL_LINES, 0, (GLsizei)renderer->line_count);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     renderer->stats.draw_calls++;
     glEnable(GL_DEPTH_TEST);
 }
@@ -1801,8 +1839,19 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     if (pass->local_lights.count != 0)
         render_upload_lights(renderer, batch, entry->model, entry->radius_m);
     render_apply_material(renderer, batch, &node->material);
+    render_submit_node(renderer, batch, entry, node);
+}
+
+static void render_submit_node(renderer_t *renderer, render_mesh_batch_t *batch,
+                               const draw_entry_t *entry, const scene_node_t *node)
+{
+    assert(renderer && batch && entry && entry->visible && node);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_kind_t kind = batch->capturing ? RENDER_TRACE_MIRROR : RENDER_TRACE_MESH;
+    render_bind_trace(&batch->bindings, batch->pass->scene, entry->node, kind);
+#endif
     batch->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
-    batch->bindings.time_s = pass->time_s;
+    batch->bindings.time_s = batch->pass->time_s;
     render_surface_t surface = {.texture = node->texture, .clip = &batch->clip};
     render_submit_color(renderer, &batch->bindings, entry->mesh, surface);
     batch->previous = entry;

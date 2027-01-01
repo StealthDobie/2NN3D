@@ -9,6 +9,10 @@ verify the software limit.
 
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
+With `-DNN3D_DRAW_TRACE=ON`, `nn3d_trace_test` runs even in a headless build. A
+deterministic timer checks all 100 draws of a long view interleaved with shorter
+views, then checks that sampling restarts when the long view disappears.
+
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
 The renderer check starts a second renderer with three programs and prepares shadows,

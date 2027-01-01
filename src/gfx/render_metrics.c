@@ -23,6 +23,10 @@ enum { RENDER_TRIANGLE_INDICES = 3, RENDER_ROW_STEP = 14, RENDER_ROW_SWING = 15 
 #define RENDER_COUNTER_BITS GL_QUERY_COUNTER_BITS
 #endif
 
+/* Submit a whole bound mesh or one visible range, with its byte offset in the index buffer. */
+static void render_submit_indices(renderer_t *renderer, const render_bindings_t *bindings,
+                                  mesh_t mesh, uintptr_t offset);
+
 /* Bind changes to the active surface. All arguments refer to live resources. */
 static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                              texture_t texture);
@@ -39,16 +43,27 @@ static void render_count_draw(renderer_t *renderer, mesh_t mesh, size_t count);
 /* Allocates a reusable query only when the elapsed-time counter has usable bits. */
 static void render_timer_probe(render_timer_t *timer);
 
-/* Discard every pending interval on WebGL disjoint, otherwise poll just this query. */
-static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer);
-
 /* Polls a timer, returns whether another interval started, and reports freshness separately. */
 static bool render_measure_start(renderer_t *renderer, render_timer_t *timer,
                                  perf_stage_t *sample, bool *fresh);
 
 #ifdef __EMSCRIPTEN__
+/* Invalidate all renderer queries after a context-wide timing discontinuity. */
+static void render_timer_reset_all(renderer_t *renderer);
+
 /* Discard invalid samples from a borrowed timer without releasing its query. */
 static void render_timer_reset(render_timer_t *timer);
+#endif
+
+#ifdef NN3D_DRAW_TRACE
+void render_bind_trace(render_bindings_t *bindings, const scene_t *scene, size_t slot,
+                       render_trace_kind_t kind)
+{
+    assert(bindings && scene && slot < scene->count);
+    const scene_node_t *node = &scene->nodes[slot];
+    bindings->kind = kind;
+    bindings->node = (nn_ref_t){.slot = slot, .generation = node->generation};
+}
 #endif
 
 void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
@@ -69,8 +84,7 @@ void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh
         assert(range.end > range.first && range.end <= (uint32_t)INT32_MAX);
         mesh.index_count = (int32_t)(range.end - range.first);
         uintptr_t offset = (uintptr_t)range.first * sizeof(uint32_t);
-        glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, (void *)offset);
-        render_count_mesh(renderer, mesh);
+        render_submit_indices(renderer, bindings, mesh, offset);
     }
 }
 
@@ -80,11 +94,32 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
     render_bind_mesh(renderer, bindings, mesh, texture);
 #ifndef NN3D_NO_INSTANCES
     if (bindings->repeat && bindings->repeat->count) {
+#ifdef NN3D_DRAW_TRACE
+        render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
+#endif
         render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
+#ifdef NN3D_DRAW_TRACE
+        render_trace_end(renderer);
+#endif
         return;
     }
 #endif
-    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
+    render_submit_indices(renderer, bindings, mesh, 0);
+}
+
+static void render_submit_indices(renderer_t *renderer, const render_bindings_t *bindings,
+                                  mesh_t mesh, uintptr_t offset)
+{
+    assert(renderer && bindings && bindings->vao == mesh.vao);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
+#else
+    (void)bindings;
+#endif
+    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, (void *)offset);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     render_count_mesh(renderer, mesh);
 }
 
@@ -127,6 +162,9 @@ void render_bind_program(renderer_t *renderer, shader_t shader)
 {
     assert(renderer != NULL);
     shader_use(shader);
+#ifdef NN3D_DRAW_TRACE
+    renderer->trace.bound_program = shader.program;
+#endif
     renderer->stats.program_binds++;
 }
 
@@ -262,19 +300,14 @@ static void render_timer_probe(render_timer_t *timer)
         glGenQueries(1, &timer->query);
 }
 
-static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
+bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 {
     assert(renderer != NULL && timer != NULL && timer->query != 0);
 #ifdef __EMSCRIPTEN__
     GLboolean disjoint = GL_FALSE;
     glGetBooleanv(GL_GPU_DISJOINT_EXT, &disjoint);
     if (disjoint) {
-        /* Reading the disjoint flag consumes it for the context, not just this query. */
-        render_timer_reset(&renderer->timer);
-        for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
-            render_timer_reset(&renderer->stage_timers[i]);
-            renderer->stats.stages[i] = (perf_stage_t){0};
-        }
+        render_timer_reset_all(renderer);
         return false;
     }
 #else
@@ -303,6 +336,20 @@ static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 }
 
 #ifdef __EMSCRIPTEN__
+static void render_timer_reset_all(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    /* Reading the disjoint flag consumes it for the context, not just this query. */
+    render_timer_reset(&renderer->timer);
+#ifdef NN3D_DRAW_TRACE
+    render_timer_reset(&renderer->trace_timer);
+#endif
+    for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
+        render_timer_reset(&renderer->stage_timers[i]);
+        renderer->stats.stages[i] = (perf_stage_t){0};
+    }
+}
+
 static void render_timer_reset(render_timer_t *timer)
 {
     assert(timer != NULL);

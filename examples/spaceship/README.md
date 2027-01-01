@@ -13,6 +13,13 @@ cmake --build build --target spaceship
 ./build/examples/spaceship/spaceship
 ```
 
+For per-draw diagnostics, configure with `-DNN3D_DRAW_TRACE=ON`, rebuild and launch
+`./build/examples/spaceship/spaceship --profile-draws`. Add `--self-test` for one short
+flight. The console reports peaks since the last report at frames 24, 120, 240 and so on.
+This keeps startup costs separate from later spikes. Each row
+identifies a view, draw, pass, program and, for scene geometry, a node and its generation.
+GPU timing needs a completed hardware query. See the [trace limits](../../src/gfx/README.md#draw-tracing).
+
 Run `spaceship --lacquer` for a clearcoat highlight over the blue hull. The hull
 transmits a fifth of its dielectric base lighting from the flat sky colour.
 The ordinary flight keeps its original opaque material.

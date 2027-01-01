@@ -141,6 +141,9 @@ struct game {
     bool title_ready;
     bool self_test;
     bool renderer_ready;
+#ifdef NN3D_DRAW_TRACE
+    bool profile_draws;
+#endif
 };
 
 #ifdef SPACESHIP_TESTS
@@ -150,6 +153,11 @@ static bool flight_scenario(game_t *game, const char *option);
 
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
+
+#ifdef NN3D_DRAW_TRACE
+/* Print the observed peaks in submission cost, streamed bytes and sampled GPU duration. */
+static void flight_profile(render_trace_t *trace);
+#endif
 
 /* Select one display mode on a fresh game. False for an unknown option. */
 static bool flight_display_mode(game_t *game, const char *option);
@@ -255,11 +263,12 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Usage: spaceship [--grayscale | --compare-grayscale | --commands "
-              "| --gate-lights | --lacquer | --occlusion | --adaptive "
-              "| --temporal | --motion-vectors | --adaptive-temporal "
-              "| --beacons "
-              "| --specialize-materials | --preview (desktop) "
-              "| --wing-morph (desktop)] [--self-test]\n", stderr);
+              "| --gate-lights | --lacquer | --occlusion | --adaptive | --temporal "
+              "| --motion-vectors | --adaptive-temporal | --beacons | --specialize-materials "
+#ifdef NN3D_DRAW_TRACE
+              "| --profile-draws "
+#endif
+              "| --preview (desktop) | --wing-morph (desktop)] [--self-test]\n", stderr);
         fputs("       spaceship --atmosphere [--self-test]\n", stderr);
         return GAME_ERR;
     }
@@ -402,6 +411,11 @@ static bool flight_options(game_t *game, int argc, char **argv)
 static bool flight_display_mode(game_t *game, const char *option)
 {
     assert(game && option);
+#ifdef NN3D_DRAW_TRACE
+    game->profile_draws = strcmp(option, "--profile-draws") == 0;
+    if (game->profile_draws)
+        return true;
+#endif
 #ifndef __EMSCRIPTEN__
     game->preview = strcmp(option, "--preview") == 0;
     game->wings.enabled = strcmp(option, "--wing-morph") == 0;
@@ -554,6 +568,9 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     if (render_init(&game->renderer) != RENDER_OK)
         return false;
     game->renderer_ready = true;
+#ifdef NN3D_DRAW_TRACE
+    game->renderer.trace.enabled = game->profile_draws;
+#endif
     game->reset_history = true;
     render_pass_t features = {
         .env = FLIGHT_LIGHT, .temporal = game->temporal, .motion_vectors = game->motion_vectors,
@@ -867,6 +884,9 @@ static bool flight_render(game_t *game, const render_pass_t *pass)
     bool paused = !game->self_test && game->input.suspended;
     if (render_draw_adaptive(&game->renderer, pass, &game->resolution, paused) != RENDER_OK)
         return false;
+#ifdef NN3D_DRAW_TRACE
+    flight_profile(&game->renderer.trace);
+#endif
     if (!game->commands || !game->self_test || game->frames != 0)
         return true;
     uint64_t before = game->commands->replays;
@@ -1009,3 +1029,17 @@ static bool flight_is_gray(const uint8_t *pixels, size_t count)
     }
     return true;
 }
+
+#ifdef NN3D_DRAW_TRACE
+static void flight_profile(render_trace_t *trace)
+{
+    enum { FLIGHT_REPORT_PERIOD = 120 };
+    assert(trace);
+    if (!trace->enabled)
+        return;
+    if (trace->frame != FLIGHT_TEST_FRAMES && trace->frame % FLIGHT_REPORT_PERIOD)
+        return;
+    render_trace_print(trace);
+    trace->reset = true;
+}
+#endif

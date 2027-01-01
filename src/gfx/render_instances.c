@@ -657,6 +657,9 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
                        size_t count)
 {
     assert(renderer && batch && first <= batch->count && count <= batch->count - first);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_INSTANCES, batch->mesh.vao, NN_REF_NONE);
+#endif
     render_resident_t *resident = batch->resident;
     render_upload_slot_t *slot = NULL;
     if (!resident) {
@@ -671,6 +674,9 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
     else
         glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,
                                 (GLsizei)count);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     if (slot)
         render_fence_upload(&renderer->instances.uploads, slot);
     render_count_instances(renderer, batch->mesh, count);
