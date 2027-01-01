@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../src/mesh_stream_internal.h"
+#include "../src/core/mesh_stream_internal.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/inspector.h"
 #include "test.h"

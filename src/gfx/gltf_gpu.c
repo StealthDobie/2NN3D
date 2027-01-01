@@ -3,10 +3,10 @@
 #include <assert.h>
 #include <stdlib.h>
 
+#include "../core/gltf_gpu_internal.h"
 #include "gl.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/mesh_gpu.h"
-#include "../gltf_gpu_internal.h"
 
 static const uint8_t GLTF_WHITE[TEXTURE_CHANNELS] = {255, 255, 255, 255};
 

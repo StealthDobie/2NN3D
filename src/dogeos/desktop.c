@@ -1,13 +1,13 @@
 /* desktop.c: the worker retains both credentials. Only the WSS client gets a pass. */
 
-#include "desktop_internal.h"
-#include "dogeos_https.h"
-
 #include <assert.h>
 #include <json-c/json.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "desktop_internal.h"
+#include "dogeos_https.h"
 
 #define LETTERS "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 #define DIGITS "0123456789"

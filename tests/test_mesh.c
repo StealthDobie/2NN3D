@@ -4,7 +4,7 @@
 #include <math.h>
 #include <string.h>
 
-#include "../src/mesh_stream_internal.h"
+#include "../src/core/mesh_stream_internal.h"
 #include "../src/meshlets.h"
 #include "nn3d/mesh.h"
 #include "nn3d/mesh_batch.h"

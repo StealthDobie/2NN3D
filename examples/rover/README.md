@@ -679,7 +679,7 @@ To save a frame from the native self-test, run `./build/examples/rover/rover --s
 
 ## Source
 
-[game.c](game.c) implements the nn3d callbacks. [rover.c](rover.c) manages the window and advances the simulation at a fixed timestep. [demo.c](demo.c) sets up the scene, camera, and lighting. [selftest.c](selftest.c) runs the scripted driving checks for `--self-test`.
+[game.c](game.c) implements the nn3d callbacks. [rover.c](rover.c) manages the window and advances the simulation at a fixed timestep. [demo.c](demo.c) sets up the scene, camera, and lighting. [selftest.c](tests/selftest.c) runs the scripted driving checks for `--self-test`.
 
 ## Two-driver practice
 
