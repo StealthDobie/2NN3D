@@ -58,6 +58,14 @@ static const float FLIGHT_CUT_S = 0.25f;
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
+static const char FLIGHT_COMPARE[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_scene;\n"
+    "uniform sampler2D u_stage;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "    color = mix(texture(u_scene, v_uv), texture(u_stage, v_uv), step(0.5, v_uv.x));\n"
+    "}\n";
 static const float FLIGHT_ATMOSPHERE_TOP_M = 80000;
 static const float FLIGHT_AEROSOL_DEPTH = 0.055f;
 static const float FLIGHT_SOLAR_INTENSITY = 3;
@@ -102,6 +110,7 @@ struct game {
     light_t *lamps;
     nn_ref_t lamp_origin;
     render_post_t grayscale;
+    render_post_t comparison;
 #ifndef __EMSCRIPTEN__
     spaceship_wings_t wings;
     bool preview;
@@ -117,6 +126,7 @@ struct game {
     bool filtered;
     bool beacons;
     bool monochrome;
+    bool split;
     bool atmosphere;
     bool expect_peer;
     bool specialize_materials;
@@ -199,6 +209,10 @@ static float flight_row_time(const game_t *game, float alpha);
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
+/* Prepare the view from the borrowed game. Require all pointers. The pass may borrow day
+ * through the draw. Report lighting or hull failures. */
+static bool flight_prepare_pass(game_t *game, render_pass_t *pass, daylight_t *day);
+
 /* Apply the borrowed game's lighting to the pass, which may borrow day for this draw.
  * All inputs are required. Fail on an invalid scene node or sky sample. */
 static bool flight_lighting(const game_t *game, render_pass_t *pass, daylight_t *day);
@@ -240,7 +254,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --commands "
+        fputs("Usage: spaceship [--grayscale | --compare-grayscale | --commands "
               "| --gate-lights | --lacquer | --occlusion | --adaptive "
               "| --temporal | --motion-vectors | --adaptive-temporal "
               "| --beacons "
@@ -298,7 +312,7 @@ game_status_t game_frame(game_t *game)
         flight_cancel_input(&game->controller);
         return GAME_OK;
     }
-    if (game->monochrome && !render_post_is_live(&game->grayscale)) {
+    if ((game->monochrome || game->split) && !render_post_is_live(&game->grayscale)) {
         render_status_t status = render_post_poll(&game->grayscale);
         if (status == RENDER_PENDING)
             return GAME_OK;
@@ -397,8 +411,10 @@ static bool flight_display_mode(game_t *game, const char *option)
     game->occlusion = strcmp(option, "--occlusion") == 0;
     game->specialize_materials = strcmp(option, "--specialize-materials") == 0;
     game->monochrome = strcmp(option, "--grayscale") == 0;
+    game->split = strcmp(option, "--compare-grayscale") == 0;
     game->beacons = strcmp(option, "--beacons") == 0;
-    return game->occlusion || game->specialize_materials || game->monochrome || game->beacons;
+    return game->occlusion || game->specialize_materials || game->monochrome || game->split ||
+           game->beacons;
 }
 
 #ifndef __EMSCRIPTEN__
@@ -521,6 +537,7 @@ static bool flight_context(void *user, bool restored)
             gltf_gpu_destroy(game->wings.gpu);
             game->wings.gpu = NULL;
 #endif
+            render_post_deinit(&game->comparison);
             render_post_deinit(&game->grayscale);
             spaceship_course_deinit(&game->course);
             render_deinit(&game->renderer);
@@ -554,8 +571,11 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     if (game->preview && !flight_reload(game) && game->self_test)
         return false;
 #endif
-    return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
-           spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
+    if ((game->monochrome || game->split) && !flight_grayscale(&game->grayscale))
+        return false;
+    if (game->split && render_post_init(&game->comparison, FLIGHT_COMPARE) != RENDER_OK)
+        return false;
+    return spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
            flight_scene(game, saved);
 }
 
@@ -757,8 +777,13 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     if (game->lamps && !flight_lamps(game))
         return false;
+    const render_stage_t stages[] = {
+        {.program = &game->grayscale, .divisor = 1},
+        {.program = &game->comparison, .input = RENDER_DISPLAY, .divisor = 1, .secondary = 1}
+    };
     render_pass_t pass = {
         .commands = game->commands,
+        .stages = stages, .stage_count = game->split ? sizeof(stages) / sizeof(*stages) : 0,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL, .motion_vectors = game->motion_vectors,
@@ -767,13 +792,8 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .time_s = flight_row_time(game, frame.alpha), .width_px = width_px, .height_px = height_px
     };
     daylight_t day = {0};
-    if (!flight_lighting(game, &pass, &day))
+    if (!flight_prepare_pass(game, &pass, &day))
         return false;
-#ifndef __EMSCRIPTEN__
-    if (!flight_hull(game, &pass))
-        return false;
-    pass.measure_gpu = runner_requested();
-#endif
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
     if (!flight_render(game, &pass) || !flight_hud(game, hud))
         return false;
@@ -824,6 +844,19 @@ static bool flight_lighting(const game_t *game, render_pass_t *pass, daylight_t 
     if (daylight_atmosphere(day, air) != DAYLIGHT_OK)
         return false;
     pass->daylight = day;
+    return true;
+}
+
+static bool flight_prepare_pass(game_t *game, render_pass_t *pass, daylight_t *day)
+{
+    assert(game && pass && day);
+    if (!flight_lighting(game, pass, day))
+        return false;
+#ifndef __EMSCRIPTEN__
+    if (!flight_hull(game, pass))
+        return false;
+    pass->measure_gpu = runner_requested();
+#endif
     return true;
 }
 
@@ -923,6 +956,9 @@ static bool flight_picture(const game_t *game, const uint8_t *pixels, hud_view_t
     flight_pixels_t counts = {.monochrome = game->monochrome, .atmosphere = game->atmosphere};
     for (int32_t y = 0; y < view.height_px; ++y) {
         const uint8_t *row = pixels + (size_t)y * width * FLIGHT_RGBA;
+        size_t half = width / FLIGHT_HALF_DIV;
+        if (game->split && !flight_is_gray(row + half * FLIGHT_RGBA, width - half))
+            return false;
         flight_measure_row(&counts, row, view, y);
     }
     if (counts.hull >= FLIGHT_MIN_HULL_PIXELS && counts.sky >= width &&

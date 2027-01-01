@@ -59,6 +59,10 @@ device is available. Run `spaceship --grayscale` for the monochrome view.
 It submits the effect before loading the course and polls once per frame until the
 program is ready. Simulation starts with the first monochrome frame.
 
+Use `spaceship --compare-grayscale` to compare the original on the left with the
+monochrome effect on the right. Both inputs come from one scene draw. The final stage
+samples the display and the first stage's output, then the game draws the HUD.
+
 On desktop, run `spaceship --wing-morph` to fly the folding hull. Its tips lift at idle
 and sweep back as the ship accelerates. At 36 m/s the cruise clip fully replaces the
 hover clip. The moving wings affect the silhouette and shadows only.

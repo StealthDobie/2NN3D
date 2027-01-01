@@ -182,6 +182,11 @@ at full bloom strength. At each resize the harness checks the recorded texture,
 framebuffer and renderbuffer names against the driver, accounting for name reuse.
 After teardown none may still be live.
 
+The render graph checks verify that two branches can share an earlier effect after an
+unused stage disappears. The GPU harness compares the FXAA result byte for byte with
+a chain containing three disconnected draws. It checks both channels of a two-input
+composite, the active target count and rejection of invalid dependencies.
+
 The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
 Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
 crest unchanged. The harness subtracts the bypass counters for two, three and four 512-pixel

@@ -84,6 +84,7 @@ typedef struct {
 typedef struct {
     const render_post_t *program;
     uint32_t source;
+    uint32_t secondary;
     const render_target_t *target;
 } render_link_t;
 
@@ -348,6 +349,7 @@ static void render_post_cache(render_post_t *post)
     assert(post && render_post_is_live(post));
     assert(!post->pending.program);
     post->scene_sampler = shader_uniform(post->shader, "u_scene");
+    post->stage_sampler = shader_uniform(post->shader, "u_stage");
     post->resolution = shader_uniform(post->shader, "u_resolution");
     post->time = shader_uniform(post->shader, "u_time");
 }
@@ -628,6 +630,12 @@ static void render_draw_link(renderer_t *renderer, const render_pass_t *pass,
         glUniform2f(program->resolution, (float)width, (float)height);
     if (program->time >= 0)
         glUniform1f(program->time, pass->time_s);
+    if (link.secondary) {
+        assert(program->stage_sampler >= 0);
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
+        render_bind_texture(renderer, GL_TEXTURE_2D, link.secondary);
+        glUniform1i(program->stage_sampler, RENDER_UNIT_DETAIL);
+    }
     render_post_draw_triangle(renderer, link.program, link.source);
 }
 
@@ -661,16 +669,20 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
         next++;
     }
     GLuint previous = display;
+    GLuint outputs[RENDER_GAME_STAGES + 1] = {0};
     for (size_t i = 0; i < count; i++) {
         render_stage_t stage = render_choose_stage(pass, i);
         render_link_t link = {
+            .secondary = outputs[stage.secondary],
             .program = stage.program,
             .source = stage.input == RENDER_DISPLAY ? display : previous,
             .target = i + 1 == count ? NULL : &renderer->pool[next + i]
         };
         render_draw_link(renderer, pass, link, destination);
-        if (link.target != NULL)
+        if (link.target != NULL) {
             previous = link.target->color;
+            outputs[i + 1] = previous;
+        }
     }
     if (timing)
         render_timer_end(&renderer->stage_timers[PERF_EFFECTS]);

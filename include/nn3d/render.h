@@ -139,12 +139,15 @@ typedef struct {
     int32_t scene_sampler;
     int32_t resolution;
     int32_t time;
+    int32_t stage_sampler;
     shader_job_t pending; /* Never owns a program at the same time as shader. */
 } render_post_t;
 
 /* Each stage samples the previous result or the original display-space scene. Divide the
  * viewport dimensions by divisor, rounding up. The final stage must be full resolution.
- * The optional pass.post shorthand appends one full-size stage reading the previous result. */
+ * The optional pass.post shorthand appends one full-size stage reading the previous result.
+ * For a two-input program, secondary names an earlier stage (one-based) sampled as u_stage.
+ * Leave secondary zero for single-input programs. Unreachable stages are validated but skipped. */
 typedef enum {
     RENDER_PREVIOUS,
     RENDER_DISPLAY
@@ -153,6 +156,7 @@ typedef struct {
     const render_post_t *program;
     render_input_t input;
     uint8_t divisor;
+    uint8_t secondary;
 } render_stage_t;
 
 /* Renderer-owned attachments. Width and height describe the last complete framebuffer. */
