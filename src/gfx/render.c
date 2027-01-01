@@ -155,6 +155,9 @@ static render_status_t render_capture(renderer_t *renderer, render_mesh_batch_t 
 static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view,
                          const render_day_view_t *day);
 
+/* Filter a live renderer's main queue at scene resolution using the borrowed depth-enabled pass. */
+static void render_filter_depth(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
+
 /* Avoid reading the capture while it is attached as the active output. */
 static void render_bind_planar(renderer_t *renderer, const render_mesh_batch_t *batch);
 
@@ -702,6 +705,8 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     else if (pass->sky != NULL)
         render_sky(renderer, pass, view, projection);
     mat4_t view_proj = mat_mul(projection, view);
+    if (!batch->capturing && pass->depth_pyramid)
+        render_filter_depth(renderer, pass, view_proj);
     /* Reflection reverses winding for world geometry, including instanced draws. */
     if (batch->capturing)
         glFrontFace(GL_CW);
@@ -727,6 +732,16 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
         render_motion_draw(renderer, pass, view_proj);
     if (batch->capturing)
         glFrontFace(GL_CCW);
+}
+
+static void render_filter_depth(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj)
+{
+    assert(renderer && pass && pass->depth_pyramid);
+    const render_target_t *target = &renderer->scene_target;
+    depth_view_t raster = {
+        .clip = view_proj, .width_px = target->width_px, .height_px = target->height_px
+    };
+    depth_filter(pass->depth_pyramid, &renderer->queue, pass->scene, raster);
 }
 
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,

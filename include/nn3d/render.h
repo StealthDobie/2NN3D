@@ -7,6 +7,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/daylight.h"
+#include "nn3d/depth.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/indirect.h"
@@ -287,6 +288,8 @@ typedef struct {
     const planar_surface_t *planar;
     /* Borrowed front face for native-size, non-temporal main views only. */
     const draw_occluder_t *occluder;
+    /* Optional borrowed scratch for opaque occlusion. Only the main colour pass uses it. */
+    depth_pyramid_t *depth_pyramid;
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;

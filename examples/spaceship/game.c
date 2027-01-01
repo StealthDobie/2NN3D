@@ -80,6 +80,7 @@ static const char FLIGHT_EXTRA_USAGE[] =
 #ifndef NN3D_NO_INSTANCES
     "       spaceship --signal-colors [--self-test]\n"
 #endif
+    "       spaceship --depth-pyramid [--self-test]\n"
     "       spaceship --atmosphere [--self-test]\n";
 static const float FLIGHT_ATMOSPHERE_TOP_M = 80000;
 static const float FLIGHT_AEROSOL_DEPTH = 0.055f;
@@ -379,6 +380,7 @@ void game_destroy(game_t *game)
     free(game->commands);
     free(game->lamps);
     free(game->signals);
+    free(game->course.depth);
     free(game);
 }
 
@@ -437,6 +439,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
 static bool flight_display_mode(game_t *game, const char *option)
 {
     assert(game && option);
+    if (strcmp(option, "--depth-pyramid") == 0) {
+        game->course.depth = calloc(1, sizeof(*game->course.depth));
+        return game->course.depth != NULL;
+    }
 #ifndef NN3D_NO_INSTANCES
     if (strcmp(option, "--signal-colors") == 0) {
         game->signals = calloc(1, sizeof(*game->signals));
@@ -863,7 +869,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .stages = stages, .stage_count = game->split ? sizeof(stages) / sizeof(*stages) : 0,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
-        .particles = game->exhaust,
+        .particles = game->exhaust, .depth_pyramid = game->course.depth,
         .post = game->monochrome ? &game->grayscale : NULL, .motion_vectors = game->motion_vectors,
         .specialize_materials = game->specialize_materials, .temporal = game->temporal,
         .occluder = game->occlusion ? &game->face : NULL, .reset_history = game->reset_history,

@@ -78,6 +78,10 @@ Run `spaceship --exhaust` or open `spaceship.html?render=exhaust` in the browser
 blue GPU particle jets mounted on the interpolated hull.
 Each nozzle emits 96 particles in one instanced draw. Add `--self-test` for a scripted flight.
 
+Run `spaceship --depth-pyramid` to use the ship's opaque hull faces for
+[current-view occlusion](../../src/gfx/README.md#depth-pyramid). The hull follows
+the interpolated flight pose. Small or partially covered gates stay in the draw list.
+
 Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.
