@@ -1,4 +1,4 @@
-## Asset generation
+# Rover asset generation
 
 `gen_assets.py` puts the terrain colour into `textures/terrain.pack` using the
 [shared pack writer](../../../tools/asset_pack.py). Pack generation is reproducible

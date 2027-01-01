@@ -15,7 +15,7 @@ Neutral part tints let the local and remote pilots share the same geometry with 
 own blue and magenta finishes. To colour just the winglets, supply a different tint
 on their `render_parts_append` call. Both use a single drawable per pilot.
 
-The [asset compiler](../../../tools/compilation.md) packages both parts for the compact
+The [asset compiler](../../../docs/compilation.md) packages both parts for the compact
 web build. The [desktop preview](#desktop-preview) loads [hull.obj](meshes/hull.obj) as
 a single mesh. Keep its ten triangles in the same draw order when editing either part.
 
@@ -26,6 +26,11 @@ Each gate uses its own route centre and facing. The windsock bands move independ
 The six gate positions and the meshes
 come from [splitdaai's original Spaceship example](https://github.com/splitdaai/2NN3D/blob/46819b86c1324f5e4cf8b1601e62fb745bc74967/examples/spaceship/course.c#L8-L24).
 They use the [project MIT licence](../../../LICENSE).
+
+[folding.gltf](meshes/folding.gltf) uses the same hull vertices and faces with two
+wingtip morph targets and looping hover and cruise weight clips. Regenerate this
+project-licensed variation with `python3 examples/spaceship/tools/folding.py` from
+the repository root.
 
 ## Grayscale effect
 

@@ -25,6 +25,7 @@ option(NN3D_DOGEOS_MATCH_SERVER "Build the private DogeOS match server" OFF)
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UBSan" OFF)
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
+option(NN3D_DRAW_TRACE "Build optional per-draw timing and upload diagnostics" OFF)
 option(NN3D_WITH_GLTF "Build glTF and world loading" ON)
 option(NN3D_WITH_INSTANCES "Build instanced drawing and its shader variants" ON)
 set(NN3D_WEB_TARGET "" CACHE STRING "Game directory or example name for tools/compile_game.py")
@@ -81,6 +82,7 @@ add_library(nn3d_core STATIC
     src/core/render_samples.c
     src/core/appearance.c
     src/core/daylight.c
+    src/core/depth.c
     src/core/ease.c
     src/core/windsock.c
     src/core/light.c
@@ -91,10 +93,14 @@ add_library(nn3d_core STATIC
     src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
+    src/core/gpu_schedule.c
     src/core/quality.c
     src/core/perf_overlay.c
+    src/core/inspector.c
     src/core/path.c
     src/core/compiled.c
+    src/core/asset_checksum.c
+    src/core/texture_ktx.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -112,8 +118,8 @@ add_library(nn3d_core STATIC
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
-    src/core/mesh_batch.c
     src/core/mesh_cache.c
+    src/core/meshlets.c
     src/core/mesh_pages.c
     src/core/mesh_tangent.c
     src/core/terrain.c
@@ -122,6 +128,7 @@ add_library(nn3d_core STATIC
     src/core/physics.c
     src/core/spatial.c
     src/core/camera.c
+    src/core/camera_forecast.c
     src/core/control.c
     src/core/control_vehicle.c
     src/core/control_replay.c
@@ -130,6 +137,9 @@ add_library(nn3d_core STATIC
     src/core/hud.c
     src/core/menu.c
 )
+if(NOT NN3D_WEB_TARGET OR NOT NN3D_GAME_BATCHES)
+    target_sources(nn3d_core PRIVATE src/core/mesh_batch.c)
+endif()
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 if(EMSCRIPTEN AND NN3D_WASM_SIMD)
@@ -153,6 +163,8 @@ if(NN3D_WITH_GLTF)
         src/core/gltf_validate.c
         src/core/gltf_scene.c
         src/core/gltf_mesh.c
+        src/core/gltf_morph.c
+        src/core/gltf_deform.c
         src/core/gltf_skin.c
         src/core/gltf_clip.c
         src/core/gltf_frame.c
@@ -251,7 +263,11 @@ endif()
 if(NOT EMSCRIPTEN)
     add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
     target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
-    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS})
+    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+    if(NN3D_BATCH_RECIPE)
+        target_sources(nn3d_asset_source PRIVATE "${NN3D_BATCH_RECIPE}")
+        target_compile_definitions(nn3d_asset_source PRIVATE NN3D_BATCH_RECIPE)
+    endif()
 endif()
 
 if(NN3D_BUILD_TESTS)
@@ -287,6 +303,10 @@ function(nn3d_web_assets target)
     if(NN3D_WEB_TARGET)
         set(root "${NN3D_GAME_STAGE}")
         target_compile_definitions(${target} PRIVATE NN3D_COMPILED_ASSETS)
+        if(NN3D_GAME_BATCHES)
+            list(APPEND ARGN ${NN3D_GAME_BATCHES})
+            target_compile_definitions(${target} PRIVATE NN3D_RENDER_PLAN)
+        endif()
     endif()
     foreach(name IN LISTS ARGN)
         if(NN3D_WEB_TARGET AND NOT name IN_LIST NN3D_GAME_ASSETS)
@@ -328,17 +348,22 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
+    src/gfx/particle_gpu.c
     src/gfx/mesh_stream.c
+    src/gfx/mesh_forecast.c
     src/gfx/render_parts.c
     src/gfx/texture.c
+    src/gfx/texture_ktx.c
     src/gfx/shader.c
     src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
     src/gfx/light_tiles.c
     src/gfx/render_forward.c
+    src/gfx/sky_lighting.c
     src/gfx/render_metrics.c
     src/gfx/render.c
+    src/gfx/render_graph.c
     src/gfx/render_planar.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
@@ -347,16 +372,22 @@ add_library(nn3d STATIC
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
+    src/gfx/render_inspector.c
 )
+if(NN3D_DRAW_TRACE)
+    target_compile_definitions(nn3d PUBLIC NN3D_DRAW_TRACE)
+    target_sources(nn3d PRIVATE src/gfx/render_trace.c)
+endif()
 if(NN3D_WITH_GLTF)
     target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
 endif()
 if(NN3D_WITH_INSTANCES)
     target_sources(nn3d PRIVATE src/gfx/grass.c src/gfx/crowd.c
         src/gfx/glsl_instances.c src/gfx/render_instances.c
-        src/gfx/render_faces.c)
+        src/gfx/render_faces.c src/gfx/render_tints.c)
 else()
     target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
+    target_compile_definitions(nn3d_core PRIVATE NN3D_NO_INSTANCES)
 endif()
 if(EMSCRIPTEN)
     target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)

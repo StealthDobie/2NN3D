@@ -13,10 +13,17 @@ static const uint64_t RENDER_HASH_PRIME = UINT64_C(1099511628211);
 static uint64_t render_hash_bytes(uint64_t hash, const void *data, size_t bytes);
 
 /* Include all material factors and map names for a visible draw. */
-static uint64_t render_hash_material(uint64_t hash, const scene_material_t *material);
+static uint64_t render_hash_material(uint64_t hash, const scene_material_t *material,
+                                     const scene_t *scene);
+
+/* Include optional lighting maps even when the visible sky has the same texture. */
+static uint64_t render_hash_probe(uint64_t hash, const skybox_t *probe);
 
 /* Fold in the sky, daylight sample and local lights before shadow attenuation. */
 static uint64_t render_hash_lighting(const render_pass_t *pass);
+
+/* Account for sky parameters that can change independently of direct sunlight. */
+static uint64_t render_hash_sky(uint64_t hash, const render_pass_t *pass);
 
 /* Capture-space controls only. Tone mapping runs once in the final pass. */
 static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass);
@@ -110,6 +117,17 @@ static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass)
     return hash;
 }
 
+static uint64_t render_hash_probe(uint64_t hash, const skybox_t *probe)
+{
+    uint32_t source = probe ? probe->texture.id : 0;
+    RENDER_HASH(source);
+    if (probe && source) {
+        RENDER_HASH(probe->radiance.id);
+        RENDER_HASH(probe->response.id);
+    }
+    return hash;
+}
+
 static uint64_t render_hash_lighting(const render_pass_t *pass)
 {
     uint64_t hash = RENDER_HASH_OFFSET;
@@ -123,17 +141,8 @@ static uint64_t render_hash_lighting(const render_pass_t *pass)
     RENDER_HASH(env->sky_ambient);
     RENDER_HASH(env->sky_intensity);
     RENDER_HASH(env->reflection_strength);
-    /* The same cube can move from the sky to a material probe between frames. */
-    uint32_t probe = pass->reflection_probe ? pass->reflection_probe->texture.id : 0;
-    RENDER_HASH(probe);
-    if (pass->daylight) {
-        RENDER_HASH(pass->daylight->colors.zenith);
-        RENDER_HASH(pass->daylight->colors.horizon);
-        RENDER_HASH(pass->daylight->colors.ground);
-        RENDER_HASH(pass->daylight->colors.falloff_per_m);
-    } else if (pass->sky) {
-        RENDER_HASH(pass->sky->texture.id);
-    }
+    hash = render_hash_probe(hash, pass->reflection_probe);
+    hash = render_hash_sky(hash, pass);
     RENDER_HASH(pass->local_lights.count);
     for (size_t i = 0; i < pass->local_lights.count; i++) {
         const light_t *light = &pass->local_lights.lights[i];
@@ -170,7 +179,12 @@ static uint64_t render_hash_batches(uint64_t hash, const render_pass_t *pass)
         const render_resident_t *resident = batch->resident;
         if (resident)
             RENDER_HASH(resident->vbo);
-        hash = render_hash_material(hash, &batch->material);
+        const render_tints_t *tints = batch->tints;
+        if (tints) {
+            RENDER_HASH(tints->colors);
+            RENDER_HASH(tints->submitted_bytes);
+        }
+        hash = render_hash_material(hash, &batch->material, pass->scene);
         RENDER_HASH(batch->max_distance_m);
         RENDER_HASH(batch->grass);
         RENDER_HASH(batch->cell_count);
@@ -186,7 +200,25 @@ static uint64_t render_hash_bytes(uint64_t hash, const void *data, size_t bytes)
     return hash;
 }
 
-static uint64_t render_hash_material(uint64_t hash, const scene_material_t *material)
+static uint64_t render_hash_sky(uint64_t hash, const render_pass_t *pass)
+{
+    assert(pass);
+    const daylight_t *day = pass->daylight;
+    if (day) {
+        RENDER_HASH(day->colors.zenith);
+        RENDER_HASH(day->colors.horizon);
+        RENDER_HASH(day->colors.ground);
+        RENDER_HASH(day->colors.falloff_per_m);
+        RENDER_HASH(day->optics.rayleigh);
+        RENDER_HASH(day->optics.mie);
+    } else if (pass->sky) {
+        RENDER_HASH(pass->sky->texture.id);
+    }
+    return hash;
+}
+
+static uint64_t render_hash_material(uint64_t hash, const scene_material_t *material,
+                                     const scene_t *scene)
 {
     RENDER_HASH(material->tint);
     RENDER_HASH(material->fog_per_m);
@@ -194,6 +226,12 @@ static uint64_t render_hash_material(uint64_t hash, const scene_material_t *mate
     RENDER_HASH(material->cutoff);
     RENDER_HASH(material->opacity);
     RENDER_HASH(material->water);
+    if (material->grain.strength > 0) {
+        RENDER_HASH(material->grain.strength);
+        RENDER_HASH(material->grain.cell_m);
+        RENDER_HASH(scene->origin.x);
+        RENDER_HASH(scene->origin.z);
+    }
     RENDER_HASH(material->override_surface);
     if (material->override_surface) {
         RENDER_HASH(material->surface.albedo);
@@ -204,6 +242,9 @@ static uint64_t render_hash_material(uint64_t hash, const scene_material_t *mate
     if (material->ggx) {
         RENDER_HASH(material->metallic);
         RENDER_HASH(material->roughness);
+        RENDER_HASH(material->clearcoat);
+        RENDER_HASH(material->clearcoat_roughness);
+        RENDER_HASH(material->transmission);
         RENDER_HASH(material->metallic_roughness.id);
         RENDER_HASH(material->occlusion_strength);
         RENDER_HASH(material->normal_map.id);
@@ -223,13 +264,23 @@ static uint64_t render_hash_queue(uint64_t hash, const draw_queue_t *queue,
         if (casters ? !entry->caster : !entry->visible || entry->node == pass->planar->node.slot)
             continue;
         const scene_node_t *node = &pass->scene->nodes[entry->node];
+        if (node->detail && node->detail->repeat.count) {
+            const scene_repeat_t *row = &node->detail->repeat;
+            RENDER_HASH(row->count);
+            RENDER_HASH(row->step_m);
+            RENDER_HASH(row->excursion_m);
+            RENDER_HASH(row->speed_rad_s);
+            RENDER_HASH(row->stride_rad);
+            if (row->speed_rad_s != 0)
+                RENDER_HASH(pass->time_s);
+        }
         RENDER_HASH(node->generation);
         RENDER_HASH(entry->model.m);
         RENDER_HASH(entry->mesh.vao);
         RENDER_HASH(entry->mesh.index_count);
         RENDER_HASH(entry->radius_m);
         RENDER_HASH(node->texture.id);
-        hash = render_hash_material(hash, &node->material);
+        hash = render_hash_material(hash, &node->material, pass->scene);
         size_t palette = queue->skin_by_slot[entry->node];
         RENDER_HASH(palette);
         if (palette) {
