@@ -307,6 +307,9 @@ typedef struct {
     bool reset_history;
     /* Opt in to screen velocities for opaque rigid nodes. Requires temporal. */
     bool motion_vectors;
+    /* Opt into per-fragment point and spot selection for up to LIGHT_CLUSTER_MAX emitters.
+     * Larger lists retain the default nearest LIGHTS_PER_DRAW selection. */
+    bool clustered_lights;
     /* Use sixteen subpixel phases with longer accumulation on still pixels. Requires temporal. */
     bool supersample;
     /* Select one fixed material program when the visible queue is homogeneous. */
@@ -374,6 +377,8 @@ typedef struct {
     int32_t model;
     int32_t local;
     int32_t local_count;
+    int32_t forward_map;
+    int32_t forward_scale;
     render_receiver_t shadow;
     render_lighting_t lighting;
     int32_t sky_ambient;
@@ -584,6 +589,7 @@ typedef struct {
     render_variant_t scalar_ggx;
     uint32_t mesh_program; /* Program selected for the main scene queue on the last draw. */
     light_clusters_t light_clusters;
+    struct render_forward *forward; /* Optional per-view light atlas. */
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
@@ -745,7 +751,8 @@ void render_post_deinit(render_post_t *post);
  * with a missing array or invalid entries, or invalid indirect lighting.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
- * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
+ * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints
+ * or insufficient storage for a requested light atlas. Atlas creation can return RENDER_ERR_GL.
  * RENDER_ERR_SHADER means an optional program failed to link on first use.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and

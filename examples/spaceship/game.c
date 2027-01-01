@@ -80,6 +80,7 @@ static const char FLIGHT_EXTRA_USAGE[] =
 #ifndef NN3D_NO_INSTANCES
     "       spaceship --signal-colors [--self-test]\n"
 #endif
+    "       spaceship --clustered [--self-test]\n"
     "       spaceship --depth-pyramid [--self-test]\n"
     "       spaceship --atmosphere [--self-test]\n";
 static const float FLIGHT_ATMOSPHERE_TOP_M = 80000;
@@ -126,6 +127,7 @@ struct game {
     light_t *lamps;
     spaceship_signals_t *signals;
     nn_ref_t lamp_origin;
+    bool clustered;
     render_post_t grayscale;
     render_post_t comparison;
     particle_gpu_t *exhaust;
@@ -425,7 +427,8 @@ static bool flight_options(game_t *game, int argc, char **argv)
     game->atmosphere = strcmp(argv[1], "--atmosphere") == 0;
     if (game->atmosphere)
         return true;
-    if (strcmp(argv[1], "--gate-lights") == 0) {
+    game->clustered = strcmp(argv[1], "--clustered") == 0;
+    if (game->clustered || strcmp(argv[1], "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps != NULL;
     }
@@ -872,6 +875,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .stages = stages, .stage_count = game->split ? sizeof(stages) / sizeof(*stages) : 0,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
+        .clustered_lights = game->clustered,
         .particles = game->exhaust, .depth_pyramid = game->course.depth,
         .post = game->monochrome ? &game->grayscale : NULL, .motion_vectors = game->motion_vectors,
         .specialize_materials = game->specialize_materials, .temporal = game->temporal,
@@ -1033,7 +1037,7 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
 static bool flight_check_gates(const game_t *game)
 {
     assert(game);
-    if (game->lamps) {
+    if (game->lamps && !game->clustered) {
         const light_clusters_t *clusters = &game->renderer.light_clusters;
         uint64_t total = clusters->queries * FLIGHT_LAMPS;
         if (!clusters->candidates || clusters->candidates >= total)

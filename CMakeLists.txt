@@ -358,6 +358,8 @@ add_library(nn3d STATIC
     src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
+    src/gfx/light_tiles.c
+    src/gfx/render_forward.c
     src/gfx/sky_lighting.c
     src/gfx/render_metrics.c
     src/gfx/render.c

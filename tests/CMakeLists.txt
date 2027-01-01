@@ -75,6 +75,7 @@ add_executable(nn3d_core_test
     test_appearance.c
     test_daylight.c
     test_light.c
+    ../src/gfx/light_tiles.c
     test_indirect.c
     test_frame.c
     test_interpolation.c
