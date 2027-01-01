@@ -94,6 +94,11 @@ again after returning. If WebGL stops working, Spaceship waits for the browser t
 graphics and resumes with the same speed and gate progress. Choose **Reload game** to
 restart from the beginning if graphics do not return.
 
+In a full build, run `spaceship --signal-colors` to mark each gate. The next marker
+turns from orange to green as you reach cruising speed. After the six transforms and
+colours are uploaded, acceleration changes just one RGB triple per frame. Add
+`--self-test` to check the upload count. The small release profile omits instances.
+
 Run `spaceship --beacons` to see two rows of blue approach markers at each gate.
 Each row uses one rail mesh, one draw per pass and no streamed instance matrices.
 The wave follows the interpolated race clock, so restarting resets the motion.

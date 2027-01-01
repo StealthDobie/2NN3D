@@ -33,6 +33,9 @@ static bool planar_card(planar_test_t *test, size_t *node, float z, scene_materi
 /* A stationary reflected card follows a rebake in the same field and a gain change. */
 static bool planar_lighting(planar_test_t *test);
 
+/* Reflect a fixed instance and refresh only after a successful colour update. */
+static bool planar_tints(planar_test_t *test);
+
 /* Expect one saturated channel at centre. GPU_RGB requests black in every channel. */
 static bool planar_sample(planar_test_t *test, size_t channel, uint64_t captures);
 
@@ -95,7 +98,8 @@ gpu_status_t gpu_check_planar(game_t *game)
     gpu_status_t status = GPU_ERR_RENDER;
     if (render_init(&test->renderer) == RENDER_OK && planar_setup(test, game))
         status = planar_images(test) && planar_resize(test) && planar_lighting(test) &&
-                 planar_occlusion(test, game) && planar_hybrid(test) ? GPU_OK : GPU_ERR_PICTURE;
+                 planar_tints(test) && planar_occlusion(test, game) && planar_hybrid(test) ?
+                 GPU_OK : GPU_ERR_PICTURE;
     render_target_t target = test->renderer.planar.target;
     render_target_t snapshot = test->renderer.planar.snapshot;
     render_deinit(&test->renderer);
@@ -170,6 +174,33 @@ static bool planar_lighting(planar_test_t *test)
     test->pass.indirect = NULL;
     test->pass.env.ambient = 1;
     return dark && rebaked && disabled;
+}
+
+static bool planar_tints(planar_test_t *test)
+{
+    instance_t item = {
+        .position.z = -0.25f, .yaw_rad = MAT_PI, .scale = 0.25f, .tint = PLANAR_BLUE.tint
+    };
+    instance_cell_t cell = {.centre = item.position, .max_scale = item.scale, .count = 1};
+    render_tints_t tints = {0};
+    render_batch_t batch = {
+        .mesh = test->quad.mesh, .texture = test->quad.scene.nodes[test->quad.surface].texture,
+        .material = {.tint = {1, 1, 1}}, .tints = &tints, .count = 1,
+        .cells = &cell, .cell_count = 1
+    };
+    test->pass.batches = &batch;
+    test->pass.batch_count = 1;
+    uint64_t first = test->renderer.planar.captures + 1;
+    bool ok = render_tints_init(&tints, &item, 1) == RENDER_OK &&
+              planar_sample(test, 2, first) &&
+              render_tints_update(&tints, 1, &PLANAR_RED.tint, 1) == RENDER_ERR_ARG &&
+              planar_sample(test, 2, first) &&
+              render_tints_update(&tints, 0, &PLANAR_RED.tint, 1) == RENDER_OK &&
+              planar_sample(test, 0, first + 1) && planar_sample(test, 0, first + 1);
+    test->pass.batches = NULL;
+    test->pass.batch_count = 0;
+    render_tints_deinit(&tints);
+    return ok;
 }
 
 static bool planar_turn(planar_test_t *test)
