@@ -21,6 +21,9 @@ typedef struct {
     scene_material_t material;
 } course_mesh_t;
 
+/* Configure the same base colour under either hull finish. */
+static scene_material_t course_hull_material(bool lacquer);
+
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
@@ -71,11 +74,8 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
         return false;
     course_mesh_t hull = {
         .mesh = course->hull, .texture = course->white,
-        .scale = unit_scale, .material = scene_material_default()
+        .scale = unit_scale, .material = course_hull_material(course->lacquer)
     };
-    hull.material.tint = vec_make(0.02f, 0.42f, 0.72f);
-    hull.material.emissive = vec_make(0.01f, 0.12f, 0.26f);
-    hull.material.emissive_strength = 1;
     if (!course_add_mesh(scene, &course->ship, &hull))
         return false;
     course_mesh_t band = {
@@ -97,6 +97,36 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
     return true;
 }
 
+bool spaceship_course_beacons(const spaceship_course_t *course, scene_t *scene)
+{
+    /* Along the +Z approach, the 0.25 m scale yields markers 3 m apart with
+     * 0.75 m of vertical travel each way. The crest moves toward the gate. */
+    static const scene_detail_t row = {
+        .repeat = {.step_m = {0, 0, 12}, .excursion_m = {0, 3, 0},
+                   .speed_rad_s = 3, .stride_rad = 0.7f, .count = 14}
+    };
+    static const vec3_t offsets[] = {{-7, -3, 2}, {7, -3, 2}};
+    assert(course && scene);
+    course_mesh_t marker = {
+        .mesh = course->rail, .texture = course->white,
+        .scale = {0.25f, 0.25f, 0.25f}, .material = scene_material_default()
+    };
+    marker.material.tint = vec_make(0.04f, 0.6f, 1);
+    marker.material.emissive = marker.material.tint;
+    marker.material.emissive_strength = 1;
+    for (size_t gate = 0; gate < SPACESHIP_GATE_COUNT; ++gate) {
+        vec3_t center = course->route.records[gate].center;
+        for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+            marker.position = vec_add(center, offsets[i]);
+            size_t node = NN_NONE;
+            if (!course_add_mesh(scene, &node, &marker) ||
+                scene_set_detail(scene, node, &row) != SCENE_OK)
+                return false;
+        }
+    }
+    return true;
+}
+
 void spaceship_course_deinit(spaceship_course_t *course)
 {
     assert(course);
@@ -105,6 +135,22 @@ void spaceship_course_deinit(spaceship_course_t *course)
     course->hull = mesh_empty();
     render_parts_deinit(&course->airframe);
     texture_deinit(&course->white);
+}
+
+static scene_material_t course_hull_material(bool lacquer)
+{
+    static const float lacquer_roughness = 0.28f;
+    static const float lacquer_transmission = 0.2f;
+    scene_material_t material = scene_material_default();
+    material.tint = vec_make(0.02f, 0.42f, 0.72f);
+    material.emissive = vec_make(0.01f, 0.12f, 0.26f);
+    material.emissive_strength = 1;
+    if (lacquer) {
+        material.clearcoat = 1;
+        material.clearcoat_roughness = lacquer_roughness;
+        material.transmission = lacquer_transmission;
+    }
+    return material;
 }
 
 static bool course_load_route(spaceship_route_t *route)

@@ -91,10 +91,14 @@ add_library(nn3d_core STATIC
     src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
+    src/core/gpu_schedule.c
     src/core/quality.c
     src/core/perf_overlay.c
+    src/core/inspector.c
     src/core/path.c
     src/core/compiled.c
+    src/core/asset_checksum.c
+    src/core/texture_ktx.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -113,6 +117,7 @@ add_library(nn3d_core STATIC
     src/core/shadow.c
     src/core/mesh.c
     src/core/mesh_cache.c
+    src/core/meshlets.c
     src/core/mesh_pages.c
     src/core/mesh_tangent.c
     src/core/terrain.c
@@ -156,6 +161,8 @@ if(NN3D_WITH_GLTF)
         src/core/gltf_validate.c
         src/core/gltf_scene.c
         src/core/gltf_mesh.c
+        src/core/gltf_morph.c
+        src/core/gltf_deform.c
         src/core/gltf_skin.c
         src/core/gltf_clip.c
         src/core/gltf_frame.c
@@ -343,10 +350,12 @@ add_library(nn3d STATIC
     src/gfx/mesh_forecast.c
     src/gfx/render_parts.c
     src/gfx/texture.c
+    src/gfx/texture_ktx.c
     src/gfx/shader.c
     src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
+    src/gfx/sky_lighting.c
     src/gfx/render_metrics.c
     src/gfx/render.c
     src/gfx/render_planar.c
@@ -357,6 +366,7 @@ add_library(nn3d STATIC
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
+    src/gfx/render_inspector.c
 )
 if(NN3D_WITH_GLTF)
     target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
@@ -367,6 +377,7 @@ if(NN3D_WITH_INSTANCES)
         src/gfx/render_faces.c)
 else()
     target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
+    target_compile_definitions(nn3d_core PRIVATE NN3D_NO_INSTANCES)
 endif()
 if(EMSCRIPTEN)
     target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)

@@ -31,18 +31,19 @@ enum {
     RENDER_LOCAL_VECTORS = LIGHTS_PER_DRAW * GLSL_VECTORS_PER_LIGHT,
     RENDER_PROXY_VECTORS = INDIRECT_MAX_SPHERES * GLSL_VECTORS_PER_SPHERE,
     RENDER_INDIRECT_VECTORS = INDIRECT_ROWS + RENDER_PROXY_VECTORS + 2,
+    RENDER_AIR_UNIFORMS = 2,
     /* The 24 material, sun, fog and fixed shadow uniforms each reserve a vec4.
      * Cutoff and opacity add two more.
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * Daylight adds zenith, horizon, ground, enable, falloff and three ray columns.
-     * Effects add the probe sampler, blend, gain and packed occlusion strength.
+     * Effects add probe and response samplers, blend, gain, diffuse mip and occlusion.
      * Appearance adds response, grain, light weights, water, phase and coverage.
      * Planar adds a mat4, two scalars and a clip plane.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4 + 6 + MAT_ORDER + 3,
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 6 + 6 + MAT_ORDER + 3,
     RENDER_SPARE_VECTORS = 2,
-    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS +
-                              RENDER_INDIRECT_VECTORS,
+    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS + 1 +
+                              RENDER_SPARE_VECTORS + RENDER_INDIRECT_VECTORS,
     RENDER_ES_FRAGMENT_VECTORS = 224,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
@@ -86,6 +87,8 @@ typedef enum {
 } render_axis_t;
 
 static const float RENDER_TAU = 6.28318530718f;
+/* Henyey-Greenstein at g = 0.76 peaks just below eight in Lambert units. */
+static const double RENDER_AIR_PEAK = 8;
 
 /* Sign of each box corner along X, Y, Z, indexed by the RENDER_Cxyz names. */
 static const vec3_t RENDER_CORNER_SIGNS[RENDER_BOX_CORNERS] = {
@@ -813,7 +816,9 @@ static render_day_uniforms_t render_day_cache(shader_t shader)
     return (render_day_uniforms_t){
         .rays = shader_uniform(shader, "u_rays"),
         .zenith = shader_uniform(shader, "u_zenith"),
-        .horizon = shader_uniform(shader, "u_horizon")
+        .horizon = shader_uniform(shader, "u_horizon"),
+        .optical_depth = shader_uniform(shader, "u_optical_depth"),
+        .sky_gain = shader_uniform(shader, "u_sky_gain")
     };
 }
 
@@ -906,6 +911,8 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->reflection_probe = shader_uniform(mesh->shader, "u_reflection_probe");
     mesh->reflection_strength = shader_uniform(mesh->shader, "u_reflection_strength");
     mesh->reflection_intensity = shader_uniform(mesh->shader, "u_reflection_intensity");
+    mesh->ibl_level = shader_uniform(mesh->shader, "u_ibl_level");
+    mesh->ibl_response = shader_uniform(mesh->shader, "u_ibl_response");
     mesh->indirect = shader_uniform(mesh->shader, "u_indirect");
     mesh->indirect_grid = shader_uniform(mesh->shader, "u_indirect_grid");
     mesh->indirect_field = shader_uniform(mesh->shader, "u_indirect_field[0]");
@@ -913,7 +920,7 @@ static void render_cache_material(render_mesh_program_t *mesh)
     mesh->occlusion_strength = shader_uniform(mesh->shader, "u_occlusion_strength");
     mesh->ggx = shader_uniform(mesh->shader, "u_ggx");
     mesh->metallic = shader_uniform(mesh->shader, "u_metallic");
-    mesh->roughness = shader_uniform(mesh->shader, "u_roughness");
+    mesh->finish = shader_uniform(mesh->shader, "u_finish");
     mesh->emissive = shader_uniform(mesh->shader, "u_emissive");
     mesh->emissive_map = shader_uniform(mesh->shader, "u_emissive_map");
     mesh->has_emissive = shader_uniform(mesh->shader, "u_has_emissive");
@@ -1138,6 +1145,10 @@ static render_status_t render_day_environment(render_pass_t *pass)
     pass->env.sun_color = day->colors.sun;
     pass->env.sun_intensity = day->colors.intensity * visible;
     pass->env.shadow.strength *= visible;
+    /* Account for the disc as well as the peak sky radiance. */
+    double gain = pass->env.sun_intensity * (1 + sky * RENDER_AIR_PEAK);
+    if (day->optics.rayleigh.x > 0 && !render_is_scalable(pass->env.sun_color, gain))
+        return RENDER_ERR_ARG;
     return render_is_sun_valid(&pass->env) ? RENDER_OK : RENDER_ERR_ARG;
 }
 
@@ -1169,6 +1180,9 @@ static void render_day_bind(render_day_uniforms_t uniforms, const render_pass_t 
     render_mat3(uniforms.rays, view->rays);
     render_vec3(uniforms.zenith, vec_scale(colors->zenith, pass->env.sky_intensity));
     render_vec3(uniforms.horizon, vec_scale(colors->horizon, pass->env.sky_intensity));
+    vec3_t depth = day->optics.rayleigh;
+    glUniform4f(uniforms.optical_depth, depth.x, depth.y, depth.z, day->optics.mie);
+    render_scalar(uniforms.sky_gain, pass->env.sky_intensity);
 }
 
 static void render_day_sky(renderer_t *renderer, const render_pass_t *pass,
@@ -1219,6 +1233,15 @@ static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch
     GLuint texture = strength > 0 ? probe->texture.id : renderer->reflection_fallback.id;
     if (strength > 0)
         render_scalar(mesh->reflection_intensity, pass->env.sky_intensity);
+    bool prepared = strength > 0 && texture_is_live(probe->radiance) &&
+                    texture_is_live(probe->response);
+    render_scalar(mesh->ibl_level, prepared ? SKYBOX_DIFFUSE_LEVEL : 0);
+    render_sampler(mesh->ibl_response, prepared ? RENDER_UNIT_IBL : RENDER_UNIT_ALBEDO);
+    if (prepared) {
+        texture = probe->radiance.id;
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_IBL);
+        render_bind_texture(renderer, GL_TEXTURE_2D, probe->response.id);
+    }
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_REFLECTION);
     render_bind_texture(renderer, GL_TEXTURE_CUBE_MAP, texture);
     glActiveTexture(GL_TEXTURE0);
@@ -1544,7 +1567,8 @@ void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batc
     if (!material->ggx)
         return;
     render_scalar(mesh->metallic, material->metallic);
-    render_scalar(mesh->roughness, material->roughness);
+    glUniform4f(mesh->finish, material->roughness, material->clearcoat,
+                material->clearcoat_roughness, material->transmission);
     render_scalar(mesh->occlusion_strength, material->occlusion_strength);
     render_scalar(mesh->normal_scale, material->normal_scale);
     vec3_t emission = vec_scale(material->emissive, material->emissive_strength);
@@ -1644,7 +1668,8 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         float normal[MAT_NORMAL_FLOATS] = {0};
         render_fill_normal(normal, entry->model);
         render_mat4(mesh->model, entry->model);
-        render_mat4(mesh->mvp, mat_mul(view_proj, entry->model));
+        batch->clip = mat_mul(view_proj, entry->model);
+        render_mat4(mesh->mvp, batch->clip);
         if (pass->env.shadow.strength > 0)
             render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
         render_mat3(mesh->normal, normal);
@@ -1652,7 +1677,10 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     if (pass->local_lights.count != 0)
         render_upload_lights(renderer, batch, entry->model, entry->radius_m);
     render_apply_material(renderer, batch, &node->material);
-    render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
+    batch->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
+    batch->bindings.time_s = pass->time_s;
+    render_surface_t surface = {.texture = node->texture, .clip = &batch->clip};
+    render_submit_color(renderer, &batch->bindings, entry->mesh, surface);
     batch->previous = entry;
 }
 

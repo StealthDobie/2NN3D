@@ -46,6 +46,7 @@ if(EMSCRIPTEN)
     nn3d_web_assets(spaceship route.txt meshes/body.obj meshes/wings.obj meshes/rail.obj
         grayscale.frag switch.wav)
 else()
+    target_sources(spaceship PRIVATE wings.c)
     set_property(TARGET spaceship PROPERTY NN3D_REPLAY_INVENTORY "spaceship-replay-assets.txt")
     nn3d_stage_assets(spaceship spaceship_assets)
 endif()
@@ -64,17 +65,22 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME spaceship_self_test COMMAND spaceship --flight --self-test)
     add_test(NAME spaceship_preview_test COMMAND spaceship --preview --self-test)
     add_test(NAME spaceship_grayscale_test COMMAND spaceship --grayscale --self-test)
+    add_test(NAME spaceship_morph_test COMMAND spaceship --wing-morph --self-test)
+    set_tests_properties(spaceship_morph_test PROPERTIES LABELS gpu TIMEOUT 30)
     add_test(NAME spaceship_motion_test COMMAND spaceship --motion-vectors --self-test)
     add_test(NAME spaceship_temporal_test COMMAND spaceship --adaptive-temporal --self-test)
     add_test(NAME spaceship_occlusion_test COMMAND spaceship --occlusion --self-test)
     add_test(NAME spaceship_lights_test COMMAND spaceship --gate-lights --self-test)
+    add_test(NAME spaceship_atmosphere_test COMMAND spaceship --atmosphere --self-test)
     add_test(NAME spaceship_materials_test COMMAND spaceship --specialize-materials --self-test)
+    add_test(NAME spaceship_beacons_test COMMAND spaceship --beacons --self-test)
     add_test(NAME spaceship_multiplayer_test COMMAND spaceship --multiplayer --self-test)
     add_test(NAME spaceship_rewind_test COMMAND spaceship --rewind --self-test)
     set_tests_properties(spaceship_render_test spaceship_self_test spaceship_grayscale_test
-        spaceship_lights_test spaceship_occlusion_test spaceship_multiplayer_test
+        spaceship_lights_test spaceship_atmosphere_test spaceship_occlusion_test
+        spaceship_multiplayer_test
         spaceship_preview_test spaceship_motion_test spaceship_temporal_test spaceship_rewind_test
-        spaceship_materials_test
+        spaceship_materials_test spaceship_beacons_test
         PROPERTIES LABELS gpu TIMEOUT 30)
 
     add_executable(spaceship_audio_test tests/test_audio.c)

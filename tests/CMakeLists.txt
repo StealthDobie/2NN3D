@@ -60,6 +60,7 @@ add_executable(nn3d_core_test
     test_mixer.c
     test_replay.c
     test_perf.c
+    test_gpu_schedule.c
     test_quality.c
     test_hud.c
     test_menu.c
@@ -99,7 +100,9 @@ add_executable(nn3d_core_test
     test_mesh.c
     test_world.c
     test_gltf.c
+    test_morph.c
     test_asset_pack.c
+    test_ktx.c
 )
 target_compile_definitions(nn3d_core_test PRIVATE NN3D_TEST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(nn3d_core_test PRIVATE nn3d_core)

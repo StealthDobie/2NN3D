@@ -282,7 +282,7 @@ static void render_shadow_draw_casters(renderer_t *renderer, const render_pass_t
     }
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(RENDER_SHADOW_SLOPE_FACTOR, RENDER_SHADOW_DEPTH_UNITS);
-    render_caster_state_t state = {.fitted = count != 0};
+    render_caster_state_t state = {.bindings.time_s = pass->time_s, .fitted = count != 0};
     GLint side = renderer->shadow_tile_px;
     for (uint32_t layer = 0; layer < layers; ++layer) {
         uint32_t bit = 1u << layer;
@@ -358,6 +358,7 @@ static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *st
     }
     bool cutout = node->material.blend == SCENE_CUTOUT;
     const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
+    state->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
     if (same && !cutout && !skin) {
         render_submit(renderer, &state->bindings, entry->mesh, texture_empty());
         return;

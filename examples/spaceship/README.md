@@ -13,6 +13,10 @@ cmake --build build --target spaceship
 ./build/examples/spaceship/spaceship
 ```
 
+Run `spaceship --lacquer` for a clearcoat highlight over the blue hull. The hull
+transmits a fifth of its dielectric base lighting from the flat sky colour.
+The ordinary flight keeps its original opaque material.
+
 For a local browser build, activate the Emscripten SDK first.
 
 ```sh
@@ -40,14 +44,32 @@ Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 | Reset the flight and gates | R | B |
 | Preview the next crosswind curve | F2 | |
 | Switch between filtered and nearest shadows | F3 | |
+| Toggle the scene inspector | I | |
+| Inspect the previous or next mesh | J or K | |
+
+Press **I** to inspect the hull. Press **K** to follow the marker to the first
+windsock band and compare its parent and material with the hull. **J** steps back.
+The marker turns white at the screen edge for a node outside the view.
+Inspecting a mesh leaves controls and simulation running. Close the
+[inspector](../../src/gfx/README.md#scene-inspection) with **I**.
 
 The HUD and window title show speed and checkpoint progress. Fly through the six gates in
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
+It submits the effect before loading the course and polls once per frame until the
+program is ready. Simulation starts with the first monochrome frame.
+
+On desktop, run `spaceship --wing-morph` to fly the folding hull. Its tips lift at idle
+and sweep back as the ship accelerates. At 36 m/s the cruise clip fully replaces the
+hover clip. The moving wings affect the silhouette and shadows only.
 
 Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.
+
+Run `spaceship --atmosphere` to fly toward a low sun. The camera height and the sun
+direction determine the sky, direct sunlight and haze over distant gates. Add
+`--self-test` to run the scripted flight and check the rendered frame.
 
 Dragging turns the displayed hull and chase camera on the next frame, even between
 simulation steps. The 120 Hz pilot applies the drag once on its next step.
@@ -56,6 +78,10 @@ Flight pauses while the window is unfocused or the tab is hidden. Press the cont
 again after returning. If WebGL stops working, Spaceship waits for the browser to restore
 graphics and resumes with the same speed and gate progress. Choose **Reload game** to
 restart from the beginning if graphics do not return.
+
+Run `spaceship --beacons` to see two rows of blue approach markers at each gate.
+Each row uses one rail mesh, one draw per pass and no streamed instance matrices.
+The wave follows the interpolated race clock, so restarting resets the motion.
 
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many

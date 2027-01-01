@@ -15,6 +15,37 @@ a changed revision requires a complete tile redraw. Increment the revision after
 editing mesh buffers or cutout texture contents, changing their sampling state or
 recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
 
+## Dynamic instance uploads
+
+Set `render_batch_t.rotate_uploads` on a streamed batch to reuse GPU storage after its
+previous draw completes. Each renderer allocates up to three extra buffers on demand,
+each capped at 2 MiB. Each view checks each slot at most once, with a zero timeout.
+A busy slot is skipped. Oversized spans or exhausted slots use the original streaming
+path for that draw. A sync failure disables rotation until renderer teardown. The default
+path allocates no extra buffers. Neither path changes the instance format or draw order.
+
+Compare `stats.stream_rotations` and `stats.stream_fallbacks` to see which path submitted
+each opted-in span. Both contribute to `stats.stream_bytes`. Rotation adds fences and
+attribute changes, so measure on the target device before enabling it.
+
+## Rigid meshlets
+
+Use `mesh_upload_meshlets(&mesh, &cpu, max_draws)` for large indexed triangle lists
+ordered by location. A meshlet spans up to 32 consecutive triangles (at most 96 vertices).
+Upload retains one local bounding box per meshlet alongside the original buffers.
+Release the owning handle with `mesh_deinit` after its last borrowed copy leaves use.
+
+For each ordinary scene colour view, including planar captures, the renderer tests those
+boxes against the current model-to-clip matrix. It skips only runs outside the frustum.
+A budget of one trims the ends. Larger budgets up to `MESHLET_MAX_DRAWS` also skip
+interior gaps, drawing through the smallest gaps when necessary. No index rewriting,
+per-frame allocation or triangle reordering occurs. A shadow view still sees the full
+caster. Instanced submissions and direct `mesh_draw` calls also use the whole mesh.
+
+Inspect `renderer.stats.triangles` and `renderer.stats.draw_calls` for the tradeoff.
+Meshes whose neighbours in index order are far apart may see little benefit.
+Keep ordinary `mesh_upload` for such assets and `mesh_upload_skin` for animated geometry.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.
@@ -78,6 +109,22 @@ both histories. Changing the camera node, clipping planes, scene size, display s
 or target format starts fresh, as does a failed draw. Set `reset_history` for one frame
 on teleports, camera cuts, scene replacement and long pauses. That frame is unjittered.
 
+## Procedural rows
+
+Set `scene_detail_t.repeat` on an opaque or cutout drawable and supply simulation seconds
+in `render_pass_t.time_s`. The first mesh stays at its local origin. Each later copy
+adds its index times `step_m`, then moves along `excursion_m` with a sine wave.
+`speed_rad_s` controls temporal phase and `stride_rad` separates neighbouring copies.
+All distances are in local metres before the node transform. Pass the same time for
+all views. A zero excursion gives a static row. A zero count restores the usual mesh.
+
+Each row uses one instanced draw per submitted pass, including cutout and opaque
+shadows. The shader reads two constant vertex attributes and derives each offset
+from the instance index. There is no transform buffer to stream. The row shares
+one conservative sphere, light selection and LOD. Distance limits still apply at
+the anchor. Split long runs if culling is too coarse. A row refreshes shadow tiles
+it touches, even when paused. Active rows require `NN3D_WITH_INSTANCES`.
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`
@@ -85,6 +132,20 @@ to mix its radiance into GGX specular. The probe can also be the visible skybox.
 probe or zero strength keeps the flat or daylight specular term. Reflections sample the
 cubemap along the view reflection vector, with roughness selecting a blurrier mip. This
 models distant environments without rendering the scene into a probe every frame.
+
+For image-based lighting, call `skybox_prepare_lighting(&sky)` once after loading the
+sky and before the first frame. Pass that sky as the reflection probe as above.
+The GPU builds five GGX radiance levels from 128 to 8 pixels per face, plus a 64 by 64
+split-sum response table for correlated Smith visibility and Schlick Fresnel. The final
+level also supplies cosine-weighted diffuse light along the mapped normal. The maps use
+about 528 KiB of texels per prepared sky. Sky images are LDR, sampled in linear light.
+Rebuild after context loss. `skybox_deinit` releases the maps with the source.
+
+On GGX surfaces, `reflection_strength` fades from the ordinary ambient and specular
+terms to the filtered sky and response. Both follow `sky_intensity`. Sun, local lights,
+indirect bounce, emission, unlit surfaces and the background still use their own inputs.
+A missing probe or zero blend disables the effect. Unprepared probes retain their
+original reflection-only behaviour.
 
 For packed linear RGB maps, set the material's `occlusion_strength` to apply red as baked
 ambient occlusion. Green remains roughness and blue remains metallic. The red channel
@@ -251,6 +312,23 @@ from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. 
 textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
 program with render_post_deinit before destroying the context.
 
+To overlap compilation with loading, start with a zeroed `render_post_t`. Call
+`render_post_submit` with the effect source, then release the source. On success, call
+`render_post_poll` once per frame. While it returns `RENDER_PENDING`, keep the previous
+effect active or continue loading. Use the new effect only after `RENDER_OK`. Compiler
+errors release the pending resources. Cancel an unfinished effect with `render_post_deinit`.
+
+Custom programs use `shader_job_submit` on a zeroed `shader_job_t`, then
+`shader_job_poll` with an empty `shader_t`. Success transfers the linked program to
+that handle. `SHADER_PENDING` leaves both handles intact. Submit, poll and cancel
+(`shader_job_deinit`) on the same current GL context. Resubmit after context restoration.
+
+WebGL uses `KHR_parallel_shader_compile`. Desktop GL accepts the KHR or ARB variant.
+These let the driver report completion before the renderer asks for link status or
+uniform locations. The driver chooses how much work runs in parallel. Without either
+extension the first poll may block until the link finishes. The original synchronous
+functions remain available.
+
 Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
 pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
 RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the display image
@@ -264,6 +342,43 @@ Set pass.measure_stages to query elapsed GPU time for bloom, output and the game
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
+
+## Schedule optional GPU work
+
+Set `pass.measure_gpu` on a single-view frame. After its required draws, call
+[`gpu_schedule_begin`](../../include/nn3d/gpu_schedule.h) once with the renderer's
+current stats, elapsed CPU work and your budget minus a safety margin, in nanoseconds.
+Start with a zeroed schedule. Reserve each optional task in priority order with
+`gpu_schedule_claim`. Submit it only on `GPU_SCHEDULE_OK`. A deferred task spends
+nothing, so a smaller one can still run. Required work bypasses this budget.
+
+A fresh whole-draw timer result can arrive several frames late. The scheduler charges
+the sum of CPU work and GPU time, even if they overlapped. It takes the smaller of
+two successive headroom estimates. Cached results grant nothing. CPU pressure can
+reduce the next grant while a query is pending. Unsupported, disjoint or stage-only
+measurements clear the history. Pass a zero limit on interruptions. No call waits
+for a timer, changes render quality or measures the optional tasks themselves.
+
+## Scene inspection
+
+Keep a zeroed `inspector_t` per view. After a successful `render_draw`, call
+`render_draw_inspector(renderer, &inspector, &pass, INSPECTOR_STAY)` before swapping.
+Pass `INSPECTOR_NEXT` or `INSPECTOR_PREVIOUS` once per selection edge. Skip the call
+to hide it. The overlay uses ordinary HUD submissions, counted separately from scene
+draws. No GPU readback or extra scene draw is required.
+
+The marker tracks the selected mesh origin. The panel reports the node, parent, world
+metres, main queue membership and triangle count for the selected mesh level. A caster
+is eligible for shadow drawing even if a cached map needs no redraw. The last row counts
+draws and triangles for the whole frame. The chip shows the linear tint encoded for
+display, before texture, lighting or tone mapping. Material values are the node inputs.
+The texture number is a handle in this context.
+
+Call `inspector_sample` directly for a headless snapshot. Supply the unchanged scene
+and its collected queue. Selection includes hidden and culled mesh nodes, skips empty
+slots, wraps in slot order and starts fresh after removal or scene reset. Empty scenes
+clear the reference and draw no overlay. Instance batches outside the scene graph are
+included only in frame totals.
 
 ## GGX materials
 
@@ -289,10 +404,45 @@ blue and green respectively. Set both factors to one to use the packed values di
 The shader clamps perceptual roughness to 0.089 to reduce specular aliasing. Direct light
 uses GGX with height-correlated Smith visibility and Schlick Fresnel.
 
+For a varnished or glazed surface, set a GGX material's `clearcoat` weight and
+`clearcoat_roughness` independently of its base roughness. Both take values in [0, 1].
+The second GGX lobe uses the same normal with 4% reflectance at normal incidence.
+Its Fresnel weight attenuates the base layer, including emission, so the two finishes
+share the incoming light. The coat reflects the sky or reflection probe. Local sphere
+proxies contribute to the base layer only.
+
+Set `transmission` in [0, 1] to replace some or all of the dielectric diffuse component
+with light from the refracted view ray. This uses an air-to-glass index ratio of 1/1.5,
+the base tint and roughness, and the same environment and optional local sphere proxies
+as reflections. A missing probe uses the sky colour or the daylight gradient. Metals
+retain their original reflections. Transmission leaves coverage, depth writes and shadow
+casting unchanged. It does not trace other scene triangles or simulate thickness.
+
+The glTF importer reads the scalar factors in `KHR_materials_clearcoat` and
+`KHR_materials_transmission` on opaque primitives. A texture on either extension
+disables that layer if optional or returns `GLTF_ERR_UNSUPPORTED` if required.
+
 Without daylight, set `env.ambient` for diffuse light and `env.sky_ambient` for the flat
 specular contribution. With `pass.daylight` set, both use the ground and zenith colours
 blended according to the mapped normal. Adjust `env.sky_intensity` to scale both together
 with the sky. Emission stays independent of light and shadow.
+
+For clear-air scattering, sample `daylight_atmosphere(&day, air)` each time the eye
+altitude or sunlight changes. On success, set `pass.daylight = &day` for that view.
+Supply a unit direction **toward** the sun, unattenuated linear intensity, eye altitude
+above sea level in metres (0 to 80,000) and vertical aerosol optical depth at sea level
+(0 to 1). 0.055 gives light haze. Keep `env.sky_intensity` at 1 for the
+default scattering gain. Zero optics, including a sample from `daylight_sample`, keeps
+the authored sky and material fog.
+
+This mode replaces material fog with single scattering on surfaces that receive fog.
+The sky and finite sight lines share Rayleigh and aerosol optical depths, with scale
+heights of 8 km and 1.2 km. The phase functions use the angle to the sun. The shader
+uses the observer's solar transmission along each ray and limits downward paths to
+the tangent air mass. This approximates a locally level landscape. It omits clouds,
+multiple scattering and twilight. The existing sunrise fade still applies. The ambient
+hemispheres approximate diffuse skylight. No scattering textures or extra passes are
+required.
 
 Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128, 255).
 `normal_scale` scales the X and Y components, with zero restoring the mesh normal.
