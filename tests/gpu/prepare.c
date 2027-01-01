@@ -7,6 +7,10 @@
 /* Check the initial set, individual feature selection and cache reuse. */
 static bool gpu_preparation(renderer_t *renderer);
 
+/* Prior preparation without specialization must leave both optional slots untouched.
+ * Request both without a scene, then verify that repeating the request reuses each link. */
+static bool gpu_prepare_variants(renderer_t *renderer);
+
 /* Require both hybrid settings without supplying a scene, plane data or dimensions. */
 static bool gpu_prepare_hybrid(renderer_t *renderer);
 
@@ -19,7 +23,7 @@ gpu_status_t gpu_check_prepare(void)
     if (!renderer)
         return GPU_ERR_ALLOC;
     bool ok = render_init(renderer) == RENDER_OK && gpu_preparation(renderer) &&
-              gpu_prepare_hybrid(renderer);
+              gpu_prepare_variants(renderer) && gpu_prepare_hybrid(renderer);
     render_deinit(renderer);
     free(renderer);
     ok = ok && render_device_is_ok();
@@ -75,6 +79,22 @@ static bool gpu_prepare_temporal(renderer_t *renderer)
     uint32_t program = resolve->shader.program;
     return render_prepare(renderer, &pass) == RENDER_OK && resolve->shader.program == program &&
            !renderer->target_objects && !renderer->temporal.valid;
+}
+
+static bool gpu_prepare_variants(renderer_t *r)
+{
+    if (r->lambert.attempted || r->scalar_ggx.attempted ||
+        r->lambert.mesh.shader.program || r->scalar_ggx.mesh.shader.program)
+        return false;
+    render_pass_t features = {.specialize_materials = true};
+    if (render_prepare(r, &features) != RENDER_OK)
+        return false;
+    uint32_t lambert = r->lambert.mesh.shader.program;
+    uint32_t scalar = r->scalar_ggx.mesh.shader.program;
+    if (!lambert || !scalar || lambert == scalar)
+        return false;
+    return render_prepare(r, &features) == RENDER_OK && !r->target_objects &&
+           r->lambert.mesh.shader.program == lambert && r->scalar_ggx.mesh.shader.program == scalar;
 }
 
 static bool gpu_prepare_hybrid(renderer_t *renderer)

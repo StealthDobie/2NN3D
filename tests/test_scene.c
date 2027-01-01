@@ -4,6 +4,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "nn3d/reload.h"
 #include "test.h"
 
 static const float SCENE_QUARTER_TURN_RAD = 1.57079633f;
@@ -34,11 +35,20 @@ static void test_scene_rebase(void);
 /* An invalid late root must not move earlier roots, the origin or pending edits. */
 static void test_scene_rebase_errors(void);
 
+/* Bad live edits must not replace the material used by the current frame. */
+static void test_scene_reload(void);
+
 /* A child's world position is its parent's plus its own offset. */
 static void test_scene_parenting(void);
 
 /* Check a new node's default material and recovery from invalid assignments. */
 static void test_scene_material(scene_t *scene, size_t first);
+
+/* Invalid optical layers leave the borrowed scene's active material intact. */
+static void test_scene_finish(scene_t *scene, size_t first);
+
+/* Validate cell size and strength together, including disabled defaults. */
+static void test_scene_grain(scene_t *scene, size_t node);
 
 /* Bad arguments and bad links are reported, not applied. */
 static void test_scene_errors(void);
@@ -78,6 +88,7 @@ void test_scene_run(void)
     test_scene_center();
     test_scene_rebase();
     test_scene_rebase_errors();
+    test_scene_reload();
     test_scene_normal();
     test_scene_reference();
     test_scene_parenting();
@@ -87,6 +98,25 @@ void test_scene_run(void)
     test_scene_presentation();
     test_scene_reuse();
     test_scene_detail();
+}
+
+static void test_scene_reload(void)
+{
+    scene_material_t material = {0};
+    test_check(reload_material(&material, "1 2 3\r\n0 1 0\n2 0.5 0.75\n") == RELOAD_OK &&
+               material.tint.z == 3 && material.emissive.y == 1 &&
+               material.emissive_strength == 2 && material.metallic == 0.5f &&
+               material.roughness == 0.75f,
+               "material preview decodes RGBs and physical factors");
+    const char *bad[] = {
+        "", "2 0 0 0 0 0 0 0", "2 0 0 0 0 0 0 0 0 extra", "2+0 0 0 0 0 0 0 0",
+        "2 0 0 0 0 0 0 0 nan", "2 0 0 0 0 0 0 -1 0", "2 0 0 1e38 0 0 10 1 1",
+        "2 0 0 0 0 0 0 1 1.01", "2 1e100 0 0 0 0 0 1 1"
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+        test_check(reload_material(&material, bad[i]) == RELOAD_ERR_MATERIAL &&
+                   material.tint.z == 3 && material.roughness == 0.75f,
+                   "invalid edit preserves the previous material");
 }
 
 static void test_scene_detail(void)
@@ -238,6 +268,49 @@ static void test_scene_material(scene_t *scene, size_t first)
     }
     test_check(scene->nodes[first].material.roughness == 1 &&
                scene->nodes[first].material.emissive.y == 0, "bad factors leave material intact");
+    test_scene_finish(scene, first);
+}
+
+static void test_scene_finish(scene_t *scene, size_t first)
+{
+    static const scene_bad_material_t invalid[] = {
+        {{.clearcoat = -1}, "negative clearcoat"},
+        {{.clearcoat = 2}, "excess clearcoat"},
+        {{.clearcoat = NAN}, "NaN clearcoat"},
+        {{.clearcoat_roughness = -1}, "negative coat roughness"},
+        {{.clearcoat_roughness = 2}, "excess coat roughness"},
+        {{.clearcoat_roughness = INFINITY}, "infinite coat roughness"},
+        {{.transmission = -1}, "negative transmission"},
+        {{.transmission = 2}, "excess transmission"},
+        {{.transmission = NAN}, "NaN transmission"}
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        scene_status_t status = scene_set_material(scene, first, invalid[i].material);
+        test_check(status == SCENE_ERR_ARG, invalid[i].label);
+    }
+    scene_material_t material = scene->nodes[first].material;
+    test_check(material.clearcoat == 0 && material.clearcoat_roughness == 0 &&
+               material.transmission == 0, "uncoated defaults survive invalid assignment");
+}
+
+static void test_scene_grain(scene_t *scene, size_t node)
+{
+    scene_material_t ground = scene->nodes[node].material;
+    test_check(ground.grain.strength == 0, "grain defaults off");
+    ground.grain = (scene_grain_t){.cell_m = 0.001f, .strength = 1};
+    test_check(scene_set_material(scene, node, ground) == SCENE_OK, "minimum grain cell");
+    static const scene_grain_t invalid[] = {
+        {0, 1}, {0.0005f, 1}, {-1, 0}, {1025, 1}, {INFINITY, 1}, {NAN, 0},
+        {1, -1}, {1, 2}, {1, NAN}
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        ground.grain = invalid[i];
+        test_check(scene_set_material(scene, node, ground) == SCENE_ERR_ARG, "reject bad grain");
+    }
+    scene_grain_t saved = scene->nodes[node].material.grain;
+    test_check(saved.cell_m == 0.001f && saved.strength == 1, "failed updates preserve grain");
+    ground.grain = (scene_grain_t){.cell_m = 1024, .strength = 0};
+    test_check(scene_set_material(scene, node, ground) == SCENE_OK, "retain size when disabled");
 }
 
 static void test_scene_errors(void)
@@ -262,6 +335,7 @@ static void test_scene_errors(void)
     test_check(test_near_vec(scene.nodes[first].material.tint, vec_make(1, 1, 1)),
                "default material leaves texture colours unchanged");
     test_scene_material(&scene, first);
+    test_scene_grain(&scene, first);
     material.fog_per_m = NAN;
     scene_status_t status = scene_set_material(&scene, second, material);
     test_check(status == SCENE_ERR_ARG, "reject non-finite fog density");
