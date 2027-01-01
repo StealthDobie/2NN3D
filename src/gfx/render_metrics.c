@@ -1,16 +1,18 @@
 /* Tracks submitted work and asynchronous elapsed-time queries without nesting them. */
 
 #include <assert.h>
+#include <math.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5_webgl.h>
 #endif
 
+#include "../meshlets.h"
 #include "nn3d/host.h"
 #include "render_metrics.h"
 #include "render_units.h"
 
-enum { RENDER_TRIANGLE_INDICES = 3 };
+enum { RENDER_TRIANGLE_INDICES = 3, RENDER_ROW_STEP = 14, RENDER_ROW_SWING = 15 };
 
 /* Select the WebGL extension tokens only after enabling the extension on the current context. */
 #ifdef __EMSCRIPTEN__
@@ -19,6 +21,20 @@ enum { RENDER_TRIANGLE_INDICES = 3 };
 #else
 #define RENDER_TIME_ELAPSED GL_TIME_ELAPSED
 #define RENDER_COUNTER_BITS GL_QUERY_COUNTER_BITS
+#endif
+
+/* Submit a whole bound mesh or one visible range, with its byte offset in the index buffer. */
+static void render_submit_indices(renderer_t *renderer, const render_bindings_t *bindings,
+                                  mesh_t mesh, uintptr_t offset);
+
+/* Bind changes to the active surface. All arguments refer to live resources. */
+static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
+                             texture_t texture);
+
+#ifndef NN3D_NO_INSTANCES
+/* Submit a validated row. The bound mesh VAO leaves both row attributes disabled. */
+static void render_submit_row(renderer_t *renderer, mesh_t mesh, const scene_repeat_t *repeat,
+                              float time_s);
 #endif
 
 /* Record one draw of the supplied mesh, repeated count times in that draw. */
@@ -39,8 +55,76 @@ static void render_timer_reset_all(renderer_t *renderer);
 static void render_timer_reset(render_timer_t *timer);
 #endif
 
+#ifdef NN3D_DRAW_TRACE
+void render_bind_trace(render_bindings_t *bindings, const scene_t *scene, size_t slot,
+                       render_trace_kind_t kind)
+{
+    assert(bindings && scene && slot < scene->count);
+    const scene_node_t *node = &scene->nodes[slot];
+    bindings->kind = kind;
+    bindings->node = (nn_ref_t){.slot = slot, .generation = node->generation};
+}
+#endif
+
+void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
+                         render_surface_t surface)
+{
+    assert(renderer && bindings && surface.clip);
+    /* A procedural row can displace visible copies beyond the source mesh bounds. */
+    if (!mesh.meshlets || (bindings->repeat && bindings->repeat->count)) {
+        render_submit(renderer, bindings, mesh, surface.texture);
+        return;
+    }
+    meshlet_runs_t runs = meshlet_select(mesh, *surface.clip);
+    if (runs.count == 0)
+        return;
+    render_bind_mesh(renderer, bindings, mesh, surface.texture);
+    for (size_t i = 0; i < runs.count; i++) {
+        meshlet_range_t range = runs.ranges[i];
+        assert(range.end > range.first && range.end <= (uint32_t)INT32_MAX);
+        mesh.index_count = (int32_t)(range.end - range.first);
+        uintptr_t offset = (uintptr_t)range.first * sizeof(uint32_t);
+        render_submit_indices(renderer, bindings, mesh, offset);
+    }
+}
+
 void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                    texture_t texture)
+{
+    render_bind_mesh(renderer, bindings, mesh, texture);
+#ifndef NN3D_NO_INSTANCES
+    if (bindings->repeat && bindings->repeat->count) {
+#ifdef NN3D_DRAW_TRACE
+        render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
+#endif
+        render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
+#ifdef NN3D_DRAW_TRACE
+        render_trace_end(renderer);
+#endif
+        return;
+    }
+#endif
+    render_submit_indices(renderer, bindings, mesh, 0);
+}
+
+static void render_submit_indices(renderer_t *renderer, const render_bindings_t *bindings,
+                                  mesh_t mesh, uintptr_t offset)
+{
+    assert(renderer && bindings && bindings->vao == mesh.vao);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
+#else
+    (void)bindings;
+#endif
+    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, (void *)offset);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
+    render_count_mesh(renderer, mesh);
+}
+
+static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
+                             texture_t texture)
 {
     assert(renderer && bindings);
     assert(mesh_is_live(mesh));
@@ -53,15 +137,26 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
         glBindVertexArray(mesh.vao);
         bindings->vao = mesh.vao;
     }
-#ifdef NN3D_DRAW_TRACE
-    render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
-#endif
-    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
-#ifdef NN3D_DRAW_TRACE
-    render_trace_end(renderer);
-#endif
-    render_count_mesh(renderer, mesh);
 }
+
+#ifndef NN3D_NO_INSTANCES
+static void render_submit_row(renderer_t *renderer, mesh_t mesh, const scene_repeat_t *repeat,
+                              float time_s)
+{
+    static const double tau = 6.283185307179586;
+    assert(renderer && repeat && repeat->count > 1 && repeat->count <= SCENE_MAX_REPEATS);
+    vec3_t step = repeat->step_m;
+    vec3_t swing = repeat->excursion_m;
+    /* Reduce before uploading so even large finite time and speed cannot overflow. */
+    float phase = (float)fmod((double)time_s * (double)repeat->speed_rad_s, tau);
+    float stride = (float)fmod((double)repeat->stride_rad, tau);
+    glVertexAttrib4f(RENDER_ROW_STEP, step.x, step.y, step.z, phase);
+    glVertexAttrib4f(RENDER_ROW_SWING, swing.x, swing.y, swing.z, stride);
+    glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, NULL,
+                            (GLsizei)repeat->count);
+    render_count_instances(renderer, mesh, repeat->count);
+}
+#endif
 
 void render_bind_program(renderer_t *renderer, shader_t shader)
 {

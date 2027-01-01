@@ -17,7 +17,8 @@ typedef enum {
     RENDER_TRACE_CROWD,
     RENDER_TRACE_SKY,
     RENDER_TRACE_LINES,
-    RENDER_TRACE_POST
+    RENDER_TRACE_POST,
+    RENDER_TRACE_MOTION
 } render_trace_kind_t;
 
 /* Frame and draw numbers start at one. A zero draw means no sample. An absent node

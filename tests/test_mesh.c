@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "../src/mesh_stream_internal.h"
+#include "../src/meshlets.h"
 #include "nn3d/mesh.h"
 #include "nn3d/mesh_batch.h"
 #include "nn3d/mesh_cache.h"
@@ -118,6 +119,27 @@ static void test_mesh_batch_transform(void);
 /* A bad part midway through the run cannot publish a partial batch. */
 static void test_mesh_batch_errors(void);
 
+/* Check partial meshlets at clip boundaries, including reflected coordinates. */
+static void test_meshlet_visibility(void);
+
+/* Check triangles straddling the eye plane, including a reflection and large clip values. */
+static void test_meshlet_crossing(void);
+
+/* Multiple draws must still stop at the final triangle of a short meshlet. */
+static void test_meshlet_tail(void);
+
+/* Keep the larger hidden gap when only two intervals are affordable. */
+static void test_meshlet_gaps(void);
+
+/* Preserve a near-plane box when large coordinates cancel in clip space. */
+static void test_meshlet_rounding(void);
+
+/* A full draw budget can retain extra triangles but never drop a visible range. */
+static void test_meshlet_budget(void);
+
+/* Reject invalid geometry without leaking or publishing the partial partition. */
+static void test_meshlet_errors(void);
+
 void test_mesh_run(const char *dir)
 {
     mesh_vertex_t vertices[] = {{.px = 1}, {.py = -3, .pz = 4}};
@@ -139,6 +161,13 @@ void test_mesh_run(const char *dir)
     test_mesh_batch();
     test_mesh_batch_transform();
     test_mesh_batch_errors();
+    test_meshlet_visibility();
+    test_meshlet_crossing();
+    test_meshlet_tail();
+    test_meshlet_gaps();
+    test_meshlet_rounding();
+    test_meshlet_budget();
+    test_meshlet_errors();
 }
 
 static void test_mesh_pages(void)
@@ -562,4 +591,180 @@ static void test_mesh_batch_errors(void)
     test_check(mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_LIMIT, "reject huge counts");
     test_check(!out.vertices && !out.indices && !out.index_count && !out.vertex_count &&
                used == 42, "failed batch never publishes a partial result");
+}
+
+static void test_meshlet_visibility(void)
+{
+    mesh_vertex_t vertices[] = {{.px = -3}, {.px = 1}, {.px = 3}};
+    uint32_t indices[2 * MESHLET_INDICES + MESH_TRIANGLE_CORNERS] = {0};
+    size_t count = sizeof(indices) / sizeof(indices[0]);
+    for (size_t i = MESHLET_INDICES; i < count; i++) {
+        indices[i] = (uint32_t)(i / MESHLET_INDICES);
+    }
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 3,
+                      .indices = indices, .index_count = count};
+    mesh_t mesh = {.index_count = (int32_t)count};
+    if (!test_check(meshlet_create(&mesh.meshlets, &cpu, 1) == MESH_OK, "build rigid bounds"))
+        return;
+    meshlet_runs_t runs = meshlet_select(mesh, mat_identity());
+    test_check(runs.count == 1 && runs.ranges[0].first == MESHLET_INDICES &&
+               runs.ranges[0].end == 2 * MESHLET_INDICES, "keep triangle touching clip plane");
+    mat4_t mirror = mat_scale(vec_make(-1, 1, 1));
+    mirror = mat_replace_translation(mirror, vec_make(3, 0, 0));
+    runs = meshlet_select(mesh, mirror);
+    test_check(runs.count == 1 && runs.ranges[0].first == 2 * MESHLET_INDICES &&
+               runs.ranges[0].end == count, "retain a short reflected final meshlet");
+    mat4_t zoom = mat_scale(vec_make(0.25f, 1, 1));
+    mesh.index_count = MESHLET_INDICES + MESH_TRIANGLE_CORNERS;
+    runs = meshlet_select(mesh, zoom);
+    test_check(runs.count == 1 && !runs.ranges[0].first &&
+               runs.ranges[0].end == (uint32_t)mesh.index_count, "respect cropped index count");
+    runs = meshlet_select(mesh, mat_translate(vec_make(0, 0, 2)));
+    test_check(!runs.count, "reject an entire rigid mesh beyond the far plane");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_crossing(void)
+{
+    mesh_vertex_t vertices[] = {{.px = -5, .pz = -2}, {.px = 5, .pz = -2}, {.py = 5, .pz = 1}};
+    uint32_t indices[] = {0, 1, 2};
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 3,
+                      .indices = indices, .index_count = 3};
+    mesh_t mesh = {.index_count = 3};
+    mat4_t clip = {0};
+    mat_perspective_t lens = {.fov_y_rad = 1, .aspect = 1, .near_m = 1, .far_m = 20};
+    if (!test_check(mat_perspective(&clip, lens) == MAT_OK, "perspective clip volume") ||
+        !test_check(meshlet_create(&mesh.meshlets, &cpu, 1) == MESH_OK, "crossing bounds"))
+        return;
+    mat4_t reflection = mat_scale(vec_make(-1, 1, 1));
+    meshlet_runs_t runs = meshlet_select(mesh, mat_mul(clip, reflection));
+    test_check(runs.count == 1, "keep intersecting triangles even if all vertices are outside");
+    runs = meshlet_select(mesh, mat_mul(clip, mat_translate(vec_make(0, 0, 5))));
+    test_check(runs.count == 0, "drop a triangle completely behind the eye");
+    runs = meshlet_select(mesh, mat_translate(vec_make(0, FLT_MAX, 0)));
+    test_check(runs.count == 1, "preserve geometry when float clipping can overflow");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_tail(void)
+{
+    enum { INDICES = MESHLET_INDICES + MESH_TRIANGLE_CORNERS };
+    mesh_vertex_t vertices[] = {{.px = -1}, {.px = 1}, {.py = 1}};
+    uint32_t indices[INDICES];
+    for (uint32_t i = 0; i < INDICES; i++)
+        indices[i] = i % MESH_TRIANGLE_CORNERS;
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 3,
+                      .indices = indices, .index_count = INDICES};
+    mesh_t mesh = {.index_count = INDICES};
+    if (!test_check(meshlet_create(&mesh.meshlets, &cpu, 2) == MESH_OK, "short final meshlet"))
+        return;
+    meshlet_runs_t runs = meshlet_select(mesh, mat_identity());
+    test_check(runs.count == 1 && runs.ranges[0].first == 0 && runs.ranges[0].end == INDICES,
+               "adjacent visible meshlets end at the last index in the buffer");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_gaps(void)
+{
+    enum { INDICES = 6 * MESHLET_INDICES };
+    mesh_vertex_t vertices[] = {{.px = 0}, {.px = 4}};
+    const uint32_t hidden[] = {0, 1, 0, 1, 1, 0};
+    uint32_t indices[INDICES];
+    for (size_t i = 0; i < INDICES; i++)
+        indices[i] = hidden[i / MESHLET_INDICES];
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 2,
+                      .indices = indices, .index_count = INDICES};
+    mesh_t mesh = {.index_count = INDICES};
+    if (!test_check(meshlet_create(&mesh.meshlets, &cpu, 2) == MESH_OK, "unequal hidden gaps"))
+        return;
+    meshlet_runs_t runs = meshlet_select(mesh, mat_identity());
+    test_check(runs.count == 2 && runs.ranges[0].first == 0 &&
+               runs.ranges[0].end == 3 * MESHLET_INDICES &&
+               runs.ranges[1].first == 5 * MESHLET_INDICES && runs.ranges[1].end == INDICES,
+               "bridge one hidden meshlet and skip the two-meshlet gap");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_rounding(void)
+{
+    const float origin = 4096;
+    float outside = nextafterf(origin + 1, FLT_MAX);
+    mesh_vertex_t vertices[] = {
+        {.px = outside, .py = origin}, {.px = outside + 1, .py = origin},
+        {.px = outside, .py = origin - 1}
+    };
+    uint32_t indices[] = {0, 1, 2};
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 3,
+                      .indices = indices, .index_count = 3};
+    mesh_t mesh = {.index_count = 3};
+    if (!test_check(meshlet_create(&mesh.meshlets, &cpu, 2) == MESH_OK, "large mesh extent"))
+        return;
+    /* The nearest x - y lies one source float step beyond the right clip plane. */
+    mat4_t clip = mat_scale(vec_make(1, 1 / (2 * origin), 1));
+    clip.m[MAT_ORDER] = -1;
+    meshlet_runs_t runs = meshlet_select(mesh, clip);
+    test_check(runs.count == 1, "keep a box inside the rounding margin at large coordinates");
+    runs = meshlet_select(mesh, mat_replace_translation(clip, vec_make(1, 0, 0)));
+    test_check(runs.count == 0, "cull the same box well beyond the rounding margin");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_budget(void)
+{
+    enum { PARTS = MESHLET_MAX_DRAWS * 2 + 3, INDICES = PARTS * MESHLET_INDICES };
+    mesh_vertex_t vertices[] = {{.px = 0}, {.px = 4}};
+    uint32_t indices[INDICES] = {0};
+    for (size_t i = 0; i < INDICES; i++) {
+        size_t part = i / MESHLET_INDICES;
+        indices[i] = (uint32_t)(part % 2 || part == MESHLET_MAX_DRAWS * 2);
+    }
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 2,
+                      .indices = indices, .index_count = INDICES};
+    mesh_t mesh = {.index_count = INDICES};
+    mesh_status_t status = meshlet_create(&mesh.meshlets, &cpu, MESHLET_MAX_DRAWS);
+    if (!test_check(status == MESH_OK, "fragmented meshlets"))
+        return;
+    meshlet_runs_t runs = meshlet_select(mesh, mat_identity());
+    test_check(runs.count == MESHLET_MAX_DRAWS, "cap disjoint draws without losing visibility");
+    size_t first = 0;
+    for (size_t i = 0; i < runs.count; i++) {
+        meshlet_range_t range = runs.ranges[i];
+        test_check(range.first >= first && range.end > range.first && range.end <= INDICES,
+                   "meshlet draws preserve source order");
+        first = range.end;
+    }
+    for (size_t i = 0; i < PARTS; i++) {
+        size_t retained = 0;
+        for (size_t j = 0; j < runs.count; j++) {
+            meshlet_range_t range = runs.ranges[j];
+            if (range.first <= i * MESHLET_INDICES && range.end >= (i + 1) * MESHLET_INDICES)
+                retained++;
+        }
+        if (indices[i * MESHLET_INDICES] == 0)
+            test_check(retained == 1, "each visible interval appears exactly once");
+    }
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_errors(void)
+{
+    mesh_vertex_t vertex = {0};
+    uint32_t indices[MESHLET_INDICES + MESH_TRIANGLE_CORNERS] = {0};
+    size_t count = sizeof(indices) / sizeof(indices[0]);
+    mesh_cpu_t cpu = {.vertices = &vertex, .vertex_count = 1,
+                      .indices = indices, .index_count = count};
+    meshlet_set_t *set = NULL;
+    test_check(meshlet_create(&set, &cpu, 0) == MESH_ERR_ARG && !set, "reject a zero budget");
+    test_check(meshlet_create(&set, &cpu, MESHLET_MAX_DRAWS + 1) == MESH_ERR_ARG && !set,
+               "reject an unsupported draw budget");
+    indices[count - 1] = 1;
+    test_check(meshlet_create(&set, &cpu, 1) == MESH_ERR_ARG && !set, "reject bad final index");
+    indices[count - 1] = 0;
+    vertex.pz = NAN;
+    test_check(meshlet_create(&set, &cpu, 1) == MESH_ERR_ARG && !set, "reject nonfinite corners");
+    vertex.pz = 0;
+    cpu.index_count--;
+    test_check(meshlet_create(&set, &cpu, 1) == MESH_ERR_ARG && !set, "reject partial triangles");
+    cpu.index_count = SIZE_MAX;
+    test_check(meshlet_create(&set, &cpu, 1) == MESH_ERR_LIMIT && !set, "reject buffer overflow");
 }
