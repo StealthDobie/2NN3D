@@ -17,6 +17,7 @@
 #include "nn3d/runner.h"
 #include "nn3d/window.h"
 
+#include "signal_colors.h"
 #include "view.h"
 #ifndef __EMSCRIPTEN__
 #include "wings.h"
@@ -93,6 +94,12 @@ typedef enum {
     SHIP_ERR_PIXELS,
     SHIP_ERR_MATERIAL,
     SHIP_ERR_SELF_TEST,
+    SHIP_ERR_DEPTH_ALLOC,
+    SHIP_ERR_DEPTH_CAPTURE,
+    SHIP_ERR_DEPTH_BIND,
+    SHIP_ERR_SIGNAL_ALLOC,
+    SHIP_ERR_SIGNAL_BIND,
+    SHIP_ERR_SIGNAL_CHECK,
     SHIP_ERR_LIGHTS
 } ship_status_t;
 
@@ -146,6 +153,12 @@ static const char *const SHIP_ERRORS[] = {
     [SHIP_ERR_PIXELS] = "framebuffer content check failed",
     [SHIP_ERR_MATERIAL] = "scalar GGX program was not selected",
     [SHIP_ERR_SELF_TEST] = "flight self-test failed",
+    [SHIP_ERR_DEPTH_ALLOC] = "depth pyramid allocation failed",
+    [SHIP_ERR_DEPTH_CAPTURE] = "hull depth capture failed",
+    [SHIP_ERR_DEPTH_BIND] = "depth source binding failed",
+    [SHIP_ERR_SIGNAL_ALLOC] = "gate signal allocation failed",
+    [SHIP_ERR_SIGNAL_BIND] = "gate signal binding failed",
+    [SHIP_ERR_SIGNAL_CHECK] = "gate signal self-test failed",
     [SHIP_ERR_LIGHTS] = "gate lighting did not filter candidates"
 };
 
@@ -174,6 +187,13 @@ static const char FLIGHT_COMPARE[] =
     "void main() {\n"
     "    color = mix(texture(u_scene, v_uv), texture(u_stage, v_uv), step(0.5, v_uv.x));\n"
     "}\n";
+static const char FLIGHT_EXTRA_USAGE[] =
+#ifndef NN3D_NO_INSTANCES
+    "       spaceship --signal-colors [--self-test]\n"
+#endif
+    "       spaceship --clustered [--self-test]\n"
+    "       spaceship --depth-pyramid [--self-test]\n"
+    "       spaceship --atmosphere [--self-test]\n";
 static const float FLIGHT_ATMOSPHERE_TOP_M = 80000;
 static const float FLIGHT_AEROSOL_DEPTH = 0.055f;
 static const float FLIGHT_SOLAR_INTENSITY = 3;
@@ -216,7 +236,9 @@ struct game {
     audio_sound_t *camera_cue;
     draw_commands_t *commands;
     light_t *lamps;
+    spaceship_signals_t *signals;
     nn_ref_t lamp_origin;
+    bool clustered;
     render_post_t grayscale;
     render_post_t comparison;
     particle_gpu_t *exhaust;
@@ -231,6 +253,7 @@ struct game {
     quality_t resolution;
     bool temporal;
     bool motion_vectors;
+    bool supersample;
     bool reset_history;
     draw_occluder_t face;
     bool occlusion;
@@ -279,6 +302,9 @@ static ship_status_t flight_options(game_t *game, int argc, char **argv);
 /* Print the observed peaks in submission cost, streamed bytes and sampled GPU duration. */
 static void flight_profile(render_trace_t *trace);
 #endif
+
+/* Set up a borrowed game's selected effect. Report allocation or option failures. */
+static ship_status_t flight_effect_option(game_t *game, const char *option);
 
 /* Select one display mode on a fresh game. False for an unknown option. */
 static bool flight_display_mode(game_t *game, const char *option);
@@ -355,7 +381,7 @@ static float flight_row_time(const game_t *game, float alpha);
 static ship_status_t flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
 /* Prepare the view from the borrowed game. Require all pointers. The pass may borrow day
- * through the draw. Report lighting or hull failures. */
+ * through the draw. Report lighting, signal or hull failures. */
 static ship_status_t flight_prepare_pass(game_t *game, render_pass_t *pass, daylight_t *day);
 
 /* Apply the borrowed game's lighting to the pass, which may borrow day for this draw.
@@ -380,7 +406,10 @@ static ship_status_t flight_capture(const game_t *game, hud_view_t view);
 /* Verify the visible ship, HUD and camera after the scripted frames. */
 static ship_status_t flight_check(game_t *game, int32_t width_px, int32_t height_px);
 
-/* Check borrowed render statistics for missing instances or streamed transforms. */
+/* Verify the selected gate effect on the borrowed game's final scripted frame. */
+static ship_status_t flight_check_gates(const game_t *game);
+
+/* Reject a missing instance draw or streamed transforms on a beacon flight. */
 static ship_status_t flight_check_beacons(const perf_render_t *stats);
 
 /* Inspect the framebuffer in the ship and HUD regions and reject any colour in gray mode. */
@@ -492,6 +521,8 @@ void game_destroy(game_t *game)
     window_destroy(game->window);
     free(game->commands);
     free(game->lamps);
+    free(game->signals);
+    free(game->course.depth);
     free(game);
 }
 
@@ -508,12 +539,13 @@ static void flight_usage(void)
 {
     fputs("Usage: spaceship [--grayscale | --compare-grayscale | --commands "
           "| --gate-lights | --exhaust | --lacquer | --occlusion | --adaptive | --temporal "
-          "| --motion-vectors | --adaptive-temporal | --beacons | --specialize-materials "
+          "| --motion-vectors | --supersample | --adaptive-temporal | --beacons "
+          "| --specialize-materials "
 #ifdef NN3D_DRAW_TRACE
           "| --profile-draws "
 #endif
           "| --preview (desktop) | --wing-morph (desktop)] [--self-test]\n", stderr);
-    fputs("       spaceship --atmosphere [--self-test]\n", stderr);
+    fputs(FLIGHT_EXTRA_USAGE, stderr);
 }
 
 #ifdef SPACESHIP_TESTS
@@ -548,7 +580,8 @@ static ship_status_t flight_options(game_t *game, int argc, char **argv)
     if (game->course.lacquer)
         return SHIP_OK;
     bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
-    game->motion_vectors = strcmp(argv[1], "--motion-vectors") == 0;
+    game->supersample = strcmp(argv[1], "--supersample") == 0;
+    game->motion_vectors = game->supersample || strcmp(argv[1], "--motion-vectors") == 0;
     game->temporal = both || game->motion_vectors || strcmp(argv[1], "--temporal") == 0;
     if (both || strcmp(argv[1], "--adaptive") == 0)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK ?
@@ -556,17 +589,35 @@ static ship_status_t flight_options(game_t *game, int argc, char **argv)
     game->atmosphere = strcmp(argv[1], "--atmosphere") == 0;
     if (game->atmosphere)
         return SHIP_OK;
-    if (strcmp(argv[1], "--gate-lights") == 0) {
+    if (game->temporal)
+        return SHIP_OK;
+    ship_status_t status = flight_effect_option(game, argv[1]);
+#ifdef SPACESHIP_TESTS
+    if (status == SHIP_ERR_OPTION && game->self_test)
+        return flight_scenario(game, argv[1]);
+#endif
+    return status;
+}
+
+static ship_status_t flight_effect_option(game_t *game, const char *option)
+{
+    assert(game && option);
+    game->clustered = strcmp(option, "--clustered") == 0;
+    if (game->clustered || strcmp(option, "--gate-lights") == 0) {
         game->lamps = calloc(FLIGHT_LAMPS, sizeof(*game->lamps));
         return game->lamps ? SHIP_OK : SHIP_ERR_ALLOC;
     }
-    if (game->temporal || flight_display_mode(game, argv[1]))
-        return SHIP_OK;
-#ifdef SPACESHIP_TESTS
-    if (game->self_test)
-        return flight_scenario(game, argv[1]);
+    if (strcmp(option, "--depth-pyramid") == 0) {
+        game->course.depth = calloc(1, sizeof(*game->course.depth));
+        return game->course.depth ? SHIP_OK : SHIP_ERR_DEPTH_ALLOC;
+    }
+#ifndef NN3D_NO_INSTANCES
+    if (strcmp(option, "--signal-colors") == 0) {
+        game->signals = calloc(1, sizeof(*game->signals));
+        return game->signals ? SHIP_OK : SHIP_ERR_SIGNAL_ALLOC;
+    }
 #endif
-    return SHIP_ERR_OPTION;
+    return flight_display_mode(game, option) ? SHIP_OK : SHIP_ERR_OPTION;
 }
 
 static bool flight_display_mode(game_t *game, const char *option)
@@ -727,6 +778,10 @@ static bool flight_context(void *user, bool restored)
             gltf_gpu_destroy(game->wings.gpu);
             game->wings.gpu = NULL;
 #endif
+#ifndef NN3D_NO_INSTANCES
+            if (game->signals)
+                render_tints_deinit(&game->signals->tints);
+#endif
             render_post_deinit(&game->comparison);
             render_post_deinit(&game->grayscale);
             spaceship_course_deinit(&game->course);
@@ -751,7 +806,9 @@ static ship_status_t flight_graphics(game_t *game, const windsock_t *saved)
     game->reset_history = true;
     render_pass_t features = {
         .env = FLIGHT_LIGHT, .temporal = game->temporal, .motion_vectors = game->motion_vectors,
+        .supersample = game->supersample,
         .specialize_materials = game->specialize_materials,
+        .batch_count = game->signals ? 1 : 0,
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
     };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
@@ -765,7 +822,10 @@ static ship_status_t flight_graphics(game_t *game, const windsock_t *saved)
     if (status != SHIP_OK)
         return status;
     draw_occluder_t *face = game->occlusion ? &game->face : NULL;
-    if (spaceship_course_init(&game->course, face) != SHIP_COURSE_OK)
+    ship_course_status_t course = spaceship_course_init(&game->course, face);
+    if (course == SHIP_COURSE_ERR_DEPTH_CAPTURE)
+        return SHIP_ERR_DEPTH_CAPTURE;
+    if (course != SHIP_COURSE_OK)
         return SHIP_ERR_COURSE;
     return flight_scene(game, saved);
 }
@@ -850,7 +910,10 @@ static ship_status_t flight_scene(game_t *game, const windsock_t *saved)
     if (spaceship_view_init(&game->view) != VIEW_OK)
         return SHIP_ERR_VIEW;
     scene_t *scene = &game->view.scene;
-    if (spaceship_course_place(&game->course, scene) != SHIP_COURSE_OK)
+    ship_course_status_t course = spaceship_course_place(&game->course, scene);
+    if (course == SHIP_COURSE_ERR_DEPTH_BIND)
+        return SHIP_ERR_DEPTH_BIND;
+    if (course != SHIP_COURSE_OK)
         return SHIP_ERR_SCENE;
     if (game->beacons && spaceship_course_beacons(&game->course, scene) != SHIP_COURSE_OK)
         return SHIP_ERR_BEACONS;
@@ -1040,9 +1103,8 @@ static game_status_t flight_present(game_t *game, int32_t width_px, int32_t heig
 static ship_status_t flight_draw(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
-    spaceship_view_t *view = &game->view;
     spaceship_frame_t frame = {&game->controller, timestep_alpha(&game->clock)};
-    if (spaceship_view_present(view, &game->course, &game->pilot, frame) != VIEW_OK)
+    if (spaceship_view_present(&game->view, &game->course, &game->pilot, frame) != VIEW_OK)
         return SHIP_ERR_VIEW;
     if (game->lamps)
         SHIP_TRY(flight_lamps(game));
@@ -1053,11 +1115,12 @@ static ship_status_t flight_draw(game_t *game, int32_t width_px, int32_t height_
         {.program = &game->comparison, .input = RENDER_DISPLAY, .divisor = 1, .secondary = 1}
     };
     render_pass_t pass = {
-        .commands = game->commands,
+        .commands = game->commands, .supersample = game->supersample,
         .stages = stages, .stage_count = game->split ? sizeof(stages) / sizeof(*stages) : 0,
-        .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
+        .scene = &game->view.display, .camera = &game->view.camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
-        .particles = game->exhaust,
+        .particles = game->exhaust, .depth_pyramid = game->course.depth,
+        .clustered_lights = game->clustered,
         .post = game->monochrome ? &game->grayscale : NULL, .motion_vectors = game->motion_vectors,
         .specialize_materials = game->specialize_materials, .temporal = game->temporal,
         .occluder = game->occlusion ? &game->face : NULL, .reset_history = game->reset_history,
@@ -1123,6 +1186,10 @@ static ship_status_t flight_prepare_pass(game_t *game, render_pass_t *pass, dayl
 {
     assert(game && pass && day);
     SHIP_TRY(flight_lighting(game, pass, day));
+#ifndef NN3D_NO_INSTANCES
+    if (game->signals && !spaceship_signals_bind(game->signals, &game->course, &game->pilot, pass))
+        return SHIP_ERR_SIGNAL_BIND;
+#endif
 #ifndef __EMSCRIPTEN__
     SHIP_TRY(flight_hull(game, pass));
     pass->measure_gpu = runner_requested();
@@ -1164,9 +1231,11 @@ static ship_status_t flight_hud(game_t *game, hud_view_t view)
     if (game->resolution.budget_ns || game->temporal) {
         size_t room = sizeof(line) - (size_t)bytes;
         const render_target_t *scene = &game->renderer.scene_target;
+        const char *mode = game->temporal ? "TAA " : "";
         int extra = snprintf(line + bytes, room, "  %s%s%" PRId32 "X%" PRId32,
                              game->resolution.budget_ns ? "AUTO " : "",
-                             game->temporal ? "TAA " : "", scene->width_px, scene->height_px);
+                             game->supersample ? "TAA16 " : mode,
+                             scene->width_px, scene->height_px);
         if (extra <= 0 || (size_t)extra >= room)
             return SHIP_ERR_INSTRUMENTS;
     }
@@ -1215,7 +1284,15 @@ static ship_status_t flight_check(game_t *game, int32_t width_px, int32_t height
                 (double)motion.speed_mps, (double)motion.position.z);
         return image != SHIP_OK ? image : SHIP_ERR_SELF_TEST;
     }
-    if (game->lamps) {
+    SHIP_TRY(flight_check_gates(game));
+    puts("Spaceship self-test passed.");
+    return SHIP_OK;
+}
+
+static ship_status_t flight_check_gates(const game_t *game)
+{
+    assert(game);
+    if (game->lamps && !game->clustered) {
         const light_clusters_t *clusters = &game->renderer.light_clusters;
         uint64_t total = clusters->queries * FLIGHT_LAMPS;
         if (!clusters->candidates || clusters->candidates >= total)
@@ -1223,7 +1300,11 @@ static ship_status_t flight_check(game_t *game, int32_t width_px, int32_t height
         printf("Gate lighting tested %" PRIu64 " of %" PRIu64 " candidates.\n",
                clusters->candidates, total);
     }
-    puts("Spaceship self-test passed.");
+#ifndef NN3D_NO_INSTANCES
+    if (game->signals && (!game->renderer.stats.instances_drawn ||
+                          !spaceship_signals_check(game->signals, game->frames)))
+        return SHIP_ERR_SIGNAL_CHECK;
+#endif
     return SHIP_OK;
 }
 

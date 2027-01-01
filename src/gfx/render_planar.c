@@ -109,6 +109,7 @@ static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass)
     RENDER_HASH(a->lighting.sky);
     RENDER_HASH(a->lighting.local);
     RENDER_HASH(a->lighting.light_props);
+    RENDER_HASH(pass->clustered_lights);
     RENDER_HASH(a->water.tint);
     RENDER_HASH(a->water.ripple);
     if (a->water.ripple > 0)
@@ -178,6 +179,11 @@ static uint64_t render_hash_batches(uint64_t hash, const render_pass_t *pass)
         const render_resident_t *resident = batch->resident;
         if (resident)
             RENDER_HASH(resident->vbo);
+        const render_tints_t *tints = batch->tints;
+        if (tints) {
+            RENDER_HASH(tints->colors);
+            RENDER_HASH(tints->submitted_bytes);
+        }
         hash = render_hash_material(hash, &batch->material, pass->scene);
         RENDER_HASH(batch->max_distance_m);
         RENDER_HASH(batch->grass);

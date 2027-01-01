@@ -1,6 +1,7 @@
 #ifndef SPACESHIP_COURSE_H
 #define SPACESHIP_COURSE_H
 
+#include "nn3d/depth.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/render.h"
 #include "nn3d/scene.h"
@@ -16,6 +17,8 @@ typedef enum {
     SHIP_COURSE_ERR_MESH,
     SHIP_COURSE_ERR_HULL,
     SHIP_COURSE_ERR_FACE,
+    SHIP_COURSE_ERR_DEPTH_CAPTURE,
+    SHIP_COURSE_ERR_DEPTH_BIND,
     SHIP_COURSE_ERR_GATE,
     SHIP_COURSE_ERR_UPLOAD,
     SHIP_COURSE_ERR_WIND,
@@ -29,6 +32,7 @@ typedef enum {
 typedef struct {
     render_parts_t airframe;
     mesh_t hull; /* Borrowed from airframe across flight resets. */
+    depth_pyramid_t *depth; /* Optional, borrowed from the game. */
     mesh_t rail;
     mesh_t gate;
     scene_material_t gate_material;

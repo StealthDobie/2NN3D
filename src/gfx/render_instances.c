@@ -42,7 +42,7 @@ typedef struct {
 /* Attach the borrowed mesh to the current private array, leaving the instance buffer bound. */
 static void render_attach_mesh(mesh_t mesh, GLuint buffer);
 
-/* Set up the two packed attributes on the current private array. */
+/* Set up the packed instance attributes on the current private array. */
 static void render_attach_instances(void);
 
 /* Resolve all uniform locations once for a linked instance program. */
@@ -64,13 +64,13 @@ static bool render_same_surface(const render_batch_t *a, const render_batch_t *b
 /* Checks finite coordinates before computing a conservative bound. */
 static bool render_is_finite(vec3_t v);
 
-/* True for one CPU source or one live snapshot of the same mesh with matching count. */
+/* Require one CPU source, one matching resident or one live fixed-transform snapshot. */
 static bool render_has_source(const render_batch_t *batch);
 
 /* Validates a nonempty batch and each instance span without scanning individual blades. */
 static render_status_t render_check_batch(const render_batch_t *batch);
 
-/* Emulate base instance on GL 3.3 and WebGL 2 by shifting both attributes together. */
+/* Emulate base instance on GL 3.3 and WebGL 2 by shifting all three attributes. */
 static void render_set_base(size_t first);
 
 /* Bind the receiver on the first visible cell and on transitions to or from grass. */
@@ -80,7 +80,7 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field, bool 
 static void render_batch(renderer_t *renderer, render_field_t *field,
                          const render_batch_t *batch);
 
-/* Bind the private array for this batch, rebuilding only streamed mesh bindings. */
+/* Bind the private array for this batch, rebuilding mesh bindings for non-residents. */
 static void render_bind_batch(render_field_t *field, const render_instances_t *state,
                               const render_batch_t *batch);
 
@@ -114,7 +114,7 @@ static render_upload_slot_t *render_next_upload(render_upload_pool_t *pool);
 /* Poll an existing fence once. Only a completed draw permits the buffer to be reused. */
 static bool render_upload_ready(render_upload_pool_t *pool, render_upload_slot_t *slot);
 
-/* Redirect both packed attributes together. A NULL slot restores the ordinary buffer. */
+/* Redirect all packed attributes together. A NULL slot restores the ordinary buffer. */
 static void render_select_upload(render_instances_t *state, const render_upload_slot_t *slot);
 
 /* Protect the optional slot until its draw completes. On failure retire the whole pool. */
@@ -123,7 +123,7 @@ static void render_fence_upload(render_upload_pool_t *pool, render_upload_slot_t
 render_status_t render_resident_init(render_resident_t *resident, const render_batch_t *batch)
 {
     if (!resident || resident->vao || resident->vbo || resident->part_tints ||
-        !batch || batch->resident || !batch->count)
+        !batch || batch->resident || batch->tints || !batch->count)
         return RENDER_ERR_ARG;
     render_status_t status = render_check_batch(batch);
     if (status != RENDER_OK)
@@ -320,8 +320,10 @@ static void render_attach_instances(void)
 {
     glEnableVertexAttribArray(INSTANCE_ROOT);
     glEnableVertexAttribArray(INSTANCE_SCALE);
+    glEnableVertexAttribArray(INSTANCE_TINT);
     glVertexAttribDivisor(INSTANCE_ROOT, 1);
     glVertexAttribDivisor(INSTANCE_SCALE, 1);
+    glVertexAttribDivisor(INSTANCE_TINT, 1);
     render_set_base(0);
 }
 
@@ -414,6 +416,10 @@ static bool render_has_source(const render_batch_t *batch)
 {
     assert(batch);
     const render_resident_t *resident = batch->resident;
+    const render_tints_t *tints = batch->tints;
+    if (tints)
+        return !batch->instances && !resident && tints->vao && tints->poses && tints->colors &&
+               tints->count == batch->count;
     if (!resident)
         return batch->instances != NULL;
     mesh_t mesh = batch->mesh;
@@ -459,8 +465,10 @@ static void render_set_base(size_t first)
     GLsizei stride = (GLsizei)sizeof(instance_t);
     glVertexAttribPointer(INSTANCE_ROOT, INSTANCE_COMPONENTS, GL_FLOAT, GL_FALSE, stride,
                           (const void *)(base + offsetof(instance_t, position)));
-    glVertexAttribPointer(INSTANCE_SCALE, INSTANCE_COMPONENTS, GL_FLOAT, GL_FALSE, stride,
+    glVertexAttribPointer(INSTANCE_SCALE, 1, GL_FLOAT, GL_FALSE, stride,
                           (const void *)(base + offsetof(instance_t, scale)));
+    glVertexAttribPointer(INSTANCE_TINT, INSTANCE_RGB, GL_FLOAT, GL_FALSE, stride,
+                          (const void *)(base + offsetof(instance_t, tint)));
 }
 
 static void render_batch_view(renderer_t *renderer, render_field_t *field, bool full_material)
@@ -536,6 +544,8 @@ static void render_bind_batch(render_field_t *field, const render_instances_t *s
     assert(field && state && batch);
     render_resident_t *resident = batch->resident;
     GLuint vao = resident ? resident->vao : state->vao;
+    if (batch->tints)
+        vao = batch->tints->vao;
     if (field->vao != vao) {
         glBindVertexArray(vao);
         field->vao = vao;
@@ -661,8 +671,12 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
     render_trace_begin(renderer, RENDER_TRACE_INSTANCES, batch->mesh.vao, NN_REF_NONE);
 #endif
     render_resident_t *resident = batch->resident;
+    render_tints_t *tints = batch->tints;
     render_upload_slot_t *slot = NULL;
-    if (!resident) {
+    if (tints) {
+        if (tints->first != first)
+            render_tints_base(tints, first);
+    } else if (!resident) {
         slot = render_stream_span(renderer, batch, first, count);
     } else if (resident->first != first) {
         glBindBuffer(GL_ARRAY_BUFFER, resident->vbo);

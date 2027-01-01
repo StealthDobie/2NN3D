@@ -205,6 +205,11 @@ static void test_planar_shadow(const renderer_t *renderer, render_pass_t pass)
     uint64_t original = render_planar_content(renderer, &pass);
     pass.env.shadow.cache_revision++;
     test_check(render_planar_content(renderer, &pass) != original, "mirror shadow revision");
+    light_t lamp = {.range_m = 2};
+    pass.local_lights = (light_list_t){.lights = &lamp, .count = 1};
+    original = render_planar_content(renderer, &pass);
+    pass.clustered_lights = true;
+    test_check(render_planar_content(renderer, &pass) != original, "mirror clustered lights");
 }
 
 static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,

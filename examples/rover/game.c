@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "convoy.h"
 #include "lod.h"
 #include "nn3d/game.h"
 #include "nn3d/runner.h"
@@ -15,8 +14,6 @@
 
 enum {
     GAME_FIRST_ARG = 1,
-    GAME_LINK_STEPS = 600,
-    GAME_SWITCH = GAME_LINK_STEPS / 2,
     GAME_DECIMAL = 10,
     GAME_FRAME_DIGITS = 3,
     GAME_NS_PER_S = 1000000000,
@@ -42,10 +39,6 @@ enum {
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_JOIN_FLAG[] = "--join";
 static const char GAME_MESHLETS_FLAG[] = "--meshlets";
-static const char GAME_TRUCK_FLAG[] = "--vehicle=cybertruck";
-static const char GAME_CLASSIC_FLAG[] = "--vehicle=classic";
-static const char GAME_CLASSIC_SHORT[] = "--classic";
-static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_LOGIN_FLAG[] = "--dogeos-offline";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
@@ -133,7 +126,6 @@ typedef struct {
     bool rewind;
     bool motion;
     bool meshlets;
-    bool truck;
     const char *frame_path;
 } game_args_t;
 
@@ -147,9 +139,6 @@ struct game {
 
 /* Select play, the fixed LOD tour or the self-test. Unknown arguments are ignored. */
 static game_args_t game_parse_args(int argc, char **argv);
-
-/* Select a vehicle or its scripted drive. Return false for unrelated arguments. */
-static bool game_parse_vehicle(game_args_t *args, const char *arg);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
@@ -188,9 +177,6 @@ static game_status_t game_tour(lod_t *tour);
  * GAME_DONE or GAME_ERR, so the program exits with the result. */
 static game_status_t game_self_test(game_t *game, const char *frame_path);
 
-/* Exercise both live views in place of the solo golden check. */
-static game_status_t game_check_link(rover_t *rover);
-
 /* Accept only the recorded presentation flags after the runner strips its own options. */
 static bool game_replay_flags(int argc, char **argv);
 
@@ -203,7 +189,7 @@ static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look);
 /* Draw the borrowed game's back buffer. False on render failure. */
 static bool game_replay_draw(game_t *game, int32_t width_px, int32_t height_px);
 
-/* Write the borrowed game's world plus pending jump state. False on stale references. */
+/* Write the borrowed game's world plus steering and wheel travel. False on stale references. */
 static bool game_replay_hash(game_t *game, uint64_t *out_hash);
 
 /* Configure presentation, start the selected mode and register optional playback. */
@@ -229,7 +215,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
     rover_options_t options = {
         .meshlets = args.meshlets,
-        .truck = args.truck,
+        .multiplayer = args.multiplayer,
         .grain = args.grain,
         .interactive = interactive,
         .planar = args.planar, .hybrid_reflections = args.hybrid_reflections,
@@ -275,8 +261,6 @@ game_status_t game_frame(game_t *game)
         window_swap(game->rover.window);
         return GAME_OK;
     }
-    if (game->args.self_test && game->args.multiplayer)
-        return game_check_link(&game->rover);
     if (game->args.self_test)
         return game_self_test(game, game->args.frame_path);
     if (game->tour)
@@ -322,8 +306,6 @@ static void game_parse_flag(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     const size_t quality_prefix = sizeof(GAME_QUALITY_FLAG) - 1;
-    if (game_parse_vehicle(args, arg))
-        return;
     if (strncmp(arg, GAME_QUALITY_FLAG, quality_prefix) == 0) {
         args->quality = args->has_quality ? GAME_QUALITY_INVALID :
                         game_parse_quality(arg + quality_prefix);
@@ -419,22 +401,6 @@ static game_quality_t game_parse_quality(const char *value)
     return GAME_QUALITY_INVALID;
 }
 
-static bool game_parse_vehicle(game_args_t *args, const char *arg)
-{
-    assert(args && arg);
-    if (strcmp(arg, GAME_TRUCK_TEST_FLAG) == 0) {
-        args->truck = true;
-        args->self_test = true;
-    } else if (strcmp(arg, GAME_TRUCK_FLAG) == 0) {
-        args->truck = true;
-    } else if (strcmp(arg, GAME_CLASSIC_FLAG) == 0 || strcmp(arg, GAME_CLASSIC_SHORT) == 0) {
-        args->truck = false;
-    } else {
-        return false;
-    }
-    return true;
-}
-
 static size_t game_parse_hold(const char *value)
 {
     assert(value);
@@ -464,10 +430,6 @@ static game_status_t game_validate_args(game_args_t args)
         return GAME_ERR;
     }
 #endif
-    if (args.truck && (args.multiplayer || args.rewind)) {
-        fprintf(stderr, "rover: multiplayer and rewind require --vehicle=classic\n");
-        return GAME_ERR;
-    }
     game_status_t quality = game_validate_quality(args);
     if (quality != GAME_OK)
         return quality;
@@ -613,36 +575,21 @@ static game_status_t game_tour(lod_t *tour)
 static game_status_t game_self_test(game_t *game, const char *frame_path)
 {
     assert(game && game->args.self_test);
-    assert(!game->rollback && !game->rover.convoy);
-    selftest_status_t verdict = game->args.quality_check ?
-                               selftest_adaptive_quality(&game->rover) :
-                               selftest_run(&game->rover, frame_path);
-
+    assert(!game->rollback);
+    selftest_status_t verdict = SELFTEST_OK;
+    if (game->rover.convoy) {
+        verdict = selftest_convoy(&game->rover);
+    } else if (game->args.quality_check) {
+        verdict = selftest_adaptive_quality(&game->rover);
+    } else {
+        verdict = selftest_run(&game->rover, frame_path);
+    }
     if (verdict != SELFTEST_OK) {
         fprintf(stderr, "rover: self-test failed (status %d)\n", (int)verdict);
         return GAME_ERR;
     }
     printf("self-test ok\n");
     return GAME_DONE;
-}
-
-static game_status_t game_check_link(rover_t *rover)
-{
-    assert(rover && rover->convoy);
-    for (size_t i = 0; i < GAME_LINK_STEPS; i++) {
-        if (i == GAME_SWITCH) {
-            input_feed_key(&rover->input, INPUT_KEY_TAB, true);
-            convoy_latch(rover->convoy, &rover->input);
-            input_feed_key(&rover->input, INPUT_KEY_TAB, false);
-        }
-        rover_status_t status = rover_tick(rover);
-        if (status != ROVER_OK)
-            return GAME_ERR;
-    }
-    if (!convoy_is_live(rover->convoy))
-        return GAME_ERR;
-    rover_status_t status = rover_draw(rover, false);
-    return status == ROVER_OK ? GAME_DONE : GAME_ERR;
 }
 
 static bool game_replay_flags(int argc, char **argv)
@@ -700,7 +647,8 @@ static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look)
     assert(rover->control.cfg.scene == &rover->scene);
     if (elapsed_s != rover->timestep.cfg.step_s)
         return false;
-    if (replay_apply_look(&rover->control, look) != REPLAY_OK)
+    /* Steering owns the heading. This drive-only recording has no absolute look. */
+    if (look.yaw_rad != 0 || look.pitch_rad != 0)
         return false;
     return rover_tick(rover) == ROVER_OK;
 }
@@ -723,6 +671,7 @@ static bool game_replay_hash(game_t *game, uint64_t *out_hash)
     replay_status_t status = replay_hash(&game->rover.physics, out_hash);
     if (status != REPLAY_OK)
         return false;
-    *out_hash = replay_hash_control(*out_hash, control);
+    *out_hash = replay_hash_float(*out_hash, control->vehicle.steer_rad);
+    *out_hash = replay_hash_float(*out_hash, game->rover.demo.wheels.distance_m);
     return true;
 }

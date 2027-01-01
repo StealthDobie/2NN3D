@@ -38,7 +38,7 @@ static ship_course_status_t course_path(char path[PATH_BYTES], const char *relat
 /* Load gate centers into required route storage. Report the path or parsing failure. */
 static ship_course_status_t course_load_route(spaceship_route_t *route);
 
-/* Upload a required hull. Optionally capture the first face. Report mesh or capture errors. */
+/* Upload a required hull. Optionally capture occluders. Report mesh or capture errors. */
 static ship_course_status_t course_upload_hull(spaceship_course_t *course,
                                               draw_occluder_t *face);
 
@@ -104,6 +104,9 @@ ship_course_status_t spaceship_course_place(spaceship_course_t *course, scene_t 
         .scale = unit_scale, .material = course_hull_material(course->lacquer)
     };
     COURSE_TRY(course_add_mesh(scene, &course->ship, &hull));
+    depth_pyramid_t *depth = course->depth;
+    if (depth && scene_capture_ref(scene, &depth->sources[0].node, course->ship) != SCENE_OK)
+        return SHIP_COURSE_ERR_DEPTH_BIND;
     course_mesh_t band = {
         .mesh = course->rail, .texture = course->white,
         .scale = unit_scale, .material = scene_material_default()
@@ -203,6 +206,13 @@ static ship_course_status_t course_upload_hull(spaceship_course_t *course,
     if (status == SHIP_COURSE_OK && face &&
         draw_capture_occluder(face, course->hull, &body, 0) != DRAW_OK)
         status = SHIP_COURSE_ERR_FACE;
+    depth_pyramid_t *depth = course->depth;
+    if (status == SHIP_COURSE_OK && depth) {
+        const mesh_cpu_t parts[] = {body, wings};
+        size_t count = sizeof(parts) / sizeof(*parts);
+        if (depth_capture_parts(depth->sources, course->hull, parts, count) != DRAW_OK)
+            status = SHIP_COURSE_ERR_DEPTH_CAPTURE;
+    }
     mesh_cpu_deinit(&wings);
     mesh_cpu_deinit(&body);
     return status;

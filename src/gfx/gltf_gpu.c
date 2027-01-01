@@ -67,6 +67,7 @@ gltf_status_t gltf_gpu_morph(gltf_gpu_t *gpu, mesh_t *out, const gltf_morph_pose
     if (glGetError() != GL_NO_ERROR)
         return GLTF_ERR_UPLOAD;
     mesh->radius_m = mesh_radius(&cpu);
+    ++mesh->vertex_revision;
     *out = *mesh;
     return GLTF_OK;
 }

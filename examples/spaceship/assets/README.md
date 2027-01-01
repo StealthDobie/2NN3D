@@ -15,7 +15,7 @@ Neutral part tints let the local and remote pilots share the same geometry with 
 own blue and magenta finishes. To colour just the winglets, supply a different tint
 on their `render_parts_append` call. Both use a single drawable per pilot.
 
-The [asset compiler](../../../tools/compilation.md) packages both parts for the compact
+The [asset compiler](../../../docs/compilation.md) packages both parts for the compact
 web build. The [desktop preview](#desktop-preview) loads [hull.obj](meshes/hull.obj) as
 a single mesh. Keep its ten triangles in the same draw order when editing either part.
 

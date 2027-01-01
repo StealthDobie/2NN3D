@@ -799,6 +799,8 @@ static rover_status_t rover_prepare_bloom(rover_t *rover, render_pass_t *pass,
     };
     pass->stages = stage;
     pass->stage_count = 1;
+    /* FXAA finishes reading the unfiltered display before the vignette writes. */
+    pass->reuse_stage_targets = pass->post != NULL && pass->fxaa;
     return ROVER_OK;
 }
 
@@ -1290,7 +1292,7 @@ static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
         .control = &rover->control,
         .input = &rover->input,
         .meshlets = options.meshlets,
-        .truck = options.truck,
+        .multiplayer = options.multiplayer,
         .grain = options.grain,
         .asset_root = assets,
         .camera_motion = options.camera_motion

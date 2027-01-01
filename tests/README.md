@@ -1,12 +1,5 @@
 # Engine tests
 
-The headless quality tests feed synthetic work and cadence samples to the controller.
-Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
-owns an SDL window and GL context, and only a native swap without vsync uses the period.
-On a display that refuses vsync, compare swap intervals at two requested budgets, then
-pass zero to restore the fallback. With vsync or browser pacing, swap timing cannot
-verify the software limit.
-
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
 With `-DNN3D_DRAW_TRACE=ON`, `nn3d_trace_test` runs even in a headless build. A
@@ -81,6 +74,15 @@ through FXAA and post-processing at full output size. A 50% scene returns to MSA
 Two sky probes check daylight ray directions at full and half resolution. Adaptive
 draws verify that target replacement, pauses, stage profiling and cuts clear timing
 evidence, including a pending GPU query from the resize.
+
+For supersampling, a sloped edge crosses one column in sixteen rows. Its exact
+pixel coverage equals its width at each row's midpoint. The harness decodes the
+displayed sRGB values and compares both temporal modes against that area over
+sixteen frames after warmup. It also checks rigid motion, target reuse and a
+fresh frame when switching back to the shorter pattern. A 3/8-pixel rail must stay
+visible for two cycles, clear its old pixels after a move, then disappear when hidden.
+A translated edge with changed lighting must match the ordinary filter within two
+colour codes.
 
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
@@ -213,6 +215,15 @@ the driver withholds the timer. The reference image is captured before the overl
 
 ![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
 
+## Frame budget
+
+The headless quality tests feed synthetic work and cadence samples to the controller.
+Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
+owns an SDL window and GL context, and only a native swap without vsync uses the period.
+On a display that refuses vsync, compare swap intervals at two requested budgets, then
+pass zero to restore the fallback. With vsync or browser pacing, swap timing cannot
+verify the software limit.
+
 ## Audio mixer
 
 The headless harness renders float stereo buffers in `test_mixer.c`. The full native build
@@ -229,7 +240,7 @@ For a full Emscripten build serve the build directory over HTTP, visit `tests/au
 and press **Play two voices**. After the first pass, switch tabs and return. A second pair
 must finish without another click. The page reports both results in sequence.
 
-The SDL 3.4.2 Emscripten backend uses a main-thread ScriptProcessor callback. Its
+The SDL Emscripten backend uses a main-thread ScriptProcessor callback. Its
 default Web Audio block is twice SDL's normal frame count, 2048 at 44.1 and 48 kHz.
 The input byte request can differ when SDL resamples. The mixer uses the requested
 byte count and renders in chunks of at most 256 frames. Native callbacks can run
@@ -404,8 +415,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
   desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion,
-  adaptive resolution with temporal antialiasing, rigid motion vectors, two pilots
-  switching seats on a loopback link and delayed reconciliation with historical queries.
+  adaptive resolution with temporal antialiasing, rigid motion vectors, supersampling,
+  two pilots switching seats on a loopback link and delayed reconciliation with
+  historical queries.
   Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
