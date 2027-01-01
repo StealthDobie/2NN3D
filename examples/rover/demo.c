@@ -990,7 +990,9 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
 
-    mesh_status_t uploaded = mesh_upload(&demo->terrain_mesh, &cpu);
+    mesh_status_t uploaded = demo->host.meshlets ?
+                             mesh_upload_meshlets(&demo->terrain_mesh, &cpu, 1) :
+                             mesh_upload(&demo->terrain_mesh, &cpu);
     mesh_cpu_deinit(&cpu);
     if (uploaded != MESH_OK)
         return DEMO_ERR_IO;

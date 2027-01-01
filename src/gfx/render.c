@@ -1644,7 +1644,8 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         float normal[MAT_NORMAL_FLOATS] = {0};
         render_fill_normal(normal, entry->model);
         render_mat4(mesh->model, entry->model);
-        render_mat4(mesh->mvp, mat_mul(view_proj, entry->model));
+        batch->clip = mat_mul(view_proj, entry->model);
+        render_mat4(mesh->mvp, batch->clip);
         if (pass->env.shadow.strength > 0)
             render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
         render_mat3(mesh->normal, normal);
@@ -1654,7 +1655,8 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     render_apply_material(renderer, batch, &node->material);
     batch->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
     batch->bindings.time_s = pass->time_s;
-    render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
+    render_surface_t surface = {.texture = node->texture, .clip = &batch->clip};
+    render_submit_color(renderer, &batch->bindings, entry->mesh, surface);
     batch->previous = entry;
 }
 

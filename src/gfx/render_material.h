@@ -14,6 +14,7 @@ typedef struct {
     const draw_entry_t *previous; /* Last visible mesh submitted in this view, initially NULL. */
     const planar_surface_t *surface;
     mat4_t projection;
+    mat4_t clip; /* Exact model-to-clip matrix uploaded for the previous entry. */
     bool capturing;
     bool blending;
     size_t uploaded;

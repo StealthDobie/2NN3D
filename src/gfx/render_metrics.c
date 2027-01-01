@@ -7,6 +7,7 @@
 #include <emscripten/html5_webgl.h>
 #endif
 
+#include "../meshlets.h"
 #include "nn3d/host.h"
 #include "render_metrics.h"
 #include "render_units.h"
@@ -21,6 +22,10 @@ enum { RENDER_TRIANGLE_INDICES = 3, RENDER_ROW_STEP = 14, RENDER_ROW_SWING = 15 
 #define RENDER_TIME_ELAPSED GL_TIME_ELAPSED
 #define RENDER_COUNTER_BITS GL_QUERY_COUNTER_BITS
 #endif
+
+/* Bind changes to the active surface. All arguments refer to live resources. */
+static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
+                             texture_t texture);
 
 #ifndef NN3D_NO_INSTANCES
 /* Submit a validated row. The bound mesh VAO leaves both row attributes disabled. */
@@ -46,8 +51,45 @@ static bool render_measure_start(renderer_t *renderer, render_timer_t *timer,
 static void render_timer_reset(render_timer_t *timer);
 #endif
 
+void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
+                         render_surface_t surface)
+{
+    assert(renderer && bindings && surface.clip);
+    /* A procedural row can displace visible copies beyond the source mesh bounds. */
+    if (!mesh.meshlets || (bindings->repeat && bindings->repeat->count)) {
+        render_submit(renderer, bindings, mesh, surface.texture);
+        return;
+    }
+    meshlet_runs_t runs = meshlet_select(mesh, *surface.clip);
+    if (runs.count == 0)
+        return;
+    render_bind_mesh(renderer, bindings, mesh, surface.texture);
+    for (size_t i = 0; i < runs.count; i++) {
+        meshlet_range_t range = runs.ranges[i];
+        assert(range.end > range.first && range.end <= (uint32_t)INT32_MAX);
+        mesh.index_count = (int32_t)(range.end - range.first);
+        uintptr_t offset = (uintptr_t)range.first * sizeof(uint32_t);
+        glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, (void *)offset);
+        render_count_mesh(renderer, mesh);
+    }
+}
+
 void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                    texture_t texture)
+{
+    render_bind_mesh(renderer, bindings, mesh, texture);
+#ifndef NN3D_NO_INSTANCES
+    if (bindings->repeat && bindings->repeat->count) {
+        render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
+        return;
+    }
+#endif
+    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
+    render_count_mesh(renderer, mesh);
+}
+
+static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
+                             texture_t texture)
 {
     assert(renderer && bindings);
     assert(mesh_is_live(mesh));
@@ -60,14 +102,6 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
         glBindVertexArray(mesh.vao);
         bindings->vao = mesh.vao;
     }
-#ifndef NN3D_NO_INSTANCES
-    if (bindings->repeat && bindings->repeat->count) {
-        render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
-        return;
-    }
-#endif
-    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
-    render_count_mesh(renderer, mesh);
 }
 
 #ifndef NN3D_NO_INSTANCES

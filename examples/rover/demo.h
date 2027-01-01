@@ -100,6 +100,7 @@ typedef struct {
     camera_t *camera;
     control_t *control;
     input_t *input;
+    bool meshlets; /* Partition the static terrain for camera culling. */
     bool truck; /* Use the articulated glTF and engine vehicle controls in solo play. */
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */

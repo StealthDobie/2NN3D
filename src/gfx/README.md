@@ -28,6 +28,24 @@ Compare `stats.stream_rotations` and `stats.stream_fallbacks` to see which path 
 each opted-in span. Both contribute to `stats.stream_bytes`. Rotation adds fences and
 attribute changes, so measure on the target device before enabling it.
 
+## Rigid meshlets
+
+Use `mesh_upload_meshlets(&mesh, &cpu, max_draws)` for large indexed triangle lists
+ordered by location. A meshlet spans up to 32 consecutive triangles (at most 96 vertices).
+Upload retains one local bounding box per meshlet alongside the original buffers.
+Release the owning handle with `mesh_deinit` after its last borrowed copy leaves use.
+
+For each ordinary scene colour view, including planar captures, the renderer tests those
+boxes against the current model-to-clip matrix. It skips only runs outside the frustum.
+A budget of one trims the ends. Larger budgets up to `MESHLET_MAX_DRAWS` also skip
+interior gaps, drawing through the smallest gaps when necessary. No index rewriting,
+per-frame allocation or triangle reordering occurs. A shadow view still sees the full
+caster. Instanced submissions and direct `mesh_draw` calls also use the whole mesh.
+
+Inspect `renderer.stats.triangles` and `renderer.stats.draw_calls` for the tradeoff.
+Meshes whose neighbours in index order are far apart may see little benefit.
+Keep ordinary `mesh_upload` for such assets and `mesh_upload_skin` for animated geometry.
+
 ## Scene light and display output
 
 Choose `TEXTURE_SRGB` for albedo or sky images. Numeric maps use `TEXTURE_LINEAR`.

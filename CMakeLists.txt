@@ -117,6 +117,7 @@ add_library(nn3d_core STATIC
     src/core/shadow.c
     src/core/mesh.c
     src/core/mesh_cache.c
+    src/core/meshlets.c
     src/core/mesh_pages.c
     src/core/mesh_tangent.c
     src/core/terrain.c
