@@ -195,7 +195,7 @@ endif()
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     # An invalid game option also stops startup before a window if the parser regresses.
     add_test(NAME rover_duplicate_actions_test
-        COMMAND rover --nn3d-replay unused.nnrp unused.ppm 0,0,5 --invalid-replay-option)
+        COMMAND rover --nn3d-replay unused.nnrp unused.ppm 0,0,25 --invalid-replay-option)
     set_tests_properties(rover_duplicate_actions_test PROPERTIES PASS_REGULAR_EXPRESSION
         "RUNNER_ERR_ARG")
     add_test(NAME rover_compare_test
@@ -203,11 +203,10 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
             run --spec "${CMAKE_CURRENT_SOURCE_DIR}/compare.json" --binary "$<TARGET_FILE:rover>")
     set_tests_properties(rover_compare_test PROPERTIES LABELS gpu TIMEOUT 360)
     add_test(NAME rover_self_test COMMAND rover --self-test)
-    add_test(NAME rover_truck_test COMMAND rover --vehicle=cybertruck --self-test)
     add_test(NAME rover_hybrid_test
-        COMMAND rover --vehicle=cybertruck --wet-track --hybrid-reflections --self-test)
+        COMMAND rover --wet-track --hybrid-reflections --self-test)
     set_tests_properties(rover_hybrid_test PROPERTIES LABELS gpu)
-    add_test(NAME rover_warm_detail_test COMMAND rover --vehicle=cybertruck --warm-detail --self-test)
+    add_test(NAME rover_warm_detail_test COMMAND rover --warm-detail --self-test)
     set_tests_properties(rover_warm_detail_test PROPERTIES LABELS gpu)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test
@@ -215,11 +214,11 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_live_bounce_test COMMAND rover --self-test --live-bounce)
     set_tests_properties(rover_live_bounce_test PROPERTIES LABELS gpu)
-    add_test(NAME rover_probe_bounce_test COMMAND rover --vehicle=cybertruck --self-test --probe-bounce)
+    add_test(NAME rover_probe_bounce_test COMMAND rover --self-test --probe-bounce)
     set_tests_properties(rover_probe_bounce_test PROPERTIES LABELS gpu)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
-    set_tests_properties(rover_self_test rover_truck_test rover_low_quality_test
+    set_tests_properties(rover_self_test rover_low_quality_test
                          rover_grayscale_test rover_adaptive_quality_test rover_multiplayer_test
                          rover_rewind_test PROPERTIES LABELS gpu)
 

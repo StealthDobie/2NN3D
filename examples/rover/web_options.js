@@ -8,8 +8,6 @@ if (typeof window !== 'undefined') {
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
     if (query.get('meshlets') === '1') args.push('--meshlets');
-    const vehicle = query.get('vehicle');
-    if (vehicle === 'classic' || vehicle === 'cybertruck') args.push('--vehicle=' + vehicle);
     if (query.get('grayscale') === '1') args.push('--grayscale');
     if (query.get('probe-bounce') === '1') args.push('--probe-bounce');
     if (query.get('baked-bounce') === '1') args.push('--baked-bounce');
