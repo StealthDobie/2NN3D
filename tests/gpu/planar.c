@@ -2,6 +2,7 @@
  * behind the mirror would cover the red one without world-space clipping. */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "gpu.h"
 #include "nn3d/mesh_gpu.h"
@@ -17,7 +18,10 @@ typedef struct {
     planar_surface_t surface;
     render_pass_t pass;
     gpu_frame_t *frame;
+    gpu_frame_t baseline;
     size_t card;
+    size_t clipped;
+    draw_commands_t commands;
 } planar_test_t;
 
 /* Build a mirror and two single-sided cards using one uploaded quad. */
@@ -56,6 +60,33 @@ static size_t planar_live(render_target_t target);
 /* Move one white cubemap from sky to probe. The reflected background must turn black. */
 static bool planar_sky(planar_test_t *test);
 
+/* Keep the same reflected view for occlusion, repeated cards and command replay. */
+static bool planar_occlusion(planar_test_t *test, game_t *game);
+
+/* A moving reflected copy must refresh without a camera or node edit. */
+static bool planar_repeat(planar_test_t *test, gpu_frame_t *previous);
+
+/* Compare fresh captures with and without recorded transforms for an off-plane drawable. */
+static bool planar_commands(planar_test_t *test, game_t *game);
+
+/* Distinguish all three sources and ensure disabled output and storage are restored. */
+static bool planar_hybrid(planar_test_t *test);
+
+/* A tilted normal fades a green planar reflection into red sky ambient. */
+static bool planar_tilt(planar_test_t *test);
+
+/* A red card and blue mirror need the same light in two different shader programs. */
+static bool planar_lit_pair(planar_test_t *test);
+
+/* The green blocker faces the mirror only. The screen ray reaches the visible red card. */
+static bool planar_grazing(planar_test_t *test);
+
+/* A screen-exiting ray must not sample the last texel repeatedly. */
+static bool planar_offscreen(planar_test_t *test);
+
+/* Reject a foreground silhouette even though the projected ray crosses its depth. */
+static bool planar_foreground(planar_test_t *test);
+
 gpu_status_t gpu_check_planar(game_t *game)
 {
     planar_test_t *test = calloc(1, sizeof(*test));
@@ -63,12 +94,14 @@ gpu_status_t gpu_check_planar(game_t *game)
         return GPU_ERR_ALLOC;
     gpu_status_t status = GPU_ERR_RENDER;
     if (render_init(&test->renderer) == RENDER_OK && planar_setup(test, game))
-        status = planar_images(test) && planar_resize(test) && planar_lighting(test) ?
-                 GPU_OK : GPU_ERR_PICTURE;
+        status = planar_images(test) && planar_resize(test) && planar_lighting(test) &&
+                 planar_occlusion(test, game) && planar_hybrid(test) ? GPU_OK : GPU_ERR_PICTURE;
     render_target_t target = test->renderer.planar.target;
+    render_target_t snapshot = test->renderer.planar.snapshot;
     render_deinit(&test->renderer);
     mesh_deinit(&test->quad.mesh);
-    if (planar_live(target) || test->renderer.target_objects || !render_device_is_ok())
+    if (planar_live(target) || planar_live(snapshot) || test->renderer.target_objects ||
+        !render_device_is_ok())
         status = GPU_ERR_RENDER;
     free(test);
     return status;
@@ -86,11 +119,10 @@ static bool planar_setup(planar_test_t *test, game_t *game)
         .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
         .env = {.ambient = 1, .exposure = 1, .tone = RENDER_TONE_NONE, .light_dir = {0, -1, 0}}
     };
-    size_t clipped = NN_NONE;
     return scene_capture_ref(&quad->scene, &test->surface.node, quad->surface) == SCENE_OK &&
            scene_set_material(&quad->scene, quad->surface, PLANAR_BLUE) == SCENE_OK &&
            planar_card(test, &test->card, 1, PLANAR_RED) &&
-           planar_card(test, &clipped, -4, PLANAR_GREEN);
+           planar_card(test, &test->clipped, -4, PLANAR_GREEN);
 }
 
 static bool planar_card(planar_test_t *test, size_t *node, float z, scene_material_t material)
@@ -259,13 +291,23 @@ static bool planar_resize(planar_test_t *test)
         return false;
     test->surface.strength = 1;
     test->surface.preset = PLANAR_QUALITY;
-    return planar_sample(test, 1, 8) &&
+    /* The rear card is green. A red reflection after an opaque view proves that
+     * clipping is active again, even though all three materials are opaque. */
+    scene_t *scene = &test->quad.scene;
+    if (scene_set_material(scene, test->card, PLANAR_RED) != SCENE_OK ||
+        !planar_sample(test, 0, 8) ||
+        scene_set_material(scene, test->card, PLANAR_GREEN) != SCENE_OK)
+        return false;
+    return planar_sample(test, 1, 9) &&
            planar_live(test->renderer.planar.target) == PLANAR_OBJECTS && planar_sky(test) &&
            planar_motion(test) && planar_fitted(test);
 }
 
 static size_t planar_live(render_target_t target)
 {
+    if (target.depth_texture)
+        return render_device_count_objects(target.color, target.framebuffer, 0) +
+               render_device_count_objects(target.depth, 0, 0);
     return render_device_count_objects(target.color, target.framebuffer, target.depth);
 }
 
@@ -290,9 +332,246 @@ static bool planar_sky(planar_test_t *test)
     test->pass.sky = NULL;
     test->pass.reflection_probe = &cube;
     bool dark = planar_sample(test, 1, seen + 2) && test->frame->pixels[edge][0] < 3;
+    bool filtered = skybox_prepare_lighting(&cube) == SKYBOX_OK &&
+                    planar_sample(test, 1, seen + 3) && planar_sample(test, 1, seen + 3);
     test->pass.reflection_probe = NULL;
     test->pass.env.sky_intensity = 0;
     test->pass.env.reflection_strength = 0;
     skybox_deinit(&cube);
-    return bright && dark;
+    return bright && dark && filtered;
+}
+
+static bool planar_occlusion(planar_test_t *test, game_t *game)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t eye = test->quad.camera.node.slot;
+    mat4_t saved_eye = scene->nodes[eye].local;
+    mat4_t saved_mirror = scene->nodes[test->quad.surface].local;
+    mat4_t saved_card = scene->nodes[test->card].local;
+    scene_material_t material = scene->nodes[test->card].material;
+    /* Fit the reflected card inside the first triangle. Keep its world Z at -3 with a
+     * small local depth term so the projection's cancellation guard accepts the face. */
+    mat4_t mirror = mat_from_trs(vec_make(-0.5f, 0.25f, -2.25f), vec_make(0, 0, 0),
+                                  vec_make(1, 1, 0.25f));
+    mat4_t card = mat_from_trs(vec_make(0, 0, 0.76f), vec_make(0, MAT_PI, 0),
+                                vec_make(0.08f, 0.08f, 0.08f));
+    if (scene_set_local(scene, eye, mat_identity()) != SCENE_OK ||
+        scene_set_local(scene, test->quad.surface, mirror) != SCENE_OK ||
+        scene_set_local(scene, test->card, card) != SCENE_OK ||
+        scene_set_material(scene, test->card, PLANAR_RED) != SCENE_OK)
+        return false;
+    draw_occluder_t face = {
+        .node = test->surface.node, .vao = test->quad.mesh.vao,
+        .triangle = {{-2, -1, -3}, {2, -1, -3}, {2, 1, -3}}
+    };
+    test->pass.occluder = &face;
+    bool reflected = planar_sample(test, 0, test->renderer.planar.captures + 1);
+    test->pass.occluder = NULL;
+    if (!reflected || !planar_repeat(test, &game->baseline) || !planar_commands(test, game))
+        return false;
+    test->pass.commands = NULL;
+    test->pass.time_s = 0;
+    return scene_set_local(scene, eye, saved_eye) == SCENE_OK &&
+           scene_set_local(scene, test->quad.surface, saved_mirror) == SCENE_OK &&
+           scene_set_local(scene, test->card, saved_card) == SCENE_OK &&
+           scene_set_material(scene, test->card, material) == SCENE_OK;
+}
+
+static bool planar_hybrid(planar_test_t *test)
+{
+    renderer_t *renderer = &test->renderer;
+    if (renderer->hybrid_mesh.shader.program || renderer->planar.snapshot.framebuffer)
+        return false;
+    test->surface.preset = PLANAR_ULTRA;
+    test->pass.env.sky_ambient = vec_make(1, 0, 0);
+    if (!planar_sample(test, 1, renderer->planar.captures + 1))
+        return false;
+    test->baseline = *test->frame;
+    test->pass.hybrid_reflections = true;
+    /* The card behind the camera remains green via planar fallback. The full-screen
+     * panel's left edge has almost no valid capture footprint and uses red ambient. */
+    size_t left = PLANAR_CENTER - GPU_WIDTH / 2;
+    if (!planar_sample(test, 1, renderer->planar.captures + 1) ||
+        test->frame->pixels[left][0] < 245 || test->frame->pixels[left][1] > 3)
+        return false;
+    render_target_t snapshot = renderer->planar.snapshot;
+    test->pass.hybrid_reflections = false;
+    if (!snapshot.depth_texture || planar_live(snapshot) != PLANAR_OBJECTS ||
+        !planar_sample(test, 1, renderer->planar.captures + 1) || planar_live(snapshot) ||
+        memcmp(test->frame, &test->baseline, sizeof(test->baseline)) != 0)
+        return false;
+    test->pass.hybrid_reflections = true;
+    if (!planar_tilt(test))
+        return false;
+    test->pass.env.sky_ambient = vec_zero();
+    return planar_lit_pair(test) && planar_grazing(test) && planar_foreground(test) &&
+           planar_offscreen(test);
+}
+
+static bool planar_tilt(planar_test_t *test)
+{
+    /* About 37 degrees off normal. Both rays point toward the eye, so neither
+     * can pick up a screen-space hit instead of the fallback. */
+    const uint8_t pixel[] = {204, 128, 230, 255};
+    texture_rgba8_t image = {
+        .pixels = pixel, .bytes = sizeof(pixel), .width_px = 1, .height_px = 1
+    };
+    scene_material_t material = PLANAR_BLUE;
+    material.ggx = true;
+    if (texture_upload_rgba(&material.normal_map, image, TEXTURE_LINEAR) != TEXTURE_OK)
+        return false;
+    scene_t *scene = &test->quad.scene;
+    size_t mirror = test->quad.surface;
+    uint64_t seen = test->renderer.planar.captures;
+    bool flat = scene_set_material(scene, mirror, material) == SCENE_OK &&
+                planar_sample(test, 1, seen + 1);
+    material.normal_scale = 1;
+    bool tilted = scene_set_material(scene, mirror, material) == SCENE_OK &&
+                  planar_sample(test, 0, seen + 2);
+    bool restored = scene_set_material(scene, mirror, PLANAR_BLUE) == SCENE_OK;
+    texture_deinit(&material.normal_map);
+    return flat && tilted && restored;
+}
+
+static bool planar_lit_pair(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t card = test->clipped;
+    mat4_t pose = mat_from_trs(vec_make(0.45f, 0, -0.7f), vec_zero(),
+                               vec_make(0.1f, 0.1f, 0.1f));
+    if (scene_set_local(scene, card, pose) != SCENE_OK ||
+        scene_set_material(scene, card, PLANAR_RED) != SCENE_OK)
+        return false;
+    /* The reflected green card stays dark under magenta light. Only the direct
+     * component of the half-strength mirror can turn its centre blue. */
+    light_t light = {.color = {1, 0, 1}, .intensity = 8, .range_m = 8};
+    test->surface.strength = 0.5f;
+    test->pass.env.ambient = 0;
+    test->pass.scene_percent = 75;
+    uint64_t seen = test->renderer.planar.captures;
+    size_t right = PLANAR_CENTER + 84;
+    bool dark = planar_sample(test, GPU_RGB, seen + 1) && test->frame->pixels[right][0] < 3;
+    test->pass.local_lights = (light_list_t){.lights = &light, .count = 1};
+    bool lit = planar_sample(test, 2, seen + 2) && test->frame->pixels[right][0] > 250;
+    test->pass.local_lights = (light_list_t){0};
+    test->pass.env.ambient = 1;
+    test->pass.scene_percent = 0;
+    test->surface.strength = 1;
+    const render_target_t *copy = &test->renderer.planar.snapshot;
+    return dark && lit && copy->width_px == test->renderer.scene_target.width_px &&
+           copy->height_px == test->renderer.scene_target.height_px &&
+           scene_set_material(scene, card, PLANAR_GREEN) == SCENE_OK;
+}
+
+static bool planar_grazing(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    mat4_t pivot = mat_translate(vec_make(0, 0, 3));
+    mat4_t start = mat_translate(vec_make(0, 0, -3));
+    mat4_t mirror = mat_mul(start, mat_mul(mat_rotate_y(1.22f), pivot));
+    mat4_t red = mat_from_trs(vec_make(1.29f, 0, -4.53f), vec_zero(),
+                               vec_make(0.27f, 0.27f, 0.27f));
+    mat4_t green = mat_from_trs(vec_make(0.645f, 0, -3.765f), vec_make(0, -2.04f, 0),
+                                 vec_make(0.18f, 0.18f, 0.18f));
+    uint64_t seen = test->renderer.planar.captures;
+    test->pass.hybrid_reflections = false;
+    if (scene_set_local(scene, test->quad.camera.node.slot, mat_identity()) != SCENE_OK ||
+        scene_set_local(scene, test->quad.surface, mirror) != SCENE_OK ||
+        scene_set_local(scene, test->card, mat_mul(red, pivot)) != SCENE_OK ||
+        scene_set_local(scene, test->clipped, mat_mul(green, pivot)) != SCENE_OK ||
+        scene_set_material(scene, test->card, PLANAR_RED) != SCENE_OK ||
+        !planar_sample(test, 1, seen + 1))
+        return false;
+    test->pass.hybrid_reflections = true;
+    if (!planar_sample(test, 0, seen + 2))
+        return false;
+    test->pass.width_px /= GPU_HALF_SIZE_DIVISOR;
+    test->pass.height_px /= GPU_HALF_SIZE_DIVISOR;
+    test->pass.force_rgba8 = false;
+    test->pass.samples = 4;
+    scene_material_t blended = PLANAR_BLUE;
+    blended.blend = SCENE_BLENDED;
+    blended.opacity = 1;
+    if (scene_set_material(scene, test->quad.surface, blended) != SCENE_OK)
+        return false;
+    return planar_sample(test, 0, seen + 3) &&
+           test->renderer.planar.snapshot.width_px == test->pass.width_px &&
+           test->renderer.planar.snapshot.height_px == test->pass.height_px &&
+           test->renderer.planar.snapshot.floating == test->renderer.scene_target.floating;
+}
+
+static bool planar_foreground(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    mat4_t block = mat_from_trs(vec_make(0.5f, 0, -2.2f), vec_zero(),
+                                vec_make(0.1f, 0.1f, 0.1f));
+    return scene_set_local(scene, test->card, block) == SCENE_OK &&
+           scene_set_visible(scene, test->clipped, false) == SCENE_OK &&
+           planar_sample(test, GPU_RGB, test->renderer.planar.captures + 1);
+}
+
+static bool planar_offscreen(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    mat4_t pivot = mat_translate(vec_make(0, 0, 3));
+    mat4_t start = mat_translate(vec_make(0, 0, -3));
+    mat4_t mirror = mat_mul(start, mat_mul(mat_rotate_y(1), pivot));
+    mat4_t edge = mat_from_trs(vec_make(4.8f, 0, -5.1f), vec_zero(),
+                               vec_make(0.2f, 0.2f, 0.2f));
+    int32_t right = test->pass.width_px * (test->pass.height_px / 2 + 1) - 1;
+    return scene_set_local(scene, test->quad.surface, mirror) == SCENE_OK &&
+           scene_set_local(scene, test->card, edge) == SCENE_OK &&
+           planar_sample(test, GPU_RGB, test->renderer.planar.captures + 1) &&
+           test->frame->pixels[right][0] > 245;
+}
+
+static bool planar_repeat(planar_test_t *test, gpu_frame_t *previous)
+{
+    /* Both cards sit behind the eye. Only their reflection reaches the screen. */
+    scene_detail_t row = {
+        .repeat = {.count = 2, .step_m = {-6, 0, 0}, .excursion_m = {-5, 0, 0},
+                   .speed_rad_s = 1}
+    };
+    scene_t *scene = &test->quad.scene;
+    uint64_t first = test->renderer.planar.captures + 1;
+    test->pass.time_s = 0;
+    if (scene_set_detail(scene, test->card, &row) != SCENE_OK ||
+        !planar_sample(test, 0, first) || !planar_sample(test, 0, first))
+        return false;
+    memcpy(previous, test->frame, sizeof(*previous));
+    test->pass.time_s = MAT_PI / 2;
+    if (!planar_sample(test, 0, first + 1) ||
+        !memcmp(previous, test->frame, sizeof(*previous)))
+        return false;
+    memcpy(previous, test->frame, sizeof(*previous));
+    ++test->surface.revision;
+    return planar_sample(test, 0, first + 2) &&
+           !memcmp(previous, test->frame, sizeof(*previous)) &&
+           scene_set_detail(scene, test->card, NULL) == SCENE_OK;
+}
+
+static bool planar_commands(planar_test_t *test, game_t *game)
+{
+    scene_t *scene = &test->quad.scene;
+    /* Points on the mirror have identical projections in both views. Place a
+     * green card 1 m in front of it so overwriting the main projection moves it. */
+    size_t card = NN_NONE;
+    mat4_t pose = mat_from_trs(vec_make(0.5f, 0, -1.625f), vec_zero(),
+                               vec_make(0.125f, 0.125f, 0.125f));
+    if (scene_add(scene, &card, NN_NONE) != SCENE_OK ||
+        scene_set_drawable(scene, card, test->quad.mesh, game->white) != SCENE_OK ||
+        scene_set_local(scene, card, pose) != SCENE_OK ||
+        scene_set_material(scene, card, PLANAR_GREEN) != SCENE_OK)
+        return false;
+    test->surface.preset = PLANAR_ULTRA;
+    uint64_t seen = test->renderer.planar.captures;
+    if (!planar_sample(test, 0, seen + 1) || test->frame->pixels[PLANAR_CENTER + 46][1] < 250)
+        return false;
+    game->baseline = *test->frame;
+    test->pass.commands = &test->commands;
+    return planar_sample(test, 0, seen + 2) &&
+           !memcmp(&game->baseline, test->frame, sizeof(game->baseline)) &&
+           planar_sample(test, 0, seen + 3) && test->commands.replays == 1 &&
+           !memcmp(&game->baseline, test->frame, sizeof(game->baseline)) &&
+           scene_remove(scene, card) == SCENE_OK;
 }

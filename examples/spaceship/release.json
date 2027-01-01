@@ -1,0 +1,15 @@
+{
+  "modules": [],
+  "render_plan": {
+    "recipe": "gate_mesh.c",
+    "batches": {"meshes/gate.n3m": "meshes/rail.obj"}
+  },
+  "assets": {
+    "grayscale.frag": "copy",
+    "meshes/body.obj": "mesh",
+    "meshes/rail.obj": "mesh",
+    "meshes/wings.obj": "mesh",
+    "route.txt": "copy",
+    "switch.wav": "copy"
+  }
+}

@@ -49,6 +49,14 @@ typedef enum {
     SCENE_BLENDED
 } scene_blend_t;
 
+/* Procedural relief on horizontal surfaces, anchored to absolute XZ metres.
+ * Strength in [0, 1] adjusts albedo and slope together. Zero skips the effect.
+ * Cell size ranges from 0.001 to 1024 metres. Zero is allowed only when disabled. */
+typedef struct {
+    float cell_m;
+    float strength;
+} scene_grain_t;
+
 /* Albedo is the sRGB texture decoded to linear RGB times tint. Zero fog density disables fog.
  * New nodes start with scene_material_default(). Tint-only initializers keep Lambert shading.
  * Enable ggx to use the additional factors and borrowed maps. Use TEXTURE_LINEAR on normal
@@ -78,9 +86,25 @@ typedef struct {
     bool water; /* Apply the view's water tint and ripples on this material only. */
     bool override_surface; /* Use the response below in place of the view default. */
     surface_response_t surface;
+    float clearcoat; /* [0, 1] strength of a second dielectric GGX lobe. */
+    float clearcoat_roughness; /* [0, 1] perceptual roughness of the coat alone. */
+    float transmission; /* [0, 1] fraction of dielectric diffuse light replaced by refraction. */
+    scene_grain_t grain;
 } scene_material_t;
 
-enum { SCENE_MAX_LODS = 4 };
+enum { SCENE_MAX_LODS = 4, SCENE_MAX_REPEATS = 4096 };
+
+/* One anchored row of opaque or cutout scenery. Zero count disables it. Otherwise
+ * count includes the fixed original. Each copy i = 1..count-1 adds local offset
+ * i*step_m + excursion_m*sin(time_s*speed_rad_s + i*stride_rad). Use the view's
+ * simulation time for every pass. The row shares visibility and mesh selection. */
+typedef struct {
+    vec3_t step_m;
+    vec3_t excursion_m;
+    float speed_rad_s;
+    float stride_rad;
+    uint32_t count; /* Zero or 2 through SCENE_MAX_REPEATS. */
+} scene_repeat_t;
 
 /* Without a cache the ordinary mesh is level zero. Each following mesh has a strictly
  * smaller positive switch radius in drawable pixels. Use one common local origin. */
@@ -112,6 +136,7 @@ typedef struct {
      * linearly to wind. Zero response leaves the entire drawable rigid. */
     float wind_root_m;
     float wind_response;
+    scene_repeat_t repeat;
 } scene_detail_t;
 
 /* parent is NN_NONE for a root. A non-root parent index is less than this
@@ -136,6 +161,13 @@ typedef struct {
     bool visible;
 } scene_node_t;
 
+/* Absolute metres. Subtract the origin in double precision before narrowing to floats. */
+typedef struct {
+    double x;
+    double y;
+    double z;
+} scene_point_t;
+
 /* Private traversal data. Live slots form a dense parent-first sequence. The other
  * arrays use stable slot indices so checking an unchanged branch touches no mesh data. */
 typedef struct {
@@ -152,6 +184,7 @@ typedef struct {
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
     size_t count; /* Slot iteration limit, including holes. */
+    scene_point_t origin; /* Absolute position of local (0, 0, 0). Set via scene_rebase. */
     scene_transforms_t transforms;
 } scene_t;
 
@@ -221,14 +254,15 @@ scene_material_t scene_material_default(void);
 
 /* Returns SCENE_ERR_ARG for unknown blend modes, opacity, cutoff, metallic or roughness
  * outside [0, 1], negative or nonfinite colour, fog or emission, nonfinite normal scale,
- * emission exceeding float range, an invalid enabled surface override or nonempty map handles
- * without positive dimensions. */
+ * emission exceeding float range, invalid grain settings, an invalid enabled surface override
+ * or nonempty map handles without positive dimensions. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.
  * With a cache, call scene_set_drawable first. The permanent coarse mesh must be live,
  * indexed and no larger than radius_m. Cache slots may be empty. A missing or invalid
- * coarse mesh, invalid distances or invalid levels return SCENE_ERR_ARG. */
+ * coarse mesh, invalid distances, levels or row parameters return SCENE_ERR_ARG.
+ * Active repeats require finite vectors and angles. Blended rows fail queue building. */
 scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail);
 
 /* Shows or hides a node. A hidden node is not drawn. */
@@ -240,6 +274,24 @@ void scene_update(scene_t *scene);
 /* Update setter-driven changes and descendants, returning the number of world matrices
  * rebuilt. Use scene_update after raw node writes before using either changed path. */
 size_t scene_update_changed(scene_t *scene);
+
+/* Convert between absolute and origin-relative coordinates. A nonfinite input or an
+ * out-of-range result returns SCENE_ERR_ARG without writing the destination. */
+scene_status_t scene_to_local(const scene_t *scene, vec3_t *out, scene_point_t absolute);
+scene_status_t scene_to_absolute(const scene_t *scene, scene_point_t *out, vec3_t local);
+
+/* Shift all roots (including valid interpolation history) into a new coordinate frame.
+ * Preserves child transforms, generations and borrowed resources. Rebuilds world matrices.
+ * Non-affine manual roots and invalid translations return SCENE_ERR_ARG atomically.
+ * External world-space data, including terrain, must use the same coordinate frame. */
+scene_status_t scene_rebase(scene_t *scene, scene_point_t origin);
+
+/* Convert an absolute point to local coordinates. Beyond one cell from the origin
+ * along X or Z, first rebase both horizontal axes to the nearest grid point. Keep
+ * the vertical origin. A nonpositive or nonfinite cell size, invalid coordinates
+ * or a failed rebase returns SCENE_ERR_ARG without changing the scene or output. */
+scene_status_t scene_center_xz(scene_t *scene, vec3_t *out, scene_point_t absolute,
+                               double cell_m);
 
 /* Saves live local transforms immediately before a fixed step. */
 scene_status_t scene_snapshot(scene_t *scene);

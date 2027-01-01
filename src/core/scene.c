@@ -22,6 +22,9 @@
 
 _Static_assert(SCENE_MAX_NODES <= UINT32_MAX, "scene slots must fit the traversal index");
 
+static const float SCENE_GRAIN_MIN_M = 0.001f;
+static const float SCENE_GRAIN_MAX_M = 1024;
+
 /* Record a local change for propagation through the parent-first sequence. */
 static void scene_changed(scene_t *scene, size_t idx);
 
@@ -39,6 +42,9 @@ static bool scene_pose_changed(const scene_node_t *node, const scene_node_t *sou
 
 /* Check the blend mode and its factors for both the colour and shadow passes. */
 static bool scene_is_blend_valid(const scene_material_t *material);
+
+/* Require a usable lattice spacing when procedural relief is active. */
+static bool scene_is_grain_valid(scene_grain_t grain);
 
 /* RGB radiances and colour factors must be finite and nonnegative. */
 static bool scene_is_color_valid(vec3_t color);
@@ -93,6 +99,7 @@ scene_status_t scene_init(scene_t *scene)
     if (scene == NULL)
         return SCENE_ERR_ARG;
     scene->count = 0;
+    scene->origin = (scene_point_t){0};
     scene->transforms.count = 0;
     scene->transforms.pending = false;
     scene->transforms.reorder = false;
@@ -283,6 +290,23 @@ scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t 
 bool scene_has_valid_lod_range(const scene_detail_t *detail)
 {
     return detail && detail->count < SCENE_MAX_LODS && detail->finest <= detail->count;
+}
+
+float scene_repeat_extent(const scene_repeat_t *repeat)
+{
+    assert(repeat);
+    if (!repeat->count)
+        return 0;
+#ifdef NN3D_NO_INSTANCES
+    return -1;
+#else
+    if (repeat->count == 1 || repeat->count > SCENE_MAX_REPEATS ||
+        !isfinite(repeat->speed_rad_s) || !isfinite(repeat->stride_rad))
+        return -1;
+    float last = (float)(repeat->count - 1);
+    float extent = last * vec_length(repeat->step_m) + vec_length(repeat->excursion_m);
+    return isfinite(extent) ? extent : -1;
+#endif
 }
 
 scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail)
@@ -545,6 +569,7 @@ static scene_status_t scene_present(const scene_t *scene, scene_t *out, float al
     if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
         return SCENE_ERR_ARG;
     out->count = scene->count;
+    out->origin = scene->origin;
     scene_transforms_t *cache = &out->transforms;
     cache->count = 0;
     cache->pending = false;
@@ -611,11 +636,15 @@ bool scene_is_unit_factor(float value)
 bool scene_is_material_valid(const scene_material_t *material)
 {
     return material != NULL && scene_is_blend_valid(material) &&
+           scene_is_grain_valid(material->grain) &&
            (!material->override_surface || surface_response_is_valid(material->surface)) &&
            isfinite(material->fog_per_m) && material->fog_per_m >= 0 &&
            scene_is_unit_factor(material->metallic) && scene_is_unit_factor(material->roughness) &&
            isfinite(material->normal_scale) && scene_is_color_valid(material->tint) &&
            scene_is_emission_valid(material->emissive, material->emissive_strength) &&
+           scene_is_unit_factor(material->clearcoat) &&
+           scene_is_unit_factor(material->clearcoat_roughness) &&
+           scene_is_unit_factor(material->transmission) &&
            scene_is_unit_factor(material->occlusion_strength) &&
            scene_is_map_valid(material->metallic_roughness) &&
            scene_is_map_valid(material->normal_map) && scene_is_map_valid(material->emissive_map);
@@ -626,6 +655,14 @@ static bool scene_is_blend_valid(const scene_material_t *material)
     assert(material);
     return material->blend >= SCENE_OPAQUE && material->blend <= SCENE_BLENDED &&
            scene_is_unit_factor(material->opacity) && scene_is_unit_factor(material->cutoff);
+}
+
+static bool scene_is_grain_valid(scene_grain_t grain)
+{
+    if (grain.cell_m == 0)
+        return grain.strength == 0;
+    return grain.cell_m >= SCENE_GRAIN_MIN_M && grain.cell_m <= SCENE_GRAIN_MAX_M &&
+           scene_is_unit_factor(grain.strength);
 }
 
 static bool scene_is_color_valid(vec3_t color)
@@ -662,7 +699,7 @@ static scene_status_t scene_validate_detail(const scene_detail_t *detail)
 {
     if (!detail)
         return SCENE_OK;
-    if (!scene_has_valid_lod_range(detail) ||
+    if (!scene_has_valid_lod_range(detail) || scene_repeat_extent(&detail->repeat) < 0 ||
         !isfinite(detail->max_distance_m) || detail->max_distance_m < 0 ||
         !isfinite(detail->wind_root_m) ||
         !isfinite(detail->wind_response) || detail->wind_response < 0 ||
