@@ -35,6 +35,10 @@ enum {
 static const float MATERIAL_POLISHED = 0.2f;
 static const float MATERIAL_F0 = 0.04f;
 static const float MATERIAL_HALF = 0.5f;
+/* Projected solid angle of the +Z face divided by pi: 4 atan(1/sqrt(2)) / (pi sqrt(2)). */
+static const float MATERIAL_FACE_IRRADIANCE = 0.554126f;
+/* Allow for finite integration samples and interpolation on the 8-pixel diffuse face. */
+static const float MATERIAL_FACE_TOLERANCE = 0.05f;
 static const float MATERIAL_REFERENCE_LIGHT = 24;
 static const float MATERIAL_BYTE = 255;
 static const vec3_t MATERIAL_GRAZING = {-1, 0, -0.2f};
@@ -162,8 +166,20 @@ static bool material_sample_probe(material_test_t *test, game_t *game, const sky
 /* Sample both sides of a cube face edge at the 2-by-2 mip. */
 static bool material_check_probe_edge(material_test_t *test, game_t *game, const skybox_t *probe);
 
-/* Load the split +Z face and uniform faces that match its roughest mip. */
-static bool material_probe_init(skybox_t *probe);
+/* Compare filtered sky energy with analytic diffuse and single-scatter GGX limits. */
+static bool material_check_lighting(material_test_t *test, game_t *game, skybox_t *probe);
+
+/* Verify that polished metal preserves left/right contrast and zero gain suppresses it. */
+static bool material_check_polish(material_test_t *test, game_t *game);
+
+/* Check the striped sky on the borrowed fixture. False on load, bake or sample failure. */
+static bool material_check_large_probe(material_test_t *test, game_t *game);
+
+/* True if both frames in the borrowed game match their linear-light means. */
+static bool material_check_probe_means(const game_t *game, float exposure);
+
+/* Load a linear probe into empty storage. File names are borrowed. False on load failure. */
+static bool material_probe_init(skybox_t *probe, const char *front, const char *other);
 
 /* Reject out-of-range and nonfinite probe strengths at the draw API. */
 static bool material_check_reflection_strength(material_test_t *test, game_t *game);
@@ -695,7 +711,8 @@ static bool material_check_environment(material_test_t *test, game_t *game)
 {
     assert(test && game);
     render_env_t saved = test->pass.env;
-    bool valid = material_check_occlusion(test, game) && material_check_reflection(test, game);
+    bool valid = material_check_occlusion(test, game) && material_check_reflection(test, game) &&
+                 material_check_large_probe(test, game);
     test->pass.env = saved;
     return valid;
 }
@@ -784,14 +801,19 @@ static bool material_check_reflection(material_test_t *test, game_t *game)
 {
     assert(test && game);
     skybox_t probe = skybox_empty();
-    if (!material_probe_init(&probe))
+    if (skybox_prepare_lighting(&probe) != SKYBOX_ERR_ARG ||
+        !material_probe_init(&probe, "assets/probe-split.ppm", "assets/probe-half-red.ppm"))
         return false;
     bool valid = material_sample_probe(test, game, &probe) &&
                  material_check_probe_edge(test, game, &probe) &&
-                 material_check_coat_probe(test, game) && material_check_glass(test, game);
+                 material_check_coat_probe(test, game) && material_check_glass(test, game) &&
+                 material_check_lighting(test, game, &probe);
     test->pass.reflection_probe = NULL;
+    uint32_t radiance = probe.radiance.id;
+    uint32_t response = probe.response.id;
     skybox_deinit(&probe);
-    return valid;
+    return valid && render_device_count_objects(radiance, 0, 0) == 0 &&
+           render_device_count_objects(response, 0, 0) == 0;
 }
 
 static bool material_sample_probe(material_test_t *test, game_t *game, const skybox_t *probe)
@@ -867,17 +889,109 @@ static bool material_check_probe_edge(material_test_t *test, game_t *game, const
     return valid;
 }
 
-static bool material_probe_init(skybox_t *probe)
+static bool material_check_lighting(material_test_t *test, game_t *game, skybox_t *probe)
 {
-    assert(probe);
-    char half_red[PATH_BYTES] = {0};
-    char split[PATH_BYTES] = {0};
-    if (gpu_asset_path(half_red, sizeof(half_red), "assets/probe-half-red.ppm") != GPU_OK ||
-        gpu_asset_path(split, sizeof(split), "assets/probe-split.ppm") != GPU_OK)
+    assert(test && game && probe);
+    if (skybox_prepare_lighting(probe) != SKYBOX_OK)
+        return false;
+    uint32_t radiance = probe->radiance.id;
+    uint32_t response = probe->response.id;
+    if (skybox_prepare_lighting(probe) != SKYBOX_OK ||
+        probe->radiance.id != radiance || probe->response.id != response)
+        return false;
+    render_env_t *env = &test->pass.env;
+    env->sky_ambient = vec_make(0, 0, 0);
+    env->sky_intensity = 1;
+    env->reflection_strength = 1;
+    test->pass.reflection_probe = probe;
+    scene_material_t surface = scene_material_default();
+    surface.roughness = 1;
+    if (!material_read(test, &game->renderer, &game->baseline, surface))
+        return false;
+    surface.metallic = 1;
+    if (!material_read(test, &game->renderer, &game->candidate, surface))
+        return false;
+    int diffuse = game->baseline.pixels[MATERIAL_CENTER][0];
+    int metal = game->candidate.pixels[MATERIAL_CENTER][0];
+    /* At V = N, the split cube averages 1/2 red. With roughness and F0 both
+     * one the Smith integral over cosine x is integral(x / (1 + x)) = 1 - ln 2. */
+    float expected = MATERIAL_HALF * (1 - logf(2));
+    bool valid = material_matches_linear(diffuse, MATERIAL_HALF, env->exposure) &&
+                 material_matches_linear(metal, expected, env->exposure);
+    printf("%s filtered sky, diffuse red %d, rough metal red %d\n",
+           valid ? "PASS" : "FAIL", diffuse, metal);
+    return valid && material_check_polish(test, game);
+}
+
+static bool material_check_polish(material_test_t *test, game_t *game)
+{
+    assert(test && game);
+    scene_material_t surface = scene_material_default();
+    surface.metallic = 1;
+    surface.roughness = MATERIAL_POLISHED;
+    if (!material_read(test, &game->renderer, &game->baseline, surface))
+        return false;
+    test->pass.env.reflection_strength = 0;
+    if (!material_read(test, &game->renderer, &game->candidate, surface))
+        return false;
+    int left = game->baseline.pixels[MATERIAL_PROBE_LEFT][0];
+    int right = game->baseline.pixels[MATERIAL_PROBE_RIGHT][0];
+    int off = game->candidate.pixels[MATERIAL_PROBE_RIGHT][0];
+    bool valid = left < MATERIAL_QUARTER_LINEAR && right > MATERIAL_QUARTER_LINEAR &&
+                 off <= MATERIAL_REFERENCE_TOLERANCE;
+    printf("%s polished sky, left red %d, right red %d, disabled %d\n",
+           valid ? "PASS" : "FAIL", left, right, off);
+    return valid;
+}
+
+static bool material_check_large_probe(material_test_t *test, game_t *game)
+{
+    assert(test && game && !test->pass.reflection_probe);
+    skybox_t probe = skybox_empty();
+    if (!material_probe_init(&probe, "assets/probe-stripes-green.png", "assets/probe-stripes.png"))
+        return false;
+    test->pass.reflection_probe = &probe;
+    test->pass.env.sun_intensity = 0;
+    test->pass.env.reflection_strength = 1;
+    test->pass.env.sky_intensity = 1;
+    scene_material_t surface = scene_material_default();
+    surface.roughness = 1;
+    bool diffuse = skybox_prepare_lighting(&probe) == SKYBOX_OK &&
+                   material_read(test, &game->renderer, &game->baseline, surface);
+    surface.roughness = 0;
+    surface.metallic = 1;
+    bool polished = diffuse && material_read(test, &game->renderer, &game->candidate, surface);
+    test->pass.reflection_probe = NULL;
+    skybox_deinit(&probe);
+    return polished && material_check_probe_means(game, test->pass.env.exposure);
+}
+
+static bool material_check_probe_means(const game_t *game, float exposure)
+{
+    assert(game && exposure > 0);
+    /* Each 4x4 footprint has two bright red columns. A single bilinear tap sees only red. */
+    int red = game->candidate.pixels[MATERIAL_CENTER][0];
+    int green = game->baseline.pixels[MATERIAL_CENTER][1];
+    float irradiance = color_srgb_to_linear((float)green / MATERIAL_BYTE) / exposure;
+    /* The +Z face covers one third of the hemisphere before cosine weighting. */
+    bool valid = material_matches_linear(red, MATERIAL_HALF, exposure) &&
+                 fabsf(irradiance - MATERIAL_FACE_IRRADIANCE) <= MATERIAL_FACE_TOLERANCE;
+    printf("%s filtered 512 px sky, polished red %d, diffuse green %.3f\n",
+           valid ? "PASS" : "FAIL", red, (double)irradiance);
+    return valid;
+}
+
+static bool material_probe_init(skybox_t *probe, const char *front, const char *other)
+{
+    assert(probe && front && other);
+    char front_path[PATH_BYTES] = {0};
+    char other_path[PATH_BYTES] = {0};
+    if (gpu_asset_path(front_path, sizeof(front_path), front) != GPU_OK ||
+        gpu_asset_path(other_path, sizeof(other_path), other) != GPU_OK)
         return false;
     const char *paths[TEXTURE_CUBE_FACES] = {0};
     for (size_t i = 0; i < TEXTURE_CUBE_FACES; i++)
-        paths[i] = i == MATERIAL_PROBE_POSITIVE_Z ? split : half_red;
+        paths[i] = i == MATERIAL_PROBE_POSITIVE_Z ? front_path : other_path;
     return texture_load_cube(&probe->texture, paths, TEXTURE_LINEAR) == TEXTURE_OK;
 }
 

@@ -78,7 +78,7 @@ typedef struct {
     vec3_t line_color;
     shadow_cfg_t shadow;
     vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
-    float reflection_strength; /* [0, 1], mix between default specular and a borrowed probe. */
+    float reflection_strength; /* [0, 1], blend in a borrowed reflection or lighting probe. */
     /* XZ direction, peak displacement in local metres for a one-metre blade, and
      * caller-controlled phase time. A zero direction or strength disables wind. */
     vec3_t wind_dir;
@@ -222,8 +222,9 @@ typedef struct {
     const scene_t *scene;
     const camera_t *camera;
     const skybox_t *sky;
-    /* Optional cubemap for specular. Roughness selects its mip level and sky_intensity
-     * scales its radiance. The probe may differ from the visible sky. */
+    /* Optional specular cubemap. A skybox prepared with skybox_prepare_lighting
+     * also supplies diffuse irradiance for GGX. Both follow sky_intensity.
+     * The probe may differ from the visible sky. */
     const skybox_t *reflection_probe;
     const physics_world_t *physics;
     render_env_t env;
@@ -342,6 +343,8 @@ typedef struct {
     int32_t reflection_probe;
     int32_t reflection_strength;
     int32_t reflection_intensity;
+    int32_t ibl_level;
+    int32_t ibl_response;
     int32_t planar_map;
     int32_t planar_clip;
     int32_t planar_strength;

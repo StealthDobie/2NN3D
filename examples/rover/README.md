@@ -74,6 +74,12 @@ follows the selected sky intensity. The daylight preview supplies its own
 ambient light. Three amber bars use an emissive map and stay lit in shadow.
 Press **M** again to restore the original finish.
 
+Run `./build/examples/rover/rover --vehicle=cybertruck --ibl` or use
+`?vehicle=cybertruck&ibl=1` in the browser to prefilter the sky at startup.
+Compare the roof and side panels at grazing angles with the same drive without
+`--ibl`. The roughest reflections now gather light from the whole facing hemisphere.
+The moving daylight preview still uses its own sky.
+
 ## Proxy lighting
 
 Start with one flag at a time or combine them. In a browser use the matching query

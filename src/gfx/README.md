@@ -115,6 +115,20 @@ probe or zero strength keeps the flat or daylight specular term. Reflections sam
 cubemap along the view reflection vector, with roughness selecting a blurrier mip. This
 models distant environments without rendering the scene into a probe every frame.
 
+For image-based lighting, call `skybox_prepare_lighting(&sky)` once after loading the
+sky and before the first frame. Pass that sky as the reflection probe as above.
+The GPU builds five GGX radiance levels from 128 to 8 pixels per face, plus a 64 by 64
+split-sum response table for correlated Smith visibility and Schlick Fresnel. The final
+level also supplies cosine-weighted diffuse light along the mapped normal. The maps use
+about 528 KiB of texels per prepared sky. Sky images are LDR, sampled in linear light.
+Rebuild after context loss. `skybox_deinit` releases the maps with the source.
+
+On GGX surfaces, `reflection_strength` fades from the ordinary ambient and specular
+terms to the filtered sky and response. Both follow `sky_intensity`. Sun, local lights,
+indirect bounce, emission, unlit surfaces and the background still use their own inputs.
+A missing probe or zero blend disables the effect. Unprepared probes retain their
+original reflection-only behaviour.
+
 For packed linear RGB maps, set the material's `occlusion_strength` to apply red as baked
 ambient occlusion. Green remains roughness and blue remains metallic. The red channel
 only changes indirect diffuse and specular light. glTF uses this path when the occlusion

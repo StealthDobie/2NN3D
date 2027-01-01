@@ -15,6 +15,9 @@ static uint64_t render_hash_bytes(uint64_t hash, const void *data, size_t bytes)
 /* Include all material factors and map names for a visible draw. */
 static uint64_t render_hash_material(uint64_t hash, const scene_material_t *material);
 
+/* Include optional lighting maps even when the visible sky has the same texture. */
+static uint64_t render_hash_probe(uint64_t hash, const skybox_t *probe);
+
 /* Fold in the sky, daylight sample and local lights before shadow attenuation. */
 static uint64_t render_hash_lighting(const render_pass_t *pass);
 
@@ -112,6 +115,17 @@ static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass)
     return hash;
 }
 
+static uint64_t render_hash_probe(uint64_t hash, const skybox_t *probe)
+{
+    uint32_t source = probe ? probe->texture.id : 0;
+    RENDER_HASH(source);
+    if (probe && source) {
+        RENDER_HASH(probe->radiance.id);
+        RENDER_HASH(probe->response.id);
+    }
+    return hash;
+}
+
 static uint64_t render_hash_lighting(const render_pass_t *pass)
 {
     uint64_t hash = RENDER_HASH_OFFSET;
@@ -125,9 +139,7 @@ static uint64_t render_hash_lighting(const render_pass_t *pass)
     RENDER_HASH(env->sky_ambient);
     RENDER_HASH(env->sky_intensity);
     RENDER_HASH(env->reflection_strength);
-    /* The same cube can move from the sky to a material probe between frames. */
-    uint32_t probe = pass->reflection_probe ? pass->reflection_probe->texture.id : 0;
-    RENDER_HASH(probe);
+    hash = render_hash_probe(hash, pass->reflection_probe);
     hash = render_hash_sky(hash, pass);
     RENDER_HASH(pass->local_lights.count);
     for (size_t i = 0; i < pass->local_lights.count; i++) {
