@@ -27,7 +27,7 @@ function testShop(state) {
       if (!state.settled) return 'pending';
       if (hash !== '0x' + 'ab'.repeat(32) || tx?.data !== orderId || tx.from !== address ||
           tx.to !== policy.recipient || Number(tx.chainId) !== policy.chainId ||
-          BigInt(tx.value) !== BigInt(policy.valueWei)) return 'failed';
+          BigInt(tx.value) !== BigInt(policy.valueWei)) return 'mismatch';
       return 'settled';
     },
   };

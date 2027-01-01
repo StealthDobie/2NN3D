@@ -57,7 +57,6 @@ export function createChain({ rpcUrl, chainId, confirmations, token }, transport
         throw new Error('Inconsistent payment block');
       }
       if (tip - blockNumber + 1n < depth) return 'pending';
-      if (receipt.status === 'reverted') return 'failed';
 
       // A partial or contradictory RPC reply must never prompt a player to pay again.
       if (!sameHex(tx.from, receipt.from) ||
@@ -67,8 +66,8 @@ export function createChain({ rpcUrl, chainId, confirmations, token }, transport
         throw new Error('Inconsistent payment details');
       }
       if (tx.chainId !== chainId || !sameHex(tx.from, address) || !sameHex(tx.to, recipient) ||
-          tx.value !== BigInt(valueWei) || !sameHex(tx.input, orderId)) return 'failed';
-      return 'settled';
+          tx.value !== BigInt(valueWei) || !sameHex(tx.input, orderId)) return 'mismatch';
+      return receipt.status === 'reverted' ? 'failed' : 'settled';
     } catch (error) {
       if (error instanceof TransactionReceiptNotFoundError ||
           error instanceof TransactionNotFoundError) return 'pending';

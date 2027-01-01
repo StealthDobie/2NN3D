@@ -58,12 +58,15 @@ function ledger(database, policy) {
     `);
     const submit = db.prepare(`
       UPDATE orders SET hash = ?, status = 'pending'
-      WHERE address = ? AND orderId = ? AND status = 'ready'
+      WHERE address = ? AND orderId = ? AND status IN ('ready', 'pending')
+    `);
+    const rejectHash = db.prepare(`
+      UPDATE orders SET hash = NULL WHERE orderId = ? AND hash = ? AND status = 'pending'
     `);
     const finish = db.prepare(`
       UPDATE orders SET status = ? WHERE orderId = ? AND hash = ? AND status = 'pending'
     `);
-    return { read, open, submit, finish, close: () => db.close() };
+    return { read, open, submit, rejectHash, finish, close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;
@@ -88,7 +91,7 @@ export function createShop({ game, policy, database, chain }) {
     if (typeof orderId !== 'string' || !/^0x[0-9a-f]{64}$/.test(orderId) ||
         typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash))
       throw new Failure(400, 'invalid_payment');
-    // Remember the submitted hash before the first RPC. Retries cannot replace it.
+    // The wallet may replace a pending transfer. Every completion checks the same hash.
     orders.submit.run(hash.toLowerCase(), address, orderId);
     const row = get(address);
     if (row?.orderId !== orderId || row.hash !== hash.toLowerCase())
@@ -106,13 +109,17 @@ export function createShop({ game, policy, database, chain }) {
     const result = status => ({ data: { ...item, address, status, orderId: row?.orderId } });
 
     if (row?.status === 'pending') {
+      // A confirmed mismatch discards only the hash, never the order or payment marker.
+      if (!row.hash) return result('mismatch');
       const payment = { ...item, address, orderId: row.orderId, hash: row.hash };
       const status = await check(() => network.settlement(payment));
       authorize(); // Session could expire or be revoked during an RPC.
       if (status === 'pending') return result('pending');
-      if (status === 'failed') {
-        orders.finish.run('failed', row.orderId, row.hash);
-        return result('failed');
+      if (status === 'mismatch' || status === 'failed') {
+        if (status === 'mismatch') orders.rejectHash.run(row.orderId, row.hash);
+        else orders.finish.run('failed', row.orderId, row.hash);
+        row = get(address);
+        return result(row.status === 'pending' && !row.hash ? 'mismatch' : row.status);
       }
       if (status !== 'settled') throw new Failure(503, 'shop_unavailable');
     }

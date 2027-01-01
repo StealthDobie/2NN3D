@@ -98,6 +98,31 @@ test('lost payment submission resumes after reconnect and ownership is rechecked
   expect(transfers).toHaveLength(1);
 });
 
+test('pending and mistyped hashes can be corrected from a fresh session without paying twice',
+  async ({ page }) => {
+    const order = await review(page);
+    await button(page, 'Approve in wallet').click();
+    await expect(page.getByText(/Waiting for payment confirmation/)).toBeVisible();
+    await button(page, 'Sign out').click();
+    await expect(page.getByText('Signed out.', { exact: true })).toBeVisible();
+    await page.evaluate(() => localStorage.clear());
+    await signIn(page);
+    const field = page.getByLabel('Existing transaction hash');
+    const verify = button(page, 'Verify existing payment');
+    await expect(page.getByText(order.orderId)).toBeVisible();
+    await expect(button(page, 'I checked and did not pay')).toHaveCount(0);
+    local.shop.settled = true;
+    await field.fill('0x' + 'ef'.repeat(32));
+    await verify.click();
+    await expect(page.getByText(/does not match this order/)).toBeVisible();
+    await expect(button(page, 'Review purchase')).toHaveCount(0);
+    await expect(button(page, 'Approve in wallet')).toHaveCount(0);
+    await field.fill('0x' + 'ab'.repeat(32));
+    await verify.click();
+    await expect(page.getByText('Unlocked in game.')).toBeVisible();
+    expect(transfers).toHaveLength(1);
+  });
+
 test('a quote for a different chain cannot reach the wallet', async ({ page }) => {
   await page.route('**/auth/shop/order', async route => {
     const response = await route.fetch();

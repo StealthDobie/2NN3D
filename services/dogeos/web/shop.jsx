@@ -19,7 +19,8 @@ const messages = {
   owned: 'Unlocked in game.',
   ineligible: 'This wallet does not currently meet the ownership requirement.',
   declined: 'Payment declined. You can keep playing.',
-  failed: 'Payment failed verification. Check the transaction before trying again.',
+  failed: 'Payment reverted. Check the transaction before trying again.',
+  mismatch: 'That transaction does not match this order. Enter the correct hash without paying again.',
   uncertain: 'Payment status unknown. Check your wallet history for this order.',
   storage: 'Enable browser storage before paying so you can recover an interrupted transfer.',
   sending: 'Confirm the transfer in your wallet.',
@@ -57,17 +58,18 @@ export function Shop({ session }) {
       <p>Requires {result.confirmations} confirmation{result.confirmations === 1 ? '' : 's'}.</p>
       <button onClick={() => orders.approve(result, marker)}>Approve in wallet</button>
     </>}
-    {status === 'uncertain' && <>
+    {['uncertain', 'pending', 'mismatch'].includes(status) && <>
       Order <code>{result.orderId}</code>
       <label>Existing transaction hash
         <input autoComplete="off" spellCheck="false" value={hash} placeholder="0x…"
           onChange={event => setHash(event.target.value.trim())} />
       </label>
       <button disabled={!/^0x[\da-fA-F]{64}$/.test(hash)}
-        onClick={() => orders.recover(marker, hash)}>Verify existing payment</button>
-      <button className="secondary" onClick={() => orders.recover(marker, null)}>
-        I checked and did not pay
-      </button>
+        onClick={() => orders.recover(marker, result.orderId, hash)}>Verify existing payment</button>
+      {status === 'uncertain' &&
+        <button className="secondary" onClick={() => orders.recover(marker, result.orderId, null)}>
+          I checked and did not pay
+        </button>}
     </>}
     {['available', 'failed', 'declined'].includes(status) &&
       <button onClick={() => orders.check('order')}>Review purchase</button>}

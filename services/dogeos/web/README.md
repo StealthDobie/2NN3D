@@ -64,9 +64,13 @@ Before opening the wallet, the page saves an order marker scoped to the player,
 chain and item. If storage is blocked, enable it before paying. The page retries
 a submitted hash after reconnecting. If the wallet response is lost, check the wallet
 history against the displayed order ID. Paste the transaction hash into **Existing
-transaction hash** and choose **Verify existing payment**. Only clear the marker if
-you have confirmed that no payment was sent. After the service records a submission,
-a fresh sign-in on either target can finish verification without another transfer.
+transaction hash** and choose **Verify existing payment**. While waiting for confirmation
+or after a mismatch, use the same field to correct a typo or provide the new hash
+after speeding up the transfer. Verification never sends money. Only clear an uncertain
+marker if you have confirmed that no payment was sent. Once a hash is recorded, the
+page does not offer another transfer while waiting or after a mismatch. If you cannot
+find a payment for this order, contact the merchant. A fresh sign-in on either target
+can finish verification without another transfer.
 
 ## Use with another game
 

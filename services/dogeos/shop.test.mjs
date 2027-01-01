@@ -26,7 +26,7 @@ const order = '/auth/shop/order';
 const claim = '/auth/shop/claim';
 const status = '/auth/shop/item';
 
-function fixture(t) {
+function fixture(t, recipient = policy.recipient) {
   const dir = mkdtempSync(join(tmpdir(), 'nn3d-orders-'));
   const database = join(dir, 'orders.db');
   let now = Date.UTC(2026, 0, 1);
@@ -36,7 +36,7 @@ function fixture(t) {
   const dispatch = async (...args) => service.dispatch(...args);
   function restart() {
     shop?.close();
-    shop = createShop({ game, policy, database, chain });
+    shop = createShop({ game, policy: { ...policy, recipient }, database, chain });
     service = createService(origin, game, () => now, {}, shop);
   }
   t.after(() => {
@@ -102,24 +102,68 @@ test('a submitted payment survives RPC failure, restart and simultaneous retries
   const browser = await sign();
   chain.settlement = async () => 'pending';
   assert.equal((await dispatch(order, browser, item)).data.status, 'pending');
-  await assert.rejects(dispatch(claim, browser, { ...payment, hash: '0x' + 'ef'.repeat(32) }),
-                       { status: 409 });
+  const replacement = { ...payment, hash: '0x' + 'ef'.repeat(32) };
+  assert.equal((await dispatch(claim, browser, replacement)).data.status, 'pending');
   chain.settlement = async tx => {
-    for (const field of ['address', 'hash', 'orderId']) assert.equal(tx[field], payment[field]);
+    for (const field of ['address', 'hash', 'orderId']) assert.equal(tx[field], replacement[field]);
     assert.equal(tx.valueWei, policy.valueWei);
     assert.equal(tx.recipient, policy.recipient);
     return 'settled';
   };
-  const replies = await Promise.all([dispatch(claim, browser, payment), dispatch(status, browser, item)]);
+  const replies = await Promise.all([dispatch(claim, browser, replacement),
+                                     dispatch(status, browser, item)]);
   for (const { data } of replies) assert.equal(data.status, 'owned');
+  await assert.rejects(dispatch(claim, browser, payment), { status: 409 });
   restart();
   chain.settlement = async () => assert.fail('An owned item is never settled a second time');
   const again = await sign();
   for (const path of [claim, order, status]) {
-    const { data } = await dispatch(path, again, path === claim ? payment : item);
+    const { data } = await dispatch(path, again, path === claim ? replacement : item);
     assert.equal(data.orderId, quote.orderId);
     assert.equal(data.status, 'owned');
   }
+});
+
+test('the merchant cannot open an order to pay itself', async t => {
+  const { dispatch, sign } = fixture(t, account.address);
+  const { data } = await dispatch(order, await sign(), item);
+  assert.equal(data.status, 'ineligible');
+  assert.equal(data.orderId, undefined);
+});
+
+test('an unrelated confirmed hash leaves the original order open for the correct hash', async t => {
+  const { dispatch, sign, chain, restart } = fixture(t);
+  const browser = await sign();
+  const { data: { orderId } } = await dispatch(order, browser, item);
+  chain.settlement = async tx => tx.hash === hash ? 'settled' : 'mismatch';
+  const wrong = { ...item, orderId, hash: '0x' + 'ef'.repeat(32) };
+  assert.equal((await dispatch(claim, browser, wrong)).data.status, 'mismatch');
+  restart();
+  const again = await sign();
+  const { data } = await dispatch(order, again, item);
+  assert.equal(data.status, 'mismatch');
+  assert.equal(data.orderId, orderId);
+  const paid = await dispatch(claim, again, { ...item, orderId, hash });
+  assert.equal(paid.data.status, 'owned');
+  await assert.rejects(dispatch(claim, again, wrong), { status: 409 });
+});
+
+test('a late response for the original hash cannot finalize a replacement', async t => {
+  const { dispatch, sign, chain } = fixture(t);
+  const browser = await sign();
+  const { data: { orderId } } = await dispatch(order, browser, item);
+  const original = { ...item, orderId, hash };
+  const replacement = { ...original, hash: '0x' + 'ef'.repeat(32) };
+  for (const outcome of ['failed', 'settled', 'mismatch']) {
+    const wait = Promise.withResolvers();
+    chain.settlement = tx => tx.hash === hash ? wait.promise : 'pending';
+    const late = dispatch(claim, browser, original);
+    assert.equal((await dispatch(claim, browser, replacement)).data.status, 'pending');
+    wait.resolve(outcome);
+    assert.equal((await late).data.status, 'pending');
+  }
+  chain.settlement = async tx => tx.hash === replacement.hash ? 'settled' : 'failed';
+  assert.equal((await dispatch(status, browser, item)).data.status, 'owned');
 });
 
 test('a failed transaction never grants and only explicit review starts another order', async t => {

@@ -242,10 +242,14 @@ transaction data. Keep the wallet request and transaction hash out of gameplay.
 A hash alone leaves the order `pending`. The service checks chain, sender, recipient,
 amount, order data, successful receipt, transaction inclusion in the canonical block
 and the configured confirmation count including the containing block. The unique paid
-row is the grant. Identical claims return the original result. A confirmed mismatch or
-revert gives `failed`, allowing a fresh order on explicit review. RPC errors leave the
-record intact. A missing receipt can stay pending indefinitely. Reconcile dropped or
-replaced transfers with the merchant before attempting another payment.
+row is the grant. Identical claims return the original result. Only a confirmed revert
+of the matching transfer gives `failed`, allowing a fresh order on explicit review.
+RPC errors leave the record intact. A missing receipt can stay `pending` indefinitely.
+An unrelated confirmed transaction gives `mismatch` and leaves the same order open.
+While waiting or after a mismatch, the same signed-in player can submit a corrected
+or replacement hash for that order. Late replies for a superseded hash cannot finalize
+it. If a transfer was dropped and no replacement is available, reconcile it with the
+merchant before attempting another payment.
 
 Only `owned` authorizes use. `available` indicates no active order and `ineligible`
 indicates an unmet requirement. Desktop redemption and session checks can finish a
@@ -309,7 +313,7 @@ Route names below omit the `/auth/` prefix. Browser and desktop session routes a
 | 400 | `invalid_order` / `invalid_payment` | Shop | Extra fields or malformed order or transaction identifier |
 | 401 | `unauthorized` / `account_changed` | Shop | No active web session or mismatched account |
 | 404 | `unknown_item` | Shop | Item outside this game's catalog |
-| 409 | `order_conflict` | Shop | Order belongs to another account, was replaced or already has another hash |
+| 409 | `order_conflict` | Shop | Wrong account, replaced order or a different hash on a finalized order |
 | 503 | `shop_unavailable` | Shop | Ownership or settlement could not be verified. Retry the status check |
 | 400 | `bad_cookie` | Browser | Malformed or repeated game cookie |
 | 400 | `bad_json` | All | Invalid UTF-8, JSON or non-object body |

@@ -20,7 +20,7 @@ function valid(item, account) {
     /^[1-9]\d{0,77}$/.test(item.valueWei) && BigInt(item.valueWei) < 2n ** 256n &&
     Number.isSafeInteger(item.confirmations) && item.confirmations > 0 &&
     (['available', 'ineligible'].includes(item.status) ||
-      (['ready', 'pending', 'owned', 'failed'].includes(item.status) && word(item.orderId)));
+      (['ready', 'pending', 'mismatch', 'owned', 'failed'].includes(item.status) && word(item.orderId)));
 }
 
 // Only public identifiers enter storage. A marker without a hash means the wallet
@@ -58,7 +58,7 @@ export function createOrders(session, render) {
       try {
         result = await request(receipt ? 'claim' : route, receipt || undefined);
       } catch (error) {
-        // Another tab may already have registered a different hash for this order.
+        // Another tab may already have finished or replaced this order.
         if (!receipt || error.status !== 409 || !live()) throw error;
         replace(key, entry, { orderId: entry.orderId, recorded: true });
         receipt = undefined;
@@ -68,7 +68,7 @@ export function createOrders(session, render) {
       if (!valid(result, account)) throw new Error();
       if (receipt) {
         if (receipt.orderId !== result.orderId ||
-            !['owned', 'pending', 'failed', 'ineligible'].includes(result.status)) throw new Error();
+            !['owned', 'pending', 'mismatch', 'failed', 'ineligible'].includes(result.status)) throw new Error();
         // Keep the order ID so stale review tabs cannot send a second payment.
         replace(key, entry, { orderId: receipt.orderId, recorded: true });
       }
@@ -95,9 +95,9 @@ export function createOrders(session, render) {
     }
   }
 
-  function recover(marker, hash) {
+  function recover(marker, orderId, hash) {
     if (busy || !live() || (hash !== null && !word(hash))) return;
-    replace(key, marker, hash && { orderId: marker.orderId, hash });
+    replace(key, marker, hash && { orderId, hash });
     return check();
   }
 

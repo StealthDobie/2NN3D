@@ -87,7 +87,9 @@ test('reject a different chain, payer, recipient, price or order', async () => {
     const { rpc, settlement } = fixture();
     Object.assign(rpc.tx, change);
     if ('from' in change || 'to' in change) Object.assign(rpc.receipt, change);
-    assert.equal(await settlement(order), 'failed');
+    assert.equal(await settlement(order), 'mismatch');
+    rpc.receipt.status = '0x0';
+    assert.equal(await settlement(order), 'mismatch');
   }
 });
 
