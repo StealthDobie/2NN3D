@@ -75,6 +75,15 @@ Two sky probes check daylight ray directions at full and half resolution. Adapti
 draws verify that target replacement, pauses, stage profiling and cuts clear timing
 evidence, including a pending GPU query from the resize.
 
+For supersampling, a sloped edge crosses one column in sixteen rows. Its exact
+pixel coverage equals its width at each row's midpoint. The harness decodes the
+displayed sRGB values and compares both temporal modes against that area over
+sixteen frames after warmup. It also checks rigid motion, target reuse and a
+fresh frame when switching back to the shorter pattern. A 3/8-pixel rail must stay
+visible for two cycles, clear its old pixels after a move, then disappear when hidden.
+A translated edge with changed lighting must match the ordinary filter within two
+colour codes.
+
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
@@ -406,8 +415,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - Native window checks cover the visible hull and HUD, scripted flight and reset,
   desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion,
-  adaptive resolution with temporal antialiasing, rigid motion vectors, two pilots
-  switching seats on a loopback link and delayed reconciliation with historical queries.
+  adaptive resolution with temporal antialiasing, rigid motion vectors, supersampling,
+  two pilots switching seats on a loopback link and delayed reconciliation with
+  historical queries.
   Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the

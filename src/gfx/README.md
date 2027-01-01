@@ -119,11 +119,12 @@ when gameplay needs individual particle positions.
 
 Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
 scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
-Projection aspect and detail selection still use the display size. At reduced scales
-the renderer skips the optional occlusion test because a display pixel no longer
-covers a full scene pixel. Tone mapping, post-processing and HUD output retain
-their requested dimensions. Reducing scene
-resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+Projection aspect and detail selection still use the display size. The single-face occlusion
+test runs only in the main view at full resolution with temporal sampling off.
+Its pixel margin assumes the same projection and pixel grid for collection and
+drawing. Tone mapping, post-processing and HUD output retain their requested
+dimensions. Reducing scene resolution can soften fine detail. Leave adaptive
+scaling off for fixed-quality comparisons.
 
 For adaptive rendering, initialize a `quality_t` with `quality_init` and call
 `render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
@@ -153,6 +154,29 @@ The pass uses one RGBA16UI texture (8 bytes per scene pixel), released on disabl
 Switching the mode restarts history. Skinned, cutout, blended and instanced draws retain
 camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
 still leave trails.
+
+Enable `pass.supersample` with `pass.temporal` to spread the samples over sixteen
+positions per pixel. The sequence visits every cell of a 4 by 4 grid and every
+sixteenth of each axis once. It still draws one scene sample per frame. After warmup
+a stationary pixel normally keeps 15/16 of the bounded history. Motion restores
+the ordinary filter by 0.75 display pixels of travel per frame. Switching modes
+resets history without adding render targets.
+
+With motion vectors enabled, the renderer can verify that both the camera and
+the visible rigid meshes stayed still. In that case it averages the sky along
+with the surface, even when a thin edge misses every nearby sample for a phase.
+After one still cycle it keeps 63/64 of the history to reduce flicker between
+cycles. The usual depth and colour checks still apply to covered samples with
+valid depth history. Movement or a change in the visible set ends this extra
+accumulation. A time step on an animated row ends it even with the camera and
+anchor fixed. Skinned, blended, cutout, instanced, particle and collider draws
+prevent it. A paused row can still accumulate samples.
+
+When you edit vertices in place, advance `mesh_t.vertex_revision` and rebind
+every copy with `scene_set_drawable` before rendering. `gltf_gpu_morph` advances
+the revision for you. A new revision ends the still view even if the vertex
+array and transform are unchanged. For abrupt
+lighting or material changes, set `reset_history` on the affected frame.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable

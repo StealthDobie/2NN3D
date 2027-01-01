@@ -212,6 +212,8 @@ typedef struct {
     int32_t width_px;
     int32_t height_px;
     unsigned phase;
+    unsigned samples; /* Valid samples since a cut, capped at the supersampling period. */
+    bool supersample;
     bool valid;
     bool used;
 } render_temporal_t;
@@ -305,6 +307,8 @@ typedef struct {
     bool reset_history;
     /* Opt in to screen velocities for opaque rigid nodes. Requires temporal. */
     bool motion_vectors;
+    /* Use sixteen subpixel phases with longer accumulation on still pixels. Requires temporal. */
+    bool supersample;
     /* Select one fixed material program when the visible queue is homogeneous. */
     bool specialize_materials;
     draw_commands_t *commands; /* Optional reusable main-view commands, borrowed for this draw. */
@@ -680,13 +684,13 @@ render_status_t render_init(renderer_t *renderer);
 
 /* Optionally compile a view's remaining programs before entering gameplay. Supply an
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
- * batch count, appearance, shadow strength, temporal, motion_vectors, FXAA, bloom and
+ * batch count, appearance, shadow strength, temporal, motion_vectors, supersample, FXAA, bloom and
  * specialize_materials. A non-null planar with hybrid_reflections set selects the hybrid
  * receiver. No scene, targets, lights, batches or plane data are read. A non-null daylight
  * supersedes a sky. With specialize_materials, try both fixed programs. A failed variant
- * falls back to the usual program without failing preparation. Temporal with MSAA or
- * motion_vectors without temporal returns RENDER_ERR_ARG. Repeated calls reuse linked
- * programs. Failures leave prior links available. Uses the current GL context.
+ * falls back to the usual program without failing preparation. Temporal with MSAA returns
+ * RENDER_ERR_ARG, as does using motion_vectors or supersample without temporal. Repeated
+ * calls reuse linked programs. Failures leave prior links available. Uses the current GL context.
  * Builds without instances reject nonzero batch or crowd counts with RENDER_ERR_ARG. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
@@ -734,8 +738,8 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid scale, temporal with MSAA, motion_vectors without temporal, invalid appearance,
- * lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, temporal with MSAA, motion_vectors or supersample without temporal,
+ * invalid appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.

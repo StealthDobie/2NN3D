@@ -77,6 +77,7 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME spaceship_morph_test COMMAND spaceship --wing-morph --self-test)
     set_tests_properties(spaceship_morph_test PROPERTIES LABELS gpu TIMEOUT 30)
     add_test(NAME spaceship_motion_test COMMAND spaceship --motion-vectors --self-test)
+    add_test(NAME spaceship_supersample_test COMMAND spaceship --supersample --self-test)
     add_test(NAME spaceship_commands_test COMMAND spaceship --commands --self-test)
     add_test(NAME spaceship_temporal_test COMMAND spaceship --adaptive-temporal --self-test)
     add_test(NAME spaceship_occlusion_test COMMAND spaceship --occlusion --self-test)
@@ -92,7 +93,7 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
         spaceship_lights_test spaceship_atmosphere_test spaceship_occlusion_test
         spaceship_multiplayer_test spaceship_commands_test spaceship_comparison_test
         spaceship_preview_test spaceship_motion_test spaceship_temporal_test spaceship_rewind_test
-        spaceship_materials_test spaceship_beacons_test spaceship_exhaust_test
+        spaceship_supersample_test spaceship_materials_test spaceship_beacons_test spaceship_exhaust_test
         PROPERTIES LABELS gpu TIMEOUT 30)
 
     add_executable(spaceship_audio_test tests/test_audio.c)

@@ -140,6 +140,7 @@ struct game {
     quality_t resolution;
     bool temporal;
     bool motion_vectors;
+    bool supersample;
     bool reset_history;
     draw_occluder_t face;
     bool occlusion;
@@ -288,9 +289,9 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale | --compare-grayscale | --commands "
-              "| --gate-lights | --exhaust | --lacquer | --occlusion | --adaptive | --temporal "
-              "| --motion-vectors | --adaptive-temporal | --beacons | --specialize-materials "
+        fputs("Usage: spaceship [--grayscale | --compare-grayscale | --commands | --gate-lights "
+              "| --exhaust | --lacquer | --occlusion | --adaptive | --temporal | --motion-vectors "
+              "| --supersample | --adaptive-temporal | --beacons | --specialize-materials "
 #ifdef NN3D_DRAW_TRACE
               "| --profile-draws "
 #endif
@@ -416,7 +417,8 @@ static bool flight_options(game_t *game, int argc, char **argv)
     if (game->course.lacquer)
         return true;
     bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
-    game->motion_vectors = strcmp(argv[1], "--motion-vectors") == 0;
+    game->supersample = strcmp(argv[1], "--supersample") == 0;
+    game->motion_vectors = game->supersample || strcmp(argv[1], "--motion-vectors") == 0;
     game->temporal = both || game->motion_vectors || strcmp(argv[1], "--temporal") == 0;
     if (both || strcmp(argv[1], "--adaptive") == 0)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
@@ -619,6 +621,7 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     game->reset_history = true;
     render_pass_t features = {
         .env = FLIGHT_LIGHT, .temporal = game->temporal, .motion_vectors = game->motion_vectors,
+        .supersample = game->supersample,
         .specialize_materials = game->specialize_materials,
         .batch_count = game->signals ? 1 : 0,
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
@@ -865,7 +868,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         {.program = &game->comparison, .input = RENDER_DISPLAY, .divisor = 1, .secondary = 1}
     };
     render_pass_t pass = {
-        .commands = game->commands,
+        .commands = game->commands, .supersample = game->supersample,
         .stages = stages, .stage_count = game->split ? sizeof(stages) / sizeof(*stages) : 0,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
@@ -981,9 +984,11 @@ static bool flight_hud(game_t *game, hud_view_t view)
     if (game->resolution.budget_ns || game->temporal) {
         size_t room = sizeof(line) - (size_t)bytes;
         const render_target_t *scene = &game->renderer.scene_target;
+        const char *mode = game->temporal ? "TAA " : "";
         int extra = snprintf(line + bytes, room, "  %s%s%" PRId32 "X%" PRId32,
                              game->resolution.budget_ns ? "AUTO " : "",
-                             game->temporal ? "TAA " : "", scene->width_px, scene->height_px);
+                             game->supersample ? "TAA16 " : mode,
+                             scene->width_px, scene->height_px);
         if (extra <= 0 || (size_t)extra >= room)
             return false;
     }
