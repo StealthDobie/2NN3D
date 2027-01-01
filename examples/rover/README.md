@@ -148,18 +148,6 @@ model and connection type with the terminal or DevTools output for each run.
    and any vibration. Zero means submitted, -2 disconnected, -3 unsupported and
    -4 submission failed. Chrome can deny a submitted request asynchronously.
 
-A contributor reported passing the wired Xbox controller checklist on macOS
-desktop and Chrome using the Rover test build from `c2ebf71`.
-
-| Physical run | Drive and look | Unplug, reconnect and jump | Vibration pulse and stop |
-| --- | --- | --- | --- |
-| Desktop | Pass | Pass | Pass |
-| Chrome | Pass | Pass | Pass |
-
-The physical run used one USB controller. The unsupported-device return was
-checked with a virtual SDL joystick and a simulated browser controller without
-a vibration actuator.
-
 ## Drive the Cybertruck
 
 Run `./build/examples/rover/rover --vehicle=cybertruck` or load
@@ -661,7 +649,7 @@ directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
 ## KTX2 rock texture
 
 The default game uses the generated BMP. To try a matching lossless KTX2, start
-at the repository root with [the KTX tools](../../tools/compilation.md#ktx2-textures)
+at the repository root with [the KTX tools](../../docs/compilation.md#ktx2-textures)
 on PATH. These commands put all generated files in a new build directory.
 
 ```sh

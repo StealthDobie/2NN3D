@@ -1,3 +1,5 @@
+# SDL platform layer
+
 Only this directory includes SDL. `window.c` owns the window and GL context. `host.c` provides
 the base path, clock and user files. `entry.c` implements SDL3's main callbacks, feeds events
 into the game's `input_t`, and calls the four `game_*` functions. It builds as `nn3d_main` so
@@ -47,7 +49,7 @@ submissions remain.
 ## Shipped asset packs
 
 Use `host_base_path` and `path_join` to locate an
-[asset pack](../../README.md#loading-an-asset-pack) beside the native executable.
+[asset pack](../../docs/asset-packs.md) beside the native executable.
 On the web, preload the pack or fetch it during Emscripten's `preRun` and hold startup
 until it is staged in the virtual filesystem. The game can then open the staged path
 with the same file API as on native builds.
