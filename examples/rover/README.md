@@ -111,6 +111,12 @@ and scattered props start enabled. Toggle **L** to check the light on the ground
 stones, **G** to hide ground cover, and **M** to inspect the paint under the same light.
 The preset changes presentation only. Omit the flag for the usual dry course.
 
+Run `./build/examples/rover/rover --vehicle=cybertruck --grain` or open
+`rover.html?vehicle=cybertruck&grain=1` to see fine terrain relief. Drive slowly
+and orbit the camera. The pattern stays on the ground and fades towards the horizon.
+Add `--wet-track` to see how the same relief breaks up specular highlights.
+Omit `--grain` for the original surface. The truck, course geometry and grip stay the same.
+
 ## Physical controller checks
 
 Run Rover as above. For Chrome, build from the repository root with Emscripten.

@@ -37,11 +37,11 @@ enum {
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * Daylight adds zenith, horizon, ground, enable, falloff and three ray columns.
      * Effects add probe and response samplers, blend, gain, diffuse mip and occlusion.
-     * Appearance adds response, light weights, water, phase and coverage.
+     * Appearance adds response, grain, light weights, water, phase and coverage.
      * Planar adds a mat4, two scalars and a clip plane.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 6 + 5 + MAT_ORDER + 3,
-    RENDER_SPARE_VECTORS = 3,
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 6 + 6 + MAT_ORDER + 3,
+    RENDER_SPARE_VECTORS = 2,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS + 1 +
                               RENDER_SPARE_VECTORS + RENDER_INDIRECT_VECTORS,
     RENDER_ES_FRAGMENT_VECTORS = 224,
@@ -269,6 +269,10 @@ static void render_identity_normal(float *out_normal);
 
 /* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
+
+/* Reduce the absolute origin in double precision before adding local coordinates on the GPU. */
+static void render_bind_response(const render_mesh_batch_t *batch,
+                                 const scene_material_t *material);
 
 /* Bind optional GGX maps and count texture changes unless the program omits all three. */
 static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *mesh,
@@ -791,6 +795,7 @@ void render_cache_mesh(render_mesh_program_t *mesh)
     mesh->local = shader_uniform(mesh->shader, "u_local[0]");
     mesh->local_count = shader_uniform(mesh->shader, "u_local_count");
     mesh->response = shader_uniform(mesh->shader, "u_response");
+    mesh->grain = shader_uniform(mesh->shader, "u_grain");
     mesh->weights = shader_uniform(mesh->shader, "u_weights");
     mesh->water = shader_uniform(mesh->shader, "u_water");
     mesh->phase = shader_uniform(mesh->shader, "u_phase");
@@ -1519,14 +1524,33 @@ static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, in
     return 1;
 }
 
+static void render_bind_response(const render_mesh_batch_t *batch,
+                                 const scene_material_t *material)
+{
+    assert(batch && batch->mesh && batch->pass && material);
+    const render_mesh_program_t *mesh = batch->mesh;
+    const appearance_t *view = batch->pass->appearance;
+    surface_response_t surface = material->override_surface ? material->surface : view->surface;
+    scene_grain_t grain = material->grain;
+    glUniform4f(mesh->response, surface.albedo, surface.roughness, surface.dielectric_f0,
+                grain.strength);
+    if (grain.strength == 0)
+        return;
+    assert(grain.cell_m > 0 && batch->pass->scene);
+    scene_point_t origin = batch->pass->scene->origin;
+    double period = (double)grain.cell_m * GLSL_GRAIN_CELLS;
+    float x = (float)(remainder(origin.x, period) / grain.cell_m);
+    float z = (float)(remainder(origin.z, period) / grain.cell_m);
+    glUniform3f(mesh->grain, x, z, 1.0f / grain.cell_m);
+}
+
 void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batch,
                            const scene_material_t *material)
 {
     assert(renderer && batch && batch->mesh && batch->pass && material);
     const render_mesh_program_t *mesh = batch->mesh;
     const appearance_t *view = batch->pass->appearance;
-    surface_response_t surface = material->override_surface ? material->surface : view->surface;
-    glUniform3f(mesh->response, surface.albedo, surface.roughness, surface.dielectric_f0);
+    render_bind_response(batch, material);
     if (material->water) {
         vec3_t tint = view->water.tint;
         glUniform4f(mesh->water, tint.x, tint.y, tint.z, view->water.ripple);

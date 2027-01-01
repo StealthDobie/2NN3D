@@ -157,6 +157,7 @@ typedef struct {
     bool camera_motion;
     bool planar;
     planar_preset_t planar_preset;
+    scene_grain_t grain;
 } rover_options_t;
 
 /* Opens the window and loads the demo. Interactive play captures the mouse and

@@ -4,6 +4,7 @@ target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c crowd.c prepare.c temporal.c)
 target_sources(nn3d_gpu_test PRIVATE reload.c tints.c morph.c)
+target_sources(nn3d_gpu_test PRIVATE grain.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 list(APPEND fixtures assets/red.material assets/swap.frag assets/wrong.frag assets/copy.frag)

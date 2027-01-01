@@ -357,6 +357,7 @@ typedef struct {
     int32_t cutoff;
     int32_t opacity;
     int32_t response;
+    int32_t grain;
     int32_t weights;
     int32_t water;
     int32_t phase;

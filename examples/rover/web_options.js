@@ -20,6 +20,7 @@ if (typeof window !== 'undefined') {
     else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
     if (query.get('ibl') === '1') args.push('--ibl');
     if (query.get('wet-track') === '1') args.push('--wet-track');
+    if (query.get('grain') === '1') args.push('--grain');
     if (query.get('warm-detail') === '1') args.push('--warm-detail');
     const preset = query.get('lod');
     if (['lean', 'full', 'predict'].includes(preset)) args.push('--lod=' + preset);

@@ -49,6 +49,14 @@ typedef enum {
     SCENE_BLENDED
 } scene_blend_t;
 
+/* Procedural relief on horizontal surfaces, anchored to absolute XZ metres.
+ * Strength in [0, 1] adjusts albedo and slope together. Zero skips the effect.
+ * Cell size ranges from 0.001 to 1024 metres. Zero is allowed only when disabled. */
+typedef struct {
+    float cell_m;
+    float strength;
+} scene_grain_t;
+
 /* Albedo is the sRGB texture decoded to linear RGB times tint. Zero fog density disables fog.
  * New nodes start with scene_material_default(). Tint-only initializers keep Lambert shading.
  * Enable ggx to use the additional factors and borrowed maps. Use TEXTURE_LINEAR on normal
@@ -81,6 +89,7 @@ typedef struct {
     float clearcoat; /* [0, 1] strength of a second dielectric GGX lobe. */
     float clearcoat_roughness; /* [0, 1] perceptual roughness of the coat alone. */
     float transmission; /* [0, 1] fraction of dielectric diffuse light replaced by refraction. */
+    scene_grain_t grain;
 } scene_material_t;
 
 enum { SCENE_MAX_LODS = 4, SCENE_MAX_REPEATS = 4096 };
@@ -245,8 +254,8 @@ scene_material_t scene_material_default(void);
 
 /* Returns SCENE_ERR_ARG for unknown blend modes, opacity, cutoff, metallic or roughness
  * outside [0, 1], negative or nonfinite colour, fog or emission, nonfinite normal scale,
- * emission exceeding float range, an invalid enabled surface override or nonempty map handles
- * without positive dimensions. */
+ * emission exceeding float range, invalid grain settings, an invalid enabled surface override
+ * or nonempty map handles without positive dimensions. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.

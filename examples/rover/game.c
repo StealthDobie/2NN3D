@@ -53,6 +53,8 @@ static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WARM_FLAG[] = "--warm-detail";
 static const char GAME_WET_FLAG[] = "--wet-track";
+static const char GAME_GRAIN_FLAG[] = "--grain";
+static const scene_grain_t GAME_TRACK_GRAIN = {.cell_m = 0.0625f, .strength = 0.6f};
 static const char GAME_IBL_FLAG[] = "--ibl";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_PROBE_FLAG[] = "--probe-bounce";
@@ -112,6 +114,7 @@ typedef struct {
     planar_preset_t planar_preset;
     bool warm_detail;
     bool wet_track;
+    scene_grain_t grain;
     bool ibl;
     bool grayscale;
     rover_indirect_t indirect;
@@ -209,7 +212,6 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     if (out_game == NULL)
         return GAME_ERR;
     *out_game = NULL;
-
     if (runner_requested() && !game_replay_flags(argc, argv)) {
         fprintf(stderr, "rover: replay accepts --meshlets --grayscale --lod=full|lean\n");
         return GAME_ERR;
@@ -226,6 +228,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     rover_options_t options = {
         .meshlets = args.meshlets,
         .truck = args.truck,
+        .grain = args.grain,
         .interactive = interactive,
         .planar = args.planar,
         .planar_preset = args.planar_preset,
@@ -360,6 +363,8 @@ static void game_parse_run(game_args_t *args, const char *arg)
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
     if (strcmp(arg, GAME_PROBE_FLAG) == 0) {
         args->indirect.probes = true;
+    } else if (strcmp(arg, GAME_GRAIN_FLAG) == 0) {
+        args->grain = GAME_TRACK_GRAIN;
     } else if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
     } else if (strcmp(arg, GAME_IBL_FLAG) == 0) {

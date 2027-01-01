@@ -106,6 +106,7 @@ typedef struct {
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
     bool planar;
     planar_preset_t planar_preset;
+    scene_grain_t grain;
 } demo_host_t;
 
 enum { DEMO_WINDSOCK_BANDS = 3 };
