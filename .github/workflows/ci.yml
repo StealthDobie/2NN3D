@@ -75,7 +75,7 @@ jobs:
           ctest --test-dir build-headless --output-on-failure
       - name: Compile the full engine and both examples
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN3D_DRAW_TRACE=ON
           cmake --build build --parallel
       - name: Rebuild after native asset changes
         run: python3 examples/rover/tools/test_assets.py
@@ -177,6 +177,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Test glTF conversion against the native truck reader
+        run: |
+          cmake -S . -B build-import -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-import --target rover_truck_core_test --parallel
+          npm ci --prefix tools/gltf --ignore-scripts --no-audit --no-fund
+          npm test --prefix tools/gltf -- "$PWD/build-import/examples/rover/rover_truck_core_test"
       - name: Build the native match server for browser admission
         run: |
           sudo apt-get update
