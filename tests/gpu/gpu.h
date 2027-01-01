@@ -172,6 +172,9 @@ gpu_status_t gpu_raise_block(game_t *game);
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
 
+/* Compare a morph's silhouette before, during and after a change in target weights. */
+gpu_status_t gpu_check_morph(game_t *game);
+
 /* Compare rigid and skinned two-joint bars and measure shadow movement. */
 gpu_status_t gpu_check_bar(game_t *game);
 

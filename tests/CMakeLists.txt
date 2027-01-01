@@ -100,6 +100,7 @@ add_executable(nn3d_core_test
     test_mesh.c
     test_world.c
     test_gltf.c
+    test_morph.c
     test_asset_pack.c
     test_ktx.c
 )

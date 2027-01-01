@@ -17,6 +17,9 @@
 #include "nn3d/window.h"
 
 #include "view.h"
+#ifndef __EMSCRIPTEN__
+#include "wings.h"
+#endif
 #ifdef SPACESHIP_TESTS
 #include "scenario.h"
 #endif
@@ -99,6 +102,7 @@ struct game {
     nn_ref_t lamp_origin;
     render_post_t grayscale;
 #ifndef __EMSCRIPTEN__
+    spaceship_wings_t wings;
     bool preview;
     float preview_s;
     reload_t edits;
@@ -157,8 +161,8 @@ static bool flight_grayscale(render_post_t *post);
 /* Replace development assets between frames. Failed edits leave the prior set live. */
 static bool flight_reload(game_t *game);
 
-/* Draw the last complete set of edits without changing the simulated hull. */
-static bool flight_preview(game_t *game, render_pass_t *pass);
+/* Apply an optional hull replacement for this draw. Fail on a pose or scene error. */
+static bool flight_hull(game_t *game, render_pass_t *pass);
 #endif
 
 /* Release or recreate graphics without resetting the simulation or loading audio. */
@@ -236,7 +240,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
               "| --gate-lights | --lacquer | --occlusion | --adaptive "
               "| --temporal | --motion-vectors | --adaptive-temporal "
               "| --beacons "
-              "| --specialize-materials | --preview (desktop)] [--self-test]\n", stderr);
+              "| --specialize-materials | --preview (desktop) "
+              "| --wing-morph (desktop)] [--self-test]\n", stderr);
         fputs("       spaceship --atmosphere [--self-test]\n", stderr);
         return GAME_ERR;
     }
@@ -315,6 +320,9 @@ void game_destroy(game_t *game)
         reload_deinit(&game->edits);
 #endif
     flight_context(game, false);
+#ifndef __EMSCRIPTEN__
+    spaceship_wings_deinit(&game->wings);
+#endif
     window_destroy(game->window);
     free(game->lamps);
     free(game);
@@ -373,7 +381,8 @@ static bool flight_display_mode(game_t *game, const char *option)
     assert(game && option);
 #ifndef __EMSCRIPTEN__
     game->preview = strcmp(option, "--preview") == 0;
-    if (game->preview)
+    game->wings.enabled = strcmp(option, "--wing-morph") == 0;
+    if (game->preview || game->wings.enabled)
         return true;
 #endif
     game->occlusion = strcmp(option, "--occlusion") == 0;
@@ -471,12 +480,17 @@ static bool flight_reload(game_t *game)
     return false;
 }
 
-static bool flight_preview(game_t *game, render_pass_t *pass)
+static bool flight_hull(game_t *game, render_pass_t *pass)
 {
     assert(game && pass);
-    if (!render_post_is_live(&game->edits.post))
-        return true;
     scene_t *display = &game->view.display;
+    if (game->wings.enabled) {
+        pass->env.shadow.cache_revision = 0;
+        float speed = game->pilot.state.motion.speed_mps;
+        return spaceship_wings_present(&game->wings, display, &game->course, speed);
+    }
+    if (!game->preview || !render_post_is_live(&game->edits.post))
+        return true;
     size_t ship = game->course.ship;
     if (scene_set_drawable(display, ship, game->edits.mesh, game->course.white) != SCENE_OK ||
         scene_set_material(display, ship, game->edits.material) != SCENE_OK)
@@ -494,6 +508,10 @@ static bool flight_context(void *user, bool restored)
     flight_cancel_input(&game->controller);
     if (!restored) {
         if (game->renderer_ready) {
+#ifndef __EMSCRIPTEN__
+            gltf_gpu_destroy(game->wings.gpu);
+            game->wings.gpu = NULL;
+#endif
             render_post_deinit(&game->grayscale);
             spaceship_course_deinit(&game->course);
             render_deinit(&game->renderer);
@@ -522,6 +540,8 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
         render_post_is_live(&game->renderer.temporal.resolve) != game->temporal)
         return false;
 #ifndef __EMSCRIPTEN__
+    if (game->wings.enabled && gltf_gpu_create(&game->wings.gpu, game->wings.asset) != GLTF_OK)
+        return false;
     if (game->preview && !flight_reload(game) && game->self_test)
         return false;
 #endif
@@ -561,6 +581,10 @@ static bool flight_lamps(game_t *game)
 static bool flight_setup(game_t *game)
 {
     assert(game);
+#ifndef __EMSCRIPTEN__
+    if (game->wings.enabled && !spaceship_wings_init(&game->wings))
+        return false;
+#endif
     spaceship_pilot_reset(&game->pilot);
     return input_init(&game->input, SHIP_MAP) == INPUT_OK &&
            flight_init(&game->controller, &SHIP_FLIGHT) == FLIGHT_OK &&
@@ -610,6 +634,10 @@ static bool ship_frame(game_t *game, float elapsed)
         elapsed = 1.0f / (float)FLIGHT_TEST_HZ;
         input = &scripted;
     }
+#ifndef __EMSCRIPTEN__
+    if (game->wings.enabled)
+        game->wings.time_s += elapsed;
+#endif
     return flight_controls(game, input, elapsed);
 }
 
@@ -732,7 +760,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     if (!flight_lighting(game, &pass, &day))
         return false;
 #ifndef __EMSCRIPTEN__
-    if (game->preview && !flight_preview(game, &pass))
+    if (!flight_hull(game, &pass))
         return false;
     pass.measure_gpu = runner_requested();
 #endif

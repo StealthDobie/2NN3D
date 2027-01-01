@@ -309,15 +309,39 @@ the frame from each vertex's `tangent` field. Each `gltf_mesh_t.maps` entry reco
 image index and its colour space. Maps require untransformed `TEXCOORD_0`.
 Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
 (blue) use linear data. Each image uploads once per encoding, even when several materials
-share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
-accessors, compressed geometry and KTX2 are unsupported.
+share it. The glTF defaults for both roughness and metallic are one. Sparse accessors,
+compressed geometry and KTX2 are unsupported.
 
 For static level geometry, [load a JSON world](docs/world-loader.md) to place glTF models
 through your game's asset resolver.
 
+### Blending glTF morph targets
+
+Load one unskinned triangle primitive with one mesh node and up to eight dense targets.
+Each target can supply float VEC3 offsets for position, normal or tangent on an existing
+attribute. Missing weights start at zero. Node weights override mesh weights. The ordinary
+mesh and static upload already include this default pose.
+
+1. Read `morph_targets` and `morph_clips` from `gltf_asset_info`. A clip contains one STEP or
+   LINEAR channel of scalar float weights. Mixed skin and weight animation is unsupported.
+2. Call `gltf_morph_sample` with a clip index, time in seconds and loop flag. Sample a second
+   clip on its own clock and use `gltf_morph_blend` to crossfade from zero to one. To fade
+   back to the default pose, sample clip `NN_NONE`.
+3. For CPU work, supply separate scratch vertices to `gltf_morph_deform`. Reuse primitive
+   zero's index buffer. Each deformation starts from the authored base, expands deltas to
+   match flat-shaded corners and rebuilds missing normals or tangents.
+4. For rendering, call `gltf_gpu_morph` once per changed pose before drawing. It updates the
+   shared vertex buffer. Use one upload per independently animated object. Pass the returned
+   mesh to `scene_set_drawable` on each placement to update the bounds. Disable shadow caching
+   or advance its revision whenever the shape changes. For each mirror that reflects the
+   mesh, advance `planar_surface_t.revision` on every pose change, even if the bounds stay
+   the same or shadow caching is off.
+
+The [Spaceship wings](examples/spaceship/wings.c) blend two looping clips as speed changes.
+
 ### Animating a skin
 
-For an animated asset the importer supports one skin and one mesh. Its primitives share
+For skeletal animation the importer supports one skin and one mesh. Its primitives share
 a palette. The selected scene uses one leaf mesh node and TRS joint or transform nodes.
 Use four influences per vertex and STEP or LINEAR translation, rotation and scale channels.
 Rotation keys can use floats or normalized signed or unsigned bytes or shorts.

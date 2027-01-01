@@ -52,7 +52,6 @@ static gltf_status_t gltf_check_header(const cgltf_data *data)
             return GLTF_ERR_UNSUPPORTED;
     }
     if (data->skins_count > 1 ||
-        (data->animations_count && !data->skins_count) ||
         (data->skins_count && data->meshes_count != 1))
         return GLTF_ERR_UNSUPPORTED;
     if (data->nodes_count > GLTF_MAX_ITEMS || data->meshes_count > GLTF_MAX_ITEMS ||
@@ -68,8 +67,9 @@ static gltf_status_t gltf_check_mesh(const cgltf_mesh *mesh)
         return GLTF_ERR_FORMAT;
     for (size_t i = 0; i < mesh->primitives_count; i++) {
         const cgltf_primitive *part = &mesh->primitives[i];
-        if (part->type != cgltf_primitive_type_triangles || part->has_draco_mesh_compression ||
-            part->targets_count)
+        if (part->targets_count > GLTF_MORPH_TARGETS)
+            return GLTF_ERR_LIMIT;
+        if (part->type != cgltf_primitive_type_triangles || part->has_draco_mesh_compression)
             return GLTF_ERR_UNSUPPORTED;
     }
     return GLTF_OK;

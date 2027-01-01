@@ -59,6 +59,10 @@ device is available. Run `spaceship --grayscale` for the monochrome view.
 It submits the effect before loading the course and polls once per frame until the
 program is ready. Simulation starts with the first monochrome frame.
 
+On desktop, run `spaceship --wing-morph` to fly the folding hull. Its tips lift at idle
+and sweep back as the ship accelerates. At 36 m/s the cruise clip fully replaces the
+hover clip. The moving wings affect the silhouette and shadows only.
+
 Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.
