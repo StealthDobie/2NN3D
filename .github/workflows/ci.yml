@@ -75,7 +75,7 @@ jobs:
           ctest --test-dir build-headless --output-on-failure
       - name: Compile the full engine and both examples
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN3D_DRAW_TRACE=ON
           cmake --build build --parallel
       - name: Rebuild after native asset changes
         run: python3 examples/rover/tools/test_assets.py
@@ -148,6 +148,13 @@ jobs:
               if test is None or test.get("status") != "run" or test.find("skipped") is not None:
                   raise SystemExit(f"Required WebAssembly test did not run: {name}")
           PY
+      - name: Check SIMD transforms against scalar products and replay
+        run: |
+          source ./emsdk/emsdk_env.sh
+          emcmake cmake -S . -B build-web -DNN3D_WASM_SIMD=ON
+          cmake --build build-web --target nn3d_matrix_test nn3d_replay_test nn3d_core_test --parallel
+          ctest --test-dir build-web --timeout 60 --output-on-failure --no-tests=error \
+            -R '^nn3d_(matrix|replay|core)_test$'
 
       - name: Build both default browser packages
         run: |
@@ -170,6 +177,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Test glTF conversion against the native truck reader
+        run: |
+          cmake -S . -B build-import -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-import --target rover_truck_core_test --parallel
+          npm ci --prefix tools/gltf --ignore-scripts --no-audit --no-fund
+          npm test --prefix tools/gltf -- "$PWD/build-import/examples/rover/rover_truck_core_test"
       - name: Build the native match server for browser admission
         run: |
           sudo apt-get update

@@ -12,6 +12,7 @@
 #include "nn3d/quality.h"
 #include "render_aa.h"
 #include "render_metrics.h"
+#include "render_motion.h"
 #include "render_post.h"
 #include "render_temporal.h"
 #include "render_units.h"
@@ -83,6 +84,7 @@ typedef struct {
 typedef struct {
     const render_post_t *program;
     uint32_t source;
+    uint32_t secondary;
     const render_target_t *target;
 } render_link_t;
 
@@ -173,6 +175,9 @@ static render_status_t render_history_fit(renderer_t *renderer, const render_pas
 static void render_attach_depth(renderer_t *renderer, const render_target_t *target,
                                 int32_t width, int32_t height);
 
+/* Cache locations on the caller's linked program only after a successful build. */
+static void render_post_cache(render_post_t *post);
+
 render_status_t render_output_init(renderer_t *renderer)
 {
     if (renderer == NULL)
@@ -202,9 +207,32 @@ render_status_t render_post_init(render_post_t *post, const char *fragment)
     shader_status_t status = shader_build(&post->shader, RENDER_POST_VERTEX, fragment);
     if (status != SHADER_OK)
         return RENDER_ERR_SHADER;
-    post->scene_sampler = shader_uniform(post->shader, "u_scene");
-    post->resolution = shader_uniform(post->shader, "u_resolution");
-    post->time = shader_uniform(post->shader, "u_time");
+    render_post_cache(post);
+    return RENDER_OK;
+}
+
+render_status_t render_post_submit(render_post_t *post, const char *fragment)
+{
+    if (!post || !fragment || render_post_is_live(post) || post->pending.program)
+        return RENDER_ERR_ARG;
+    shader_status_t status = shader_job_submit(&post->pending, RENDER_POST_VERTEX, fragment);
+    return status == SHADER_OK ? RENDER_OK : RENDER_ERR_SHADER;
+}
+
+render_status_t render_post_poll(render_post_t *post)
+{
+    if (!post)
+        return RENDER_ERR_ARG;
+    if (render_post_is_live(post))
+        return RENDER_OK;
+    if (!post->pending.program)
+        return RENDER_ERR_ARG;
+    shader_status_t status = shader_job_poll(&post->pending, &post->shader);
+    if (status == SHADER_PENDING)
+        return RENDER_PENDING;
+    if (status != SHADER_OK)
+        return RENDER_ERR_SHADER;
+    render_post_cache(post);
     return RENDER_OK;
 }
 
@@ -215,8 +243,10 @@ bool render_post_is_live(const render_post_t *post)
 
 void render_post_deinit(render_post_t *post)
 {
-    if (post != NULL)
-        shader_deinit(&post->shader);
+    if (!post)
+        return;
+    shader_job_deinit(&post->pending);
+    shader_deinit(&post->shader);
 }
 
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
@@ -231,6 +261,12 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     if (status == RENDER_OK && planar)
         status = render_post_fit(renderer, &renderer->planar.target, &scene,
                                  renderer->scene_target.floating);
+    bool hybrid = planar && pass->hybrid_reflections;
+    if (status == RENDER_OK && hybrid)
+        status = render_post_fit(renderer, &renderer->planar.snapshot, &scene,
+                                 renderer->scene_target.floating);
+    if (!hybrid && renderer->planar.snapshot.framebuffer)
+        render_target_deinit(renderer, &renderer->planar.snapshot);
     if (!planar && renderer->planar.target.framebuffer) {
         render_target_deinit(renderer, &renderer->planar.target);
         renderer->planar.captured = (planar_view_t){0};
@@ -301,9 +337,11 @@ void render_output_deinit(renderer_t *renderer)
     render_aa_deinit(renderer);
     for (size_t i = 0; i < RENDER_HISTORY_TARGETS; i++)
         render_target_deinit(renderer, &renderer->temporal.history[i]);
+    render_motion_deinit(renderer);
     render_post_deinit(&renderer->temporal.resolve);
     renderer->temporal = (render_temporal_t){0};
     render_target_deinit(renderer, &renderer->planar.target);
+    render_target_deinit(renderer, &renderer->planar.snapshot);
     render_target_deinit(renderer, &renderer->post_target);
     render_target_deinit(renderer, &renderer->scene_target);
     render_post_deinit(&renderer->downsample);
@@ -311,6 +349,16 @@ void render_output_deinit(renderer_t *renderer)
     render_post_deinit(&renderer->output);
     renderer->pool_used = 0;
     assert(renderer->target_objects == 0);
+}
+
+static void render_post_cache(render_post_t *post)
+{
+    assert(post && render_post_is_live(post));
+    assert(!post->pending.program);
+    post->scene_sampler = shader_uniform(post->shader, "u_scene");
+    post->stage_sampler = shader_uniform(post->shader, "u_stage");
+    post->resolution = shader_uniform(post->shader, "u_resolution");
+    post->time = shader_uniform(post->shader, "u_time");
 }
 
 static render_status_t render_post_prepare_scene(renderer_t *renderer, const render_pass_t *pass)
@@ -337,11 +385,13 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
                                          const render_pass_t *pass, bool floating)
 {
     assert(renderer != NULL && target != NULL && pass != NULL);
-    bool depth = target == &renderer->scene_target && pass->temporal;
+    bool main_view = target == &renderer->scene_target;
+    bool snapshot = target == &renderer->planar.snapshot;
+    bool depth = snapshot || (main_view && pass->temporal);
     if (target->depth_texture == depth &&
         render_is_target_match(target, render_plan_target(pass, 1, floating)))
         return RENDER_OK;
-    bool scene = target == &renderer->scene_target || target == &renderer->planar.target;
+    bool scene = main_view || snapshot || target == &renderer->planar.target;
     render_target_t replacement = {.floating = floating, .depth_texture = depth};
     render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
     if (status != RENDER_OK) {
@@ -589,6 +639,12 @@ static void render_draw_link(renderer_t *renderer, const render_pass_t *pass,
         glUniform2f(program->resolution, (float)width, (float)height);
     if (program->time >= 0)
         glUniform1f(program->time, pass->time_s);
+    if (link.secondary) {
+        assert(program->stage_sampler >= 0);
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
+        render_bind_texture(renderer, GL_TEXTURE_2D, link.secondary);
+        glUniform1i(program->stage_sampler, RENDER_UNIT_DETAIL);
+    }
     render_post_draw_triangle(renderer, link.program, link.source);
 }
 
@@ -622,16 +678,20 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
         next++;
     }
     GLuint previous = display;
+    GLuint outputs[RENDER_GAME_STAGES + 1] = {0};
     for (size_t i = 0; i < count; i++) {
         render_stage_t stage = render_choose_stage(pass, i);
         render_link_t link = {
+            .secondary = outputs[stage.secondary],
             .program = stage.program,
             .source = stage.input == RENDER_DISPLAY ? display : previous,
             .target = i + 1 == count ? NULL : &renderer->pool[next + i]
         };
         render_draw_link(renderer, pass, link, destination);
-        if (link.target != NULL)
+        if (link.target != NULL) {
             previous = link.target->color;
+            outputs[i + 1] = previous;
+        }
     }
     if (timing)
         render_timer_end(&renderer->stage_timers[PERF_EFFECTS]);
@@ -661,7 +721,13 @@ void render_post_draw_triangle(renderer_t *renderer, const render_post_t *post,
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
     render_bind_texture(renderer, GL_TEXTURE_2D, texture);
     glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_POST, 0, NN_REF_NONE);
+#endif
     glDrawArrays(GL_TRIANGLES, 0, RENDER_POST_TRIANGLE_VERTICES);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     renderer->stats.draw_calls++;
     renderer->stats.triangles++;
 }
@@ -752,6 +818,8 @@ static render_status_t render_history_fit(renderer_t *renderer, const render_pas
 {
     assert(renderer && pass);
     render_temporal_t *state = &renderer->temporal;
+    if (!pass->motion_vectors && state->motion)
+        render_motion_release(renderer);
     if (!pass->temporal) {
         if (state->history[0].color) {
             for (size_t i = 0; i < RENDER_HISTORY_TARGETS; i++)
@@ -759,7 +827,9 @@ static render_status_t render_history_fit(renderer_t *renderer, const render_pas
         }
         return RENDER_OK;
     }
-    render_status_t status = render_temporal_init(state);
+    render_status_t status = render_temporal_init(state, pass->motion_vectors);
+    if (status == RENDER_OK && pass->motion_vectors)
+        status = render_motion_fit(renderer, pass->scene);
     bool floating = renderer->scene_target.floating;
     for (size_t i = 0; i < RENDER_HISTORY_TARGETS && status == RENDER_OK; ++i) {
         render_target_t *target = &state->history[i];
