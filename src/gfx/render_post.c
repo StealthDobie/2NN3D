@@ -175,6 +175,9 @@ static render_status_t render_history_fit(renderer_t *renderer, const render_pas
 static void render_attach_depth(renderer_t *renderer, const render_target_t *target,
                                 int32_t width, int32_t height);
 
+/* Cache locations on the caller's linked program only after a successful build. */
+static void render_post_cache(render_post_t *post);
+
 render_status_t render_output_init(renderer_t *renderer)
 {
     if (renderer == NULL)
@@ -204,10 +207,32 @@ render_status_t render_post_init(render_post_t *post, const char *fragment)
     shader_status_t status = shader_build(&post->shader, RENDER_POST_VERTEX, fragment);
     if (status != SHADER_OK)
         return RENDER_ERR_SHADER;
-    post->scene_sampler = shader_uniform(post->shader, "u_scene");
-    post->stage_sampler = shader_uniform(post->shader, "u_stage");
-    post->resolution = shader_uniform(post->shader, "u_resolution");
-    post->time = shader_uniform(post->shader, "u_time");
+    render_post_cache(post);
+    return RENDER_OK;
+}
+
+render_status_t render_post_submit(render_post_t *post, const char *fragment)
+{
+    if (!post || !fragment || render_post_is_live(post) || post->pending.program)
+        return RENDER_ERR_ARG;
+    shader_status_t status = shader_job_submit(&post->pending, RENDER_POST_VERTEX, fragment);
+    return status == SHADER_OK ? RENDER_OK : RENDER_ERR_SHADER;
+}
+
+render_status_t render_post_poll(render_post_t *post)
+{
+    if (!post)
+        return RENDER_ERR_ARG;
+    if (render_post_is_live(post))
+        return RENDER_OK;
+    if (!post->pending.program)
+        return RENDER_ERR_ARG;
+    shader_status_t status = shader_job_poll(&post->pending, &post->shader);
+    if (status == SHADER_PENDING)
+        return RENDER_PENDING;
+    if (status != SHADER_OK)
+        return RENDER_ERR_SHADER;
+    render_post_cache(post);
     return RENDER_OK;
 }
 
@@ -218,8 +243,10 @@ bool render_post_is_live(const render_post_t *post)
 
 void render_post_deinit(render_post_t *post)
 {
-    if (post != NULL)
-        shader_deinit(&post->shader);
+    if (!post)
+        return;
+    shader_job_deinit(&post->pending);
+    shader_deinit(&post->shader);
 }
 
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
@@ -315,6 +342,16 @@ void render_output_deinit(renderer_t *renderer)
     render_post_deinit(&renderer->output);
     renderer->pool_used = 0;
     assert(renderer->target_objects == 0);
+}
+
+static void render_post_cache(render_post_t *post)
+{
+    assert(post && render_post_is_live(post));
+    assert(!post->pending.program);
+    post->scene_sampler = shader_uniform(post->shader, "u_scene");
+    post->stage_sampler = shader_uniform(post->shader, "u_stage");
+    post->resolution = shader_uniform(post->shader, "u_resolution");
+    post->time = shader_uniform(post->shader, "u_time");
 }
 
 static render_status_t render_post_prepare_scene(renderer_t *renderer, const render_pass_t *pass)

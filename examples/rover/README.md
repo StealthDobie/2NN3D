@@ -74,6 +74,12 @@ follows the selected sky intensity. The daylight preview supplies its own
 ambient light. Three amber bars use an emissive map and stay lit in shadow.
 Press **M** again to restore the original finish.
 
+Run `./build/examples/rover/rover --vehicle=cybertruck --ibl` or use
+`?vehicle=cybertruck&ibl=1` in the browser to prefilter the sky at startup.
+Compare the roof and side panels at grazing angles with the same drive without
+`--ibl`. The roughest reflections now gather light from the whole facing hemisphere.
+The moving daylight preview still uses its own sky.
+
 ## Proxy lighting
 
 Start with one flag at a time or combine them. In a browser use the matching query
@@ -178,6 +184,8 @@ display to exercise a turn, wheel rotation, braking and crate contact and save a
 The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
 `rover_truck_test` without the picture file.
 The [asset generator](assets/README.md) rebuilds the GLB with the course.
+To check the wheel pivots after importing Meshopt or Draco geometry, run the
+[headless truck replay](../../tools/gltf/README.md#checking-a-truck-and-its-wheel-pivots).
 
 The classic rover remains the default. Select it explicitly with `--classic`,
 `--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
@@ -263,6 +271,14 @@ at which the camera approaches or leaves the rover. Fly beyond 24 m before switc
 back to hear the click alone. Camera switching also works without a playback device.
 
 ## Shadow filtering
+
+Build with `-DNN3D_ROVER_SHADOW_REGIONS=ON` to update only the changing part of the
+shadow map. Drive past the stationary crate with the default fixed light volume.
+The wheels and body move through the scene while static geometry outside their
+projected bounds keeps its depth. Streamed detail uses full refreshes because
+a new mesh page can reuse a GPU name. With this option the Cybertruck self-test
+draws before and after braking and reports the updated rectangle. Compare the
+saved picture against a default build with the same vehicle and display settings.
 
 Press **V** once to fit three shadow maps to the first 50 metres of the view.
 Press it again to tint the near, middle and far layers red, green and blue. Drive forward
@@ -475,7 +491,27 @@ in both `keys` pairs and `edge` records.
 Use lowercase key names from `nn3d/input.h`, dropping the `INPUT_KEY_` prefix.
 See the shipped course for all action names. To change the default course, follow the [asset generation instructions](assets/README.md).
 
+## Terrain meshlets
+
+Run `./build/examples/rover/rover --vehicle=cybertruck --meshlets` or use
+`?vehicle=cybertruck&meshlets=1` in the browser. The terrain keeps one draw per view,
+trimming hidden rows of triangles at either end of its index buffer.
+Terrain sampling, collision and the shadow pass are unchanged.
+
+To compare the standard 300-tick drive with and without this option, run
+
+```sh
+python3 tools/compare_runs.py run --spec examples/rover/compare-meshlets.json \
+  --binary build/examples/rover/rover
+```
+
+Check for zero changed pixels in the final capture and compare the triangle and draw
+counts at each tick.
+
 ## Grass preview
+
+Configure with `-DNN3D_ROVER_ROTATE_UPLOADS=ON` to exercise completion-based upload
+rotation on the grass in this preview. Stones use ordinary streaming in this mode.
 
 Press **G** to scatter grass and small stones over the course. The first press uploads
 one tuft and reuses the existing box mesh with the rock texture. Spawn and prop positions
@@ -527,6 +563,21 @@ Use either preset in local play or with `--multiplayer`. For example,
 rows below the mesh counts. Tab still switches seats. The scripted camera tour
 is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-test`.
 
+### Prepare optional uploads in spare frames
+
+Start with `rover --vehicle=cybertruck --warm-detail` or
+`?vehicle=cybertruck&warm-detail=1`. This trades a little startup time and CPU memory
+for earlier uploads. It decodes the packaged preview meshes before play, then uses
+[GPU timing](../../include/nn3d/gpu_schedule.h) to upload at most one mesh per frame.
+The first upload includes the cutout texture. Each job needs an estimated 1 ms of
+headroom within the 120 Hz budget. Timings are delayed, so this is a scheduling hint,
+not a deadline guarantee.
+
+**Y** immediately uploads any remaining detail, even without timer support. Opening in
+preview, streaming pages and the scripted tour bypass this option. Render settings,
+shadows and the mesh thresholds stay unchanged. Run `rover --vehicle=cybertruck
+--warm-detail --self-test` to exercise a partial upload followed by immediate demand.
+
 ### Compare the two presets
 
 ```sh
@@ -567,6 +618,14 @@ one page while driving. The chase view uses the vehicle's velocity to look 0.4 s
 ahead. Pausing or switching to the free camera restores demand-only streaming.
 The detail thresholds and byte limits stay the same.
 
+On desktop add `--lookahead` to `--lod=stream` to prepare detail as you turn or
+move. The preview samples the next 125 and 250 milliseconds. A second worker can
+hold up to two decoded crate pages in 44 KiB of CPU payload, excluding temporary
+decode memory. It drops stale predictions on a camera cut. Only the main view
+and reflection can request uploads. The same upload and GPU limits apply. The
+extra visibility tests and file reads are optional and disabled by default.
+With `--lod=predict`, Rover uses vehicle velocity only and ignores `--lookahead`.
+
 For a dedicated browser package, activate Emscripten and run
 
 ```sh
@@ -581,6 +640,28 @@ in `assets/meshes` alongside the worker script in the package. The worker reques
 only visible detail by default. Try `?vehicle=cybertruck&lod=predict` in the stream build
 to enable the same prediction. With `?lod=lean` requests stop at trim. Use a separate build
 directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
+
+## KTX2 rock texture
+
+The default game uses the generated BMP. To try a matching lossless KTX2, start
+at the repository root with [the KTX tools](../../tools/compilation.md#ktx2-textures)
+on PATH. These commands put all generated files in a new build directory.
+
+```sh
+mkdir build-rock
+(cd examples/rover/tools && python3 -B -c '
+import sys
+from gen_assets import rgb_png, rock_color
+sys.stdout.buffer.write(rgb_png(64, 64, rock_color))') > build-rock/source.png
+python3 -B tools/compile_ktx.py --target lossless build-rock/source.png build-rock/texture.ktx2
+cmake -S . -B build-rock -DNN3D_ROVER_KTX2="$PWD/build-rock/texture.ktx2"
+cmake --build build-rock --target rover
+build-rock/examples/rover/rover --vehicle=cybertruck --self-test build-rock/frame.ppm
+```
+
+Use the same CMake setting with `emcmake` for WebGL. GPU block targets can
+change the original rock detail. The build retains the portable fallback BMP,
+so selecting a KTX2 adds a file to the package.
 
 ## Terrain pack
 
