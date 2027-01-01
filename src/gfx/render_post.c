@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5_webgl.h>
@@ -11,6 +12,7 @@
 #include "glsl.h"
 #include "nn3d/quality.h"
 #include "render_aa.h"
+#include "render_graph.h"
 #include "render_metrics.h"
 #include "render_motion.h"
 #include "render_post.h"
@@ -72,13 +74,6 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
 
 _Static_assert(RENDER_TONE_ACES == 0 && RENDER_TONE_AGX == 1, "GLSL tone selectors");
 
-/* A plan names the required outputs without allocating or discarding any attachments. */
-typedef struct {
-    int32_t width_px;
-    int32_t height_px;
-    bool floating;
-} render_request_t;
-
 /* The source is always the preceding result unless the caller selected the original
  * display image. The destination is NULL only for the final full-size draw. */
 typedef struct {
@@ -102,15 +97,11 @@ static GLuint render_upscale_level(renderer_t *renderer, GLuint source, size_t i
 /* Select the explicit game stage or the implicit full-resolution post stage. */
 static render_stage_t render_choose_stage(const render_pass_t *pass, size_t index);
 
-/* Count the optional legacy final effect with the ordered display stages. */
-static size_t render_count_stages(const render_pass_t *pass);
-
 /* Prepare all intermediate targets before drawing into the scene. */
 static render_status_t render_prepare_targets(renderer_t *renderer, const render_pass_t *pass);
 
-/* Describe a scaled output, rounding each dimension up to at least one pixel. */
-static render_request_t render_plan_target(const render_pass_t *pass, uint32_t divisor,
-                                           bool floating);
+/* Release unused attachments from earlier chains after the new pool is complete. */
+static void render_trim_pool(renderer_t *renderer, bool display);
 
 /* Reserve every reusable output before fitting replacements for the remaining requests. */
 static render_status_t render_fit_pool(renderer_t *renderer, const render_pass_t *pass,
@@ -160,6 +151,10 @@ static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
 /* Submit game effects in order, starting after the active bloom targets. */
 static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
                                GLuint destination, size_t next);
+
+/* Resolve a non-final stage relative to the active bloom prefix, including fallback. */
+static const render_target_t *render_stage_target(const renderer_t *renderer, size_t base,
+                                                   size_t index);
 
 /* Submit one data-defined display-space draw, setting the optional game uniforms. */
 static void render_draw_link(renderer_t *renderer, const render_pass_t *pass,
@@ -446,14 +441,23 @@ static render_status_t render_prepare_targets(renderer_t *renderer, const render
         if (status != RENDER_OK)
             return status;
     }
-    if (game && pass->fxaa)
-        requests[count++] = render_plan_target(pass, 1, false);
-    const render_stage_t *stages = pass->stages;
-    for (size_t i = 0; i < pass->stage_count; i++) {
-        if (i + 1 < pass->stage_count || pass->post != NULL)
-            requests[count++] = render_plan_target(pass, stages[i].divisor, false);
+    if (game)
+        count += render_collect_stages(renderer->stage_slots, requests + count, pass);
+    status = render_fit_pool(renderer, pass, requests, count);
+    if (status == RENDER_OK && pass->reuse_stage_targets)
+        render_trim_pool(renderer, game || pass->fxaa);
+    return status;
+}
+
+static void render_trim_pool(renderer_t *renderer, bool display)
+{
+    assert(renderer && renderer->pool_used <= RENDER_POOL_TARGETS);
+    if (!display && renderer->post_target.framebuffer)
+        render_target_deinit(renderer, &renderer->post_target);
+    for (size_t i = renderer->pool_used; i < RENDER_POOL_TARGETS; i++) {
+        if (renderer->pool[i].framebuffer)
+            render_target_deinit(renderer, &renderer->pool[i]);
     }
-    return render_fit_pool(renderer, pass, requests, count);
 }
 
 static void render_collect_bloom(render_request_t *requests, size_t count,
@@ -464,17 +468,6 @@ static void render_collect_bloom(render_request_t *requests, size_t count,
         size_t level = i < RENDER_BLOOM_LEVELS ? i + 1 : count - i - 1;
         requests[i] = render_plan_target(pass, 1u << level, true);
     }
-}
-
-static render_request_t render_plan_target(const render_pass_t *pass, uint32_t divisor,
-                                           bool floating)
-{
-    assert(pass != NULL && divisor > 0);
-    return (render_request_t){
-        .width_px = 1 + (pass->width_px - 1) / (int32_t)divisor,
-        .height_px = 1 + (pass->height_px - 1) / (int32_t)divisor,
-        .floating = floating
-    };
 }
 
 static render_status_t render_fit_pool(renderer_t *renderer, const render_pass_t *pass,
@@ -675,7 +668,6 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
     if (pass->fxaa) {
         assert(next < renderer->pool_used);
         display = renderer->pool[next].color;
-        next++;
     }
     GLuint previous = display;
     GLuint outputs[RENDER_GAME_STAGES + 1] = {0};
@@ -685,8 +677,10 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
             .secondary = outputs[stage.secondary],
             .program = stage.program,
             .source = stage.input == RENDER_DISPLAY ? display : previous,
-            .target = i + 1 == count ? NULL : &renderer->pool[next + i]
+            .target = i + 1 == count ? NULL : render_stage_target(renderer, next, i)
         };
+        assert(!link.target || (link.target->color != link.source &&
+                                link.target->color != link.secondary));
         render_draw_link(renderer, pass, link, destination);
         if (link.target != NULL) {
             previous = link.target->color;
@@ -695,7 +689,17 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
     }
     if (timing)
         render_timer_end(&renderer->stage_timers[PERF_EFFECTS]);
-    assert(next + count == renderer->pool_used + 1);
+}
+
+static const render_target_t *render_stage_target(const renderer_t *renderer, size_t base,
+                                                   size_t index)
+{
+    assert(renderer && index < RENDER_GAME_STAGES);
+    size_t slot = renderer->stage_slots[index];
+    if (slot == 0)
+        return &renderer->post_target;
+    assert(base + slot - 1 < renderer->pool_used);
+    return &renderer->pool[base + slot - 1];
 }
 
 static render_stage_t render_choose_stage(const render_pass_t *pass, size_t index)
@@ -706,12 +710,6 @@ static render_stage_t render_choose_stage(const render_pass_t *pass, size_t inde
         return stages[index];
     }
     return (render_stage_t){.program = pass->post, .input = RENDER_PREVIOUS, .divisor = 1};
-}
-
-static size_t render_count_stages(const render_pass_t *pass)
-{
-    assert(pass != NULL);
-    return pass->stage_count + (pass->post != NULL);
 }
 
 void render_post_draw_triangle(renderer_t *renderer, const render_post_t *post,

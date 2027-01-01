@@ -416,6 +416,16 @@ result or it is the final output. A shared producer runs once. Each shader must 
 every output pixel. The graph leaves the caller's array unchanged and preserves the
 scene, bloom, display, FXAA and HUD order.
 
+Set `pass.reuse_stage_targets` when each effect overwrites every pixel in its output.
+The renderer can then write to a matching RGBA8 target after its last read in the
+same frame. A later `RENDER_DISPLAY` read keeps the display image live. A `secondary`
+input keeps its producer's texture live through the last stage that samples it. FXAA and
+four full-size game stages followed by `pass.post` need two RGBA8 images in place
+of six when each stage reads its predecessor. Bloom retains its own float targets.
+`renderer.pool_used` counts active physical slots, excluding the output mapper's
+`post_target`. A successful setup releases idle pool entries, so leave reuse off
+if the chain changes frequently and keeping spare attachments is preferable.
+
 Set pass.measure_stages to query elapsed GPU time for bloom, output and the game effects
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results

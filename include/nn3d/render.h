@@ -249,6 +249,8 @@ typedef struct {
     bool measure_stages; /* Measure post groups instead of the whole draw. Queries never nest. */
     uint8_t samples; /* Scene MSAA, 0 (off), 2 or 4. Subject to device and format support. */
     bool fxaa; /* Filter the display input to all game stages, before grain and the HUD. */
+    /* Reuse expired stage colours. Every effect must write every output pixel. */
+    bool reuse_stage_targets;
     /* Borrowed. Replaces the clear sky or cubemap, sun and fog colour. Its hemisphere
      * replaces both env.ambient and env.sky_ambient. Set env.sky_intensity to one for
      * neutral sky and hemisphere lighting. */
@@ -524,7 +526,8 @@ typedef struct {
 #endif
     render_timer_t stage_timers[PERF_POST_GROUPS];
     render_target_t pool[RENDER_POOL_TARGETS];
-    size_t pool_used;
+    size_t pool_used; /* Physical slots in this draw, excluding post_target. */
+    size_t stage_slots[RENDER_GAME_STAGES]; /* Zero names post_target, then slots after bloom. */
     size_t target_objects; /* Live framebuffer, texture and depth names for scene and stages. */
     render_post_t downsample;
     render_post_t upsample;
