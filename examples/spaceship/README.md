@@ -13,6 +13,17 @@ cmake --build build --target spaceship
 ./build/examples/spaceship/spaceship
 ```
 
+For per-draw diagnostics, configure with `-DNN3D_DRAW_TRACE=ON`, rebuild and launch
+`./build/examples/spaceship/spaceship --profile-draws`. Add `--self-test` for one short
+flight. The console reports peaks since the last report at frames 24, 120, 240 and so on.
+This keeps startup costs separate from later spikes. Each row
+identifies a view, draw, pass, program and, for scene geometry, a node and its generation.
+GPU timing needs a completed hardware query. See the [trace limits](../../src/gfx/README.md#draw-tracing).
+
+Run `spaceship --lacquer` for a clearcoat highlight over the blue hull. The hull
+transmits a fifth of its dielectric base lighting from the flat sky colour.
+The ordinary flight keeps its original opaque material.
+
 For a local browser build, activate the Emscripten SDK first.
 
 ```sh
@@ -20,6 +31,12 @@ emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
 cmake --build build-web --target spaceship
 python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/examples/spaceship
 ```
+
+For a SIMD128 flight build, add `-DNN3D_WASM_SIMD=ON` to the Release configure command.
+This lets Emscripten multiply four rows together when composing the ship, gates and
+camera transforms. The resulting module requires a browser with WebAssembly SIMD.
+Keep the default build for older browsers. See the [matrix test](../../tests/README.md#wasm-transforms)
+to compare the two builds before choosing one.
 
 Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 
@@ -34,10 +51,32 @@ Open [Spaceship](http://127.0.0.1:8000/spaceship.html) and focus the canvas.
 | Reset the flight and gates | R | B |
 | Preview the next crosswind curve | F2 | |
 | Switch between filtered and nearest shadows | F3 | |
+| Toggle the scene inspector | I | |
+| Inspect the previous or next mesh | J or K | |
+
+Press **I** to inspect the hull. Press **K** to follow the marker to the first
+windsock band and compare its parent and material with the hull. **J** steps back.
+The marker turns white at the screen edge for a node outside the view.
+Inspecting a mesh leaves controls and simulation running. Close the
+[inspector](../../src/gfx/README.md#scene-inspection) with **I**.
 
 The HUD and window title show speed and checkpoint progress. Fly through the six gates in
 order. The tail follows airflow. Switching chase distance plays a short cue if an audio
 device is available. Run `spaceship --grayscale` for the monochrome view.
+It submits the effect before loading the course and polls once per frame until the
+program is ready. Simulation starts with the first monochrome frame.
+
+Use `spaceship --compare-grayscale` to compare the original on the left with the
+monochrome effect on the right. Both inputs come from one scene draw. The final stage
+samples the display and the first stage's output, then the game draws the HUD.
+
+On desktop, run `spaceship --wing-morph` to fly the folding hull. Its tips lift at idle
+and sweep back as the ship accelerates. At 36 m/s the cruise clip fully replaces the
+hover clip. The moving wings affect the silhouette and shadows only.
+
+Run `spaceship --exhaust` or open `spaceship.html?render=exhaust` in the browser for two
+blue GPU particle jets mounted on the interpolated hull.
+Each nozzle emits 96 particles in one instanced draw. Add `--self-test` for a scripted flight.
 
 Run `spaceship --depth-pyramid` to use the ship's opaque hull faces for
 [current-view occlusion](../../src/gfx/README.md#depth-pyramid). The hull follows
@@ -47,6 +86,10 @@ Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.
 
+Run `spaceship --atmosphere` to fly toward a low sun. The camera height and the sun
+direction determine the sky, direct sunlight and haze over distant gates. Add
+`--self-test` to run the scripted flight and check the rendered frame.
+
 Dragging turns the displayed hull and chase camera on the next frame, even between
 simulation steps. The 120 Hz pilot applies the drag once on its next step.
 
@@ -55,9 +98,26 @@ again after returning. If WebGL stops working, Spaceship waits for the browser t
 graphics and resumes with the same speed and gate progress. Choose **Reload game** to
 restart from the beginning if graphics do not return.
 
+In a full build, run `spaceship --signal-colors` to mark each gate. The next marker
+turns from orange to green as you reach cruising speed. After the six transforms and
+colours are uploaded, acceleration changes just one RGB triple per frame. Add
+`--self-test` to check the upload count. The small release profile omits instances.
+
+Run `spaceship --beacons` to see two rows of blue approach markers at each gate.
+Each row uses one rail mesh, one draw per pass and no streamed instance matrices.
+The wave follows the interpolated race clock, so restarting resets the motion.
+
+Run `spaceship --commands` to reuse the course draw list while the camera and ship
+are stationary. Flight or a change of camera rebuilds it. Add `--self-test` to draw
+the opening view twice, require a command replay and run the usual flight test.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
+
+Run `spaceship --specialize-materials` to let the renderer specialize the hull and
+gates for GGX with scalar material properties. Add `--self-test` to check that the
+course actually selects the specialized program and the ship remains visible.
 
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
@@ -77,8 +137,10 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | --- | --- | --- |
 | `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
 | `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
+| `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
 | `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
 
+Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
 Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
 Press C or R to start a fresh view without blending the previous image.
 
@@ -110,6 +172,28 @@ files or running the full test suite. Re-run the compiler after editing inputs.
 each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
+
+To move gate assembly from game startup to the host compiler, run
+`python3 -B tools/compile_game.py spaceship --render-plan --build build-web/baked`.
+The compiler uses the [same eight-rail recipe](gate_mesh.c) and packages the
+finished mesh once for all six checkpoints. The rail still ships for the tail.
+This removes runtime gate assembly at startup and after graphics recovery.
+It leaves the in-flight draw count unchanged. The extra mesh can outweigh the
+smaller Wasm file after gzip. Compare the two `sizes.json` reports before
+choosing the profile for your download budget.
+
+## Preview local edits
+
+Run `./build/examples/spaceship/spaceship --preview` on desktop. While flying, edit the
+copies of `hull.material`, `meshes/hull.obj` or `preview.frag` in
+`build/examples/spaceship/assets/`. For example, replace the material's first row with
+`1 0 0` to tint the hull red. Press F5 to reload all three for the next draw without
+resetting the route or moving the camera. A bad edit keeps the previous set active.
+Check the console, correct the file and press F5 again.
+
+Copy any changes you want to keep back to the [source assets](assets/README.md#desktop-preview)
+before rebuilding. The build refreshes the staged copies. The browser package omits the
+developer material and effect.
 
 ## Test Spaceship
 
