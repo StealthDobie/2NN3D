@@ -1,3 +1,5 @@
+# OpenGL renderer
+
 The only code that includes OpenGL, always through `gl.h`. Stay inside the calls shared by OpenGL 3.3 core and OpenGL ES 3.0 so the web build works. `glsl.c` holds the built-in shader sources without a `#version` line; `shader.c` prepends the dialect.
 
 For a stationary view, give `render_pass_t.commands` a zero-initialized `draw_commands_t`.
@@ -30,6 +32,26 @@ a changed revision requires a complete tile redraw. Increment the revision after
 editing mesh buffers or cutout texture contents, changing their sampling state or
 recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
 
+## Clustered forward lighting
+
+Set `pass.clustered_lights = true` with a nonempty `pass.local_lights` list to
+select point and spot emitters per fragment. This covers ordinary meshes and
+full-material instanced props (`appearance.lighting.light_props`). Grass, ordinary
+instance lighting and crowd shading stay unchanged.
+
+For up to `LIGHT_CLUSTER_MAX` (256) lights, each colour view projects the range
+spheres into 12 × 8 tiles and 16 logarithmic eye-depth slices. Depth limits double
+from 0.5 metres. The end slices include nearer and farther fragments. Each tile
+stores up to 15 candidates in input order. A denser tile scans the complete list
+to preserve every contribution. The shader evaluates exact distance, cone and
+material response after lookup. Clusters rebuild for a reflected view with its
+own projection. The mirror cache also tracks the selection mode.
+
+The first use allocates one 112 KiB CPU table and one matching nearest-filtered
+RGBA32F texture per renderer. Both persist until `render_deinit`. Large overlapping
+lights can erase the benefit of tile lookup. Lists above 256 lights revert to
+ordinary nearest-eight selection. A zero light count skips the atlas entirely.
+
 ## Dynamic instance uploads
 
 Set `render_batch_t.rotate_uploads` on a streamed batch to reuse GPU storage after its
@@ -42,6 +64,26 @@ path allocates no extra buffers. Neither path changes the instance format or dra
 Compare `stats.stream_rotations` and `stats.stream_fallbacks` to see which path submitted
 each opted-in span. Both contribute to `stats.stream_bytes`. Rotation adds fences and
 attribute changes, so measure on the target device before enabling it.
+
+## Fixed transforms with changing instance colours
+
+With the instances module enabled, start with a zeroed `render_tints_t`. Call
+`render_tints_init(&tints, items, count)` once and check for `RENDER_OK`. Keep the usual
+mesh, material, texture, count and visibility cells. Set `batch.tints = &tints` and
+`batch.instances = NULL`. Leave `batch.resident` null. The original array can be released.
+
+Call `render_tints_update(&tints, first, rgb, count)` between draws with contiguous
+linear `vec3_t` colours. Indices refer to the original array, including hidden cells.
+One changed instance submits 12 bytes. A complete colour replacement also leaves the
+20-byte transform untouched. Both buffers retain the original float precision. Read
+`tints.submitted_bytes` for cumulative payload, including 32 bytes per item at setup.
+Repeated draws and mirror captures add no instance uploads to `stats.stream_bytes`.
+A successful update invalidates a cached planar image. Advance the mirror revision
+when replacing the snapshot or changing cell data.
+
+Keep streamed instances for moving objects. To move fixed transforms or change the
+count, release the snapshot and create a new one with updated cell bounds. Call
+`render_tints_deinit` while the original context is current and rebuild on restoration.
 
 ## Rigid meshlets
 
@@ -97,11 +139,12 @@ when gameplay needs individual particle positions.
 
 Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
 scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
-Projection aspect and detail selection still use the display size. At reduced scales
-the renderer skips the optional occlusion test because a display pixel no longer
-covers a full scene pixel. Tone mapping, post-processing and HUD output retain
-their requested dimensions. Reducing scene
-resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+Projection aspect and detail selection still use the display size. The single-face occlusion
+test runs only in the main view at full resolution with temporal sampling off.
+Its pixel margin assumes the same projection and pixel grid for collection and
+drawing. Tone mapping, post-processing and HUD output retain their requested
+dimensions. Reducing scene resolution can soften fine detail. Leave adaptive
+scaling off for fixed-quality comparisons.
 
 For adaptive rendering, initialize a `quality_t` with `quality_init` and call
 `render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
@@ -131,6 +174,29 @@ The pass uses one RGBA16UI texture (8 bytes per scene pixel), released on disabl
 Switching the mode restarts history. Skinned, cutout, blended and instanced draws retain
 camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
 still leave trails.
+
+Enable `pass.supersample` with `pass.temporal` to spread the samples over sixteen
+positions per pixel. The sequence visits every cell of a 4 by 4 grid and every
+sixteenth of each axis once. It still draws one scene sample per frame. After warmup
+a stationary pixel normally keeps 15/16 of the bounded history. Motion restores
+the ordinary filter by 0.75 display pixels of travel per frame. Switching modes
+resets history without adding render targets.
+
+With motion vectors enabled, the renderer can verify that both the camera and
+the visible rigid meshes stayed still. In that case it averages the sky along
+with the surface, even when a thin edge misses every nearby sample for a phase.
+After one still cycle it keeps 63/64 of the history to reduce flicker between
+cycles. The usual depth and colour checks still apply to covered samples with
+valid depth history. Movement or a change in the visible set ends this extra
+accumulation. A time step on an animated row ends it even with the camera and
+anchor fixed. Skinned, blended, cutout, instanced, particle and collider draws
+prevent it. A paused row can still accumulate samples.
+
+When you edit vertices in place, advance `mesh_t.vertex_revision` and rebind
+every copy with `scene_set_drawable` before rendering. `gltf_gpu_morph` advances
+the revision for you. A new revision ends the still view even if the vertex
+array and transform are unchanged. For abrupt
+lighting or material changes, set `reset_history` on the affected frame.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
@@ -181,6 +247,28 @@ For packed linear RGB maps, set the material's `occlusion_strength` to apply red
 ambient occlusion. Green remains roughness and blue remains metallic. The red channel
 only changes indirect diffuse and specular light. glTF uses this path when the occlusion
 and metallic-roughness properties name the same texture and base UV set.
+
+## Depth pyramid
+
+For views with large foreground walls, keep one zero-initialized
+[`depth_pyramid_t`](../../include/nn3d/depth.h) in game storage. For each of up to four
+opaque nodes, call `depth_capture(&pyramid.sources[i], mesh, &cpu)` after uploading the
+mesh. Bind `pyramid.sources[i].node` using `scene_capture_ref` after placing the node.
+The capture copies the first 32 triangles in draw order. Release the CPU mesh as usual.
+Recapture whenever replacing an upload, including after graphics context loss. Use the
+original immutable triangle list. Large flat faces work best.
+
+Set `pass.depth_pyramid = &pyramid` for the main colour view. Each draw projects current
+faces into a 64 × 64 grid on the CPU, with a pixel inset on the outer edges. Adjacent
+ABC and ACD triangles can fill their shared diagonal when they form a convex quad.
+Only fully covered cells contribute. Each parent stores the farthest depth of four
+children. A draw is skipped only when every cell covering its entire projected bound
+is closer. Read `pyramid.hidden` for the number of colour draws saved.
+
+Cutouts, blended surfaces, meshes with detail levels, animated skins and clipped faces
+cannot supply coverage. Reflections and shadows keep their independent submissions.
+The filter uses no previous-frame depth or device readback. Leave the pointer NULL for
+open views where the CPU cost outweighs the saved draws.
 
 ## Procedural terrain grain
 
@@ -415,6 +503,16 @@ every declaration, but requests a target and draws only when a later pass reads 
 result or it is the final output. A shared producer runs once. Each shader must write
 every output pixel. The graph leaves the caller's array unchanged and preserves the
 scene, bloom, display, FXAA and HUD order.
+
+Set `pass.reuse_stage_targets` when each effect overwrites every pixel in its output.
+The renderer can then write to a matching RGBA8 target after its last read in the
+same frame. A later `RENDER_DISPLAY` read keeps the display image live. A `secondary`
+input keeps its producer's texture live through the last stage that samples it. FXAA and
+four full-size game stages followed by `pass.post` need two RGBA8 images in place
+of six when each stage reads its predecessor. Bloom retains its own float targets.
+`renderer.pool_used` counts active physical slots, excluding the output mapper's
+`post_target`. A successful setup releases idle pool entries, so leave reuse off
+if the chain changes frequently and keeping spare attachments is preferable.
 
 Set pass.measure_stages to query elapsed GPU time for bloom, output and the game effects
 together as three independent groups. This takes precedence over measure_gpu because

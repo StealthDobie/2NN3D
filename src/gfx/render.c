@@ -14,6 +14,7 @@
 #include "render_aa.h"
 #include "render_crowd.h"
 #include "render_day.h"
+#include "render_forward.h"
 #include "render_graph.h"
 #include "render_instances.h"
 #include "render_material.h"
@@ -41,13 +42,16 @@ enum {
      * Effects add probe and response samplers, blend, gain, diffuse mip and occlusion.
      * Appearance adds response, grain, light weights, water, phase and coverage.
      * Planar adds a mat4, two scalars and a clip plane.
-     * Fog uses the GGX eye. The extra slot below is u_local_count. */
+     * Fog uses the GGX eye. Clustered lights add an atlas sampler and a scale.
+     * The extra slot below is u_local_count. */
     RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 6 + 6 + MAT_ORDER + 3,
     /* Extra clip transform, depth terms, plane normal and two samplers. */
     RENDER_HYBRID_VECTORS = MAT_ORDER + 4,
+    RENDER_FORWARD_UNIFORMS = 2,
     RENDER_SPARE_VECTORS = 2,
-    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS + 1 +
-                              RENDER_SPARE_VECTORS + RENDER_INDIRECT_VECTORS,
+    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS +
+                              RENDER_FORWARD_UNIFORMS + 1 + RENDER_SPARE_VECTORS +
+                              RENDER_INDIRECT_VECTORS,
     RENDER_ES_FRAGMENT_VECTORS = 224,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
@@ -155,6 +159,9 @@ static render_status_t render_capture(renderer_t *renderer, render_mesh_batch_t 
 static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view,
                          const render_day_view_t *day);
 
+/* Filter a live renderer's main queue at scene resolution using the borrowed depth-enabled pass. */
+static void render_filter_depth(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
+
 /* Avoid reading the capture while it is attached as the active output. */
 static void render_bind_planar(renderer_t *renderer, const render_mesh_batch_t *batch);
 
@@ -164,6 +171,9 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
 
 /* Validate the borrowed scene, viewport and linear-light environment. */
 static render_status_t render_validate(const render_pass_t *pass);
+
+/* Check that the borrowed pass selects a compatible set of temporal options. */
+static bool render_is_temporal_valid(const render_pass_t *pass);
 
 /* Check instance batches and animated crowds against the enabled modules. */
 static render_status_t render_validate_groups(const render_pass_t *pass);
@@ -288,9 +298,6 @@ static void render_bind_response(const render_mesh_batch_t *batch,
 /* Bind optional GGX maps and count texture changes unless the program omits all three. */
 static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *mesh,
                              const scene_material_t *material);
-
-/* Pack one emitter into three vec4 uniforms in position, radiance and axis order. */
-static void render_pack_light(float *out_data, const light_t *light);
 
 /* Normalize a validated, nonzero spot direction without overflowing float products. */
 static vec3_t render_spot_axis(vec3_t direction);
@@ -421,7 +428,7 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     if (!renderer || !renderer->output.shader.program || !pass)
         return RENDER_ERR_ARG;
-    if ((pass->temporal && pass->samples) || (pass->motion_vectors && !pass->temporal))
+    if (!render_is_temporal_valid(pass))
         return RENDER_ERR_ARG;
 #ifdef NN3D_NO_INSTANCES
     if (pass->batch_count || pass->crowd_count)
@@ -468,6 +475,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     }
     if (pass->daylight != NULL)
         RENDER_TRY(render_day_environment(&sampled));
+    RENDER_TRY(render_forward_prepare(renderer, &sampled));
     pass = &sampled;
     RENDER_TRY(render_prepare_view(renderer, pass));
     renderer->temporal.valid = pass->temporal && history && !pass->reset_history;
@@ -478,7 +486,8 @@ static render_status_t render_timed_view(renderer_t *renderer, const render_pass
 {
     assert(renderer && pass);
     bool timing = render_begin_timing(renderer, pass);
-    light_clusters_build(&renderer->light_clusters, pass->local_lights);
+    light_list_t selected = pass->clustered_lights ? (light_list_t){0} : pass->local_lights;
+    light_clusters_build(&renderer->light_clusters, selected);
     render_status_t status = render_view(renderer, pass);
     renderer->light_clusters.list = (light_list_t){0};
     renderer->light_clusters.indexed = false;
@@ -531,6 +540,7 @@ void render_deinit(renderer_t *renderer)
 #ifdef NN3D_DRAW_TRACE
     render_timer_deinit(&renderer->trace_timer);
 #endif
+    render_forward_deinit(renderer);
 #ifndef NN3D_NO_INSTANCES
     render_instances_deinit(&renderer->instances);
 #endif
@@ -702,9 +712,12 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     else if (pass->sky != NULL)
         render_sky(renderer, pass, view, projection);
     mat4_t view_proj = mat_mul(projection, view);
-    /* Reflection reverses winding for world geometry, including instanced draws. */
+    if (pass->clustered_lights)
+        render_forward_upload(renderer, pass->local_lights, view_proj);
+    if (!batch->capturing && pass->depth_pyramid)
+        render_filter_depth(renderer, pass, view_proj);
     if (batch->capturing)
-        glFrontFace(GL_CW);
+        glFrontFace(GL_CW); /* Reflection reverses winding for meshes and instances. */
 #ifndef NN3D_NO_INSTANCES
     if (pass->batch_count)
         render_instances_draw(renderer, pass, view_proj, day);
@@ -727,6 +740,16 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
         render_motion_draw(renderer, pass, view_proj);
     if (batch->capturing)
         glFrontFace(GL_CCW);
+}
+
+static void render_filter_depth(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj)
+{
+    assert(renderer && pass && pass->depth_pyramid);
+    const render_target_t *target = &renderer->scene_target;
+    depth_view_t raster = {
+        .clip = view_proj, .width_px = target->width_px, .height_px = target->height_px
+    };
+    depth_filter(pass->depth_pyramid, &renderer->queue, pass->scene, raster);
 }
 
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,
@@ -866,6 +889,8 @@ void render_cache_mesh(render_mesh_program_t *mesh)
     mesh->lighting = render_cache_lighting(mesh->shader);
     mesh->local = shader_uniform(mesh->shader, "u_local[0]");
     mesh->local_count = shader_uniform(mesh->shader, "u_local_count");
+    mesh->forward_map = shader_uniform(mesh->shader, "u_forward_map");
+    mesh->forward_scale = shader_uniform(mesh->shader, "u_forward_scale");
     mesh->response = shader_uniform(mesh->shader, "u_response");
     mesh->grain = shader_uniform(mesh->shader, "u_grain");
     mesh->weights = shader_uniform(mesh->shader, "u_weights");
@@ -1060,7 +1085,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if ((pass->samples && pass->temporal) || (pass->motion_vectors && !pass->temporal) ||
+    if (!render_is_temporal_valid(pass) ||
         !quality_scene_pixels(pass->width_px, pass->scene_percent))
         return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
@@ -1078,6 +1103,14 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
     return render_validate_groups(pass);
+}
+
+static bool render_is_temporal_valid(const render_pass_t *pass)
+{
+    assert(pass);
+    if (pass->temporal)
+        return pass->samples == 0;
+    return !pass->motion_vectors && !pass->supersample;
 }
 
 static render_status_t render_validate_groups(const render_pass_t *pass)
@@ -1411,8 +1444,7 @@ void render_bind_surfaces(renderer_t *renderer, const render_mesh_batch_t *batch
     appearance_lighting_t light = batch->pass->appearance->lighting;
     glUniform3f(mesh->weights, light.sun, light.sky, light.local);
     render_scalar(mesh->phase, fmodf(batch->pass->time_s, RENDER_TAU));
-    if (batch->pass->local_lights.count == 0)
-        glUniform1i(mesh->local_count, 0);
+    render_forward_bind(renderer, mesh, batch->pass);
     render_shadow_bind(renderer, &mesh->shadow, batch->pass->env.shadow);
     render_bind_lighting(&mesh->lighting, batch->pass, day);
     render_vec3(mesh->sky_ambient, batch->pass->env.sky_ambient);
@@ -1759,7 +1791,7 @@ static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *
         material->metallic_roughness, RENDER_UNIT_PACKED, mesh->packed_map, mesh->has_packed);
 }
 
-static void render_pack_light(float *out_data, const light_t *light)
+void render_pack_light(float *out_data, const light_t *light)
 {
     assert(out_data != NULL && light != NULL);
     vec3_t energy = vec_scale(light->color, light->intensity);
@@ -1789,6 +1821,8 @@ void render_upload_lights(renderer_t *renderer, render_mesh_batch_t *batch, mat4
 {
     assert(batch && batch->mesh && batch->pass);
     const render_pass_t *pass = batch->pass;
+    if (pass->clustered_lights)
+        return;
     light_list_t list = pass->local_lights;
     assert(list.count != 0 && list.lights != NULL);
     size_t indices[LIGHTS_PER_DRAW] = {0};

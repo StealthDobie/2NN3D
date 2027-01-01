@@ -1,5 +1,5 @@
 add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c bloom.c
-    queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c indirect.c timer.c)
+    queue.c depth.c day.c field.c instances.c material.c mapped.c bar.c lights.c indirect.c timer.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 if(NN3D_DRAW_TRACE)
     target_sources(nn3d_gpu_test PRIVATE trace.c)

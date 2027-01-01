@@ -186,6 +186,8 @@ gpu_status_t gpu_check_queue(game_t *game)
         status = GPU_ERR_PICTURE;
     if (status == GPU_OK)
         status = gpu_queue_meshlets(game, scene);
+    if (status == GPU_OK)
+        status = gpu_check_depth(game);
     free(scene);
     mesh_deinit(&quad);
     texture_deinit(&other);

@@ -27,7 +27,7 @@ static scene_material_t course_hull_material(bool lacquer);
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
-/* Upload both hull parts and optionally capture the first body triangle for occlusion. */
+/* Upload both hull parts, capturing optional occlusion sources before releasing the meshes. */
 static bool course_upload_hull(spaceship_course_t *course, draw_occluder_t *face);
 
 /* Upload a borrowed pair in asset order. Fail if the assembly cannot be completed. */
@@ -77,6 +77,9 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
         .scale = unit_scale, .material = course_hull_material(course->lacquer)
     };
     if (!course_add_mesh(scene, &course->ship, &hull))
+        return false;
+    depth_pyramid_t *depth = course->depth;
+    if (depth && scene_capture_ref(scene, &depth->sources[0].node, course->ship) != SCENE_OK)
         return false;
     course_mesh_t band = {
         .mesh = course->rail, .texture = course->white,
@@ -175,6 +178,12 @@ static bool course_upload_hull(spaceship_course_t *course, draw_occluder_t *face
                  course_load_mesh(&wings, "assets/meshes/wings.obj") &&
                  course_join_hull(course, &body, &wings) &&
                  (!face || draw_capture_occluder(face, course->hull, &body, 0) == DRAW_OK);
+    depth_pyramid_t *depth = course->depth;
+    if (ready && depth) {
+        const mesh_cpu_t parts[] = {body, wings};
+        size_t count = sizeof(parts) / sizeof(*parts);
+        ready = depth_capture_parts(depth->sources, course->hull, parts, count) == DRAW_OK;
+    }
     mesh_cpu_deinit(&wings);
     mesh_cpu_deinit(&body);
     return ready;

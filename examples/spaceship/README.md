@@ -78,6 +78,10 @@ Run `spaceship --exhaust` or open `spaceship.html?render=exhaust` in the browser
 blue GPU particle jets mounted on the interpolated hull.
 Each nozzle emits 96 particles in one instanced draw. Add `--self-test` for a scripted flight.
 
+Run `spaceship --depth-pyramid` to use the ship's opaque hull faces for
+[current-view occlusion](../../src/gfx/README.md#depth-pyramid). The hull follows
+the interpolated flight pose. Small or partially covered gates stay in the draw list.
+
 Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.
@@ -94,6 +98,11 @@ again after returning. If WebGL stops working, Spaceship waits for the browser t
 graphics and resumes with the same speed and gate progress. Choose **Reload game** to
 restart from the beginning if graphics do not return.
 
+In a full build, run `spaceship --signal-colors` to mark each gate. The next marker
+turns from orange to green as you reach cruising speed. After the six transforms and
+colours are uploaded, acceleration changes just one RGB triple per frame. Add
+`--self-test` to check the upload count. The small release profile omits instances.
+
 Run `spaceship --beacons` to see two rows of blue approach markers at each gate.
 Each row uses one rail mesh, one draw per pass and no streamed instance matrices.
 The wave follows the interpolated race clock, so restarting resets the motion.
@@ -105,6 +114,10 @@ the opening view twice, require a command replay and run the usual flight test.
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
+
+Use `spaceship --clustered` for the same 48 lamps with per-fragment light selection.
+This includes distant lamps on large meshes even when eight others are closer to
+the mesh origin. Use `--clustered --self-test` for the scripted flight.
 
 Run `spaceship --specialize-materials` to let the renderer specialize the hull and
 gates for GGX with scalar material properties. Add `--self-test` to check that the
@@ -128,12 +141,18 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | --- | --- | --- |
 | `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
 | `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
+| `--supersample` | `?render=supersample` | Use 16 subpixel phases with rigid motion vectors. |
 | `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
-| `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
+| `--adaptive-temporal` | `?render=adaptive-temporal` | Combine adaptive resolution with temporal antialiasing. |
 
 Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
-Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
+Try [adaptive resolution with temporal antialiasing locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
 Press C or R to start a fresh view without blending the previous image.
+
+With `--supersample`, hold the camera still at the start line. Even the distant
+gate rails contribute across phases that sample only sky. Moving the camera or
+the ship ends this extra accumulation. The HUD displays `TAA16` and stays outside
+the temporal filter.
 
 The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
 does not guarantee 144 Hz gameplay. At least 24 over-budget samples in a 32-sample
@@ -161,7 +180,7 @@ files or running the full test suite. Re-run the compiler after editing inputs.
 
 `build-web/compact/sizes.json` lists each shipped file and the combined size when
 each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
-files together. The [compiler guide](../../tools/compilation.md) describes how to
+files together. The [compiler guide](../../docs/compilation.md) describes how to
 set up another game and how to compile individual assets.
 
 To move gate assembly from game startup to the host compiler, run
