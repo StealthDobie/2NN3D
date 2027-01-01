@@ -122,6 +122,11 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px);
  * Supply projected radius in pixels, or pixels per local metre in screen-error mode. */
 size_t draw_level(const scene_detail_t *detail, size_t previous, float projected);
 
+/* Predict nominal streamed detail for a borrowed node without touching draw history.
+ * Use current wind for visibility, unbent bounds for screen error. Return SCENE_MAX_LODS
+ * for an invalid, invisible or non-streamed node. Off-screen casters are excluded. */
+size_t draw_preview_level(const scene_node_t *node, const draw_view_t *view);
+
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
  * unchanged through submission. Off-camera casters stay in the list when shadows are on.
  * A node omitted from the queue starts at its nominal detail level on return.

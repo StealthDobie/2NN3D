@@ -286,6 +286,23 @@ bool scene_has_valid_lod_range(const scene_detail_t *detail)
     return detail && detail->count < SCENE_MAX_LODS && detail->finest <= detail->count;
 }
 
+float scene_repeat_extent(const scene_repeat_t *repeat)
+{
+    assert(repeat);
+    if (!repeat->count)
+        return 0;
+#ifdef NN3D_NO_INSTANCES
+    return -1;
+#else
+    if (repeat->count == 1 || repeat->count > SCENE_MAX_REPEATS ||
+        !isfinite(repeat->speed_rad_s) || !isfinite(repeat->stride_rad))
+        return -1;
+    float last = (float)(repeat->count - 1);
+    float extent = last * vec_length(repeat->step_m) + vec_length(repeat->excursion_m);
+    return isfinite(extent) ? extent : -1;
+#endif
+}
+
 scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail)
 {
     SCENE_TRY(scene_validate(scene, node));
@@ -618,6 +635,9 @@ bool scene_is_material_valid(const scene_material_t *material)
            scene_is_unit_factor(material->metallic) && scene_is_unit_factor(material->roughness) &&
            isfinite(material->normal_scale) && scene_is_color_valid(material->tint) &&
            scene_is_emission_valid(material->emissive, material->emissive_strength) &&
+           scene_is_unit_factor(material->clearcoat) &&
+           scene_is_unit_factor(material->clearcoat_roughness) &&
+           scene_is_unit_factor(material->transmission) &&
            scene_is_unit_factor(material->occlusion_strength) &&
            scene_is_map_valid(material->metallic_roughness) &&
            scene_is_map_valid(material->normal_map) && scene_is_map_valid(material->emissive_map);
@@ -664,7 +684,7 @@ static scene_status_t scene_validate_detail(const scene_detail_t *detail)
 {
     if (!detail)
         return SCENE_OK;
-    if (!scene_has_valid_lod_range(detail) ||
+    if (!scene_has_valid_lod_range(detail) || scene_repeat_extent(&detail->repeat) < 0 ||
         !isfinite(detail->max_distance_m) || detail->max_distance_m < 0 ||
         !isfinite(detail->wind_root_m) ||
         !isfinite(detail->wind_response) || detail->wind_response < 0 ||
