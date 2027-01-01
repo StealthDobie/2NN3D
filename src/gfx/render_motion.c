@@ -112,22 +112,28 @@ void render_motion_draw(renderer_t *renderer, const render_pass_t *pass, mat4_t 
     const draw_queue_t *queue = &renderer->queue;
     const scene_t *scene = pass->scene;
     size_t visible = 0;
-    bool tracked = !pass->batch_count && !pass->crowd_count && !pass->draw_colliders;
+    bool tracked = !pass->batch_count && !pass->crowd_count &&
+                   !pass->draw_colliders && !pass->particles;
     for (size_t i = 0; i < queue->count; ++i) {
         const draw_entry_t *entry = &queue->entries[i];
         if (!entry->visible)
             continue;
-        if (queue->skin_by_slot[entry->node] ||
-            scene->nodes[entry->node].material.blend != SCENE_OPAQUE) {
+        const scene_node_t *node = &scene->nodes[entry->node];
+        if (queue->skin_by_slot[entry->node] || node->material.blend != SCENE_OPAQUE) {
             tracked = false;
             continue;
         }
+        /* Animated copies move in the vertex shader without changing the node pose. */
+        if (node->detail && node->detail->repeat.count &&
+            node->detail->repeat.speed_rad_s != 0 && pass->time_s != motion->time_s)
+            motion->still = false;
         ++visible;
         render_motion_node(renderer, scene, view_proj, entry);
     }
     /* A disappearing node has no velocity draw, so count the set as well
      * as checking each currently visible pose against the previous frame. */
     motion->still = motion->still && tracked && motion->visible == visible;
+    motion->time_s = pass->time_s;
     motion->visible = tracked ? visible : SIZE_MAX;
     if (!motion->still)
         motion->still_frames = 0;
@@ -212,7 +218,8 @@ static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_
     render_motion_t *motion = state->motion;
     render_motion_pose_t *pose = &motion->poses[entry->node];
     bool valid = pose->frame + 1 == motion->frame && pose->generation == node->generation &&
-                 pose->vao == entry->mesh.vao;
+                 pose->vao == entry->mesh.vao &&
+                 pose->vertex_revision == entry->mesh.vertex_revision;
     pose->frame = motion->frame;
     if (valid && !memcmp(pose->model.m, entry->model.m, sizeof(pose->model.m)))
         return;
@@ -220,6 +227,7 @@ static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_
     mat4_t before = valid ? mat_mul(motion->previous, pose->model) : (mat4_t){0};
     pose->generation = node->generation;
     pose->vao = entry->mesh.vao;
+    pose->vertex_revision = entry->mesh.vertex_revision;
     pose->model = entry->model;
     if (!state->used)
         return;
@@ -229,6 +237,9 @@ static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_
     glUniformMatrix4fv(motion->current, 1, GL_FALSE, current.m);
     glUniformMatrix4fv(motion->before, 1, GL_FALSE, before.m);
     render_bindings_t bindings = {0};
+#ifdef NN3D_DRAW_TRACE
+    render_bind_trace(&bindings, scene, entry->node, RENDER_TRACE_MOTION);
+#endif
     render_submit(renderer, &bindings, entry->mesh, (texture_t){0});
 }
 

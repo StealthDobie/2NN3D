@@ -1,6 +1,8 @@
 /* Owns the fixed camera, sloped receiver, occluder and their GPU resources. */
 
 #include <assert.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "gpu.h"
 #include "nn3d/color.h"
@@ -8,7 +10,7 @@
 #include "nn3d/host.h"
 #include "nn3d/mesh_gpu.h"
 
-enum { GPU_TILE_PX = 512 };
+enum { GPU_TILE_PX = 512, GPU_SHADER_FRAME_LIMIT = 512 };
 static const float GPU_SHADOW_DISTANCE_M = 30;
 static const float GPU_CASTER_HEIGHT_M = 200;
 static const float GPU_SPLIT_BLEND = 0.5f;
@@ -45,6 +47,35 @@ static const char GPU_GRAYSCALE[] =
     "    vec3 rgb = texture(u_scene, v_uv).rgb;\n"
     "    color = vec4(vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722))), 1.0);\n"
     "}\n";
+
+static const char GPU_SHADER_VERTEX[] =
+    "out vec2 v_uv;\n"
+    "void main() { v_uv = vec2(0.0); gl_Position = vec4(1.0); }\n";
+
+typedef struct {
+    const char *fragment;
+    shader_status_t expected;
+} gpu_shader_case_t;
+
+/* Reuse the same job for a good link immediately after each failure. */
+static const gpu_shader_case_t GPU_SHADER_CASES[] = {
+    {.fragment = "out vec4 color; void main() { color = ; }", .expected = SHADER_ERR_COMPILE},
+    {.fragment = GPU_GRAYSCALE, .expected = SHADER_OK},
+    {.fragment = "in vec3 v_uv; out vec4 color; void main() { color = vec4(v_uv, 1.0); }",
+     .expected = SHADER_ERR_LINK},
+    {.fragment = GPU_GRAYSCALE, .expected = SHADER_OK}
+};
+enum { GPU_SHADER_CASE_COUNT = sizeof(GPU_SHADER_CASES) / sizeof(GPU_SHADER_CASES[0]) };
+
+/* Advance one synchronous/deferred pair on the borrowed fixture. Reject unexpected results. */
+static gpu_status_t gpu_check_shader_case(game_t *game);
+
+/* Check all handles before releasing any linked output. The caller retains the borrowed post. */
+static gpu_status_t gpu_check_shader_result(render_post_t *post, shader_status_t status,
+                                            shader_status_t expected);
+
+/* Verify occupied storage, cancellation and reuse on a live fixture. */
+static gpu_status_t gpu_start_post_job(game_t *game);
 
 /* Loads the textured GLB occluder beside the OBJ receiver. */
 static gpu_status_t gpu_load_assets(game_t *game);
@@ -123,6 +154,39 @@ gpu_status_t gpu_quad_upload(mesh_t *out, vec3_t shape, bool mirror_u, bool reve
     return status == MESH_OK ? GPU_OK : GPU_ERR_ASSET;
 }
 
+gpu_status_t gpu_check_post_job(game_t *game)
+{
+    if (!game || game->shader_checked)
+        return GPU_ERR_ARG;
+    if (game->shader_frames >= GPU_SHADER_FRAME_LIMIT)
+        return GPU_ERR_RUN;
+    game->shader_frames++;
+    if (game->shader_case < GPU_SHADER_CASE_COUNT)
+        return gpu_check_shader_case(game);
+    if (!game->queued_post.pending.program)
+        return gpu_start_post_job(game);
+
+    render_post_t *queued = &game->queued_post;
+    render_status_t status = render_post_poll(queued);
+    if (status == RENDER_PENDING)
+        return render_post_is_live(queued) ? GPU_ERR_RENDER : GPU_OK;
+    if (!render_device_is_ok())
+        return GPU_ERR_RENDER;
+    if (status != RENDER_OK || !render_post_is_live(queued) || queued->pending.program)
+        return GPU_ERR_RENDER;
+    render_post_deinit(&game->post);
+    game->post = *queued;
+    *queued = (render_post_t){0};
+    if (gpu_capture(game, &game->candidate, GPU_POST, 1) != GPU_OK)
+        return GPU_ERR_RENDER;
+    if (memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)) != 0)
+        return GPU_ERR_PICTURE;
+    game->shader_checked = true;
+    printf("PASS submitted effect matched the synchronous image in %zu callbacks\n",
+           game->shader_frames);
+    return GPU_OK;
+}
+
 gpu_status_t gpu_fixture_init(game_t *game)
 {
     if (game == NULL)
@@ -162,6 +226,7 @@ void gpu_fixture_deinit(game_t *game)
     mesh_deinit(&game->ridge);
     texture_deinit(&game->white);
     render_post_deinit(&game->post);
+    render_post_deinit(&game->queued_post);
     render_deinit(&game->renderer);
     window_destroy(game->window);
     game->window = NULL;
@@ -379,4 +444,69 @@ static gpu_status_t gpu_place_camera(game_t *game)
     if (scene_set_euler(&game->scene, node, camera_euler_from_forward(GPU_LOOK)) != SCENE_OK)
         return GPU_ERR_SCENE;
     return GPU_OK;
+}
+
+static gpu_status_t gpu_check_shader_case(game_t *game)
+{
+    assert(game);
+    assert(game->shader_case < GPU_SHADER_CASE_COUNT);
+    const gpu_shader_case_t *test = &GPU_SHADER_CASES[game->shader_case];
+    render_post_t *queued = &game->queued_post;
+    shader_job_t *job = &queued->pending;
+    shader_t *out = &queued->shader;
+    if (!job->program) {
+        shader_status_t built = shader_build(out, GPU_SHADER_VERTEX, test->fragment);
+        gpu_status_t check = gpu_check_shader_result(queued, built, test->expected);
+        if (check != GPU_OK)
+            return check;
+        shader_status_t submitted = shader_job_submit(job, GPU_SHADER_VERTEX, test->fragment);
+        return submitted == SHADER_OK && job->program ? GPU_OK : GPU_ERR_RENDER;
+    }
+    shader_status_t status = shader_job_poll(job, out);
+    if (status == SHADER_PENDING)
+        return job->program && !out->program ? GPU_OK : GPU_ERR_RENDER;
+    gpu_status_t check = gpu_check_shader_result(queued, status, test->expected);
+    if (check != GPU_OK)
+        return check;
+    ++game->shader_case;
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_check_shader_result(render_post_t *post, shader_status_t status,
+                                            shader_status_t expected)
+{
+    assert(post);
+    assert(expected != SHADER_PENDING);
+    const shader_job_t *job = &post->pending;
+    bool empty = !job->program && !job->vertex && !job->fragment && !job->parallel;
+    bool live = post->shader.program != 0;
+    bool clean = render_device_is_ok();
+    if (status != expected || !empty || live != (expected == SHADER_OK) || !clean) {
+        fprintf(stderr, "FAIL shader status %d, expected %d, job empty %d, output %d, GL %d\n",
+                status, expected, empty, live, clean);
+        return GPU_ERR_RENDER;
+    }
+    shader_deinit(&post->shader);
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_start_post_job(game_t *game)
+{
+    assert(game && render_post_is_live(&game->post));
+    assert(game->shader_case == GPU_SHADER_CASE_COUNT);
+    render_post_t *queued = &game->queued_post;
+    if (render_post_submit(&game->post, GPU_GRAYSCALE) != RENDER_ERR_ARG ||
+        render_post_submit(queued, GPU_GRAYSCALE) != RENDER_OK ||
+        render_post_submit(queued, GPU_GRAYSCALE) != RENDER_ERR_ARG)
+        return GPU_ERR_RENDER;
+    render_post_deinit(queued);
+    if (render_post_poll(queued) != RENDER_ERR_ARG || render_post_is_live(queued))
+        return GPU_ERR_RENDER;
+    if (render_post_submit(queued, GPU_GRAYSCALE) != RENDER_OK ||
+        render_post_is_live(queued))
+        return GPU_ERR_RENDER;
+    if (shader_job_poll(&queued->pending, &game->post.shader) != SHADER_ERR_ARG)
+        return GPU_ERR_RENDER;
+    printf("Shader completion query %s\n", queued->pending.parallel ? "enabled" : "unavailable");
+    return gpu_capture(game, &game->baseline, GPU_POST, 1);
 }

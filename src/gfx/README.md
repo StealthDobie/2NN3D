@@ -1,10 +1,85 @@
 The only code that includes OpenGL, always through `gl.h`. Stay inside the calls shared by OpenGL 3.3 core and OpenGL ES 3.0 so the web build works. `glsl.c` holds the built-in shader sources without a `#version` line; `shader.c` prepends the dialect.
 
+For a stationary view, give `render_pass_t.commands` a zero-initialized `draw_commands_t`.
+Keep that storage at a fixed address for the life of the recording. The first rigid
+pass records the ordered draw list in the renderer's existing queue and retains the
+clip transforms used for culling. An identical pass skips gathering, culling, sorting
+and recomputing those transforms. Temporal draws reuse the list and apply the current
+subpixel offset to the raster projection. `commands->replays` counts hits. Lighting, shadow
+drawing, material uniforms and framebuffer output still run every frame.
+
+Camera, projection, target height, shader, shadow enablement and all visible slots
+(including offscreen objects) must match. A slot's generation, transform, mesh,
+texture or material change forces a rebuild. Skins, detail levels, an occluder or an
+uncached pass invalidate the recording. Reflections use a separate queue. Leave the
+pointer null for moving views to avoid the extra per-slot storage and input comparisons.
+The same option is available to core callers through `draw_view_t.commands`.
+
 Games enable directional shadows through `render_env_t.shadow`. Set `center` in world coordinates.
 The cube extends `radius_m` in both directions along each light-space axis. The 1024 × 1024 depth map
 uses the same light direction as the material shader. A smaller radius concentrates the
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
+
+With a nonzero `cache_revision`, set `env.shadow.cache_regions` to restrict each stable
+tile's depth work to one rectangle. It covers both the old and new projected caster
+bounds. The renderer clears depth there and resubmits every overlapping caster,
+including stationary geometry revealed by motion. Removed casters still contribute
+their last bounds. Large changes can cover the whole tile. A moved projection or
+a changed revision requires a complete tile redraw. Increment the revision after
+editing mesh buffers or cutout texture contents, changing their sampling state or
+recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
+
+## Dynamic instance uploads
+
+Set `render_batch_t.rotate_uploads` on a streamed batch to reuse GPU storage after its
+previous draw completes. Each renderer allocates up to three extra buffers on demand,
+each capped at 2 MiB. Each view checks each slot at most once, with a zero timeout.
+A busy slot is skipped. Oversized spans or exhausted slots use the original streaming
+path for that draw. A sync failure disables rotation until renderer teardown. The default
+path allocates no extra buffers. Neither path changes the instance format or draw order.
+
+Compare `stats.stream_rotations` and `stats.stream_fallbacks` to see which path submitted
+each opted-in span. Both contribute to `stats.stream_bytes`. Rotation adds fences and
+attribute changes, so measure on the target device before enabling it.
+
+## Fixed transforms with changing instance colours
+
+With the instances module enabled, start with a zeroed `render_tints_t`. Call
+`render_tints_init(&tints, items, count)` once and check for `RENDER_OK`. Keep the usual
+mesh, material, texture, count and visibility cells. Set `batch.tints = &tints` and
+`batch.instances = NULL`. Leave `batch.resident` null. The original array can be released.
+
+Call `render_tints_update(&tints, first, rgb, count)` between draws with contiguous
+linear `vec3_t` colours. Indices refer to the original array, including hidden cells.
+One changed instance submits 12 bytes. A complete colour replacement also leaves the
+20-byte transform untouched. Both buffers retain the original float precision. Read
+`tints.submitted_bytes` for cumulative payload, including 32 bytes per item at setup.
+Repeated draws and mirror captures add no instance uploads to `stats.stream_bytes`.
+A successful update invalidates a cached planar image. Advance the mirror revision
+when replacing the snapshot or changing cell data.
+
+Keep streamed instances for moving objects. To move fixed transforms or change the
+count, release the snapshot and create a new one with updated cell bounds. Call
+`render_tints_deinit` while the original context is current and rebuild on restoration.
+
+## Rigid meshlets
+
+Use `mesh_upload_meshlets(&mesh, &cpu, max_draws)` for large indexed triangle lists
+ordered by location. A meshlet spans up to 32 consecutive triangles (at most 96 vertices).
+Upload retains one local bounding box per meshlet alongside the original buffers.
+Release the owning handle with `mesh_deinit` after its last borrowed copy leaves use.
+
+For each ordinary scene colour view, including planar captures, the renderer tests those
+boxes against the current model-to-clip matrix. It skips only runs outside the frustum.
+A budget of one trims the ends. Larger budgets up to `MESHLET_MAX_DRAWS` also skip
+interior gaps, drawing through the smallest gaps when necessary. No index rewriting,
+per-frame allocation or triangle reordering occurs. A shadow view still sees the full
+caster. Instanced submissions and direct `mesh_draw` calls also use the whole mesh.
+
+Inspect `renderer.stats.triangles` and `renderer.stats.draw_calls` for the tradeoff.
+Meshes whose neighbours in index order are far apart may see little benefit.
+Keep ordinary `mesh_upload` for such assets and `mesh_upload_skin` for animated geometry.
 
 ## Scene light and display output
 
@@ -22,6 +97,21 @@ and `sky_intensity` values. Intensities use relative linear units. Set exposure 
 neutral gain. Zero produces black. The default Narkowicz ACES fit and optional minimal
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
+
+## GPU particle jets
+
+Use `particle_gpu_create` in [particle_gpu.h](../../include/nn3d/particle_gpu.h) once per
+graphics context. Fill an array of `particle_jet_t` values, call `particle_gpu_set`, then
+borrow the handle in `render_pass_t.particles`. Update placement and time before drawing.
+Use zero jets to hide the effect. Call `particle_gpu_destroy` before releasing the context.
+
+The GPU computes ballistic motion in the emitter frame at the supplied time, so a jet
+follows its parent, even across a teleport. The stream starts full. Rewinding the clock
+recreates the same pattern. Each jet submits one instanced draw of camera-facing quads,
+with no per-particle uploads. Light adds in linear space after transparent geometry,
+before bloom and tone mapping. Opaque depth blocks the effect. Jets do not write depth,
+cast shadows or enter mirror captures. Use the CPU [emitter](../../include/nn3d/particle.h)
+when gameplay needs individual particle positions.
 
 ## Scene resolution and temporal antialiasing
 
@@ -75,8 +165,15 @@ with the surface, even when a thin edge misses every nearby sample for a phase.
 After one still cycle it keeps 63/64 of the history to reduce flicker between
 cycles. The usual depth and colour checks still apply to covered samples with
 valid depth history. Movement or a change in the visible set ends this extra
-accumulation. Skinned, blended, cutout, instanced and collider draws prevent it.
-For abrupt lighting or material changes, set `reset_history` on the affected frame.
+accumulation. A time step on an animated row ends it even with the camera and
+anchor fixed. Skinned, blended, cutout, instanced, particle and collider draws
+prevent it. A paused row can still accumulate samples.
+
+When you edit vertices in place, advance `mesh_t.vertex_revision` and rebind
+every copy with `scene_set_drawable` before rendering. `gltf_gpu_morph` advances
+the revision for you. A new revision ends the still view even if the vertex
+array and transform are unchanged. For abrupt
+lighting or material changes, set `reset_history` on the affected frame.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
@@ -84,6 +181,22 @@ depth texture replaces the scene depth renderbuffer. Disabling temporal renderin
 both histories. Changing the camera node, clipping planes, scene size, display size
 or target format starts fresh, as does a failed draw. Set `reset_history` for one frame
 on teleports, camera cuts, scene replacement and long pauses. That frame is unjittered.
+
+## Procedural rows
+
+Set `scene_detail_t.repeat` on an opaque or cutout drawable and supply simulation seconds
+in `render_pass_t.time_s`. The first mesh stays at its local origin. Each later copy
+adds its index times `step_m`, then moves along `excursion_m` with a sine wave.
+`speed_rad_s` controls temporal phase and `stride_rad` separates neighbouring copies.
+All distances are in local metres before the node transform. Pass the same time for
+all views. A zero excursion gives a static row. A zero count restores the usual mesh.
+
+Each row uses one instanced draw per submitted pass, including cutout and opaque
+shadows. The shader reads two constant vertex attributes and derives each offset
+from the instance index. There is no transform buffer to stream. The row shares
+one conservative sphere, light selection and LOD. Distance limits still apply at
+the anchor. Split long runs if culling is too coarse. A row refreshes shadow tiles
+it touches, even when paused. Active rows require `NN3D_WITH_INSTANCES`.
 
 ## Specular probes and baked occlusion
 
@@ -93,10 +206,38 @@ probe or zero strength keeps the flat or daylight specular term. Reflections sam
 cubemap along the view reflection vector, with roughness selecting a blurrier mip. This
 models distant environments without rendering the scene into a probe every frame.
 
+For image-based lighting, call `skybox_prepare_lighting(&sky)` once after loading the
+sky and before the first frame. Pass that sky as the reflection probe as above.
+The GPU builds five GGX radiance levels from 128 to 8 pixels per face, plus a 64 by 64
+split-sum response table for correlated Smith visibility and Schlick Fresnel. The final
+level also supplies cosine-weighted diffuse light along the mapped normal. The maps use
+about 528 KiB of texels per prepared sky. Sky images are LDR, sampled in linear light.
+Rebuild after context loss. `skybox_deinit` releases the maps with the source.
+
+On GGX surfaces, `reflection_strength` fades from the ordinary ambient and specular
+terms to the filtered sky and response. Both follow `sky_intensity`. Sun, local lights,
+indirect bounce, emission, unlit surfaces and the background still use their own inputs.
+A missing probe or zero blend disables the effect. Unprepared probes retain their
+original reflection-only behaviour.
+
 For packed linear RGB maps, set the material's `occlusion_strength` to apply red as baked
 ambient occlusion. Green remains roughness and blue remains metallic. The red channel
 only changes indirect diffuse and specular light. glTF uses this path when the occlusion
 and metallic-roughness properties name the same texture and base UV set.
+
+## Procedural terrain grain
+
+For a ground mesh, set `material.grain = (scene_grain_t){.cell_m = 0.0625f, .strength = 0.6f}`
+before calling `scene_set_material`. Cell size is in metres, from 0.001 to 1024.
+Strength ranges from zero (default, disabled) to one. The shader varies linear albedo
+and the shading normal together. It adds no maps, geometry, draw calls or collision detail.
+It works on Lambert and GGX meshes and on props with `lighting.light_props` enabled.
+Grass and the lightweight prop shader skip this effect.
+
+Two layers of smooth noise repeat every 4096 cells in absolute XZ. Each fades between
+five and two pixels per cell, including at grazing angles. The projection suits horizontal
+surfaces and stretches on steep walls. Keep local positions within 131072 cells via
+`scene_rebase` for full precision. Relief fades out by 262144 cells from the local origin.
 
 ## Planar reflections
 
@@ -129,6 +270,28 @@ or wind also trigger a new capture. Advance `mirror.revision` when changing inst
 arrays, cell data, the contents behind an existing GPU handle, or other external input.
 The renderer compares revisions for inequality, so unsigned wraparound is safe.
 Read `renderer.planar.captures` to count completed captures.
+
+### Hybrid reflections
+
+Set `pass.hybrid_reflections = true` alongside `pass.planar` to trace the shading
+normal, including normal maps and water ripples. The renderer saves the opaque
+scene before drawing the receiver or any blended mesh. The extra scene-sized target
+holds linear colour in the scene format and 24-bit depth. Both attachments are
+copied together, resolving MSAA if enabled. The receiver never samples its own
+draw target. Blended draws keep their relative order.
+
+The shader tests up to 32 points over 48 metres and refines the first depth crossing
+six times. Rays toward the camera, off-screen samples and foreground discontinuities
+fall back to the saved plane. Hits fade near the image boundary and distance limit.
+The plane fades into the reflection probe or sky ambient where its projected image
+ends or the shading normal departs from the plane. Screen rays only see the first
+opaque layer and can miss thin geometry. The ordinary planar path remains preferable
+for a perfectly flat mirror or when the extra copy and ray tracing cost too much.
+
+To link the receiver during loading, call `render_prepare` with both `pass.planar` and
+`pass.hybrid_reflections` set. Otherwise it compiles on first visible use. Clearing the flag,
+removing the plane or setting its strength to zero releases the additional target on the next
+draw.
 
 ## Proxy lighting
 
@@ -244,6 +407,23 @@ from pass.time_s. The normalized coordinate in vec2 v_uv starts at bottom left. 
 textureSize(u_scene, 0) to read the source dimensions. Write an out vec4. Release each
 program with render_post_deinit before destroying the context.
 
+To overlap compilation with loading, start with a zeroed `render_post_t`. Call
+`render_post_submit` with the effect source, then release the source. On success, call
+`render_post_poll` once per frame. While it returns `RENDER_PENDING`, keep the previous
+effect active or continue loading. Use the new effect only after `RENDER_OK`. Compiler
+errors release the pending resources. Cancel an unfinished effect with `render_post_deinit`.
+
+Custom programs use `shader_job_submit` on a zeroed `shader_job_t`, then
+`shader_job_poll` with an empty `shader_t`. Success transfers the linked program to
+that handle. `SHADER_PENDING` leaves both handles intact. Submit, poll and cancel
+(`shader_job_deinit`) on the same current GL context. Resubmit after context restoration.
+
+WebGL uses `KHR_parallel_shader_compile`. Desktop GL accepts the KHR or ARB variant.
+These let the driver report completion before the renderer asks for link status or
+uniform locations. The driver chooses how much work runs in parallel. Without either
+extension the first poll may block until the link finishes. The original synchronous
+functions remain available.
+
 Pass a borrowed array of up to RENDER_GAME_STAGES entries in pass.stages and set
 pass.stage_count. Each entry chooses a program, an input and a positive integer divisor.
 RENDER_PREVIOUS samples the preceding result. RENDER_DISPLAY samples the display image
@@ -253,10 +433,117 @@ result. Without it the last array entry must have divisor one. The renderer reus
 intermediate targets by size and format. It owns their GL names until replacement
 or render_deinit.
 
+For an effect with two inputs, declare an active `uniform sampler2D u_stage` in its
+fragment shader and set `secondary` to an earlier stage number, counting from one.
+The usual `u_scene` input still selects the previous result or the display. To compare
+the original display with a grayscale version, render grayscale in the first stage.
+The second stage samples the display through `u_scene` and the grayscale result through
+`u_stage`.
+
+```c
+const render_stage_t effects[] = {
+    {.program = &grayscale, .divisor = 1},
+    {.program = &comparison, .input = RENDER_DISPLAY, .divisor = 1, .secondary = 1}
+};
+pass.stages = effects;
+pass.stage_count = sizeof(effects) / sizeof(effects[0]);
+```
+
+Leave `secondary` zero when the shader has no active `u_stage`. The optional final
+`pass.post` shorthand accepts only the primary input. A missing producer, forward
+reference or sampler mismatch rejects the entire draw before any GPU work.
+
+The renderer compiles the game effects from the final image backwards. It validates
+every declaration, but requests a target and draws only when a later pass reads the
+result or it is the final output. A shared producer runs once. Each shader must write
+every output pixel. The graph leaves the caller's array unchanged and preserves the
+scene, bloom, display, FXAA and HUD order.
+
+Set `pass.reuse_stage_targets` when each effect overwrites every pixel in its output.
+The renderer can then write to a matching RGBA8 target after its last read in the
+same frame. A later `RENDER_DISPLAY` read keeps the display image live. A `secondary`
+input keeps its producer's texture live through the last stage that samples it. FXAA and
+four full-size game stages followed by `pass.post` need two RGBA8 images in place
+of six when each stage reads its predecessor. Bloom retains its own float targets.
+`renderer.pool_used` counts active physical slots, excluding the output mapper's
+`post_target`. A successful setup releases idle pool entries, so leave reuse off
+if the chain changes frequently and keeping spare attachments is preferable.
+
 Set pass.measure_stages to query elapsed GPU time for bloom, output and the game effects
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
+
+## Draw tracing
+
+Configure with `-DNN3D_DRAW_TRACE=ON` and set `renderer.trace.enabled = true` after
+`render_init`. The default build omits the storage and hooks. In a diagnostic build the
+renderer owns a fixed trace and at most one extra elapsed-time query. Read the trace after
+a successful `render_draw`. It covers that call's submissions, excluding the separate HUD.
+Call `render_trace_print(&renderer.trace)` to print the CPU, upload and sampled GPU
+peaks to stdout without clearing them.
+
+- `draws[0..count)` holds the first 64 submissions of the latest view. A frame is one view.
+  Draw and frame IDs start at one. Each record identifies its pass and GL program name.
+  Mesh draws also identify the mesh VAO and the node's slot and generation. Resolve the
+  reference before reuse. For instancing the VAO identifies the source mesh.
+- `omitted` counts later draws. They still contribute to `worst_submit`, `largest_stream`
+  and `programs[0..program_count)`. These peaks and totals span traced views for the
+  renderer's lifetime unless you set `trace.reset = true`. The next view starts a new
+  reporting window and drops outstanding samples without restarting the draw rotation.
+  The first 16 program names get totals. `ungrouped_draws` counts other submissions.
+  Reusing a GL program name combines its totals.
+- `submit_ns` measures host time around the draw and any associated buffer stream.
+  `stream_bytes` covers instance and collider uploads counted by the renderer. Initial
+  asset uploads, texture transfers, uniforms and driver-internal copies are outside it.
+- With both pass timing flags off the renderer rotates a nonblocking GPU query through
+  the draw list, sampling at most one submission per view. The next draw stays eligible
+  across shorter views, even beyond the 64 stored draws. The rotation restarts at draw
+  one after four consecutive sampling views fall short of the target. `completed.draw` is zero
+  until a fresh result arrives. Use its original IDs and `gpu_ns`, or inspect `worst_gpu`
+  for the peak sample. Program GPU totals include only `gpu_samples` completed draws.
+  Unsampled draws can still contain spikes. Diagnostic timing itself can perturb costs.
+- Set `trace.cpu_only` during external elapsed queries. Unsupported timers and views with
+  `measure_gpu` or `measure_stages` still record CPU time and bytes. Pausing the trace or
+  switching timing modes discards any pending draw result. A WebGL disjoint event also
+  invalidates pending intervals. Previously completed peaks remain available.
+
+## Schedule optional GPU work
+
+Set `pass.measure_gpu` on a single-view frame. After its required draws, call
+[`gpu_schedule_begin`](../../include/nn3d/gpu_schedule.h) once with the renderer's
+current stats, elapsed CPU work and your budget minus a safety margin, in nanoseconds.
+Start with a zeroed schedule. Reserve each optional task in priority order with
+`gpu_schedule_claim`. Submit it only on `GPU_SCHEDULE_OK`. A deferred task spends
+nothing, so a smaller one can still run. Required work bypasses this budget.
+
+A fresh whole-draw timer result can arrive several frames late. The scheduler charges
+the sum of CPU work and GPU time, even if they overlapped. It takes the smaller of
+two successive headroom estimates. Cached results grant nothing. CPU pressure can
+reduce the next grant while a query is pending. Unsupported, disjoint or stage-only
+measurements clear the history. Pass a zero limit on interruptions. No call waits
+for a timer, changes render quality or measures the optional tasks themselves.
+
+## Scene inspection
+
+Keep a zeroed `inspector_t` per view. After a successful `render_draw`, call
+`render_draw_inspector(renderer, &inspector, &pass, INSPECTOR_STAY)` before swapping.
+Pass `INSPECTOR_NEXT` or `INSPECTOR_PREVIOUS` once per selection edge. Skip the call
+to hide it. The overlay uses ordinary HUD submissions, counted separately from scene
+draws. No GPU readback or extra scene draw is required.
+
+The marker tracks the selected mesh origin. The panel reports the node, parent, world
+metres, main queue membership and triangle count for the selected mesh level. A caster
+is eligible for shadow drawing even if a cached map needs no redraw. The last row counts
+draws and triangles for the whole frame. The chip shows the linear tint encoded for
+display, before texture, lighting or tone mapping. Material values are the node inputs.
+The texture number is a handle in this context.
+
+Call `inspector_sample` directly for a headless snapshot. Supply the unchanged scene
+and its collected queue. Selection includes hidden and culled mesh nodes, skips empty
+slots, wraps in slot order and starts fresh after removal or scene reset. Empty scenes
+clear the reference and draw no overlay. Instance batches outside the scene graph are
+included only in frame totals.
 
 ## GGX materials
 
@@ -265,16 +552,62 @@ The default is a rough white non-metal. A tint-only initializer keeps Lambert sh
 For a custom indexed mesh, split mirrored UV seams and call `mesh_cpu_tangents` before
 upload. The OBJ, glTF and terrain builders already supply tangent frames.
 
+Set `pass.specialize_materials = true` to select a fragment program for visible scene
+meshes that all use Lambert or all use GGX with scalar parameters. Base colour textures
+and scalar emission still work. Mixed queues, local lights, and normal, emissive or
+metallic-roughness maps keep the usual program. Instance and crowd shaders are unchanged.
+
+The renderer checks each view separately and keeps draw order intact. Call `render_prepare`
+with the flag set to link both extra programs before gameplay. Otherwise each links on
+first use. A failed link falls back to the usual program until renderer reinitialization.
+The extra scan and first-use cost vary by scene and device. Compare with the flag off
+and check `renderer.mesh_program` after a draw to see which program the main view used.
+
 Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic` and
 `roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by
 blue and green respectively. Set both factors to one to use the packed values directly.
 The shader clamps perceptual roughness to 0.089 to reduce specular aliasing. Direct light
 uses GGX with height-correlated Smith visibility and Schlick Fresnel.
 
+For a varnished or glazed surface, set a GGX material's `clearcoat` weight and
+`clearcoat_roughness` independently of its base roughness. Both take values in [0, 1].
+The second GGX lobe uses the same normal with 4% reflectance at normal incidence.
+Its Fresnel weight attenuates the base layer, including emission, so the two finishes
+share the incoming light. The coat reflects the sky or reflection probe. Local sphere
+proxies contribute to the base layer only.
+
+Set `transmission` in [0, 1] to replace some or all of the dielectric diffuse component
+with light from the refracted view ray. This uses an air-to-glass index ratio of 1/1.5,
+the base tint and roughness, and the same environment and optional local sphere proxies
+as reflections. A missing probe uses the sky colour or the daylight gradient. Metals
+retain their original reflections. Transmission leaves coverage, depth writes and shadow
+casting unchanged. It does not trace other scene triangles or simulate thickness.
+
+The glTF importer reads the scalar factors in `KHR_materials_clearcoat` and
+`KHR_materials_transmission` on opaque primitives. A texture on either extension
+disables that layer if optional or returns `GLTF_ERR_UNSUPPORTED` if required.
+
 Without daylight, set `env.ambient` for diffuse light and `env.sky_ambient` for the flat
 specular contribution. With `pass.daylight` set, both use the ground and zenith colours
 blended according to the mapped normal. Adjust `env.sky_intensity` to scale both together
 with the sky. Emission stays independent of light and shadow.
+
+For clear-air scattering, sample `daylight_atmosphere(&day, air)` each time the eye
+altitude or sunlight changes. On success, set `pass.daylight = &day` for that view.
+Supply a unit direction **toward** the sun, unattenuated linear intensity, eye altitude
+above sea level in metres (0 to 80,000) and vertical aerosol optical depth at sea level
+(0 to 1). 0.055 gives light haze. Keep `env.sky_intensity` at 1 for the
+default scattering gain. Zero optics, including a sample from `daylight_sample`, keeps
+the authored sky and material fog.
+
+This mode replaces material fog with single scattering on surfaces that receive fog.
+The sky and finite sight lines share Rayleigh and aerosol optical depths, with scale
+heights of 8 km and 1.2 km. The phase functions use the angle to the sun. The shader
+uses the observer's solar transmission along each ray and limits downward paths to
+the tangent air mass. This approximates a locally level landscape. It omits clouds,
+multiple scattering and twilight. The existing sunrise fade still applies. The ambient
+hemispheres approximate diffuse skylight. No scattering textures or extra passes are
+required.
 
 Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128, 255).
 `normal_scale` scales the X and Y components, with zero restoring the mesh normal.
