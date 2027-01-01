@@ -449,9 +449,8 @@ with `scene_capture_ref` after placement and pass the face to `render_pass_t.occ
 Capture it again if you replace the mesh. The main view skips a rigid colour
 draw only when its entire bound projects inside and behind that face. A clipped
 face disables the test. Shadow casters and main-view detail requests stay intact.
-Reflections, temporal passes and reduced scene resolutions skip the occlusion test.
-A fully hidden mirror can skip capture and its own detail requests. Leave the
-pointer null to avoid the extra CPU work. See
+Reflected views skip the occlusion test. A fully hidden mirror can skip capture
+and its own detail requests. Leave the pointer null to avoid the extra CPU work. See
 [Spaceship](examples/spaceship/README.md) for the opt-in hull example.
 
 ## Spatial queries

@@ -133,18 +133,18 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | --- | --- | --- |
 | `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
 | `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
-| `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
 | `--supersample` | `?render=supersample` | Use 16 subpixel phases with rigid motion vectors. |
+| `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
 | `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
+
+Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
+Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
+Press C or R to start a fresh view without blending the previous image.
 
 With `--supersample`, hold the camera still at the start line. Even the distant
 gate rails contribute across phases that sample only sky. Moving the camera or
 the ship ends this extra accumulation. The HUD displays `TAA16` and stays outside
 the temporal filter.
-
-Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
-Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
-Press C or R to start a fresh view without blending the previous image.
 
 The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
 does not guarantee 144 Hz gameplay. At least 24 over-budget samples in a 32-sample

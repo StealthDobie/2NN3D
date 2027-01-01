@@ -117,11 +117,12 @@ when gameplay needs individual particle positions.
 
 Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
 scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
-Projection aspect and detail selection still use the display size. At reduced scales
-the renderer skips the optional occlusion test because a display pixel no longer
-covers a full scene pixel. Tone mapping, post-processing and HUD output retain
-their requested dimensions. Reducing scene
-resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+Projection aspect and detail selection still use the display size. The single-face occlusion
+test runs only in the main view at full resolution with temporal sampling off.
+Its pixel margin assumes the same projection and pixel grid for collection and
+drawing. Tone mapping, post-processing and HUD output retain their requested
+dimensions. Reducing scene resolution can soften fine detail. Leave adaptive
+scaling off for fixed-quality comparisons.
 
 For adaptive rendering, initialize a `quality_t` with `quality_init` and call
 `render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
