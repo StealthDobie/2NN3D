@@ -125,10 +125,10 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
 | `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
 | `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
-| `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
+| `--adaptive-temporal` | `?render=adaptive-temporal` | Combine adaptive resolution with temporal antialiasing. |
 
 Use `--motion-vectors` in Spaceship to follow the moving hull during a turn.
-Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
+Try [adaptive resolution with temporal antialiasing locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
 Press C or R to start a fresh view without blending the previous image.
 
 The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
@@ -157,7 +157,7 @@ files or running the full test suite. Re-run the compiler after editing inputs.
 
 `build-web/compact/sizes.json` lists each shipped file and the combined size when
 each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
-files together. The [compiler guide](../../tools/compilation.md) describes how to
+files together. The [compiler guide](../../docs/compilation.md) describes how to
 set up another game and how to compile individual assets.
 
 To move gate assembly from game startup to the host compiler, run
