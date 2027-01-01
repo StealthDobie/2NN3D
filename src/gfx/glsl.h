@@ -14,6 +14,7 @@
 extern const char GLSL_MESH_VERT[];
 extern const char GLSL_LAMBERT_FRAG[];
 extern const char *const GLSL_SCALAR_FRAG;
+extern const char *const GLSL_HYBRID_FRAG;
 extern const char *const GLSL_LOCAL_FRAG;
 extern const char *const GLSL_MESH_FRAG;
 extern const char *const GLSL_OPAQUE_FRAG;

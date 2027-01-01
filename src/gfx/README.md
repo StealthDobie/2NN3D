@@ -213,6 +213,28 @@ arrays, cell data, the contents behind an existing GPU handle, or other external
 The renderer compares revisions for inequality, so unsigned wraparound is safe.
 Read `renderer.planar.captures` to count completed captures.
 
+### Hybrid reflections
+
+Set `pass.hybrid_reflections = true` alongside `pass.planar` to trace the shading
+normal, including normal maps and water ripples. The renderer saves the opaque
+scene before drawing the receiver or any blended mesh. The extra scene-sized target
+holds linear colour in the scene format and 24-bit depth. Both attachments are
+copied together, resolving MSAA if enabled. The receiver never samples its own
+draw target. Blended draws keep their relative order.
+
+The shader tests up to 32 points over 48 metres and refines the first depth crossing
+six times. Rays toward the camera, off-screen samples and foreground discontinuities
+fall back to the saved plane. Hits fade near the image boundary and distance limit.
+The plane fades into the reflection probe or sky ambient where its projected image
+ends or the shading normal departs from the plane. Screen rays only see the first
+opaque layer and can miss thin geometry. The ordinary planar path remains preferable
+for a perfectly flat mirror or when the extra copy and ray tracing cost too much.
+
+To link the receiver during loading, call `render_prepare` with both `pass.planar` and
+`pass.hybrid_reflections` set. Otherwise it compiles on first visible use. Clearing the flag,
+removing the plane or setting its strength to zero releases the additional target on the next
+draw.
+
 ## Proxy lighting
 
 Use up to eight opaque spheres per scene to approximate large coloured or glowing objects.

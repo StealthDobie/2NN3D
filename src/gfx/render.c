@@ -42,6 +42,8 @@ enum {
      * Planar adds a mat4, two scalars and a clip plane.
      * Fog uses the GGX eye. The extra slot below is u_local_count. */
     RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 6 + 6 + MAT_ORDER + 3,
+    /* Extra clip transform, depth terms, plane normal and two samplers. */
+    RENDER_HYBRID_VECTORS = MAT_ORDER + 4,
     RENDER_SPARE_VECTORS = 2,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS + 1 +
                               RENDER_SPARE_VECTORS + RENDER_INDIRECT_VECTORS,
@@ -76,7 +78,8 @@ enum {
     RENDER_BOX_CORNERS = 8
 };
 
-_Static_assert(RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS <= RENDER_ES_FRAGMENT_VECTORS,
+_Static_assert(RENDER_RESERVED_VECTORS + RENDER_LOCAL_VECTORS + RENDER_HYBRID_VECTORS <=
+               RENDER_ES_FRAGMENT_VECTORS,
                "mesh lighting must fit the minimum ES fragment budget");
 _Static_assert(RENDER_VERTEX_RESERVED_VECTORS + RENDER_ES_SKIN_JOINTS * MAT_ORDER ==
                RENDER_ES_VERTEX_VECTORS, "minimum ES vertex uniform budget must fit 60 joints");
@@ -188,6 +191,9 @@ static render_status_t render_from_camera(camera_status_t status);
 
 /* Builds the mandatory scene programs. Releases partial results on failure. */
 static render_status_t render_load(renderer_t *renderer);
+
+/* Compile the screen-space receiver on first use, preserving both default variants. */
+static render_status_t render_load_hybrid(renderer_t *renderer);
 
 /* Release all scene programs, including a partial set on a failed load. */
 static void render_release_programs(renderer_t *renderer);
@@ -322,6 +328,21 @@ static void render_select_variant(renderer_t *renderer, render_mesh_batch_t *bat
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                          const render_day_view_t *day);
 
+/* Apply the shared tint and mirror state to a visible entry in either program. */
+static void render_entry(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
+                         const draw_entry_t *entry);
+
+/* Resolve opaque colour and depth before the receiver can write to either. */
+static void render_snapshot(renderer_t *renderer);
+
+/* Bind a detached copy of the visible scene and the perspective depth terms. */
+static void render_bind_snapshot(renderer_t *renderer, const render_mesh_batch_t *batch,
+                                 mat4_t view_proj);
+
+/* Draw the opaque prefix without the mirror. Return the start of the blended run. */
+static size_t render_hybrid_opaque(renderer_t *renderer, render_mesh_batch_t *batch,
+                                   mat4_t view_proj, const render_day_view_t *day);
+
 /* Keep depth tests, but leave opaque depths intact for every blended surface. */
 static void render_begin_blend(void);
 
@@ -398,6 +419,8 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
 #endif
     RENDER_TRY(render_prepare_view(renderer, pass));
+    if (pass->planar && pass->hybrid_reflections)
+        RENDER_TRY(render_load_hybrid(renderer));
     if (pass->specialize_materials) {
         render_prepare_variant(renderer, &renderer->lambert);
         render_prepare_variant(renderer, &renderer->scalar_ggx);
@@ -612,6 +635,8 @@ static render_status_t render_capture(renderer_t *renderer, render_mesh_batch_t 
 {
     if (!batch.surface)
         return RENDER_OK;
+    if (batch.pass->hybrid_reflections)
+        RENDER_TRY(render_load_hybrid(renderer));
     mat4_t projection = batch.projection;
     render_planar_t *cache = &renderer->planar;
     const render_pass_t *pass = batch.pass;
@@ -775,12 +800,30 @@ static render_status_t render_build_skin(shader_t *out, const char *vertex, cons
     return shader_build(out, source, fragment) == SHADER_OK ? RENDER_OK : RENDER_ERR_SHADER;
 }
 
+static render_status_t render_load_hybrid(renderer_t *renderer)
+{
+    assert(renderer);
+    render_mesh_program_t *mesh = &renderer->hybrid_mesh;
+    if (mesh->shader.program)
+        return RENDER_OK;
+    RENDER_TRY(render_build_skin(&mesh->shader, GLSL_MESH_VERT, GLSL_HYBRID_FRAG,
+                                 renderer->max_skin_joints));
+    render_cache_mesh(mesh);
+    renderer->screen_color = shader_uniform(mesh->shader, "u_screen_color");
+    renderer->screen_depth = shader_uniform(mesh->shader, "u_screen_depth");
+    renderer->screen_clip = shader_uniform(mesh->shader, "u_screen_clip");
+    renderer->depth_terms = shader_uniform(mesh->shader, "u_depth_terms");
+    renderer->plane_normal = shader_uniform(mesh->shader, "u_plane_normal");
+    return RENDER_OK;
+}
+
 static void render_release_programs(renderer_t *renderer)
 {
     assert(renderer != NULL);
     shader_deinit(&renderer->cutout_shadow);
     shader_deinit(&renderer->mesh.shader);
     shader_deinit(&renderer->lit_mesh.shader);
+    shader_deinit(&renderer->hybrid_mesh.shader);
     shader_deinit(&renderer->opaque_mesh.shader);
     shader_deinit(&renderer->lambert.mesh.shader);
     shader_deinit(&renderer->scalar_ggx.mesh.shader);
@@ -1393,32 +1436,106 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     const draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
     assert(queue->count <= (size_t)SCENE_MAX_NODES);
     render_select_variant(renderer, batch, queue);
-    const render_mesh_program_t *mesh = batch->mesh;
-    renderer->mesh_program = mesh->shader.program;
-    bool white = false;
+    renderer->mesh_program = batch->mesh->shader.program;
     render_bind_surfaces(renderer, batch, day);
-    for (size_t i = 0; i < queue->count; i++) {
+    size_t begin = 0;
+    if (batch->surface && !batch->capturing && batch->pass->hybrid_reflections)
+        begin = render_hybrid_opaque(renderer, batch, view_proj, day);
+    for (size_t i = begin; i < queue->count; i++) {
         const draw_entry_t *entry = &queue->entries[i];
-        if (!entry->visible)
-            continue;
-        bool mirror = batch->surface && entry->node == batch->surface->node.slot;
-        if (mirror && batch->capturing)
-            continue;
-        /* Generic attribute values belong to the context. A draw with the array enabled
-         * can leave its value unspecified. Restore white on the next ordinary mesh. */
-        if (!entry->mesh.part_tints && !white)
-            glVertexAttrib4f(INSTANCE_SCALE, 1, 1, 1, 1);
-        white = !entry->mesh.part_tints;
-        if (mirror)
-            render_scalar(mesh->planar_strength, batch->surface->strength);
-        render_node(renderer, batch, view_proj, entry);
-        if (mirror)
-            render_scalar(mesh->planar_strength, 0);
+        if (entry->visible)
+            render_entry(renderer, batch, view_proj, entry);
     }
     if (batch->blending) {
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+}
+
+static void render_entry(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
+                         const draw_entry_t *entry)
+{
+    assert(renderer && batch && batch->mesh && entry && entry->visible);
+    bool mirror = batch->surface && entry->node == batch->surface->node.slot;
+    if (mirror && batch->capturing)
+        return;
+    /* Generic attribute values belong to the context. A draw with the array enabled
+     * can leave its value unspecified. Restore white on the next ordinary mesh. */
+    const draw_entry_t *previous = batch->previous;
+    if (!entry->mesh.part_tints && (!previous || previous->mesh.part_tints))
+        glVertexAttrib4f(INSTANCE_SCALE, 1, 1, 1, 1);
+    const render_mesh_program_t *mesh = batch->mesh;
+    if (mirror)
+        render_scalar(mesh->planar_strength, batch->surface->strength);
+    render_node(renderer, batch, view_proj, entry);
+    if (mirror)
+        render_scalar(mesh->planar_strength, 0);
+}
+
+static void render_snapshot(renderer_t *renderer)
+{
+    assert(renderer && renderer->planar.snapshot.framebuffer);
+    const render_target_t *snapshot = &renderer->planar.snapshot;
+    int32_t width = snapshot->width_px;
+    int32_t height = snapshot->height_px;
+    GLuint draw = renderer->scene_samples ? renderer->msaa.framebuffer :
+                                           renderer->scene_target.framebuffer;
+    GLint read = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, draw);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, snapshot->framebuffer);
+    glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                      GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+}
+
+static void render_bind_snapshot(renderer_t *renderer, const render_mesh_batch_t *batch,
+                                 mat4_t view_proj)
+{
+    assert(renderer && batch && batch->surface);
+    const render_target_t *snapshot = &renderer->planar.snapshot;
+    render_mat4(renderer->screen_clip, view_proj);
+    render_vec3(renderer->plane_normal, batch->surface->normal);
+    glUniform2f(renderer->depth_terms, batch->projection.m[MAT_ORDER * RENDER_ROW_Z + RENDER_ROW_Z],
+                batch->projection.m[MAT_ORDER * RENDER_TRANSLATION_COL + RENDER_ROW_Z]);
+    render_sampler(renderer->screen_color, RENDER_UNIT_SCREEN_COLOR);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCREEN_COLOR);
+    render_bind_texture(renderer, GL_TEXTURE_2D, snapshot->color);
+    render_sampler(renderer->screen_depth, RENDER_UNIT_SCREEN_DEPTH);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCREEN_DEPTH);
+    render_bind_texture(renderer, GL_TEXTURE_2D, snapshot->depth);
+    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
+}
+
+static size_t render_hybrid_opaque(renderer_t *renderer, render_mesh_batch_t *batch,
+                                   mat4_t view_proj, const render_day_view_t *day)
+{
+    assert(renderer && batch && batch->surface && !batch->capturing);
+    const draw_queue_t *queue = &renderer->queue;
+    const scene_t *scene = batch->pass->scene;
+    const draw_entry_t *mirror = NULL;
+    size_t i = 0;
+    for (; i < queue->count; ++i) {
+        const draw_entry_t *entry = &queue->entries[i];
+        if (!entry->visible)
+            continue;
+        if (scene->nodes[entry->node].material.blend == SCENE_BLENDED)
+            break;
+        if (entry->node == batch->surface->node.slot)
+            mirror = entry;
+        else
+            render_entry(renderer, batch, view_proj, entry);
+    }
+    render_snapshot(renderer);
+    batch->mesh = &renderer->hybrid_mesh;
+    batch->previous = NULL;
+    batch->uploaded = SIZE_MAX;
+    render_bind_surfaces(renderer, batch, day);
+    render_bind_snapshot(renderer, batch, view_proj);
+    if (mirror)
+        render_entry(renderer, batch, view_proj, mirror);
+    return i;
 }
 
 static void render_begin_blend(void)

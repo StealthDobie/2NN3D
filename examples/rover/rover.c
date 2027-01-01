@@ -580,6 +580,7 @@ static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders)
         .samples = filter.samples,
         .fxaa = filter.fxaa,
         .scene = &rover->presentation,
+        .hybrid_reflections = rover->demo.host.hybrid_reflections,
         .planar = rover->demo.host.planar ? &rover->demo.mirror : NULL,
         .camera = &rover->camera,
         .sky = &rover->demo.sky,
@@ -763,7 +764,7 @@ static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
 {
     assert(demo && out && pass && !pass->daylight);
     if (!demo->daylight_active) {
-        if (demo->metal) {
+        if (demo->metal || (pass->planar && pass->hybrid_reflections)) {
             pass->reflection_probe = &demo->sky;
             pass->env.reflection_strength = ROVER_FINISH_REFLECTION;
         }
@@ -1284,6 +1285,7 @@ static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
         .physics = &rover->physics,
         .camera = &rover->camera,
         .planar = options.planar,
+        .hybrid_reflections = options.hybrid_reflections,
         .planar_preset = options.planar_preset,
         .control = &rover->control,
         .input = &rover->input,

@@ -156,6 +156,7 @@ typedef struct {
     bool interactive;
     bool camera_motion;
     bool planar;
+    bool hybrid_reflections;
     planar_preset_t planar_preset;
     scene_grain_t grain;
 } rover_options_t;

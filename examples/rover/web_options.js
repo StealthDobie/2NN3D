@@ -18,6 +18,7 @@ if (typeof window !== 'undefined') {
     const planar = query.get('planar');
     if (planar === '1') args.push('--planar');
     else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
+    if (query.get('hybrid-reflections') === '1') args.push('--hybrid-reflections');
     if (query.get('ibl') === '1') args.push('--ibl');
     if (query.get('wet-track') === '1') args.push('--wet-track');
     if (query.get('grain') === '1') args.push('--grain');

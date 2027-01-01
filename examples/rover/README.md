@@ -324,6 +324,13 @@ for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
 Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
 All three use a full-size target. Leave the option out for the ordinary course.
 
+Run `rover --vehicle=cybertruck --hybrid-reflections --wet-track` to see the panel
+trace reflections across the wet surface. In the browser, add
+`hybrid-reflections=1&wet-track=1` to the query string. The hybrid option enables
+the panel and works with any of the three refresh presets. Objects outside the
+camera view can still appear through the planar capture. Its edges fade toward the
+reflection probe or sky lighting.
+
 ## Adaptive graphics
 
 Use `--quality=auto120` or `--quality=auto60` for automatic limits during play.

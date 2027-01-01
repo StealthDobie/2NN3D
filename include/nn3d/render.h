@@ -271,6 +271,9 @@ typedef struct {
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;
+    /* Trace the visible planar receiver against this view's opaque colour and depth.
+     * Misses fall back to the saved plane, then the reflection probe or sky ambient. */
+    bool hybrid_reflections;
     /* 0 or 100 draws at full size. 50..99 scales the scene, preserving the output
      * dimensions, camera aspect, HUD and post stages. Never changes by itself. */
     uint8_t scene_percent;
@@ -289,6 +292,7 @@ typedef struct {
 typedef struct {
     draw_queue_t queue;
     render_target_t target;
+    render_target_t snapshot; /* Separate colour and depth for screen-space rays. */
     planar_view_t captured;
     mat4_t clip;
     uint64_t captures;
@@ -537,6 +541,12 @@ typedef struct {
     render_mesh_program_t mesh;
     render_mesh_program_t opaque_mesh; /* Optional variant for unclipped opaque views. */
     render_mesh_program_t lit_mesh;
+    render_mesh_program_t hybrid_mesh;
+    int32_t screen_color;
+    int32_t screen_depth;
+    int32_t screen_clip;
+    int32_t depth_terms;
+    int32_t plane_normal;
     render_variant_t lambert;
     render_variant_t scalar_ggx;
     uint32_t mesh_program; /* Program selected for the main scene queue on the last draw. */
@@ -642,7 +652,8 @@ render_status_t render_init(renderer_t *renderer);
 /* Optionally compile a view's remaining programs before entering gameplay. Supply an
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
  * batch count, appearance, shadow strength, temporal, motion_vectors, FXAA, bloom and
- * specialize_materials. No scene, targets, lights or batches are read. A non-null daylight
+ * specialize_materials. A non-null planar with hybrid_reflections set selects the hybrid
+ * receiver. No scene, targets, lights, batches or plane data are read. A non-null daylight
  * supersedes a sky. With specialize_materials, try both fixed programs. A failed variant
  * falls back to the usual program without failing preparation. Temporal with MSAA or
  * motion_vectors without temporal returns RENDER_ERR_ARG. Repeated calls reuse linked

@@ -105,6 +105,7 @@ typedef struct {
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
     bool planar;
+    bool hybrid_reflections;
     planar_preset_t planar_preset;
     scene_grain_t grain;
 } demo_host_t;

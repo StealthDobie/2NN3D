@@ -247,6 +247,9 @@ static selftest_status_t selftest_draw_scene(rover_t *rover, const char *frame_p
         SELFTEST_TRY(selftest_warm_detail(rover));
     if (rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
+    if (rover->demo.host.hybrid_reflections &&
+        (!rover->renderer.planar.captures || !rover->renderer.planar.snapshot.framebuffer))
+        return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
     if (rover->quality.level == QUALITY_LOW)
