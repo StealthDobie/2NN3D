@@ -83,6 +83,10 @@ Run `spaceship --beacons` to see two rows of blue approach markers at each gate.
 Each row uses one rail mesh, one draw per pass and no streamed instance matrices.
 The wave follows the interpolated race clock, so restarting resets the motion.
 
+Run `spaceship --commands` to reuse the course draw list while the camera and ship
+are stationary. Flight or a change of camera rebuilds it. Add `--self-test` to draw
+the opening view twice, require a command replay and run the usual flight test.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.

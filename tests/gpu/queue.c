@@ -93,6 +93,9 @@ static gpu_status_t gpu_queue_batch(game_t *game, const render_pass_t *pass);
 /* Verify inspection marks a projected node without changing the next uninspected frame. */
 static bool gpu_queue_inspect(game_t *game, const render_pass_t *pass);
 
+/* Compare ordinary submission with both recording and replay in the same target. */
+static bool gpu_queue_commands(game_t *game, render_pass_t pass);
+
 /* Check the triangle fallback, resident quad and bend in actual framebuffer pixels. */
 static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,
                               gpu_queue_pair_t pair);
@@ -310,7 +313,7 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
             return GPU_ERR_SCENE;
     }
     gpu_queue_pair_t pair = {.a = nodes[0], .b = nodes[1]};
-    if (!gpu_queue_parts(game, pass, scene, nodes) ||
+    if (!gpu_queue_commands(game, pass) || !gpu_queue_parts(game, pass, scene, nodes) ||
         !gpu_queue_occlusion(game, pass, scene, pair) ||
         !gpu_queue_foliage(game, pass, scene, pair) ||
         !gpu_queue_mirror(game, pass, scene, pair))
@@ -505,6 +508,25 @@ static bool gpu_queue_bounds(game_t *game, render_pass_t pass, scene_t *scene,
         return false;
     scene_update(scene);
     return true;
+}
+
+static bool gpu_queue_commands(game_t *game, render_pass_t pass)
+{
+    assert(game && !pass.commands);
+    renderer_t *renderer = &game->renderer;
+    if (!gpu_queue_frame(renderer, pass, &game->baseline) ||
+        !game->baseline.pixels[GPU_QUEUE_CENTRE][0])
+        return false;
+    pass.commands = calloc(1, sizeof(*pass.commands));
+    if (!pass.commands)
+        return false;
+    bool match = gpu_queue_frame(renderer, pass, &game->candidate) &&
+                 !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) &&
+                 gpu_queue_frame(renderer, pass, &game->candidate) &&
+                 !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) &&
+                 pass.commands->replays == 1;
+    free(pass.commands);
+    return match;
 }
 
 static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,

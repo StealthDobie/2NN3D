@@ -680,6 +680,7 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
     bool scaled = pass->scene_percent && pass->scene_percent < RENDER_FULL_PERCENT;
     bool occlude = !batch->capturing && !pass->temporal && !scaled;
     draw_view_t gather = {
+        .commands = batch->capturing ? NULL : pass->commands,
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count,
@@ -1638,13 +1639,14 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
         render_bind_skin(mesh->skinned, mesh->skin, skin);
     }
-    /* The model determines all four matrices. Coincident parts can still have
-     * different palettes, materials or radii for local light selection. */
+    /* Coincident parts can differ in palette, material or radius while sharing matrices. */
     if (!previous || memcmp(previous->model.m, entry->model.m, sizeof(entry->model.m))) {
         float normal[MAT_NORMAL_FLOATS] = {0};
         render_fill_normal(normal, entry->model);
         render_mat4(mesh->model, entry->model);
-        batch->clip = mat_mul(view_proj, entry->model);
+        /* Temporal jitter changes the raster projection after the queue is collected. */
+        bool reuse = !batch->capturing && !pass->temporal && renderer->queue.recording;
+        batch->clip = reuse ? pass->commands->clips[entry->node] : mat_mul(view_proj, entry->model);
         render_mat4(mesh->mvp, batch->clip);
         if (pass->env.shadow.strength > 0)
             render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));

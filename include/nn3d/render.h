@@ -278,6 +278,7 @@ typedef struct {
     bool motion_vectors;
     /* Select one fixed material program when the visible queue is homogeneous. */
     bool specialize_materials;
+    draw_commands_t *commands; /* Optional reusable main-view commands, borrowed for this draw. */
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */

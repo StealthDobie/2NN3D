@@ -98,6 +98,7 @@ struct game {
     timestep_t clock;
     spaceship_course_t course;
     audio_sound_t *camera_cue;
+    draw_commands_t *commands;
     light_t *lamps;
     nn_ref_t lamp_origin;
     render_post_t grayscale;
@@ -208,6 +209,9 @@ static game_status_t flight_present(game_t *game, int32_t width_px, int32_t heig
 /* Handle one inspection command against the completed flight pass. */
 static bool flight_inspect(game_t *game, const render_pass_t *pass);
 
+/* Submit the course. In command test mode, replay the opening view before advancing. */
+static bool flight_render(game_t *game, const render_pass_t *pass);
+
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
 
@@ -236,7 +240,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Usage: spaceship [--grayscale "
+        fputs("Usage: spaceship [--grayscale | --commands "
               "| --gate-lights | --lacquer | --occlusion | --adaptive "
               "| --temporal | --motion-vectors | --adaptive-temporal "
               "| --beacons "
@@ -324,6 +328,7 @@ void game_destroy(game_t *game)
     spaceship_wings_deinit(&game->wings);
 #endif
     window_destroy(game->window);
+    free(game->commands);
     free(game->lamps);
     free(game);
 }
@@ -352,6 +357,10 @@ static bool flight_options(game_t *game, int argc, char **argv)
     int32_t options = argc - 1 - (int32_t)game->self_test;
     if (options != 1)
         return options <= 0;
+    if (strcmp(argv[1], "--commands") == 0) {
+        game->commands = calloc(1, sizeof(*game->commands));
+        return game->commands != NULL;
+    }
     game->course.lacquer = strcmp(argv[1], "--lacquer") == 0;
     if (game->course.lacquer)
         return true;
@@ -749,6 +758,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     if (game->lamps && !flight_lamps(game))
         return false;
     render_pass_t pass = {
+        .commands = game->commands,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
         .post = game->monochrome ? &game->grayscale : NULL, .motion_vectors = game->motion_vectors,
@@ -765,10 +775,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     pass.measure_gpu = runner_requested();
 #endif
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
-    game->reset_history = false;
-    bool paused = !game->self_test && game->input.suspended;
-    if (render_draw_adaptive(&game->renderer, &pass, &game->resolution, paused) != RENDER_OK ||
-        !flight_hud(game, hud))
+    if (!flight_render(game, &pass) || !flight_hud(game, hud))
         return false;
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
@@ -818,6 +825,20 @@ static bool flight_lighting(const game_t *game, render_pass_t *pass, daylight_t 
         return false;
     pass->daylight = day;
     return true;
+}
+
+static bool flight_render(game_t *game, const render_pass_t *pass)
+{
+    assert(game && pass);
+    game->reset_history = false;
+    bool paused = !game->self_test && game->input.suspended;
+    if (render_draw_adaptive(&game->renderer, pass, &game->resolution, paused) != RENDER_OK)
+        return false;
+    if (!game->commands || !game->self_test || game->frames != 0)
+        return true;
+    uint64_t before = game->commands->replays;
+    return render_draw_adaptive(&game->renderer, pass, &game->resolution, paused) == RENDER_OK &&
+           game->commands->replays == before + 1;
 }
 
 static bool flight_hud(game_t *game, hud_view_t view)

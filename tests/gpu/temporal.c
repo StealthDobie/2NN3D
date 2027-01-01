@@ -53,6 +53,9 @@ static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 /* Subpixel coverage can accumulate at a silhouette without contaminating open sky. */
 static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 
+/* Replay a stationary queue through all four jitter phases and retain edge coverage. */
+static gpu_status_t temporal_replay(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
 /* Match a fresh reference after cuts, rejected draws and disocclusion. */
 static bool temporal_reset(game_t *game, render_pass_t pass);
 
@@ -98,6 +101,8 @@ gpu_status_t gpu_check_temporal(game_t *game)
         fprintf(stderr, "FAIL temporal silhouette coverage\n");
         status = GPU_ERR_PICTURE;
     }
+    if (status == GPU_OK)
+        status = temporal_replay(game, quad, pass);
     if (status == GPU_OK)
         status = temporal_scales(game, pass);
     if (status == GPU_OK)
@@ -471,6 +476,7 @@ static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pa
     if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK ||
         game->baseline.pixels[EDGE + 1][0] > TOLERANCE)
         return false;
+    pass.reset_history = false;
     bool partial = false;
     for (size_t i = 0; i < 4; ++i) {
         if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK ||
@@ -489,6 +495,20 @@ static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pa
     scene_update(&quad->scene);
     return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
            !renderer->temporal.used;
+}
+
+static gpu_status_t temporal_replay(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad && !pass.commands);
+    pass.commands = calloc(1, sizeof(*pass.commands));
+    pass.reset_history = true;
+    bool ok = pass.commands && temporal_silhouette(game, quad, pass) && pass.commands->replays == 4;
+    free(pass.commands);
+    if (!ok) {
+        fprintf(stderr, "FAIL temporal silhouette during command replay\n");
+        return GPU_ERR_PICTURE;
+    }
+    return GPU_OK;
 }
 
 static bool temporal_resize(game_t *game, render_pass_t pass)
