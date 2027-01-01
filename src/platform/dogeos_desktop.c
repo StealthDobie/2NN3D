@@ -1,13 +1,13 @@
 /* dogeos_desktop.c: keep the game session on the main thread and HTTPS on one worker. */
 
-#include "desktop_internal.h"
-#include "dogeos_https.h"
-#include "match_internal.h"
-
 #include <SDL3/SDL.h>
 #include <assert.h>
 #include <limits.h>
 #include <stdlib.h>
+
+#include "desktop_internal.h"
+#include "dogeos_https.h"
+#include "match_internal.h"
 
 enum { SHUTDOWN_GRACE_MS = 250 };
 

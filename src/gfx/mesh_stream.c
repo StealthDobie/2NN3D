@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../mesh_stream_internal.h"
+#include "../core/mesh_stream_internal.h"
 #include "mesh_forecast.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/mesh_stream.h"

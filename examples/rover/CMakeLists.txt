@@ -5,13 +5,14 @@ set(rover_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 
 # Game-specific checks run without a window.
 if(NN3D_BUILD_TESTS)
-    add_executable(rover_course_test test_course.c course.c)
-    add_executable(rover_preferences_test test_preferences.c preferences.c pause.c course.c
+    add_executable(rover_course_test tests/test_course.c course.c)
+    add_executable(rover_preferences_test tests/test_preferences.c preferences.c pause.c course.c
                    login.c)
     target_link_libraries(rover_preferences_test PRIVATE nn3d_preferences_fixture nn3d_dogeos)
-    add_executable(rover_login_test test_login.c login.c course.c)
+    add_executable(rover_login_test tests/test_login.c login.c course.c)
     target_link_libraries(rover_login_test PRIVATE nn3d_dogeos)
     foreach(check IN ITEMS rover_course_test rover_preferences_test rover_login_test)
+        target_include_directories(${check} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
         target_link_libraries(${check} PRIVATE nn3d_core)
         target_compile_options(${check} PRIVATE ${NN3D_WARNINGS})
         if(EMSCRIPTEN)
@@ -26,7 +27,7 @@ if(NN3D_BUILD_TESTS)
     add_test(NAME rover_login_test COMMAND rover_login_test "${rover_asset_dir}/course.txt")
     add_test(NAME rover_course_test COMMAND rover_course_test
         "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_asset_dir}/course.txt")
-    add_executable(rover_truck_core_test test_truck.c)
+    add_executable(rover_truck_core_test tests/test_truck.c)
     target_link_libraries(rover_truck_core_test PRIVATE nn3d_core)
     target_compile_options(rover_truck_core_test PRIVATE ${NN3D_WARNINGS})
     if(EMSCRIPTEN)
@@ -46,7 +47,8 @@ endif()
 
 nn3d_require_image_formats(Rover BMP PNG)
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
-               preferences.c selftest.c turf.c pennant.c login.c)
+               preferences.c tests/selftest.c turf.c pennant.c login.c)
+target_include_directories(rover PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 option(NN3D_ROVER_SHADOW_REGIONS "Redraw only changed regions of cached shadow maps" OFF)
@@ -223,7 +225,7 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
                          rover_grayscale_test rover_adaptive_quality_test rover_multiplayer_test
                          rover_rewind_test PROPERTIES LABELS gpu)
 
-    add_executable(rover_audio_test audio_test.c)
+    add_executable(rover_audio_test tests/audio_test.c)
     target_link_libraries(rover_audio_test PRIVATE nn3d)
     target_compile_options(rover_audio_test PRIVATE ${NN3D_WARNINGS})
     add_test(NAME rover_audio_test COMMAND rover_audio_test
