@@ -74,6 +74,10 @@ On desktop, run `spaceship --wing-morph` to fly the folding hull. Its tips lift 
 and sweep back as the ship accelerates. At 36 m/s the cruise clip fully replaces the
 hover clip. The moving wings affect the silhouette and shadows only.
 
+Run `spaceship --exhaust` or open `spaceship.html?render=exhaust` in the browser for two
+blue GPU particle jets mounted on the interpolated hull.
+Each nozzle emits 96 particles in one instanced draw. Add `--self-test` for a scripted flight.
+
 Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder.
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.

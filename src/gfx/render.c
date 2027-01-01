@@ -19,6 +19,7 @@
 #include "render_material.h"
 #include "render_metrics.h"
 #include "render_motion.h"
+#include "render_particles.h"
 #include "render_planar.h"
 #include "render_post.h"
 #include "render_shadow.h"
@@ -717,6 +718,11 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     }
 #endif
     render_scene(renderer, batch, view_proj, day);
+    const particle_gpu_t *particles = pass->particles;
+    if (particles && !batch->capturing) {
+        const particle_ops_t *ops = particles->ops;
+        ops->draw(particles, renderer, view, projection);
+    }
     if (!batch->capturing && pass->motion_vectors)
         render_motion_draw(renderer, pass, view_proj);
     if (batch->capturing)

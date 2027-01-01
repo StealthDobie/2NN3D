@@ -347,6 +347,7 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
+    src/gfx/particle_gpu.c
     src/gfx/mesh_stream.c
     src/gfx/mesh_forecast.c
     src/gfx/render_parts.c

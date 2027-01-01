@@ -9,6 +9,7 @@
 #include "nn3d/audio.h"
 #include "nn3d/game.h"
 #include "nn3d/host.h"
+#include "nn3d/particle_gpu.h"
 #include "nn3d/path.h"
 #include "nn3d/quality.h"
 #include "nn3d/render.h"
@@ -31,6 +32,7 @@ enum {
     FLIGHT_TEST_FRAMES = 24,
     FLIGHT_TEST_HZ = 60,
     FLIGHT_MAX_ARGS = 3,
+    FLIGHT_JETS = 2,
     FLIGHT_LAMPS_PER_GATE = 8,
     FLIGHT_LAMPS = SPACESHIP_GATE_COUNT * FLIGHT_LAMPS_PER_GATE,
     FLIGHT_MIN_HULL_PIXELS = 256,
@@ -58,6 +60,13 @@ static const float FLIGHT_CUT_S = 0.25f;
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
+static const vec3_t FLIGHT_NOZZLES[FLIGHT_JETS] = {
+    {-1.25f, 0, 1.3f}, {1.25f, 0, 1.3f}
+};
+static const particle_jet_t FLIGHT_JET = {
+    .velocity_mps = {0, 0, 7}, .spread_mps = {0.8f, 0.8f, 1.5f},
+    .radiance = {0.008f, 0.09f, 0.32f}, .radius_m = 0.12f, .lifetime_s = 0.28f, .count = 96
+};
 static const char FLIGHT_COMPARE[] =
     "in vec2 v_uv;\n"
     "uniform sampler2D u_scene;\n"
@@ -111,6 +120,9 @@ struct game {
     nn_ref_t lamp_origin;
     render_post_t grayscale;
     render_post_t comparison;
+    particle_gpu_t *exhaust;
+    double exhaust_s;
+    bool jets;
 #ifndef __EMSCRIPTEN__
     spaceship_wings_t wings;
     bool preview;
@@ -211,6 +223,9 @@ static bool flight_advance(game_t *game, const input_t *input, float elapsed);
 /* Expose current speed and course progress in the native and browser title. */
 static void flight_update_title(game_t *game);
 
+/* Place both optional jets on the borrowed game's interpolated hull. */
+static bool flight_exhaust(game_t *game);
+
 /* Follow the interpolated race clock for beacons. Other modes use zero. */
 static float flight_row_time(const game_t *game, float alpha);
 
@@ -263,7 +278,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
         fputs("Usage: spaceship [--grayscale | --compare-grayscale | --commands "
-              "| --gate-lights | --lacquer | --occlusion | --adaptive | --temporal "
+              "| --gate-lights | --exhaust | --lacquer | --occlusion | --adaptive | --temporal "
               "| --motion-vectors | --adaptive-temporal | --beacons | --specialize-materials "
 #ifdef NN3D_DRAW_TRACE
               "| --profile-draws "
@@ -422,13 +437,14 @@ static bool flight_display_mode(game_t *game, const char *option)
     if (game->preview || game->wings.enabled)
         return true;
 #endif
+    game->jets = strcmp(option, "--exhaust") == 0;
     game->occlusion = strcmp(option, "--occlusion") == 0;
     game->specialize_materials = strcmp(option, "--specialize-materials") == 0;
     game->monochrome = strcmp(option, "--grayscale") == 0;
     game->split = strcmp(option, "--compare-grayscale") == 0;
     game->beacons = strcmp(option, "--beacons") == 0;
     return game->occlusion || game->specialize_materials || game->monochrome || game->split ||
-           game->beacons;
+           game->beacons || game->jets;
 }
 
 #ifndef __EMSCRIPTEN__
@@ -547,6 +563,8 @@ static bool flight_context(void *user, bool restored)
     flight_cancel_input(&game->controller);
     if (!restored) {
         if (game->renderer_ready) {
+            particle_gpu_destroy(game->exhaust);
+            game->exhaust = NULL;
 #ifndef __EMSCRIPTEN__
             gltf_gpu_destroy(game->wings.gpu);
             game->wings.gpu = NULL;
@@ -578,6 +596,8 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
         .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
     };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
+        return false;
+    if (game->jets && particle_gpu_create(&game->exhaust, FLIGHT_JETS) != PARTICLE_GPU_OK)
         return false;
     if (game->self_test &&
         render_post_is_live(&game->renderer.temporal.resolve) != game->temporal)
@@ -701,6 +721,7 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
     if (input_is_pressed(input, SHIP_FILTER))
         game->filtered = !game->filtered;
     if (input_is_pressed(input, SHIP_RESET)) {
+        game->exhaust_s = 0;
         game->reset_history = true;
         flight_reset(&game->controller);
         spaceship_pilot_reset(&game->pilot);
@@ -735,6 +756,8 @@ static bool flight_advance(game_t *game, const input_t *input, float elapsed)
         if (!spaceship_view_step(&game->view, &game->course, &game->pilot, &game->controller))
             return false;
     }
+    if (game->jets)
+        game->exhaust_s += (double)steps * SHIP_CLOCK.step_s;
     return true;
 }
 
@@ -754,6 +777,21 @@ static void flight_update_title(game_t *game)
     game->title_speed = speed;
     game->title_gate = gate;
     game->title_ready = true;
+}
+
+static bool flight_exhaust(game_t *game)
+{
+    assert(game && game->exhaust);
+    mat4_t hull = mat_identity();
+    if (scene_world(&game->view.display, &hull, game->course.ship) != SCENE_OK)
+        return false;
+    particle_jet_t jets[FLIGHT_JETS];
+    for (size_t i = 0; i < FLIGHT_JETS; ++i) {
+        jets[i] = FLIGHT_JET;
+        jets[i].world = mat_mul(hull, mat_translate(FLIGHT_NOZZLES[i]));
+        jets[i].time_s = game->exhaust_s + game->clock.accumulator_s;
+    }
+    return particle_gpu_set(game->exhaust, jets, FLIGHT_JETS) == PARTICLE_GPU_OK;
 }
 
 static float flight_row_time(const game_t *game, float alpha)
@@ -792,7 +830,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     spaceship_frame_t frame = {&game->controller, timestep_alpha(&game->clock)};
     if (!spaceship_view_present(view, &game->course, &game->pilot, frame))
         return false;
-    if (game->lamps && !flight_lamps(game))
+    if ((game->lamps && !flight_lamps(game)) || (game->exhaust && !flight_exhaust(game)))
         return false;
     const render_stage_t stages[] = {
         {.program = &game->grayscale, .divisor = 1},
@@ -803,6 +841,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         .stages = stages, .stage_count = game->split ? sizeof(stages) / sizeof(*stages) : 0,
         .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
+        .particles = game->exhaust,
         .post = game->monochrome ? &game->grayscale : NULL, .motion_vectors = game->motion_vectors,
         .specialize_materials = game->specialize_materials, .temporal = game->temporal,
         .occluder = game->occlusion ? &game->face : NULL, .reset_history = game->reset_history,

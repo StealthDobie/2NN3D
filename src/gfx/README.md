@@ -78,6 +78,21 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## GPU particle jets
+
+Use `particle_gpu_create` in [particle_gpu.h](../../include/nn3d/particle_gpu.h) once per
+graphics context. Fill an array of `particle_jet_t` values, call `particle_gpu_set`, then
+borrow the handle in `render_pass_t.particles`. Update placement and time before drawing.
+Use zero jets to hide the effect. Call `particle_gpu_destroy` before releasing the context.
+
+The GPU computes ballistic motion in the emitter frame at the supplied time, so a jet
+follows its parent, even across a teleport. The stream starts full. Rewinding the clock
+recreates the same pattern. Each jet submits one instanced draw of camera-facing quads,
+with no per-particle uploads. Light adds in linear space after transparent geometry,
+before bloom and tone mapping. Opaque depth blocks the effect. Jets do not write depth,
+cast shadows or enter mirror captures. Use the CPU [emitter](../../include/nn3d/particle.h)
+when gameplay needs individual particle positions.
+
 ## Scene resolution and temporal antialiasing
 
 Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100

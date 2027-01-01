@@ -221,6 +221,7 @@ typedef struct {
 
 /* Created on demand with crowd_create in nn3d/crowd.h. */
 typedef struct crowd crowd_t;
+typedef struct particle_gpu particle_gpu_t;
 
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
@@ -289,6 +290,8 @@ typedef struct {
     /* Select one fixed material program when the visible queue is homogeneous. */
     bool specialize_materials;
     draw_commands_t *commands; /* Optional reusable main-view commands, borrowed for this draw. */
+    /* Optional additive jets from nn3d/particle_gpu.h, borrowed for the main view only. */
+    const particle_gpu_t *particles;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
